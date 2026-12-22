@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from . import adapter, i18n, theme as theme_module
+from . import adapter, i18n, theme as theme_module, transitions
 from .workers import TaskRunner, log_note
 
 #: 四个步骤的稳定标识（测试与文档都引用这些字符串）。
@@ -542,7 +542,7 @@ class ImportWizardDialog(QDialog):
         self.step_label.setText(self._step_caption(step))
         pages = {STEP_FILE: 0, STEP_PREFLIGHT: 1, STEP_IMPORTING: 1,
                  STEP_REPORT: 2, STEP_ERROR: 3}
-        self.stack.setCurrentIndex(pages.get(step, 0))
+        transitions.switch(self.stack, self.stack.widget(pages.get(step, 0)))
         self.path_edit.setText(self.controller.path)
         busy = step == STEP_IMPORTING
         self.progress.setVisible(busy)

@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, 
                                QLineEdit, QPushButton, QSizePolicy, QSplitter, QSplitterHandle,
                                QStackedWidget, QTableWidget, QToolButton, QVBoxLayout, QWidget)
 
+from shiboken6 import isValid
+
 from . import platform_ui, i18n, popup_guard
 from . import icons
 from . import motion
@@ -1140,10 +1142,14 @@ class Sheet(QWidget):
         self.content.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
-        tokens = _tokens()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = self._sheet_rect()
+        self.paint_shadow(painter, self._sheet_rect())
+        painter.end()
+
+    def paint_shadow(self, painter: QPainter, rect: QRectF) -> None:
+        """三层投影；侧栏开合的过渡画面用同一份画法。"""
+        tokens = _tokens()
         dark = tokens.get("bg-page", "#fff").lower() < "#808080"
         painter.setPen(Qt.PenStyle.NoPen)
         for grow, offset, alpha in ((14, 8, 6), (7, 3, 8), (2, 1, 12)):
@@ -1152,7 +1158,17 @@ class Sheet(QWidget):
             painter.setBrush(ink)
             painter.drawRoundedRect(rect.adjusted(-grow / 2, -grow / 4 + offset, grow / 2, grow / 2 + offset),
                                     self.RADIUS + grow / 3, self.RADIUS + grow / 3)
-        painter.end()
+
+
+class PageStack(QStackedWidget):
+    """窗口的页面栈：换页之前先发 ``aboutToSwitch``，让过渡记下当前画面。"""
+
+    aboutToSwitch = Signal()
+
+    def setCurrentWidget(self, widget: QWidget) -> None:  # noqa: N802 - Qt naming
+        if widget is not self.currentWidget():
+            self.aboutToSwitch.emit()
+        super().setCurrentWidget(widget)
 
 
 class WindowDragArea(QObject):
@@ -1710,7 +1726,7 @@ class DocumentFlight(QWidget):
     """
 
     def __init__(self, window: QWidget, pixmap: QPixmap, start: QRectF, end: QRectF, *,
-                 opening: bool, on_done=None, land: bool = False) -> None:
+                 opening: bool, on_done=None, land: bool = False, stage=None) -> None:
         super().__init__(window)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setGeometry(window.rect())
@@ -1729,18 +1745,28 @@ class DocumentFlight(QWidget):
             if on_done is not None:
                 on_done()
 
-        self._motion.animate("flight", 0.0, 1.0, self._step, kind="view", finished=finished)
+        # The document stays until the page it lands on is live, so the hand-over
+        # from picture to real page never shows an empty spot.
+        self._motion.animate("flight", 0.0, 1.0, self._step, kind="view",
+                             finished=finished if stage is None or not land
+                             else lambda: stage.when_done(finished))
+
+    def _rect(self) -> QRectF:
+        t = self._t
+        a, b = self._start, self._end
+        return QRectF(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t,
+                      a.width() + (b.width() - a.width()) * t,
+                      a.height() + (b.height() - a.height()) * t)
 
     def _step(self, value: float) -> None:
+        # Only where the document was and is: the rest of the window is not repainted.
+        left = self._rect()
         self._t = float(value)
-        self.update()
+        self.update(left.united(self._rect()).adjusted(-10, -4, 10, 20).toAlignedRect())
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         t = self._t
-        rect = QRectF(self._start.x() + (self._end.x() - self._start.x()) * t,
-                      self._start.y() + (self._end.y() - self._start.y()) * t,
-                      self._start.width() + (self._end.width() - self._start.width()) * t,
-                      self._start.height() + (self._end.height() - self._start.height()) * t)
+        rect = self._rect()
         if self._land:
             opacity = 1.0
         elif self._opening:
@@ -1751,7 +1777,7 @@ class DocumentFlight(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.setOpacity(opacity)
         # 投影随飞行高度变化：中段最高。
-        height = math.sin(math.pi * t)
+        height = math.sin(math.pi * max(0.0, min(1.0, t)))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(10, 15, 25, int(40 * height * opacity)))
         painter.drawRoundedRect(rect.adjusted(-6 * height, 8 * height, 6 * height, 14 * height), 8, 8)
@@ -2687,6 +2713,35 @@ def outline_colour() -> QColor:
     return theme_module.qcolor(_tokens()["border-subtle"])
 
 
+class _PopoverGhost(QWidget):
+    """The last picture of a popover that has closed, fading out."""
+
+    def __init__(self, popover: QWidget) -> None:
+        super().__init__(popover.parentWidget(), Qt.WindowType.ToolTip
+                         | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.NoDropShadowWindowHint
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._picture = popover.grab()
+        self.setGeometry(popover.geometry())
+        self.setWindowOpacity(popover.windowOpacity())
+        self.show()
+        self._motion = motion.Motion(self)
+        self._motion.animate("fade", self.windowOpacity(), 0.0, self.setWindowOpacity,
+                             kind="popover-close", finished=self._gone)
+
+    def _gone(self) -> None:
+        self.hide()
+        self.deleteLater()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, self._picture)
+        painter.end()
+
+
 class Popover(QFrame):
     """A light popover anchored under a control (run log, task details, …).
 
@@ -2708,10 +2763,12 @@ class Popover(QFrame):
         self.resize(size)
         self._popup_size = QSize(size)
         self._motion = motion.Motion(self)
-        self._closing = False
         self._accept_close = False
         self._pending_open = None
-        self._anchor_rect = QRect()
+        #: 展开到几成（0–1）：窗口一出现就是最终大小和最终排版，只是逐步露出来。
+        self._shown_share = 1.0
+        self._home = QPoint()
+        self._ghost: _PopoverGhost | None = None
         #: 展开它的那个控件（``tether=True`` 时）：浮层画成从它底边长出来的一块。
         self._tether: QWidget | None = None
         self._neck = (0.0, 0.0)
@@ -2764,8 +2821,8 @@ class Popover(QFrame):
         neck, fillet = self.TETHER_NECK, self.TETHER_FILLET
         radius = theme_module.RADIUS["md"]
         panel = QRectF(self.rect()).adjusted(9, neck, -9, -11)
-        # 展开动画的头几帧窗口还很矮：面板至少保持圆角的高度（超出部分被窗口裁掉）。
-        panel.setHeight(max(panel.height(), 2 * radius + 1))
+        # 展开时面板从颈部往下长；至少保持圆角的高度。
+        panel.setHeight(max(panel.height() * min(1.0, self._shown_share), 2 * radius + 1))
         left, right = self._neck
         # 锚点贴着卡片的边（例如顶栏最右的 ⓘ，卡片被屏幕挡住不能居中）：那一侧颈部
         # 与卡片的边对齐成一条直线，卡片那个角是直角，不再有内凹圆角——否则颈部被
@@ -2883,8 +2940,7 @@ class Popover(QFrame):
         self._forget_pending_open()
         if not self.isVisible():
             return
-        self._motion.stop("popup")
-        self._closing = False
+        self._drop_ghost()
         self._accept_close = True
         self.close()
 
@@ -2949,12 +3005,14 @@ class Popover(QFrame):
                 x = round(tab_left - pad)
             target.moveLeft(x)
             self._neck = (tab_left - x, tab_right - x)
-            self._anchor_rect = QRect(x, y, target.width(), self.TETHER_NECK + 1)
-        else:
-            self._anchor_rect = QRect(origin, anchor.size())
-        self._closing = False
+        # 从锚点那一侧滑出来：在锚点上方展开时，往上滑。
+        self._from_below = target.top() < origin.y()
         self._accept_close = False
-        self._motion.stop("popup")
+        # 正在收起时又打开：从还没淡完的那个程度接着展开。
+        ghost = self._ghost
+        share = ghost.windowOpacity() if ghost is not None and isValid(ghost) else 0.0
+        if self.isVisible():
+            share = self._shown_share
         inner = QRect(QPoint(0, 0), target.size())
         if tether:
             inner = inner.adjusted(9 + theme_module.SPACE["md"], self.TETHER_NECK + theme_module.SPACE["md"],
@@ -2962,44 +3020,50 @@ class Popover(QFrame):
         else:
             inner = inner.adjusted(10, 10, -10, -10)
         self.body.setGeometry(inner)
-        self.body.hide()
+        self._home = target.topLeft()
+        self.setGeometry(target)
+        self._show_share(1.0 if motion.reduced() else share)
         self.show()
         self.raise_()
-
-        def ready():
-            self.body.show()
-            if self.isVisible() and QApplication.activePopupWidget() is self:
-                self.close_button.setFocus(Qt.FocusReason.PopupFocusReason)
-
-        self._animate_geometry(self._anchor_rect, target, "popover", ready)
+        self._drop_ghost()
+        # Usable from the first frame: the entrance only uncovers it.
+        if self.isVisible() and QApplication.activePopupWidget() is self:
+            self.close_button.setFocus(Qt.FocusReason.PopupFocusReason)
+        self._motion.animate("popup", self._shown_share, 1.0, self._show_share, kind="popover")
         return True
 
-    def _animate_geometry(self, start, end, kind, finished):
-        def frame(value):
-            self.setGeometry(QRect(*[round(a + (b - a) * value) for a, b in zip(
-                (start.x(), start.y(), start.width(), start.height()),
-                (end.x(), end.y(), end.width(), end.height()))]))
-        self._motion.animate("popup", 0, 1, frame, kind=kind, finished=finished)
+    #: 不系锚点的浮层淡入时滑动的距离。
+    SLIDE = 6
+
+    def _show_share(self, share: float) -> None:
+        self._shown_share = share
+        done = share >= 1.0
+        self.setWindowOpacity(1.0 if done else max(0.0, min(1.0, share * 2.5)))
+        if self._tether is None:
+            away = 0 if done else round(self.SLIDE * (1.0 - share))
+            self.move(self._home + QPoint(0, away if self._from_below else -away))
+            return
+        if done:
+            self.body.clearMask()
+        else:
+            panel = self._tether_path()[1]
+            self.body.setMask(QRect(0, 0, self.body.width(),
+                                    max(1, round(panel.bottom()) - self.body.y())))
+        self.update()
+
+    def _drop_ghost(self) -> None:
+        ghost, self._ghost = self._ghost, None
+        if ghost is not None and isValid(ghost):
+            ghost.hide()
+            ghost.deleteLater()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        if self._accept_close or motion.reduced() or not self.isVisible():
-            super().closeEvent(event)
-            return
-        event.ignore()
-        if self._closing:
-            return
-        self._closing = True
-        self.body.hide()
-
-        def finish():
-            self._accept_close = True
-            self.close()
-
-        self._animate_geometry(self.geometry(), self._anchor_rect, "popover-close", finish)
-        # Rapid input can finish synchronously. Qt suppresses a nested close()
-        # inside this closeEvent, so accept the original event in that case.
-        if self._accept_close:
-            event.accept()
+        # Closed is closed: focus and clicks go back to the page at once, and a
+        # picture that takes no input fades out in its place.
+        if not self._accept_close and self.isVisible() and not motion.reduced():
+            self._drop_ghost()
+            self._ghost = _PopoverGhost(self)
+        super().closeEvent(event)
 
     def _set_tether(self, anchor: QWidget | None) -> None:
         previous, self._tether = self._tether, anchor
@@ -3020,6 +3084,8 @@ class Popover(QFrame):
         if current is not None:
             current.untrack_popover(self)
         self._motion.stop("popup")
+        self._shown_share = 1.0
+        self.body.clearMask()
         super().hideEvent(event)
         self._set_tether(None)
         self.closed.emit()

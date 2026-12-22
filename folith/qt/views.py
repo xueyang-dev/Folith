@@ -41,7 +41,7 @@ from . import adapter, xliff_io, locate_guard, render_guard
 from folith.engine import tm_snapshot
 from folith.workbench_rows import DOMAINS as _DOMAIN_NAMES
 from . import components
-from . import motion
+from . import motion, transitions
 from . import icons
 from . import preferences, qa_row_marker
 from . import delivery_panel
@@ -3801,6 +3801,7 @@ class WorkbenchView(QWidget):
         self.followup_drawer.setAccessibleDescription(i18n.tr('处理任务中需要注意的问题；按 {v0} 收起并返回编辑框。', v0=components.key_hint_text("escape")))
         self._drawer_open = False
         self._motion = motion.Motion(self)
+        self._column_stage = None  # made for the first transition
         drawer_layout = QVBoxLayout(self.followup_drawer)
         drawer_layout.setContentsMargins(0, 0, 0, 0)
         drawer_layout.setSpacing(0)
@@ -4369,7 +4370,7 @@ class WorkbenchView(QWidget):
         page = self._pages.get(page_id)
         if page is not None:
             was_current = self.tabs.currentWidget() is page
-            self.tabs.setCurrentWidget(page)
+            transitions.switch(self.tabs, page)
             if page_id == "review" and was_current:
                 self._render_review()
         # 页面切换后按钮的可见性变了，操作台的宽度下限跟着变。
@@ -4501,46 +4502,19 @@ class WorkbenchView(QWidget):
         self.focus_editor()
 
     def _transition_columns(self) -> None:
-        """A single interruptible transition coordinates both side panels."""
-        split = self.translation_split
-        start_sizes = split.sizes()
-        end_sizes = self._translation_column_sizes()
-        start_fraction = self.right_panel.fraction
-        self._motion.stop("translation-columns")
-        side = split.indexOf(self.right_panel)
-        source = split.indexOf(self.source_clip)
-        self.followup_panel.set_preview_deferred(True)
+        """Lay the columns out once, at their final widths, and glide there."""
+        if self._column_stage is None:
+            self._column_stage = transitions.ColumnStage(
+                self.translation_split, self.grid_card, driver=self._motion,
+                key="translation-columns", kind="source")
+        if not self._column_stage.hold():
+            self._layout_translation_columns()
+            return
         self.pdf_panel.set_render_deferred(True)
-        self.source_clip.setVisible(bool(start_sizes[source] or end_sizes[source]))
-        self.source_clip.freeze(max(1, end_sizes[source] or start_sizes[source]))
-        self.right_panel.setVisible(bool(start_sizes[side] or end_sizes[side]))
-        # Both sides are laid out at their own *final* widths even when this
-        # transition interrupts another one halfway (P4 review item 7): the
-        # current, intermediate split width would re-wrap the panel once.
-        self.right_panel.begin(
-            max(1, self._translation_column_sizes(drawer_open=False)[side]
-                or self._inspector_width),
-            max(1, self._translation_column_sizes(drawer_open=True)[side]))
-
-        def frame(value: float) -> None:
-            # Sizes share a curve. Text inside the clipped panel is laid out
-            # once at its destination width, never at each intermediate width.
-            split.setSizes([round(a + (b - a) * value)
-                            for a, b in zip(start_sizes, end_sizes)])
-            self.right_panel.set_fraction(start_fraction * (1.0 - value))
-            self._place_inline_editor()
-
-        def settled() -> None:
-            self.source_clip.setVisible(self._source_open)
-            self.source_clip.freeze(None)
-            self.right_panel.settle(False)
-            self.right_panel.setVisible(bool(end_sizes[side]))
-            self.followup_panel.set_preview_deferred(False)
-            self._resume_source_render()
-
-        self._motion.animate("translation-columns", 0.0, 1.0, frame,
-                             kind="source" if start_sizes[source] != end_sizes[source] else "panel",
-                             finished=settled)
+        self._apply_column_sizes()
+        self._settle_row_heights()
+        self._place_inline_editor()
+        self._column_stage.play(finished=self._resume_source_render)
 
     def _escape_pressed(self) -> None:
         """侧栏打开时的 Esc：焦点在译文编辑框里，Esc 仍按编辑框的约定把焦点还给表格
@@ -5175,11 +5149,7 @@ class WorkbenchView(QWidget):
         self.pdf_panel.set_render_deferred(False)
 
     def _remember_source_width(self, *_args) -> None:
-        self._motion.stop("translation-columns")
-        self.source_clip.freeze(None)
-        self.source_clip.setVisible(self._source_open)
-        self.right_panel.settle(False)
-        self.followup_panel.set_preview_deferred(False)
+        self._motion.finish("translation-columns")
         self._resume_source_render()
         if self.right_panel.isVisibleTo(self):
             self._inspector_width = self.translation_split.sizes()[
@@ -5211,21 +5181,27 @@ class WorkbenchView(QWidget):
     def _layout_translation_columns(self) -> None:
         """按当前打开的面板分配宽度：原页约 40%（或用户拖过的宽度）、右栏（检查器
         或检查与修复）共用一个宽度；窗口太窄时，原页打开会让检查器让位。"""
-        split = self.translation_split
-        self._motion.stop("translation-columns")
-        drawer_open = False  # 检查与修复是浮层，不占右栏
-        source = self.left_open()
-        self.source_clip.setVisible(source)
-        self.source_clip.freeze(None)
-        self.right_panel.settle(drawer_open)
-        self.followup_panel.set_preview_deferred(False)
+        self._motion.finish("translation-columns")
         self._resume_source_render()
-        sizes = self._translation_column_sizes()
-        self.right_panel.setVisible(bool(sizes[-1]))
-        split.setSizes(sizes)
+        self._apply_column_sizes()
         # The grid's columns are re-laid out after this returns; the inline
         # editor must follow them, or it hangs past the grid's new right edge.
         QTimer.singleShot(0, self, self._place_inline_editor)
+
+    def _apply_column_sizes(self) -> None:
+        self.source_clip.setVisible(self.left_open())
+        self.right_panel.settle(False)
+        sizes = self._translation_column_sizes()
+        self.right_panel.setVisible(bool(sizes[-1]))
+        self.translation_split.setSizes(sizes)
+
+    def _settle_row_heights(self) -> None:
+        """Re-wrap the visible rows now, instead of after the resize debounce."""
+        self._height_resize.stop()
+        self._schedule_row_heights(reset=True)
+        while self._heights_pending:
+            self._apply_row_height_chunk()
+        self._height_timer.stop()
 
     def inspector_min_width(self) -> int:
         """操作台完整显示所需的宽度：内容的最小宽度 + 纵向滚动条。"""
@@ -6042,7 +6018,7 @@ class WorkbenchView(QWidget):
         self.translation_split.setVisible(started and has_rows and bool(visible_rows))
         self.no_segments_card.setVisible(started and (not has_rows or not visible_rows))
         if was_setup and started and has_rows:
-            self._motion.reveal("translation-body", self.translation_split, kind="body")
+            self._motion.reveal("translation-body", self.translation_split, kind="body", travel=0)
         if not visible_rows:
             self.selection_title.setText("")
         if show_setup or (has_rows and visible_rows):

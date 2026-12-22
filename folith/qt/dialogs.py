@@ -29,6 +29,7 @@ from . import icons
 from . import preferences
 from . import prompts
 from . import style as style_module
+from . import transitions
 from .style import Card
 from . import theme as theme_module
 from .workers import TaskRunner
@@ -292,7 +293,7 @@ class EngineDialog(QDialog):
         if key not in self.pages:
             key = "general"
         self.tab_buttons[key].setChecked(True)
-        self.stack.setCurrentWidget(self.pages[key])
+        transitions.switch(self.stack, self.pages[key])
         # 固定操作区只服务连接页；其他页的选项改了立即生效，没有「应用」。
         self._pinned_actions.setVisible(key == "models")
         if key == "models":

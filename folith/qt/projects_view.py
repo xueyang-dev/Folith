@@ -32,6 +32,7 @@ from . import prompts
 from . import status_voice
 from . import style as style_module
 from . import theme as theme_module
+from . import transitions
 from .style_guide_panel import StyleGuidePanel
 
 TABS = (("overview", "概览"), ("terms", "术语库"), ("tm", "翻译记忆"),
@@ -541,7 +542,7 @@ class ProjectsView(QWidget):
         target = {"overview": self.page_overview, "tm": self.page_tm,
                   "terms": self.page_unsorted_terms if unsorted else self.page_terms,
                   "style": self.page_style}[self._tab]
-        self.pages.setCurrentWidget(target)
+        transitions.switch(self.pages, target)
 
     # ================= 详情 =================
     def apply_detail(self, detail: dict) -> None:

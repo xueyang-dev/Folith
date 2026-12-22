@@ -31,7 +31,7 @@ from PySide6.QtCore import QEvent, QRectF, QSize, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction
 from shiboken6 import isValid
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QMainWindow, QStackedWidget, QWidget,
+    QApplication, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QMainWindow, QWidget,
 )
 
 from folith.application.task_setup import CLIENT_DELIVERY_DEFAULT_KEYS
@@ -49,7 +49,7 @@ from . import bootstrap, setup_launch
 from . import dialogs, segment_lock_ui
 from . import prompts
 from .segment_assist import protection_text as _protection_text
-from . import components, motion
+from . import components, motion, transitions
 from . import style as style_module
 from . import theme as theme_module
 from . import views as views_module
@@ -318,7 +318,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         self._explain_cache = _ai_explain.ExplanationCache()
         self.workbench.review_panel.set_explainer(self._explain_review_item)
         self.workbench.set_academic_mode(self.academic_mode())
-        self.stack = QStackedWidget(self)
+        self.stack = components.PageStack(self)
         self.stack.addWidget(self.home)
         self.stack.addWidget(self.workbench)
         # 项目是一页（主从布局：左边项目列表，右边概览 / 术语库 / 翻译记忆 / 待审核），
@@ -339,6 +339,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         self.sheet = components.Sheet(self.stack_clip)
         shell_layout.addWidget(self.sheet, 1)
         self.setCentralWidget(shell)
+        self._page_stage = transitions.PageStage(shell, self.sheet)
+        self.stack.aboutToSwitch.connect(self._page_stage.hold)
         self._shell_layout = shell_layout
         # 页面栈的最小宽度取所有页的最大值：打开过一次宽任务，回首页也缩不回去
         # （实测 en 1410 / ru 1441，合同要求 ≤1280）。`QWidgetItem` 对 `Ignored`
@@ -1553,6 +1555,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             paper = overview[0]
             paper.set_ghost(True)
             components.DocumentFlight(self, pixmap, start, end, opening=True, land=True,
+                                      stage=getattr(self, "_page_stage", None),
                                       on_done=lambda: paper.set_ghost(False) if isValid(paper) else None)
             return
         components.DocumentFlight(self, pixmap, start, end, opening=opening)
@@ -1570,6 +1573,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             paper.set_ghost(True)
         components.DocumentFlight(
             self, pixmap, start, card_rect, opening=False, land=origin is not None,
+            stage=getattr(self, "_page_stage", None),
             on_done=lambda: paper.set_ghost(False) if paper is not None and isValid(paper) else None)
 
     #: Tasks with at least this many segments get the loading overlay: building the
@@ -2094,45 +2098,24 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
-        # A frozen page width belongs to the window size the transition began
-        # with; a resize mid-transition jumps straight to the final layout.
-        settle = getattr(self, "_sidebar_settle", None)
-        if settle is not None and self._motion.running("sidebar"):
-            self._motion.stop("sidebar")
-            settle()
+        stage = getattr(self, "_page_stage", None)
+        if stage is not None:
+            stage.release()  # its pictures belong to the previous window size
         self._sync_minimum_size()
 
     def _sync_sidebar(self, *_args) -> None:
         current = self.stack.currentWidget()
         if self._sidebar_page is not current:
-            initial = self._sidebar_page is None
             self._sidebar_page = current
+            # The layout takes its final form at once; the stage moves pictures of
+            # the old and the new state on top of it (see transitions.PageStage).
             visible = current is not self.workbench
-            self.sidebar_clip.show()
-            target = HomeView.SIDEBAR_WIDTH if visible else 0
-            start = self.sidebar_clip.width() if self.sidebar_clip.isVisibleTo(self) else 0
-            # The page is laid out once, at its final width, and slides out from
-            # under the sidebar; only the sidebar's clip width changes per frame.
-            shell = self.stack_clip.width() + start + self.sheet.leading_gap()
-            final_lead = 0 if visible else components.Sheet.GAP
-            if not initial and self.isVisible() and shell > 0:
-                self.stack_clip.freeze(max(1, shell - target - final_lead))
-
-            def frame(value: float) -> None:
-                self.sidebar_clip.setFixedWidth(round(value))
-                # 侧栏收起时页面左边留出与右边一样的间隙，随侧栏宽度渐变过去。
-                share = 1.0 - max(0.0, min(1.0, value / HomeView.SIDEBAR_WIDTH))
-                self.sheet.set_leading_gap(round(components.Sheet.GAP * share))
-
-            def settled() -> None:
-                self._sidebar_settle = None
-                frame(target)
-                self.sidebar_clip.setVisible(visible)
-                self.stack_clip.freeze(None)
-                self._sync_minimum_size()
-
-            self._sidebar_settle = settled
-            self._motion.animate("sidebar", start, target, frame, kind="view", finished=settled)
+            self.sidebar_clip.setVisible(visible)
+            # 侧栏收起时页面左边留出与右边一样的间隙。
+            self.sheet.set_leading_gap(0 if visible else components.Sheet.GAP)
+            self._shell_layout.activate()
+            self._sync_minimum_size()
+            self._page_stage.play()
         self.home.set_current_nav(
             "projects" if current is self.projects else "tasks")
 
