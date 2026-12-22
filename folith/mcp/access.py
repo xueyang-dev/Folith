@@ -170,24 +170,51 @@ def save_access(data_dir: str | Path, config: AccessConfig | Mapping[str, Any]) 
     return parsed
 
 
+_PRIVACY_UNREADABLE = object()
+
+
+def _read_privacy_file(path: Path) -> Any:
+    """Return None (missing), bool (valid enabled), or unreadable sentinel."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, TypeError):
+        return _PRIVACY_UNREADABLE
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return _PRIVACY_UNREADABLE
+    if not isinstance(data, Mapping) or type(data.get("enabled")) is not bool:
+        return _PRIVACY_UNREADABLE
+    return bool(data["enabled"])
+
+
 def _privacy_enabled(data_dir: Path) -> bool:
+    """Fail closed when a privacy file exists but cannot be understood.
+
+    A missing file is the normal disabled state.  Every existing config is
+    validated strictly here (not through privacy_mode's tolerant reader):
+    invalid JSON/shape/types or read errors refuse MCP access.
+    """
+    paths = [Path(data_dir) / privacy_mode.PRIVACY_CONFIG_FILE]
     try:
-        if bool(privacy_mode.is_enabled()):
-            return True
-    except Exception:  # noqa: BLE001 - cannot prove privacy off => fail closed
-        return True
-    # The caller may pass an explicit data_dir that is not the core's current
-    # OUTPUT_DIR (for example an isolated test/library directory).  Honour that
-    # directory's own privacy_mode.json as well, fail-closed on errors.
-    try:
-        path = Path(data_dir) / privacy_mode.PRIVACY_CONFIG_FILE
-        if path.is_file():
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, Mapping) and bool(raw.get("enabled")):
-                return True
-    except Exception:  # noqa: BLE001 - unreadable file is treated as disabled
+        core_path = Path(privacy_mode._config_path())
+        if all(str(core_path) != str(path) for path in paths):
+            paths.append(core_path)
+    except Exception:  # noqa: BLE001 - explicit data_dir still checked below
         pass
-    return False
+    enabled = False
+    for path in paths:
+        state = _read_privacy_file(path)
+        if state is _PRIVACY_UNREADABLE:
+            return True
+        if state is True:
+            enabled = True
+    override = getattr(privacy_mode, "_OVERRIDE", None)
+    if isinstance(override, bool):
+        return override
+    return enabled
 
 
 def _safe_project_id(value: Any) -> str:
@@ -394,29 +421,40 @@ def guarded_tool_call(data_dir: str | Path, handler, *,
     and errors are sanitized before returning.
     """
     base = _data_dir(data_dir)
-    try:
-        grant = authorize_tool(
+
+    def authorize() -> AccessGrant:
+        return authorize_tool(
             base, project_id=project_id, task_id=task_id,
             require_suggestions=require_suggestions,
             require_export=require_export)
+
+    try:
+        grant = authorize()
     except AccessDenied as exc:
         return _denied_result(exc)
     try:
         result = handler(grant)
     except Exception as exc:  # noqa: BLE001 - sanitized error crosses boundary
+        try:
+            authorize()
+        except AccessDenied as denied:
+            return _denied_result(denied)
         return {
             "ok": False,
             "error": sanitize.sanitize_error(
                 base, exc, task_id=task_id, extra_secrets=extra_secrets),
         }
+    # The user may switch access off while the handler is running: check again
+    # right before anything (including the handler's result) crosses the boundary.
+    try:
+        authorize()
+    except AccessDenied as exc:
+        return _denied_result(exc)
     return {
         "ok": True,
         "result": sanitize.sanitize_output(
             base, result, task_id=task_id, extra_secrets=extra_secrets),
     }
-
-
-run_tool_call = guarded_tool_call
 
 
 __all__ = [
@@ -438,7 +476,6 @@ __all__ = [
     "can_access_task",
     "guarded_tool_call",
     "load_access",
-    "run_tool_call",
     "save_access",
     "visible_project_ids",
 ]

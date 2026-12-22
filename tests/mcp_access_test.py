@@ -312,16 +312,14 @@ def _assert_tool_source_guarded(source: str) -> None:
             imports.update(alias.name for alias in node.names)
             if module == "folith.mcp":
                 imports.update(alias.name for alias in node.names)
-    uses_gateway = any(name in source for name in
-                       ("guarded_tool_call", "run_tool_call"))
+    uses_gateway = "guarded_tool_call" in source
     uses_pair = (any(item.endswith(".access") or item == "access" for item in imports)
                  and any(item.endswith(".sanitize") or item == "sanitize"
                          for item in imports)
                  and any(name in source for name in
-                         ("authorize_", "sanitize_output", "sanitize_error",
-                          "sanitize_for_agent")))
+                         ("authorize_", "sanitize_output", "sanitize_error")))
     assert uses_gateway or uses_pair, (
-        "new MCP tool modules must call guarded_tool_call/run_tool_call "
+        "new MCP tool modules must call guarded_tool_call "
         "or use both folith.mcp.access and folith.mcp.sanitize")
 
 
@@ -345,6 +343,100 @@ def test_new_tool_modules_cannot_bypass_access_or_sanitize():
         "    return sanitize.sanitize_output('.', handler(access.authorize_tool('.')))\n")
 
 
-def test_sanitize_alias_is_the_single_output_boundary():
-    assert sanitize.sanitize_tool_result is sanitize.sanitize_output
-    assert sanitize.sanitize_for_agent is sanitize.sanitize_output
+def test_removed_aliases_are_absent():
+    assert not hasattr(access, "run_tool_call")
+    assert "run_tool_call" not in access.__all__
+    for name in ("sanitize_for_agent", "sanitize_tool_result",
+                 "sanitize_tool_error"):
+        assert not hasattr(sanitize, name), name
+        assert name not in sanitize.__all__, name
+
+
+@pytest.mark.parametrize("payload", [
+    "not json",
+    "[]",
+    "null",
+    "{}",
+    '{"enabled": "true"}',
+    '{"enabled": 1}',
+])
+def test_corrupt_privacy_file_refuses_mcp_access(data_dir, payload):
+    project = _project(data_dir)
+    job_id = _task(data_dir, project["project_id"])
+    _write_access(data_dir, _valid_payload([project["project_id"]]))
+    privacy_path = data_dir / privacy_mode.PRIVACY_CONFIG_FILE
+    privacy_path.write_text(payload, encoding="utf-8")
+    calls = []
+
+    def handler(_grant):
+        calls.append("called")
+        return {"segments": [{"source": "must not escape"}]}
+
+    with pytest.raises(access.AccessDenied) as denied:
+        access.authorize_task(data_dir, job_id)
+    assert denied.value.code == access.ERROR_PRIVACY
+    result = access.guarded_tool_call(data_dir, handler, task_id=job_id)
+    assert result["ok"] is False
+    assert result["error"]["code"] == access.ERROR_PRIVACY
+    assert set(result) == {"ok", "error"}
+    assert "must not escape" not in json.dumps(result, ensure_ascii=False)
+    assert calls == []
+
+    # Only a missing privacy file counts as disabled.
+    privacy_path.unlink()
+    assert access.authorize_task(data_dir, job_id).project_id == project["project_id"]
+
+
+def test_unreadable_privacy_file_refuses_mcp_access(data_dir, monkeypatch):
+    project = _project(data_dir)
+    job_id = _task(data_dir, project["project_id"])
+    _write_access(data_dir, _valid_payload([project["project_id"]]))
+    privacy_path = data_dir / privacy_mode.PRIVACY_CONFIG_FILE
+    privacy_path.write_text(json.dumps({"enabled": False}), encoding="utf-8")
+    original_read_text = Path.read_text
+
+    def failing_read_text(self, *args, **kwargs):
+        if Path(self) == privacy_path:
+            raise PermissionError("privacy config unreadable")
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", failing_read_text)
+    with pytest.raises(access.AccessDenied) as denied:
+        access.authorize_task(data_dir, job_id)
+    assert denied.value.code == access.ERROR_PRIVACY
+
+
+def test_disabling_access_during_handler_refuses_result(data_dir):
+    project = _project(data_dir)
+    job_id = _task(data_dir, project["project_id"])
+    _write_access(data_dir, _valid_payload([project["project_id"]]))
+
+    def handler(_grant):
+        _write_access(data_dir, _valid_payload(
+            [project["project_id"]]) | {"enabled": False})
+        return {"segments": [{"source": "secret result body"}]}
+
+    result = access.guarded_tool_call(data_dir, handler, task_id=job_id)
+    assert result["ok"] is False
+    assert result["error"]["code"] == access.ERROR_DISABLED
+    assert set(result) == {"ok", "error"}
+    rendered = json.dumps(result, ensure_ascii=False)
+    assert "secret result body" not in rendered and "result" not in result
+
+
+def test_privacy_enabled_during_handler_refuses_error_or_result(data_dir):
+    project = _project(data_dir)
+    job_id = _task(data_dir, project["project_id"])
+    _write_access(data_dir, _valid_payload([project["project_id"]]))
+
+    def handler(_grant):
+        privacy_mode.set_enabled(True, persist=True)
+        raise RuntimeError("late handler error after switch")
+
+    try:
+        result = access.guarded_tool_call(data_dir, handler, task_id=job_id)
+        assert result["ok"] is False
+        assert result["error"]["code"] == access.ERROR_PRIVACY
+        assert "late handler error" not in json.dumps(result, ensure_ascii=False)
+    finally:
+        privacy_mode.set_enabled(False, persist=True)

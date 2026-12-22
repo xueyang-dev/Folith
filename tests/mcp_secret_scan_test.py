@@ -291,3 +291,146 @@ def test_paths_and_data_dir_args_are_removed_but_ordinary_text_survives(seeded, 
     assert str(Path.home()) not in rendered
     _assert_no_secrets(rendered)
     assert LOG_LABEL_SECRET not in rendered
+
+
+# ---------------- OC-377 B2 rework: no guessed words in body -----------------
+
+def test_body_is_unchanged_by_free_text_secret_guesses(seeded):
+    data_dir, job_id = seeded["data_dir"], seeded["job_id"]
+    body_source = "The password: love. She spoke the basic truth."
+    body_target = "Use a basic tone; password: river."
+    payload = {
+        "segments": [
+            {"source": body_source, "target": body_target},
+            {"source": "The secret is safe; token: the.",
+             "target": "Basic grammar stays."},
+        ],
+        "text": body_source,
+        "reason": "token: the",
+        "message": "basic grammar error",
+        "records": [{"source": body_source, "target": body_target,
+                     "reason": "token: the", "text": body_target}],
+        "lines": [body_target],
+        "secret": "truth",
+        "token": "the",
+    }
+    clean = sanitize.sanitize_output(data_dir, payload, task_id=job_id)
+    collected = sanitize.collect_secrets(data_dir, payload, task_id=job_id)
+    assert {"truth", "the", "love", "grammar"}.isdisjoint(collected)
+    assert clean["segments"] == payload["segments"]
+    assert clean["text"] == payload["text"]
+    assert clean["secret"] == "truth" and clean["token"] == "the"
+    assert clean["records"][0]["source"] == body_source
+    assert clean["records"][0]["target"] == body_target
+    # Guesses stay inside that one error string; they never become global.
+    assert clean["message"] == "basic *** error"
+    assert clean["reason"] == "token: ***"
+    assert _echo_body(clean) == _echo_body(payload)
+
+
+def _echo_body(payload):
+    return [row["source"] + "|" + row["target"] for row in payload["segments"]]
+
+
+def test_state_free_text_fields_are_not_global_secret_sources(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    body = "The password: love. She spoke the basic truth."
+    known = "known-long-secret-OC377"
+    state = {
+        "api_key": known,
+        "text": body,
+        "reason": "token: the",
+        "message": "basic grammar error",
+        "records": [{"text": body, "secret": "truth"}],
+        "lines": [body],
+    }
+    collected = sanitize.collect_secrets(data_dir, state=state)
+    assert collected == {known}
+    payload = {
+        "segments": [{"source": body + " " + known,
+                      "target": "Use a basic tone; password: river."}],
+        "secret": "truth", "token": "the",
+    }
+    clean = sanitize.sanitize_output(data_dir, payload, state=state)
+    assert clean["segments"][0]["source"] == body + " ***"
+    assert clean["segments"][0]["target"] == payload["segments"][0]["target"]
+    assert clean["secret"] == "truth" and clean["token"] == "the"
+
+
+def test_free_text_guesses_stay_inside_their_error_or_log_string(seeded):
+    data_dir, job_id = seeded["data_dir"], seeded["job_id"]
+    assert sanitize.sanitize_error_text(
+        data_dir, "password: river", task_id=job_id) == "password: ***"
+    logs = sanitize.sanitize_log_lines(
+        data_dir, ["password: river", "river flows."], task_id=job_id)
+    assert logs == ["password: ***", "river flows."]
+    error = sanitize.sanitize_error(
+        data_dir, {"message": "basic grammar error",
+                   "hint": "grammar rules"}, task_id=job_id)
+    assert error["message"] == "basic *** error"
+    assert error["hint"] == "grammar rules"
+
+
+def test_short_and_placeholder_secrets_leave_body_but_scrub_errors_and_logs(seeded):
+    data_dir, job_id = seeded["data_dir"], seeded["job_id"]
+    (data_dir / "provider_config.json").write_text(
+        json.dumps({"provider": "OpenAI", "model": "fake-model",
+                    "api_key": "test", "base_url": ""}), encoding="utf-8")
+    (data_dir / "ocr_online_config.json").write_text(
+        json.dumps({"provider": "OnlineOCR", "model": "fake-ocr",
+                    "api_key": "EMPTY", "base_url": ""}), encoding="utf-8")
+    state = core.load_job_state(job_id)
+    state["reviewer_api_key"] = "ollama"
+    core.save_job_state(job_id, state)
+    body = "Please test ollama EMPTY and testing."
+    payload = {"segments": [{"source": body,
+                             "target": "Keep test ollama EMPTY."}]}
+    clean = sanitize.sanitize_output(data_dir, payload, task_id=job_id)
+    assert clean["segments"] == payload["segments"]
+    assert sanitize.sanitize_error_text(
+        data_dir, "test ollama EMPTY failed", task_id=job_id) == (
+            "*** *** *** failed")
+    assert sanitize.sanitize_log_lines(
+        data_dir, ["test", "ollama", "EMPTY"], task_id=job_id) == [
+            "***", "***", "***"]
+
+
+def test_path_fields_and_windows_roots_are_redacted(seeded):
+    data_dir, job_id = seeded["data_dir"], seeded["job_id"]
+    win_home = str(Path.home()).replace("/", "\\").upper()
+    win_data = str(data_dir).replace("/", "\\").lower()
+    payload = {
+        "docx_path": "/Volumes/My Private Books/Secret Novel.docx",
+        "original_file": "/Volumes/My Private Books/Secret Novel.docx",
+        "folder": "/tmp/My Private Books",
+        "directory": "C:\\My Private Books\\Secret",
+        "report_file": "C:/My Private Books/report.docx",
+        "source_path": win_data + "\\My Private Books\\book.docx",
+        "relative_path": "docs/My Notes.txt",
+        "notes": "Keep /Volumes/My Private Books/Secret Novel.docx as ordinary text.",
+        "segments": [
+            {"source": "See " + win_home + "\\private.txt",
+             "target": "Path " + win_data + "/private.txt"},
+        ],
+    }
+    clean = sanitize.sanitize_output(data_dir, payload, task_id=job_id)
+    for key in ("docx_path", "original_file", "folder", "directory",
+                "report_file", "source_path"):
+        assert clean[key] == sanitize.PATH_PLACEHOLDER, (key, clean[key])
+    assert clean["relative_path"] == payload["relative_path"]
+    assert clean["notes"] == payload["notes"]
+    assert clean["segments"][0]["source"] == "See <local-path>"
+    assert clean["segments"][0]["target"] == "Path <local-path>"
+
+    windows_data = "C:\\Users\\Alice\\My Data"
+    win_clean = sanitize.sanitize_output(windows_data, {
+        "segments": [{
+            "source": "see c:\\users\\alice\\my data\\notes.txt",
+            "target": "see C:/USERS/ALICE/MY DATA/notes.txt",
+        }],
+    })
+    assert win_clean["segments"] == [{
+        "source": "see <local-path>",
+        "target": "see <local-path>",
+    }]
