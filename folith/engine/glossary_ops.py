@@ -12,7 +12,12 @@ from datetime import timezone
 from folith import entity_exceptions as _entity_exceptions
 from folith import entity_registry as _entity_registry
 from folith import finalization as _finalization
-from folith.glossary_human_edits import human_modified_glossary_ids
+from folith.glossary_human_edits import (
+    glossary_entry_changes,
+    human_modified_glossary_ids,
+    is_human_action,
+    legacy_modified_glossary_ids,
+)
 from folith import knowledge as _knowledge
 from folith import models as _models
 from folith.engine.glossary_checks import normalize_glossary
@@ -60,6 +65,8 @@ def save_glossary_draft(job_id, entries):
     if state is None:
         return None
     norm = normalize_glossary(entries)
+    before = normalize_glossary(state.get("glossary") or [])
+    _record_glossary_entry_changes(state, before, norm, actor="user")
     state["glossary_draft"] = norm
     state["glossary"] = norm
     state["stage"] = "TERMS_PREPARED"
@@ -80,6 +87,19 @@ def _glossary_mutation_note(action, detail, actor):
         "previous_status": detail.get("previous_status"),
         "new_status": detail.get("new_status"),
     }
+
+
+def _record_glossary_entry_changes(state, before, after, *, actor="user"):
+    if not is_human_action({"actor": actor, "actor_type": "human"}):
+        return
+    for change in glossary_entry_changes(before, after):
+        state.setdefault("human_actions", []).append(_glossary_mutation_note(
+            change["action"],
+            {"finding_id": change["finding_id"],
+             "note": change["note"],
+             "previous_status": change.get("previous_status"),
+             "new_status": change.get("new_status")},
+            actor))
 
 
 @_serialized_job_mutation
@@ -499,7 +519,8 @@ def review_knowledge_candidate(job_id, candidate_id, decision, actor="user"):
         state["glossary"] = entries
         _c.save_job_state(job_id, state)
         if changed or not state.get("glossary_frozen"):
-            state = freeze_glossary(job_id, entries=entries, frozen_by=actor)
+            state = freeze_glossary(job_id, entries=entries, frozen_by=actor,
+                                    _record_changes=False)
         return state, True, "已加入项目术语，并通过术语版本冻结流程保存"
 
     if decision == "task_only":
@@ -566,7 +587,8 @@ def confirm_translation_style_rule(
 
 
 @_serialized_job_mutation
-def freeze_glossary(job_id, entries=None, frozen_by="user"):
+def freeze_glossary(job_id, entries=None, frozen_by="user", *,
+                    _record_changes=True):
     """冻结术语表：生成新版本 + 确定性 glossary_hash。
 
     修改后再次冻结 -> 新版本追加到 glossary_versions，不悄悄覆盖旧冻结状态。
@@ -576,7 +598,12 @@ def freeze_glossary(job_id, entries=None, frozen_by="user"):
     state = _c.load_job_state(job_id)
     if state is None:
         return None
-    state = _freeze_glossary_state(job_id, state, entries, frozen_by=frozen_by)
+    norm = normalize_glossary(
+        entries if entries is not None else state.get("glossary") or [])
+    if _record_changes:
+        before = normalize_glossary(state.get("glossary") or [])
+        _record_glossary_entry_changes(state, before, norm, actor=frozen_by)
+    state = _freeze_glossary_state(job_id, state, norm, frozen_by=frozen_by)
     _c.save_job_state(job_id, state)
     return state
 
@@ -757,13 +784,15 @@ def auto_freeze_core_glossary(
     raw_entries = normalize_glossary(working or [])
     locked_entity_keys = _locked_entity_name_keys(state)
     human_modified_ids = human_modified_glossary_ids(state)
+    protected_ids = human_modified_ids | legacy_modified_glossary_ids(
+        state, raw_entries)
     entries = []
     persisted_entries = []
     if locked_entity_keys:
         for entry in raw_entries:
             if _matches_locked_entity(entry, locked_entity_keys):
                 if _is_generated_entry(
-                        entry, human_modified_ids=human_modified_ids):
+                        entry, human_modified_ids=protected_ids):
                     continue
                 # Human conflict: keep the audit row in state, hide it from
                 # this batch's prompt/QA selection.
@@ -873,13 +902,11 @@ def prepare_working_glossary(job_id, state, user_glossary, *,
     ]
     auto_entries = normalize_glossary(state.get("auto_term_entries") or legacy_auto)
     locked_entity_keys = _locked_entity_name_keys(state)
-    human_modified_ids = human_modified_glossary_ids(state)
     if locked_entity_keys:
         auto_entries = [
             entry for entry in auto_entries
             if not _conflicts_with_locked_entity(entry, locked_entity_keys,
-                                                 from_auto=True,
-                                                 human_modified_ids=human_modified_ids)]
+                                                 from_auto=True)]
     user_entries = normalize_glossary(list(user_glossary or []))
     if not strict_terminology_governance:
         for e in auto_entries:
@@ -887,11 +914,13 @@ def prepare_working_glossary(job_id, state, user_glossary, *,
                 e["status"] = "provisional"
     working = normalize_glossary(state.get("glossary") or [])
     if locked_entity_keys:
+        protected_ids = human_modified_glossary_ids(state) | \
+            legacy_modified_glossary_ids(state, working)
         working = [
             entry for entry in working
             if not _conflicts_with_locked_entity(
                 entry, locked_entity_keys,
-                human_modified_ids=human_modified_ids)]
+                human_modified_ids=protected_ids)]
     if not working:
         # 项目记忆已在本函数开头注入到 user_glossary/style_rules，这里只做合并。
         working = normalize_glossary(user_entries + auto_entries)
