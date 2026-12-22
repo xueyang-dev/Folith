@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 #:
 #: 只降不升。抬这些数字要么被拦下，要么在 PR 里给出「为什么不能放新模块」的理由。
 LINE_BUDGETS = {
-    "core.py": 15_337,
+    "core.py": 15_313,
     # 任务库页搬到 folith/qt/library_*.py 以后，水位跟着降到实测行数。
     "folith/qt/views.py": 5_850,
     "folith/qt/adapter.py": 1_639,

@@ -14,19 +14,26 @@ from .workers import TaskRunner
 
 
 def _is_candidate(entry: dict) -> bool:
-    return not bool(entry.get("confirmed"))
+    return not bool(entry.get("confirmed")) \
+        and not book_bible.is_auto_locked_entry(entry)
 
 
 def _row_values(entry):
-    target = (str(entry.get("preferred_target") or "")
-              if entry.get("confirmed")
-              else str(entry.get("proposed_target") or ""))
+    target = (str(entry.get("proposed_target") or "")
+              if _is_candidate(entry)
+              else str(entry.get("preferred_target") or ""))
+    if entry.get("confirmed"):
+        status = i18n.tr("已确认")
+    elif book_bible.is_auto_locked_entry(entry):
+        status = i18n.tr("自动锁定")
+    else:
+        status = i18n.tr("待确认")
     return [
         str(entry.get("source") or ""),
         target,
         str(entry.get("category") or entry.get("kind") or ""),
         str(int(entry.get("occurrence_count") or 0)),
-        i18n.tr("已确认") if entry.get("confirmed") else i18n.tr("待确认"),
+        status,
         str(entry.get("note") or ""),
     ]
 
@@ -46,7 +53,8 @@ class BookBibleDialog(QDialog):
             self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
 
         self.hint_label = QLabel(i18n.tr(
-            "按出现次数排序的已确认人名、地名、术语与概念；待确认候选不会自动锁定。"))
+            "按出现次数排序的已确认、自动锁定人名、地名、术语与概念；"
+            "自动锁定来自自动抽取，未经人工确认；待确认候选不会自动锁定。"))
         self.hint_label.setWordWrap(True)
         self.hint_label.setProperty("role", "muted")
         self.summary_label = QLabel("")
@@ -109,10 +117,18 @@ class BookBibleDialog(QDialog):
     def _populate(self, bible: dict) -> None:
         self._bible = dict(bible or {})
         stats = self._bible.get("stats") or {}
+        auto_locked_count = int(stats.get("auto_locked") or 0)
+        if "auto_locked" not in stats:
+            auto_locked_count = sum(
+                1 for item in self._bible.get("entries") or []
+                if isinstance(item, dict)
+                and not item.get("confirmed")
+                and book_bible.is_auto_locked_entry(item))
         self.summary_label.setText(i18n.tr(
-            "已确认 {v0} 条 · 待确认 {v1} 条",
+            "已确认 {v0} 条 · 自动锁定 {v1} 条 · 待确认 {v2} 条",
             v0=int(stats.get("confirmed") or 0),
-            v1=int(stats.get("candidates") or 0)))
+            v1=auto_locked_count,
+            v2=int(stats.get("candidates") or 0)))
         self.tree.clear()
         rows = [item for item in self._bible.get("entries") or []
                 if isinstance(item, dict)]
@@ -125,7 +141,7 @@ class BookBibleDialog(QDialog):
                     1, i18n.tr("双击或点「修改译名…」编辑候选译名"))
             self.tree.addTopLevelItem(item)
         if not rows:
-            self.status_label.setText(i18n.tr("暂无已确认条目。"))
+            self.status_label.setText(i18n.tr("暂无已确认或自动锁定条目。"))
         self.relations_tree.clear()
         relations = [item for item in self._bible.get("relations") or []
                      if isinstance(item, dict)]

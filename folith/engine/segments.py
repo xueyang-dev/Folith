@@ -15,6 +15,7 @@ from folith import translation_evidence as _translation_evidence
 from folith.engine.locks import _serialized_job_mutation, job_state_mutation_lock
 from folith.engine.source_quality import _source_quality_dispositions
 from folith.engine._link import core as _c
+from folith.storage import persistence_guard as _persistence_guard
 from folith.storage.atomic_file import read_shared_text, replace_file, unlink_file
 
 
@@ -72,6 +73,10 @@ def load_translation_drafts(job_id):
         raw = json.loads(read_shared_text(path))
     except Exception:  # noqa: BLE001 - 草稿损坏按"没有草稿"处理
         return {}
+    return _parse_translation_drafts(raw)
+
+
+def _parse_translation_drafts(raw):
     if not isinstance(raw, dict):
         return {}
     items = raw.get("drafts")
@@ -91,6 +96,21 @@ def load_translation_drafts(job_id):
             "updated_at": str(item.get("updated_at") or ""),
         }
     return drafts
+
+
+def load_translation_drafts_for_write(job_id):
+    """写入前的严格读取：缺失为空、读失败报错、损坏先留底。
+
+    不能复用 `load_translation_drafts` 的容错空表作为整表写回的基线，
+    否则一次读失败会把任务其余未提交草稿全部覆盖掉。
+    """
+    path = translation_drafts_path(job_id)
+    raw = _persistence_guard.recover_existing_json_for_write(
+        path, validate=lambda value: isinstance(value, dict)
+        and isinstance(value.get("drafts"), list))
+    if raw is _persistence_guard.MISSING:
+        return {}
+    return _parse_translation_drafts(raw)
 
 
 def save_translation_drafts(job_id, drafts):

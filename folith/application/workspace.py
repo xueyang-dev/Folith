@@ -465,7 +465,7 @@ def save_draft(job_id: str, segment_uid: str, text: str, baseline: str = "", *,
             if pair.get("readonly"):
                 raise _readonly_error()
             break
-    drafts = core.load_translation_drafts(job_id)
+    drafts = core.load_translation_drafts_for_write(job_id)
     current = drafts.get(str(segment_uid)) or {}
     if str(current.get("text") or "") == str(text):
         return

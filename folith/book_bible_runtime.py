@@ -1,9 +1,10 @@
 """Runtime address/identity constraints derived from confirmed Book Bible state.
 
-Everything here is pure and in-memory.  Only *human-confirmed* authorities
-already in the task state are converted to entity/address structures:
+Everything here is pure and in-memory.  Only *locked* authorities already in
+the task state are converted to entity/address structures:
 
-* locked glossary entries (``glossary`` / ``glossary_frozen.entries``);
+* locked glossary entries (``glossary`` / ``glossary_frozen.entries``),
+  whether human-confirmed or auto-frozen;
 * confirmed entity-registry records (``locked`` / ``human_accepted`` /
   excluding the model-review mark ``reviewed``);
 * human concept-card decisions (``concept_decisions``).
@@ -37,7 +38,7 @@ __all__ = [
 ]
 
 BOOK_BIBLE_CONSTRAINTS_TITLE = (
-    "【全书称谓/身份与设定约束（人工已确认；仅当前批次）】")
+    "【全书称谓/身份与设定约束（已锁定；仅当前批次）】")
 _CONFIRMED_GLOSSARY_STATUSES = frozenset({"locked", "confirmed", "approved"})
 _CONFIRMED_ENTITY_STATUSES = frozenset({
     # "reviewed" is deliberately absent: entity_registry sets it for segments
@@ -852,10 +853,10 @@ def render_runtime_constraints(
                 f"- 段 {segment_id + 1}（{chapter_text}出现 {ordinal + 1}，"
                 f"原位置 {occurrence.start}-{occurrence.end}，"
                 f"原词「{occurrence.surface}」）：使用「{rendering}」"
-                f"（已确认规则 {rule_id}，版本 {version}，范围 {scope_level}）"
+                f"（已锁定规则 {rule_id}，版本 {version}，范围 {scope_level}）"
             )
             if len(lines) >= _MAX_LINES or char_count + len(line) + 1 > _MAX_CHARS:
-                lines.append("- ……其余已确认约束因长度上限省略。")
+                lines.append("- ……其余已锁定约束因长度上限省略。")
                 break
             lines.append(line)
             char_count += len(line) + 1

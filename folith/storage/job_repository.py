@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from folith import profiler
-from folith.storage import cold_state, json_codec, state_journal
+from folith.storage import cold_state, json_codec, persistence_guard, state_journal
 from folith.storage.atomic_file import read_shared_bytes, replace_file, stat_shared
 
 # Cache mapping (job_id, mtime_ns, file_size, journal_mtime_ns, journal_size)
@@ -347,6 +347,59 @@ def load_job_state_cached(
         state = _read_projected(job_id, output_dir, force_reload=force_reload,
                                 include_layout=include_layout)
         return None if state is None else _isolated_copy(state)
+
+
+JOB_STATE_CORRUPT_MESSAGE = "任务状态文件已损坏，任务没有启动，原文件已保留。"
+JOB_STATE_UNREADABLE_MESSAGE = "任务状态文件无法读取，任务没有启动，原文件已保留。"
+
+
+class JobStateCorruptError(ValueError):
+    """``state.json`` exists but its content cannot be parsed; keep it intact."""
+
+
+def _job_state_read_error(exc):
+    message = JOB_STATE_UNREADABLE_MESSAGE
+    cls = type(exc) if isinstance(exc, OSError) else OSError
+    try:
+        return cls(message)
+    except TypeError:
+        return OSError(message)
+
+
+def load_job_state_for_write(
+    job_id: str,
+    output_dir: Optional[Path] = None,
+    *,
+    loader=None,
+) -> Optional[Dict[str, Any]]:
+    """Strict read for writers that may create or resume a task snapshot.
+
+    A missing ``state.json`` is a new task (``None``).  A read failure or corrupt
+    content raises without renaming, rewriting or replacing the original file.
+    """
+    path = get_job_state_path(job_id, output_dir=output_dir)
+    try:
+        raw = persistence_guard.read_existing_json_for_write(
+            path,
+            loads=lambda payload: json_codec.loads(payload, utf8_only=True),
+            validate=lambda value: isinstance(value, dict))
+    except persistence_guard.ContentCorrupt as exc:
+        raise JobStateCorruptError(JOB_STATE_CORRUPT_MESSAGE) from exc
+    except OSError as exc:
+        raise _job_state_read_error(exc) from exc
+    if loader is not None:
+        state = loader(job_id)
+        if state is not None:
+            return state
+        if raw is persistence_guard.MISSING:
+            return None
+        raise OSError(JOB_STATE_UNREADABLE_MESSAGE)
+    if raw is persistence_guard.MISSING:
+        return None
+    state = load_job_state_cached(job_id, output_dir=output_dir)
+    if state is not None:
+        return state
+    raise OSError(JOB_STATE_UNREADABLE_MESSAGE)
 
 
 def materialize_layout(job_id: str, view: dict) -> dict:
