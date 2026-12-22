@@ -959,6 +959,125 @@ def entry_source_hit(entry: Mapping[str, Any], text: str,
     return entry_matches(entry, text, matcher)
 
 
+def preferred_owner_index(
+        entries: Iterable[Mapping[str, Any]],
+    ) -> Dict[str, List[Mapping[str, Any]]]:
+    """Map preferred/target translations to the entries that propose them."""
+    owners: Dict[str, List[Mapping[str, Any]]] = {}
+    for owner in entries or ():
+        if not isinstance(owner, Mapping):
+            continue
+        seen = set()
+        for field in ("preferred", "target"):
+            term = str(owner.get(field) or "").strip()
+            if term and term not in seen:
+                seen.add(term)
+                owners.setdefault(term, []).append(owner)
+    return owners
+
+
+def _source_contains_entry(owner: Mapping[str, Any],
+                           entry: Mapping[str, Any]) -> bool:
+    entry_forms = [str(form or "").strip() for form in source_forms(entry)]
+    for owner_form in source_forms(owner):
+        owner_form = str(owner_form or "").strip()
+        for entry_form in entry_forms:
+            if entry_form and len(owner_form) > len(entry_form) \
+                    and term_matches(entry_form, owner_form):
+                return True
+    return False
+
+
+def _owner_covers_entry(owner: Mapping[str, Any], entry: Mapping[str, Any],
+                        source: str,
+                        matcher: Optional["CompiledGlossary"]) -> bool:
+    if not isinstance(owner, Mapping) or owner is entry:
+        return False
+    if not _source_contains_entry(owner, entry):
+        return False
+    return entry_source_hit(owner, source, matcher)
+
+
+def _preferred_spans(entry: Mapping[str, Any], preferred: str, source: str,
+                     target: str,
+                     matcher: Optional["CompiledGlossary"],
+                     owners: Optional[Mapping[str, List[Mapping[str, Any]]]]
+                     ) -> List[Tuple[int, int]]:
+    preferred = str(preferred or "").strip()
+    target = target or ""
+    if not preferred or not target:
+        return []
+    if not _CJK_RE.search(preferred):
+        return _form_spans(preferred, target, matcher)
+    raw = _raw_cjk_spans(preferred, target)
+    if not raw or matcher is None:
+        return raw
+    if not owners:
+        return matcher.cjk_spans(preferred, target)
+    longer_fn = getattr(matcher, "_longer_cjk_terms", None)
+    longer = longer_fn(preferred) if callable(longer_fn) else ()
+    if not longer:
+        return raw
+    covering: List[Tuple[str, Tuple[int, int]]] = []
+    for other in longer:
+        if other in target:
+            for outer_span in _raw_cjk_spans(other, target):
+                covering.append((other, outer_span))
+    if not covering:
+        return raw
+    outer_spans = [span for _other, span in covering]
+    accepted: List[Tuple[int, int]] = []
+    checked: Dict[str, bool] = {}
+    for span in raw:
+        if not _cjk_span_covered(span, outer_spans):
+            accepted.append(span)
+            continue
+        for other, outer_span in covering:
+            if not _cjk_span_covered(span, (outer_span,)):
+                continue
+            covered = checked.get(other)
+            if covered is None:
+                covered = any(
+                    _owner_covers_entry(owner, entry, source, matcher)
+                    for owner in (owners.get(other) or ()))
+                checked[other] = covered
+            if covered:
+                accepted.append(span)
+                break
+    return accepted
+
+
+def preferred_present(entry: Mapping[str, Any], preferred: str, source: str,
+                      target: str,
+                      matcher: Optional["CompiledGlossary"] = None,
+                      owners: Optional[Mapping[str, List[Mapping[str, Any]]]] = None
+                      ) -> bool:
+    """Whether ``preferred`` is used in ``target`` for this entry and source.
+
+    A shorter CJK preferred translation covered by a longer preferred of
+    another entry still counts when that entry's source contains this entry's
+    source and is hit in ``source`` (e.g. ``Mr. Bingley`` -> 彬格莱先生 covers
+    ``Bingley`` -> 彬格莱). Unrelated longer translations still suppress it.
+    """
+    return bool(_preferred_spans(entry, preferred, source, target,
+                                 matcher, owners))
+
+
+def count_preferred_for_entry(entry: Mapping[str, Any], preferred: str,
+                              source: str, target: str,
+                              matcher: Optional["CompiledGlossary"] = None,
+                              owners: Optional[Mapping[str, List[Mapping[str, Any]]]] = None
+                              ) -> int:
+    """Count preferred usages in ``target`` using the same coverage rule."""
+    preferred = str(preferred or "").strip()
+    if not preferred or not target:
+        return 0
+    if not _CJK_RE.search(preferred):
+        return _count_preferred(preferred, target, matcher)
+    return len(_preferred_spans(entry, preferred, source, target,
+                                matcher, owners))
+
+
 def has_ordinary_case_usage(entry: Mapping[str, Any],
                             paragraphs: Sequence[str]) -> bool:
     """正文是否出现了术语的非原样大小写用法（专名与普通名词同形）。
@@ -3003,6 +3122,7 @@ def check_glossary_compliance(
     # Phase 8：本函数按 segment 调用，内层扫整张术语表——正是会被 4096 容量 LRU
     # 放大的形状（每段都重编译 G 个 pattern）。改走 revision 键控的已编译视图。
     matcher = matcher if matcher is not None else compiled_glossary(normalized)
+    preferred_owners = preferred_owner_index(normalized)
     concept = _concept_input(concept_decisions, state)
     section_id = concept_section_id
     if not section_id and isinstance(section_profile, Mapping):
@@ -3054,7 +3174,8 @@ def check_glossary_compliance(
             # 当成作品名报违规（见 is_work_title_entry）。
             source_hit = entry_source_hit(e, src, matcher)
             if source_hit and preferred \
-                    and not matcher.matches(preferred, tgt):
+                    and not preferred_present(e, preferred, src, tgt,
+                                              matcher, preferred_owners):
                 leaked_form = _find_leaked_source_form(e, tgt, preferred, matcher)
                 if leaked_form:
                     findings.append({
@@ -3096,7 +3217,8 @@ def check_glossary_compliance(
                     })
             elif source_hit and preferred:
                 source_count = _count_entry_source(e, src, matcher)
-                preferred_count = _count_preferred(preferred, tgt, matcher)
+                preferred_count = count_preferred_for_entry(
+                    e, preferred, src, tgt, matcher, preferred_owners)
                 if source_count > 1 and preferred_count < source_count:
                     findings.append({
                         "type": "glossary", "severity": "actionable",
@@ -3176,6 +3298,7 @@ def detect_glossary_conflicts(
     findings: List[Dict[str, Any]] = []
     normalized = models.normalize_glossary(glossary)
     matcher = compiled_glossary(normalized)
+    preferred_owners = preferred_owner_index(normalized)
     concept = _concept_input(concept_decisions, state)
     section_doc = {"sections": sections} if sections else None
     for e in normalized:
@@ -3219,7 +3342,8 @@ def detect_glossary_conflicts(
                     if decision.get("preferred_target"):
                         effective_preferred = decision.get("preferred_target")
             matched += 1
-            if matcher.matches(effective_preferred, tgt):
+            if preferred_present(e, effective_preferred, src, tgt,
+                                 matcher, preferred_owners):
                 key = "preferred"
                 label = effective_preferred
             else:
@@ -3280,6 +3404,7 @@ def terminology_consistency_summary(
     """
     normalized = models.normalize_glossary(glossary)
     matcher = compiled_glossary(normalized)
+    preferred_owners = preferred_owner_index(normalized)
     concept = _concept_input(concept_decisions, state)
     section_doc = {"sections": sections} if sections else None
     inconsistent_segments: set = set()
@@ -3321,7 +3446,9 @@ def terminology_consistency_summary(
                     if decision.get("preferred_target"):
                         effective_preferred = decision.get("preferred_target")
             hits += 1
-            if tgt.strip() and not matcher.matches(effective_preferred, tgt):
+            if tgt.strip() and not preferred_present(
+                    e, effective_preferred, src, tgt,
+                    matcher, preferred_owners):
                 missing.append(int(i))
         if status != "locked" and not is_core_concept_entry(e) \
                 and hits < CORE_CONCEPT_MIN_OCCURRENCES:
