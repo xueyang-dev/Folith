@@ -331,7 +331,7 @@ def test_two_surfaces_show_pending_and_share_one_panel(client):
     assert studio is not None and studio.isVisible()
     studio_button = getattr(studio, "approval_button", None)
     assert studio_button is not None and studio_button.isVisibleTo(studio)
-    assert studio_button.text() == "查看"
+    assert studio_button.text() == "确认译法"
     assert studio_button.property("kind") == "secondary"
     assert "开工前有 2 条译法需要你确认，其中 1 条证据不足" in (
         studio_button.toolTip())
@@ -485,7 +485,7 @@ def test_workbench_refresh_signal_replaces_method_wrappers(client):
     assert bench.apply_delta(job_id, [], [], runtime=runtime) is True
     assert calls == ["rendered"]
     calls.clear()
-    bench.apply_runtime(None)
+    bench.apply_runtime(runtime)
     assert calls == ["rendered"]
 
 

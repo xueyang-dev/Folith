@@ -582,7 +582,7 @@ class StudioApprovalButton(QPushButton):
         count = int(projection.get("count") or 0)
         needs = int(projection.get("needs_verification_count") or 0)
         summary = _approval_summary(count, needs)
-        self.setText(i18n.tr("查看"))
+        self.setText(i18n.tr("确认译法"))
         self.setToolTip(summary)
         self.setAccessibleName(summary)
         self.show()

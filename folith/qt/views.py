@@ -4231,8 +4231,10 @@ class WorkbenchView(QWidget):
             self._sync_word_count(counts)
         if runtime is not None:
             self._last_runtime = dict(runtime)
-        self._render_runtime()
-        if runtime is not None:
+            self._render_runtime()
+            # CX-89 阻断 1：批次增量入口也要在新运行态写入**之后**刷新底栏——上面
+            # 的 ``_sync_word_count(counts)`` 用的是旧运行态，之后才换 _last_runtime，
+            # 不补这一句底栏就会停在上一阶段，直到下次整投影刷新。
             self._sync_stage_footer()
         domain_set = set(domains or ())
         if self.studio and self.studio.enabled and positions: self.studio.patch([self._all_rows[pos] for pos in positions])
@@ -4303,9 +4305,12 @@ class WorkbenchView(QWidget):
         self._render_outline()
         self._render_runtime()
         self._render_segment_detail()
-        # The grid keeps the rows the incremental path applied; only a start
-        # arriving here changes ``started``, which this placeholder decides --
-        # skipping it left the prepare sheet in front of a running task.
+        # The body is whichever of prepare / grid / empty card applies, and the
+        # grid keeps the rows the incremental path applied: the segments are not
+        # rebuilt here (that is O(n); ``_render_segments`` owns it).  But a start
+        # that arrived on this path only changes ``started``, which is exactly the
+        # flag this decides -- skipping it left the prepare sheet in front of a
+        # running task until some unrelated forced refresh.
         self._sync_segment_placeholder()
         if opening:
             self._sync_word_count()
@@ -4323,7 +4328,6 @@ class WorkbenchView(QWidget):
     def apply_runtime(self, runtime: dict | None) -> None:
         """One cheap tick: progress/status only (used while no batch arrived)."""
         if runtime is None:
-            self._render_runtime()
             return
         self._bump_domains(("runtime", "stage"))
         self._last_runtime = dict(runtime)
