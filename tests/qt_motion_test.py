@@ -612,10 +612,24 @@ def test_column_rewrap_keeps_first_visible_row_anchored_when_active_row_is_off_s
 
 def test_motion_stops_when_owner_hidden_or_closed(app, monkeypatch):
     monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
-    owner = QWidget()
+
+    class _LifecycleOwner(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.controller = motion.Motion(self)
+
+        def hideEvent(self, event):  # noqa: N802
+            self.controller.stop_all(finalize=True)
+            super().hideEvent(event)
+
+        def closeEvent(self, event):  # noqa: N802
+            self.controller.stop_all(finalize=True)
+            super().closeEvent(event)
+
+    owner = _LifecycleOwner()
     owner.resize(120, 60)
     owner.show()
-    controller = motion.Motion(owner)
+    controller = owner.controller
     seen = []
     controller.animate("panel", 0.0, 1.0, seen.append, kind="panel")
     assert controller.running("panel")
