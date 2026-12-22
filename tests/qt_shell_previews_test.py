@@ -194,6 +194,58 @@ def test_loader_caches_by_source_identity_and_announces_ready(app, tmp_path):
     assert loader.request("job1", source, "book.epub") is None
 
 
+def test_running_loader_is_destroyed_on_the_main_thread(app, tmp_path):
+    """Dropping a loader while its job runs must wait and destroy on the GUI thread.
+
+    The job must not keep the loader alive just to release it from the worker:
+    destroying a QObject (and its child QThreadPool) there crashes Qt.
+    """
+    import threading
+
+    from folith.qt import thumbnails
+
+    started = threading.Event()
+    release = threading.Event()
+    first_done = threading.Event()
+    second_done = threading.Event()
+    main_thread = threading.current_thread().ident
+    destroyed_threads: list[int] = []
+
+    class _TrackedLoader(thumbnails.PreviewLoader):
+        def __del__(self):
+            destroyed_threads.append(threading.current_thread().ident)
+
+    def render(_source, filename):
+        if filename == "first.txt":
+            started.set()
+            assert release.wait(5)
+            first_done.set()
+        else:
+            second_done.set()
+        return None
+
+    first = tmp_path / "first.bin"
+    second = tmp_path / "second.bin"
+    first.write_bytes(b"first preview source")
+    second.write_bytes(b"second preview source")
+    loader = _TrackedLoader(render=render)
+    assert loader.request("job-running", first, "first.txt") is None
+    assert started.wait(5)
+    assert loader.request("job-queued", second, "second.txt") is None
+
+    timer = threading.Timer(0.05, release.set)
+    timer.start()
+    try:
+        del loader
+        assert first_done.is_set(), "destruction must wait for the running job"
+        assert second_done.is_set(), "destruction must drain the queued job too"
+        assert destroyed_threads == [main_thread]
+        app.processEvents()
+    finally:
+        release.set()
+        timer.join(5)
+
+
 def test_doc_thumb_paints_the_preview(app):
     from folith.qt import components
 
