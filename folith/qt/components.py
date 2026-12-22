@@ -652,10 +652,6 @@ def project_dot_token(project_id: str) -> str:
     return PROJECT_DOT_TOKENS[total % len(PROJECT_DOT_TOKENS)]
 
 
-#: :class:`ProjectTabs` 里「全部」那一枚的值。
-ALL_PROJECTS = ""
-
-
 # --------------------------------------------------------------------------
 # Section card
 # --------------------------------------------------------------------------
