@@ -246,6 +246,63 @@ def test_running_loader_is_destroyed_on_the_main_thread(app, tmp_path):
         timer.join(5)
 
 
+def test_job_signals_are_destroyed_on_the_main_thread(app, tmp_path, monkeypatch):
+    """Processing done before run() returns must not let the worker delete the QObject.
+
+    The worker stays blocked after emitting done while the main thread runs
+    _store; when the runnable wrapper finally releases the job, the job's
+    signal object must still belong to the loader (main thread).
+    """
+    import gc
+    import threading
+
+    from folith.qt import thumbnails
+
+    emitted = threading.Event()
+    release_worker = threading.Event()
+    ready: list[str] = []
+    main_thread = threading.current_thread().ident
+    destroyed_threads: list[int] = []
+
+    class _TrackedSignals(thumbnails._JobSignals):
+        def __del__(self):
+            destroyed_threads.append(threading.current_thread().ident)
+
+    original_run = thumbnails._Job.run
+
+    def blocked_run(self):
+        original_run(self)
+        emitted.set()
+        assert release_worker.wait(5)
+
+    monkeypatch.setattr(thumbnails, "_JobSignals", _TrackedSignals)
+    monkeypatch.setattr(thumbnails._Job, "run", blocked_run)
+
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"preview source")
+    loader = thumbnails.PreviewLoader(render=lambda _source, _filename: None)
+    loader.ready.connect(ready.append)
+    assert loader.request("job-signals", source, "note.txt") is None
+    assert emitted.wait(5), "the worker must emit done"
+
+    deadline = time.time() + 5
+    while not ready and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+    assert ready == ["job-signals"]
+    assert not release_worker.is_set()
+
+    try:
+        release_worker.set()
+        assert loader.wait(5000)
+        assert destroyed_threads == [], "the worker must not destroy the job QObject"
+        del loader
+        gc.collect()
+        assert destroyed_threads == [main_thread]
+    finally:
+        release_worker.set()
+
+
 def test_doc_thumb_paints_the_preview(app):
     from folith.qt import components
 

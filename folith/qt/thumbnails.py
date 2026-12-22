@@ -171,20 +171,21 @@ class _JobSignals(QObject):
 
 
 class _Job(QRunnable):
-    def __init__(self, render, key: tuple, source: Path, filename: str) -> None:
+    def __init__(self, render, signals: _JobSignals, key: tuple,
+                 source: Path, filename: str) -> None:
         super().__init__()
         self._render = render
+        self._signals = signals
         self._key = key
         self._source = source
         self._filename = filename
-        self.signals = _JobSignals()
 
     def run(self) -> None:
         try:
             image = self._render(self._source, self._filename)
         except Exception:  # noqa: BLE001 - 坏文件只是没有预览，不能影响首页
             image = None
-        self.signals.done.emit(self._key, image)
+        self._signals.done.emit(self._key, image)
 
 
 class PreviewLoader(QObject):
@@ -204,9 +205,10 @@ class PreviewLoader(QObject):
         self._render = render or render_preview
         self._cache: dict[tuple, object] = {}
         self._pending: set[tuple] = set()
-        # 在飞任务由主线程持有，完成信号回到主线程后再释放；任务本身不引用
-        # loader，避免最后一个引用在 worker 里析构 QObject。
-        self._jobs: dict[tuple, _Job] = {}
+        # 完成信号 QObject 归 loader 所有（主线程），任务只借用它发信号：
+        # worker 释放任务引用时不会顺手销毁 QObject。
+        self._signals = _JobSignals(self)
+        self._signals.done.connect(self._store)
         # 一个线程就够：预览只在首页卡片出现，不值得与翻译 worker 抢 CPU。
         self._pool = new_thread_pool(self, max_threads=1, name="PreviewLoader")
 
@@ -241,15 +243,13 @@ class PreviewLoader(QObject):
             return self._cache[key]
         if key not in self._pending:
             self._pending.add(key)
-            job = _Job(self._render, key, Path(source), filename)
-            job.signals.done.connect(self._store)
-            self._jobs[key] = job
-            self._pool.start(job, priority)
+            self._pool.start(
+                _Job(self._render, self._signals, key, Path(source), filename),
+                priority)
         return None
 
     def _store(self, key: tuple, image) -> None:
         self._pending.discard(key)
-        self._jobs.pop(key, None)
         # 同一任务的旧版本预览（源文件被替换过）直接丢掉。
         for stale in [item for item in self._cache if item[0] == key[0] and item != key]:
             self._cache.pop(stale, None)
