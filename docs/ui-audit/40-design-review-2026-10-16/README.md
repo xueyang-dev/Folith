@@ -372,7 +372,7 @@ QT_QPA_PLATFORM=offscreen venv/bin/python docs/ui-audit/40-design-review-2026-10
 
 | 约定 | 做法 | 位置 |
 |---|---|---|
-| 三层表面 | 外壳（窗口底 + 侧栏，`bg-shell-*`）< 页面（`Sheet`）< 卡片（`bg-surface`）。**卡片不画描边**，层级只靠投影与亮度 | `theme.ELEVATION`、`style.Surface` / `Card`、`components.Sheet` |
+| 三层表面 | 外壳（侧栏，`bg-shell`）与页面（`Sheet`，各页铺到窗口边，不再是圆角纸）< 卡片（`bg-surface`）。**卡片不画描边**，层级只靠投影与亮度 | `theme.ELEVATION`、`style.Surface` / `Card`、`components.Sheet` |
 | 投影 | 几层叠加的圆角矩形模拟模糊：静止 `raised`、悬停/弹出 `floating`；墨色取各主题 `shadow-sm`，夜间加深。卡片在自己的矩形里留出 `ELEVATION_PAD` 画影子，布局边距不用改 | `style.paint_elevation` |
 | 选中 | 白色间隙 + 45% 主色环，替代 2px 实心粗边 | `style.paint_selection_ring`（任务卡、`Surface.set_selected`） |
 | 文字角色 | 页面标题 22/600、卡片标题 17/600、区块与名称 14/600、正文 13、标签 12/500、元信息 12 次要色、时间 12 弱色、状态 12/500；页面标题不再一页衬线一页无衬线 | `theme.TEXT_ROLES`、`QLabel[textRole=…]`、`style.set_text_role` |

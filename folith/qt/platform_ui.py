@@ -223,12 +223,12 @@ def configure_title_bar(window, sync_safe_area) -> None:
         configure(window, sync_safe_area)
 
 
-def show_window_title(window, visible: bool) -> None:
-    """The library already says "Folith" in its sidebar; macOS draws the title over it.
+def hide_window_title(window) -> None:
+    """Every page reaches the top of the window; macOS would draw the title over it.
 
     Windows and Linux keep their own title bar, title included.
     """
     if is_macos():
-        from .macwindow import show_window_title as show
+        from .macwindow import hide_window_title as hide
 
-        show(window, visible)
+        hide(window)

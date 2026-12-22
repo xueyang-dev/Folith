@@ -690,111 +690,38 @@ class SectionCard(Card):
 # Page canvas with the brand wash
 # --------------------------------------------------------------------------
 class Sheet(QWidget):
-    """E 层次 v2：内容页是浮在"外壳"上的一张圆角纸。
+    """侧栏旁边的内容区：一块平的底色，一直铺到窗口边。
 
-    外壳（窗口底 + 侧栏）是一层更深的灰；内容页是它上面更亮的一张 14px 圆角面，
-    带三层柔和的投影。三层表面（外壳 < 页面 < 卡片）就是整个界面的层次来源，
-    页面里不再靠描边分区。夜间主题同样适用：外壳更深、页面更亮一点。
+    任务库、项目、工作台和翻译社都装在这里，所以外壳只有这一种样子：没有圆角纸、没有
+    四周的间隙，也没有投影。页面里的卡片和翻译社的画面各自保留自己的圆角。
 
-    任务库和项目页用另一种样子（:meth:`set_plane`）：没有纸，侧栏和内容区就是两块
-    平的底色，边对边。
+    页面顶到窗口上沿、又需要让开系统按钮时，``set_top`` 在上面留一条与页面同色的底。
     """
-
-    RADIUS = 14
-    GAP = 8
 
     def __init__(self, content: QWidget, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.content = content
-        self._lead = 0
-        self._plane = False
-        self._plane_top = 0
+        self._top = 0
+        self._token = "bg-page"
         self.setObjectName("transparent")
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(content)
-        self._sync_margins()
 
-    def _sides(self) -> tuple[int, int]:
-        """左、右留边：靠侧栏的一侧是 ``_lead``，窗口外沿是 GAP；RTL 时镜像。"""
-        if self.layoutDirection() == Qt.LayoutDirection.RightToLeft:
-            return self.GAP, self._lead
-        return self._lead, self.GAP
-
-    def _sync_margins(self) -> None:
-        left, right = self._sides()
-        margins = (0, self._plane_top, 0, 0) if self._plane else (left, self.GAP, right, self.GAP)
-        self.layout().setContentsMargins(*margins)
+    def set_top(self, height: int, token: str) -> None:
+        """内容往下让出 ``height``，让出来的那一条用 ``token`` 的颜色。"""
+        if (height, token) == (self._top, self._token):
+            return
+        self._top, self._token = height, token
+        self.layout().setContentsMargins(0, height, 0, 0)
         self.layout().activate()
-        self._sync_mask()
         self.update()
-
-    def set_plane(self, plane: bool, top: int = 0) -> None:
-        """``True`` = 平的一块底色铺满；``top`` 是内容往下让出的高度（系统按钮）。"""
-        if (plane, top) != (self._plane, self._plane_top):
-            self._plane, self._plane_top = plane, top
-            self._sync_margins()
-
-    def is_plane(self) -> bool:
-        return self._plane
-
-    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.LayoutDirectionChange:
-            self._sync_margins()
-
-    def set_leading_gap(self, gap: int) -> None:
-        """侧栏收起时（工作台），页面左边也留出与右边相同的间隙，圆角不贴窗口边。"""
-        gap = max(0, min(self.GAP, int(gap)))
-        if gap == self._lead:
-            return
-        self._lead = gap
-        self._sync_margins()
-
-    def leading_gap(self) -> int:
-        return self._lead
-
-    def _sheet_rect(self) -> QRectF:
-        if self._plane:
-            return QRectF(0, self._plane_top, self.width(), self.height() - self._plane_top)
-        left, right = self._sides()
-        return QRectF(left, self.GAP, self.width() - left - right,
-                      self.height() - 2 * self.GAP)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().resizeEvent(event)
-        self._sync_mask()
-
-    def _sync_mask(self) -> None:
-        from PySide6.QtGui import QPainterPath, QRegion
-
-        if self._plane:
-            self.content.clearMask()
-            return
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.content.rect()), self.RADIUS, self.RADIUS)
-        self.content.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
-        if self._plane:
-            painter.fillRect(self.rect(), theme_module.qcolor(_tokens()["bg-library"]))
-        else:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            self.paint_shadow(painter, self._sheet_rect())
+        painter.fillRect(self.rect(), theme_module.qcolor(_tokens()[self._token]))
         painter.end()
-
-    def paint_shadow(self, painter: QPainter, rect: QRectF) -> None:
-        """三层投影；侧栏开合的过渡画面用同一份画法。"""
-        tokens = _tokens()
-        dark = tokens.get("bg-page", "#fff").lower() < "#808080"
-        painter.setPen(Qt.PenStyle.NoPen)
-        for grow, offset, alpha in ((14, 8, 6), (7, 3, 8), (2, 1, 12)):
-            ink = style_module.shadow_ink()
-            ink.setAlpha(int(alpha * (2.2 if dark else 1.0)))
-            painter.setBrush(ink)
-            painter.drawRoundedRect(rect.adjusted(-grow / 2, -grow / 4 + offset, grow / 2, grow / 2 + offset),
-                                    self.RADIUS + grow / 3, self.RADIUS + grow / 3)
 
 
 class PageStack(QStackedWidget):
@@ -849,18 +776,11 @@ class WindowDragArea(QObject):
 
 
 class ShellCanvas(QWidget):
-    """窗口最底的一层（外壳）：比页面深一档的灰，纵向微渐变。"""
+    """窗口最底的一层，与侧栏同色：侧栏收起、展开时露出来的就是它。"""
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
-        tokens = _tokens()
-        start = theme_module.qcolor(tokens.get("bg-shell-start", tokens["bg-glass"]))
-        end = theme_module.qcolor(tokens.get("bg-shell-end", tokens["bg-glass"]))
-        rect = QRectF(self.rect())
-        gradient = QLinearGradient(QPointF(0, rect.top()), QPointF(0, rect.bottom()))
-        gradient.setColorAt(0.0, start)
-        gradient.setColorAt(1.0, end)
         painter = QPainter(self)
-        painter.fillRect(self.rect(), gradient)
+        painter.fillRect(self.rect(), theme_module.qcolor(_tokens()["bg-shell"]))
         painter.end()
 
 

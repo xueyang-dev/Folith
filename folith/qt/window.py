@@ -768,14 +768,15 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
     def _sync_safe_area(self) -> None:
         handle = self.windowHandle()
         top = handle.safeAreaMargins().top() if handle is not None else 0
-        # 任务库 / 项目：两块平的底色一直铺到窗口顶，内容自己让开系统按钮；工作台还是一张纸。
-        plane = self.stack.currentWidget() is not self.workbench
-        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        self.sheet.set_plane(plane, top if plane and rtl else 0)
+        # 所有页面都铺到窗口边。系统按钮在左上角：有侧栏时由侧栏让开；工作台没有侧栏、
+        # 从右到左时侧栏在另一边，就由页面自己在上面留一条同色的底。
+        page, rtl = self.stack.currentWidget(), self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        bare = page is self.workbench
+        self.sheet.set_top(top if bare or rtl else 0, "bg-surface" if bare
+                           else "bg-library" if page is self.home else "bg-page")
         self.home.set_top_inset(top)
-        self._shell_layout.setContentsMargins(0, 0 if plane else top, 0, 0)
-        self._drag_height = HomeView.HEADER_HEIGHT if plane and top else top + components.Sheet.GAP
-        platform_ui.show_window_title(self, not plane)
+        self._drag_height = top if bare or not top else HomeView.HEADER_HEIGHT
+        platform_ui.hide_window_title(self)
 
     def _system_dark(self) -> bool:
         return style_module.system_is_dark()
@@ -2044,7 +2045,9 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         if layout is not None:
             layout.invalidate()
             layout.activate()
-        self.stack.updateGeometry()
+        # 一层一层告诉外壳：否则侧栏重新出现时还按上一页的最小宽度算，窗口被撑宽一截。
+        for part in (self.stack, self.stack_clip, self.sheet):
+            part.updateGeometry()
         self._sync_minimum_size()
         # 布局在下一个事件循环才真正落定：再同步一次，否则窗口最小尺寸会停在
         # 上一页的那一档（实测回首页后仍是 1057，于是缩不回去）。
@@ -2112,10 +2115,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             self._sidebar_page = current
             # The layout takes its final form at once; the stage moves pictures of
             # the old and the new state on top of it (see transitions.PageStage).
-            visible = current is not self.workbench
-            self.sidebar_clip.setVisible(visible)
-            # 侧栏收起时页面左边留出与右边一样的间隙。
-            self.sheet.set_leading_gap(0 if visible else components.Sheet.GAP)
+            self.sidebar_clip.setVisible(current is not self.workbench)
             self._sync_safe_area()
             self._shell_layout.activate()
             self._sync_minimum_size()

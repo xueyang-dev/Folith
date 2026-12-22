@@ -581,18 +581,6 @@ def test_run_status_click_is_not_taken_for_a_window_drag(app, monkeypatch):
     bench.close()
 
 
-def test_sheet_keeps_equal_gaps_when_the_sidebar_is_collapsed(app):
-    from folith.qt import components
-
-    sheet = components.Sheet(QWidget())
-    sheet.resize(600, 400)
-    assert sheet.leading_gap() == 0
-    sheet.set_leading_gap(components.Sheet.GAP)
-    margins = sheet.layout().contentsMargins()
-    assert margins.left() == margins.right() == components.Sheet.GAP
-    assert sheet._sheet_rect().left() == components.Sheet.GAP
-
-
 def test_settings_window_uses_platform_window_flags(app):
     from folith.qt import adapter, dialogs, platform_ui
 

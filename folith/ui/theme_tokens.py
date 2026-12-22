@@ -42,7 +42,7 @@ TOKENS: dict[str, dict[str, str]] = {
         'bg-sidebar': '#f9fafb',
         # Golden Gate：边到边侧栏/检查器的“玻璃”底色，以及工具栏控件的面与描边。
         'bg-glass': '#eef2f8',
-        'bg-shell-start': '#eef0f3', 'bg-shell-end': '#e6e9ed',
+        'bg-shell': '#f0f0ef',
         'control-bg': '#ffffff',
         'control-border': 'rgba(19,28,46,.16)',
         'bg-surface': '#ffffff',
@@ -125,7 +125,6 @@ TOKENS: dict[str, dict[str, str]] = {
         # --- 任务库（2026-12-22 定稿）：两块平面，靠底色分区 ---
         # 内容区纯白、侧栏浅灰；三档文字在两块平面上都 >= 4.5:1。
         'bg-library': '#ffffff',
-        'bg-library-sidebar': '#f0f0ef',
         'library-field': '#f1f1f0',
         'library-field-hover': '#e8e8e6',
         'library-hover': 'rgba(0,0,0,.05)',
@@ -168,7 +167,7 @@ TOKENS: dict[str, dict[str, str]] = {
         'bg-sidebar': '#202022',
         # Golden Gate：边到边侧栏/检查器的“玻璃”底色，以及工具栏控件的面与描边。
         'bg-glass': '#232326',
-        'bg-shell-start': '#161618', 'bg-shell-end': '#121214',
+        'bg-shell': '#28282a',
         'control-bg': 'rgba(255,255,255,.08)',
         'control-border': 'rgba(255,255,255,.14)',
         'bg-surface': '#242426',
@@ -243,7 +242,6 @@ TOKENS: dict[str, dict[str, str]] = {
         'switch-knob': '#ffffff',
         # --- 任务库：夜间单独调，不是日间反相。侧栏比内容区浮起一档 ---
         'bg-library': '#1c1c1e',
-        'bg-library-sidebar': '#28282a',
         'library-field': 'rgba(255,255,255,.08)',
         'library-field-hover': 'rgba(255,255,255,.13)',
         'library-hover': 'rgba(255,255,255,.07)',

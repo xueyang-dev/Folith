@@ -9,11 +9,10 @@ from . import theme as theme_module
 
 
 def rules(t: dict, *, control_box) -> str:
-    r, f, sp, c = theme_module.RADIUS, theme_module.FONT_SIZES, theme_module.SPACE, theme_module.CONTROL
-    height = c["lg"]
+    r, f, sp = theme_module.RADIUS, theme_module.FONT_SIZES, theme_module.SPACE
     return f"""
 /* ================= 侧栏：一块浅灰平面 ================= */
-QWidget#sidebar {{ background: {t['bg-library-sidebar']}; border: none; }}
+QWidget#sidebar {{ background: {t['bg-shell']}; border: none; }}
 QWidget#sidebar QLabel {{ background: transparent; }}
 QWidget#sidebar QLabel#brandName {{ font-size: {f['card']}px; font-weight: 600; color: {t['library-ink']}; }}
 QWidget#sidebar QLabel#brandLocal {{ font-size: {f['reading']}px; font-weight: 500; color: {t['library-ink-2']}; }}
@@ -53,17 +52,14 @@ QFrame#libraryLine {{ background: {t['library-line']}; border: none; }}
 QComboBox#libraryPicker {{ background: transparent; border: none; padding: 0; font-size: {f['body']}px; }}
 
 QLineEdit#searchBar[library="true"] {{
-    background: {t['library-field']}; border: 1px solid transparent; border-radius: {r['sm'] + 2}px;
+    background: {t['library-field']}; border: 1px solid transparent; border-radius: {r['md']}px;
     padding: 0 {sp['xs']}px;
-    min-height: {control_box('lg', pad_y=0)}px; color: {t['library-ink']};
+    min-height: {control_box('md', pad_y=0)}px; color: {t['library-ink']};
 }}
 QLineEdit#searchBar[library="true"]:hover {{ background: {t['library-field-hover']}; }}
 QLineEdit#searchBar[library="true"]:focus {{ background: {t['bg-library']}; border-color: {t['accent']}; }}
 QLineEdit#searchBar[library="true"] QLabel#keyHint {{ background: transparent; border: none; padding: 0; font-weight: 400; color: {t['library-ink-3']}; }}
-QPushButton[library="true"] {{
-    min-height: {height - 2}px; max-height: {height - 2}px; padding: 0 {sp['lg']}px;
-    border-radius: {r['sm'] + 2}px; font-weight: 500;
-}}
+/* 按钮的高度、圆角、字重都是公共样式的（``style.set_button``），这里只换次按钮的底色。 */
 QPushButton[library="true"][kind="secondary"] {{
     background: {t['library-field']}; border-color: transparent; color: {t['library-ink']};
 }}

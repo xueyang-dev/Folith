@@ -109,10 +109,10 @@ def reading_font_stack() -> tuple[str, ...]:
     return tuple(dict.fromkeys(name for name in (_reading_font, *FONT_STACK) if name))
 
 
-#: 三层表面（E 层次 v2，``docs/ui-audit/40-design-review-2026-10-16`` 第十二节）：
+#: 三层表面：
 #:
-#: * ``shell`` —— 窗口底与侧栏：最深的一层灰（token ``bg-shell-start/end``）；
-#: * ``sheet`` —— 内容页：浮在外壳上的一张圆角纸（``bg-page``）；
+#: * ``shell`` —— 窗口底与侧栏：一块平的灰（token ``bg-shell``）；
+#: * ``sheet`` —— 内容页：挨着侧栏的另一块平的底色，铺到窗口边（``bg-library`` / ``bg-page``）；
 #: * ``card``  —— 页面上的卡片：中性底色（``bg-surface``）和内侧细线，按需加投影。
 #:
 #: 每一档投影是几层叠加的圆角矩形（模拟模糊）：``(外扩, 下移, 不透明度)``。

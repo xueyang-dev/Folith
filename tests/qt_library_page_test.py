@@ -23,14 +23,15 @@ os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QContextMenuEvent, QFontMetricsF, QMouseEvent  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt  # noqa: E402
+from PySide6.QtGui import (QColor, QContextMenuEvent, QEnterEvent, QFontMetricsF,  # noqa: E402
+                           QImage, QMouseEvent)
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget  # noqa: E402
 
 from folith import project_digest  # noqa: E402
-from folith.qt import (adapter, components, i18n, library_cover, library_text,  # noqa: E402
-                       library_view, motion, platform_ui, style, theme)
+from folith.qt import (adapter, frame_clock, i18n, library_cover,  # noqa: E402
+                       library_text, library_view, motion, platform_ui, style, theme)
 from folith.qt.library_card import TaskCard  # noqa: E402
 
 NONE = Qt.KeyboardModifier.NoModifier
@@ -238,6 +239,99 @@ def test_more_button_appears_without_moving_anything(home, monkeypatch):
     assert places() == before
     assert not card.more.geometry().intersects(card.cover_rect()), "不能盖住封面标题"
     assert not card.more.geometry().intersects(card.title.geometry())
+
+
+LONG_NAMES = {
+    "zh": "山间来信：一个南方家族的三代人与他们的茶园、渡口和那些没有寄出的信.epub",
+    "en": "An Unnecessarily Thorough History of Small Harbours and Their Keepers.docx",
+}
+
+
+@pytest.mark.parametrize("name", LONG_NAMES)
+def test_hovering_never_moves_or_rewraps_the_name(app, monkeypatch, name):
+    """书名放不下就在一行末尾省略；指上去、淡入途中、移开之后，画出来的都是同一行字。"""
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
+    clock = frame_clock.clock()
+    clock._clients.clear()
+    monkeypatch.setattr(clock, "_start", lambda _widget: None)      # 由用例一帧一帧推
+    host = QWidget()
+    card = TaskCard(_job("long", LONG_NAMES[name]), parent=host)
+    elsewhere = QPushButton("x", host)      # 键盘焦点在别处：在卡片上时「···」本来就该显示
+    host.show()
+    elsewhere.setFocus()
+    app.processEvents()
+    while clock.active():
+        clock.beat(1 / 60)
+    assert card.more.revealed() == 0.0
+    full = LONG_NAMES[name].rpartition(".")[0]
+
+    def line():
+        rect = card.title.geometry()
+        return rect, card.title.shown_text(card.font())
+
+    def pixels():
+        picture = card.grab(card.title.geometry()).toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        return bytes(picture.constBits())
+
+    def assert_still() -> None:
+        # 封面的影子换档时，最上面几行的底色会差两三级（共 255 级）；字要是动了，差的是上百级。
+        assert line() == before
+        assert max(abs(a - b) for a, b in zip(pixels(), ink)) <= 4
+
+    before, ink = line(), pixels()
+    assert before[1].endswith("…") and full.startswith(before[1][:-1].rstrip())
+    centre = QPointF(card.rect().center())
+    QApplication.sendEvent(card, QEnterEvent(centre, centre, centre))
+    seen = []
+    while clock.active():
+        clock.beat(1 / 60)
+        seen.append(card.more.revealed())
+        assert_still()
+    assert any(0.0 < value < 1.0 for value in seen) and seen[-1] == 1.0, "淡入，不是一下子出现"
+    assert card.more.isVisible() and card.more.size().width() == card.more.SIDE
+    QApplication.sendEvent(card, QEvent(QEvent.Type.Leave))
+    while clock.active():
+        clock.beat(1 / 60)
+        assert_still()
+    assert card.more.revealed() == 0.0 and card.more.isVisible(), "位置一直占着"
+    # 完整书名在提示和无障碍名称里。
+    assert full in card.toolTip() and card.accessibleName() == full
+    # 变宽了就重新省略。
+    card.set_cover_width(230)
+    assert len(card.title.shown_text(card.font())) > len(before[1])
+    host.close()
+    host.deleteLater()
+
+
+def test_the_more_button_cannot_be_hit_while_it_is_invisible(home, monkeypatch):
+    monkeypatch.setattr(motion, "reduced", lambda: True)
+    card = home._cards["b1"]
+    asked = []
+    card.menuRequested.connect(lambda *_: asked.append(1))
+    spot = card.more.geometry().center()
+    assert card.childAt(spot) is None, "点到的是这本书"
+    for show, hide in ((lambda: card._sync_more(hovered=True), lambda: card._sync_more(hovered=False)),
+                       (card.setFocus, card.clearFocus),
+                       (card.more.setFocus, card.more.clearFocus)):
+        show()
+        assert card.more.revealed() == 1.0 and card.childAt(spot) is card.more
+        hide()
+        assert card.more.revealed() == 0.0 and card.childAt(spot) is None
+    assert asked == []
+
+
+def test_the_slot_is_empty_while_its_book_is_flying(home, app):
+    """从工作台返回时书飞回原位：落地前那里只有页面底色，没有影子块，也没有选中框。"""
+    card = home._cards["b0"]
+    home.select_job("b0")
+    card.paper.set_ghost(True)
+    app.processEvents()
+    page = home.grab().toImage()
+    where = card.cover_rect().adjusted(-6, -6, 6, 6).translated(card.mapTo(home, QPoint(0, 0)))
+    ground = QColor(theme.tokens("light")["bg-library"])
+    assert all(page.pixelColor(x, y) == ground for x in range(where.left(), where.right(), 5)
+               for y in range(where.top(), where.bottom(), 5))
+    card.paper.set_ghost(False)
 
 
 # ------------------------------------------------------------------ 键盘 ----
@@ -457,6 +551,45 @@ def test_one_solid_button_per_screen(home, app):
         assert solid == [home.import_button]
 
 
+def test_import_is_the_same_primary_button_as_everywhere_else(home, app):
+    """「导入」和翻译社检查器里的主按钮：同一个公共方法，高度、字重、圆角都一样。"""
+    mine = home.import_button
+    other = style.ElideButton("查看实时译文", mine.parentWidget())
+    style.mark_primary(other)
+    other.move(300, mine.y())
+    other.show()
+    app.processEvents()
+    assert mine.height() == other.height() == theme.CONTROL["md"]
+    assert mine.font().weight() == other.font().weight()
+    assert mine.font().pixelSize() == other.font().pixelSize()
+    # 圆角和底色只能从画面上看：左上角同一块像素完全相同。
+    corner = QRect(0, 0, 12, 12)
+    page = home.grab().toImage()
+
+    def cut(button):
+        return page.copy(corner.translated(button.mapTo(home, QPoint(0, 0))))
+
+    assert cut(mine) == cut(other)
+    other.close()
+    other.deleteLater()
+
+
+def test_the_cover_and_continue_open_through_one_signal(app):
+    view = library_view.HomeView()
+    view.resize(1000, 900)
+    view.set_rows([_job("run", "running.epub", status="翻译中", runtime="running", active=True), *BOOKS])
+    view.show()
+    app.processEvents()
+    opened = []
+    view.openRequested.connect(opened.append)
+    card = view._cards["run"]
+    QTest.mouseDClick(card, Qt.MouseButton.LeftButton, NONE, card.cover_rect().center())
+    view.continue_button.click()
+    assert opened == ["run", "run"]
+    view.close()
+    view.deleteLater()
+
+
 def test_footer_names_the_formats_the_code_accepts(home):
     names = library_view.format_names()
     assert {f".{name.lower()}" for name in names} <= set(adapter.SOURCE_SUFFIXES)
@@ -472,22 +605,6 @@ def test_the_shield_explains_before_it_switches(home, app):
     app.processEvents()
     assert switched == [], "点盾牌只弹出说明"
     assert home.privacy_control.toolTip()
-
-
-def test_a_flat_sheet_has_no_mask(app):
-    page = QWidget()
-    sheet = components.Sheet(page)
-    sheet.resize(400, 300)
-    sheet.show()
-    app.processEvents()
-    assert not page.mask().isEmpty(), "其他页面还是原来那张纸"
-    sheet.set_plane(True)
-    app.processEvents()
-    assert page.mask().isEmpty()
-    sheet.set_plane(False)
-    app.processEvents()
-    assert not page.mask().isEmpty()
-    sheet.close()
 
 
 # -------------------------------------------------------------- 对比度 ----
@@ -511,7 +628,7 @@ def _contrast(ink: QColor, ground: QColor, alpha: float = 1.0) -> float:
 @pytest.mark.parametrize("name", ["light", "dark"])
 def test_library_text_is_readable(name):
     tokens = theme.tokens(name)
-    side = "bg-library-sidebar"
+    side = "bg-shell"
     pairs = [(ink, "bg-library", 1.0) for ink in (
         "library-ink", "library-ink-2", "library-ink-3", "library-ok", "library-warn",
         "library-danger", "accent")]

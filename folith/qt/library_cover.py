@@ -113,10 +113,10 @@ def _shadow(width: int, height: int, ratio: float, ink: int, raised: bool) -> QP
     return QPixmap.fromImage(image)
 
 
-def paint_shadow(painter: QPainter, rect: QRectF, lift: float = 0.0, *, covered: bool = True) -> None:
+def paint_shadow(painter: QPainter, rect: QRectF, lift: float = 0.0) -> None:
     """封面的投影：``lift`` 从 0 到 1，平放 → 抬起。
 
-    ``covered``：封面正盖在上面，被它挡住的那一大块不画（滚动时每张卡省一半以上的像素）。
+    被封面挡住的那一大块不画（滚动时每张卡省一半以上的像素）。
     """
     ratio = painter.device().devicePixelRatioF() if painter.device() is not None else 1.0
     ink = theme_module.qcolor(theme_module.tokens(style_module.current_theme())["cover-shadow"]).rgba()
@@ -124,12 +124,11 @@ def paint_shadow(painter: QPainter, rect: QRectF, lift: float = 0.0, *, covered:
     size = (round(rect.width()), round(rect.height()), round(ratio, 2), ink)
     lift = max(0.0, min(1.0, lift))
     painter.save()
-    if covered:
-        inset = int(RADIUS_EDGE) + 1            # 圆角外面还看得见投影
-        reach = QRegion(QRectF(corner.x(), corner.y(), rect.width() + 2 * SHADOW_MARGIN,
-                               rect.height() + 2 * SHADOW_MARGIN).toAlignedRect())
-        painter.setClipRegion(reach.subtracted(QRegion(
-            rect.toRect().adjusted(inset, inset, -inset, -inset))), Qt.ClipOperation.IntersectClip)
+    inset = int(RADIUS_EDGE) + 1            # 圆角外面还看得见投影
+    reach = QRegion(QRectF(corner.x(), corner.y(), rect.width() + 2 * SHADOW_MARGIN,
+                           rect.height() + 2 * SHADOW_MARGIN).toAlignedRect())
+    painter.setClipRegion(reach.subtracted(QRegion(
+        rect.toRect().adjusted(inset, inset, -inset, -inset))), Qt.ClipOperation.IntersectClip)
     if lift < 1.0:
         painter.setOpacity(1.0 - lift)
         painter.drawPixmap(corner, _shadow(*size, False))
@@ -250,7 +249,7 @@ class BookCover(QWidget):
 
     def set_ghost(self, ghost: bool) -> None:
         self._ghost = bool(ghost)
-        self.update()
+        (self.parentWidget() or self).update()      # 影子和选中框是卡片画的
 
     def set_lift(self, value: float) -> None:
         self._lift = float(value)

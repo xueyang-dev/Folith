@@ -39,8 +39,11 @@ class MoreButton(QToolButton):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._shown = 0.0
         self._motion = motion.Motion(self)
+        # 看不见的时候点不到：鼠标直接落在下面的卡片上（选中这本书，不弹菜单）。
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
     def reveal(self, shown: bool) -> None:
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not shown)
         target = 1.0 if shown else 0.0
         if target != self._shown or self._motion.running("reveal"):
             self._motion.animate("reveal", self._shown, target, self._set_shown, kind="local")
@@ -102,6 +105,15 @@ class CardText:
     def set_geometry(self, rect: QRect) -> None:
         self._rect = rect
 
+    def shown_text(self, base: QFont) -> str:
+        """现在画出来的字：整段，或者按这一格的宽度在末尾省略。"""
+        key = (self._text, self._rect.width(), base.key())
+        if not self._fitted or self._fitted[0] != key:
+            font = self.font(base)
+            self._fitted = (key, font, QFontMetrics(font).elidedText(
+                self._text, Qt.TextElideMode.ElideRight, self._rect.width()))
+        return self._fitted[2]
+
     def font(self, base: QFont) -> QFont:
         font = QFont(base)
         font.setPixelSize(self._pixels)
@@ -112,13 +124,8 @@ class CardText:
         """按界面方向贴起始边（不按文字方向），放不下就在末尾省略。"""
         if not self._text or self._rect.isEmpty():
             return
-        key = (self._text, self._rect.width(), base.key())
-        if not self._fitted or self._fitted[0] != key:
-            font = self.font(base)
-            self._fitted = (key, font, QFontMetrics(font).elidedText(
-                self._text, Qt.TextElideMode.ElideRight, self._rect.width()))
-        _key, font, shown = self._fitted
-        painter.setFont(font)
+        shown = self.shown_text(base)
+        painter.setFont(self._fitted[1])
         painter.setPen(theme_module.qcolor(tokens[self.token]))
         painter.drawText(self._rect, _FROM_RIGHT if rtl else _FROM_LEFT, shown)
 
@@ -282,13 +289,15 @@ class TaskCard(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.paper.geometry())
-        library_cover.paint_shadow(painter, rect, self._lift, covered=not self.paper.is_ghost())
+        away = self.paper.is_ghost()        # 书正在飞：位置空着，不留影子和选中框
+        if not away:
+            library_cover.paint_shadow(painter, rect, self._lift)
         tokens = theme_module.tokens(style_module.current_theme())
         rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
         for text in (self.title, self.status_label, self.meta):
             text.paint(painter, self.font(), tokens, rtl)
         focused = self.hasFocus()
-        if self._selected or focused:
+        if (self._selected or focused) and not away:
             ink = theme_module.qcolor(tokens["accent"])
             if not self._selected:
                 ink.setAlphaF(0.45)      # 焦点到了但没选中（⌘/Ctrl + 方向键）
