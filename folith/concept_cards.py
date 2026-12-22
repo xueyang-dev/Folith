@@ -48,6 +48,7 @@ _UNSET = object()
 
 # #976 分译条件的保存上限；超限拒绝保存，不静默截断。
 MAX_CONTEXTUAL_TARGETS = 6
+MAX_REJECTED_ALTERNATIVES = 20
 MAX_CONTEXT_CUES = 8
 MAX_CUE_CHARS = 80
 
@@ -56,40 +57,18 @@ def _strip_text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _normalize_payload(value: Any) -> Any:
-    if isinstance(value, str):
-        return value.strip()
-    if isinstance(value, Mapping):
-        return {str(key): _normalize_payload(item)
-                for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_normalize_payload(item) for item in value]
-    if isinstance(value, (int, float, bool)) or value is None:
-        return value
-    return str(value).strip()
-
-
-def _normalize_text_list(value: Any) -> List[Any]:
+def _normalize_nonempty_strings(value: Any) -> List[str]:
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, (list, tuple)):
         return []
-    result: List[Any] = []
+    result: List[str] = []
     for item in value:
-        if isinstance(item, str):
-            text = item.strip()
-            if text:
-                result.append(text)
-        elif isinstance(item, Mapping):
-            result.append(_normalize_payload(item))
-        elif isinstance(item, (int, float, bool)) or item is None:
-            result.append(item)
-        elif isinstance(item, (list, tuple)):
-            result.append(_normalize_payload(list(item)))
-        else:
-            text = str(item).strip()
-            if text:
-                result.append(text)
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if text:
+            result.append(text)
     return result
 
 
@@ -126,7 +105,9 @@ def _normalize_contextual_variants(value: Any) -> List[Dict[str, Any]]:
             cues = []
         clean_cues = []
         for cue in cues:
-            text = _strip_text(cue)
+            if not isinstance(cue, str):
+                continue
+            text = cue.strip()
             if text:
                 clean_cues.append(text)
         variants.append({
@@ -158,16 +139,14 @@ def _normalize_rejected_alternatives(value: Any) -> List[Dict[str, str]]:
 
 
 def _validate_contextual_limits(variants: Sequence[Mapping[str, Any]],
-                                rejected: Sequence[Mapping[str, Any]],
-                                preferred_target: str) -> None:
-    names = {str(preferred_target or "").casefold()} if preferred_target else set()
-    names.update(str(item.get("target") or "").casefold()
-                 for item in (*variants, *rejected)
-                 if str(item.get("target") or "").strip())
-    names.discard("")
-    if len(variants) > MAX_CONTEXTUAL_TARGETS or len(names) > MAX_CONTEXTUAL_TARGETS:
+                                rejected: Sequence[Mapping[str, Any]]) -> None:
+    if len(variants) > MAX_CONTEXTUAL_TARGETS:
         raise ValueError(
-            f"每个概念最多保存 {MAX_CONTEXTUAL_TARGETS} 个译名；"
+            f"每个概念最多保存 {MAX_CONTEXTUAL_TARGETS} 个分译译名；"
+            "当前超出上限，未保存。")
+    if len(rejected) > MAX_REJECTED_ALTERNATIVES:
+        raise ValueError(
+            f"每个概念最多保存 {MAX_REJECTED_ALTERNATIVES} 个排除译名；"
             "当前超出上限，未保存。")
     for variant in variants:
         cues = list(variant.get("context_cues") or [])
@@ -237,23 +216,30 @@ def normalize_concept_decisions(raw: Any) -> Dict[str, Any]:
         if contextual_variants:
             keep_variants = True
             preferred_target = ""
-        decisions["cards"][str(key)] = {
+        card = {
             "member_keys": member_keys,
             "preferred_target": preferred_target,
             "keep_variants": keep_variants,
             "exceptions": exceptions,
             "decided_at": _clean(entry.get("decided_at"), 40),
             "note": _clean(entry.get("note"), 240),
-            "contextual_variants": contextual_variants,
-            "rejected_alternatives": _normalize_rejected_alternatives(
-                entry.get("rejected_alternatives")),
-            "related_terms": _normalize_text_list(entry.get("related_terms")),
-            "scope_note": _strip_text(entry.get("scope_note")),
-            "evidence_anchors": _normalize_text_list(
-                entry.get("evidence_anchors")),
-            "status": (_strip_text(entry.get("status"))
-                       if "status" in entry else "confirmed"),
         }
+        if "contextual_variants" in entry:
+            card["contextual_variants"] = contextual_variants
+        if "rejected_alternatives" in entry:
+            card["rejected_alternatives"] = _normalize_rejected_alternatives(
+                entry.get("rejected_alternatives"))
+        if "related_terms" in entry:
+            card["related_terms"] = _normalize_nonempty_strings(
+                entry.get("related_terms"))
+        if "scope_note" in entry:
+            card["scope_note"] = _strip_text(entry.get("scope_note"))
+        if "evidence_anchors" in entry:
+            card["evidence_anchors"] = _normalize_nonempty_strings(
+                entry.get("evidence_anchors"))
+        if "status" in entry:
+            card["status"] = _strip_text(entry.get("status"))
+        decisions["cards"][str(key)] = card
     for entry in raw.get("log") or []:
         if isinstance(entry, dict):
             decisions["log"].append(dict(entry))
@@ -269,20 +255,32 @@ def card_id(member_keys: Sequence[str]) -> str:
     return "concept-" + digest.hexdigest()[:16]
 
 
+def _stored_decision(decisions: Mapping[str, Any],
+                     keys: Iterable[str]) -> tuple[Optional[str], Optional[Dict[str, Any]]]:
+    probe = {_casefold(key) for key in keys or [] if _casefold(key)}
+    if not probe:
+        return None, None
+    best, best_id, best_overlap = None, None, 0
+    for entry_id, entry in (decisions.get("cards") or {}).items():
+        if not isinstance(entry, Mapping):
+            continue
+        overlap = len(probe & set(entry.get("member_keys") or []))
+        if overlap > best_overlap:
+            best, best_id, best_overlap = entry, entry_id, overlap
+    return best_id, (dict(best) if best is not None else None)
+
+
 def decision_for_keys(state: Any, keys: Iterable[str]) -> Optional[Dict[str, Any]]:
     """按探测键与 member_keys 的交集查找已存决策（继承的核心入口）。"""
     decisions = normalize_concept_decisions(state)
     if decisions.get("disabled"):
         return None
-    probe = {_casefold(key) for key in keys or [] if _casefold(key)}
-    if not probe:
+    entry_id, best = _stored_decision(decisions, keys)
+    if best is None:
         return None
-    best, best_id, best_overlap = None, None, 0
-    for entry_id, entry in decisions["cards"].items():
-        overlap = len(probe & set(entry["member_keys"]))
-        if overlap > best_overlap:
-            best, best_id, best_overlap = entry, entry_id, overlap
-    return {**best, "card_id": best_id} if best is not None else None
+    if not str(best.get("status") or "").strip():
+        best["status"] = "confirmed"
+    return {**best, "card_id": entry_id}
 
 
 def decision_for_form(state: Any, form: str, *, segment_id: Any = None,
@@ -459,10 +457,10 @@ def record_concept_decision(
     *,
     card: Optional[Dict[str, Any]] = None,
     member_keys: Optional[Sequence[str]] = None,
-    preferred_target: Any = _UNSET,
-    keep_variants: Any = _UNSET,
-    exceptions: Any = _UNSET,
-    note: Any = _UNSET,
+    preferred_target: Optional[str] = None,
+    keep_variants: bool = False,
+    exceptions: Optional[Sequence[dict]] = None,
+    note: str = "",
     contextual_variants: Any = _UNSET,
     rejected_alternatives: Any = _UNSET,
     related_terms: Any = _UNSET,
@@ -476,6 +474,8 @@ def record_concept_decision(
     若已有卡片与本次键交集命中（概念后来长大/重复确认），合并进既有卡片
     而不是新建——这正是"不出现矛盾重复卡"的机制。给了 ``registry`` 时把
     首选译名写回各成员记录（``EntityRegistry.lock``），翻译侧复用既有 hint。
+    旧的四个参数每次按原默认值重建记录；六个 #976 新字段未传时保留旧值，
+    显式传空才清除。
     """
     decisions = normalize_concept_decisions(state)
     if card is not None:
@@ -485,54 +485,71 @@ def record_concept_decision(
     keys = sorted({key for key in keys if key})
     if not keys:
         return decisions
-    existing = decision_for_keys(decisions, keys)
+    _existing_id, existing = _stored_decision(decisions, keys)
     if existing is not None:
-        keys = sorted(set(keys) | set(existing["member_keys"]))
-        entry_id = card_id(existing["member_keys"])
+        existing_members = list(existing.get("member_keys") or [])
+        keys = sorted(set(keys) | set(existing_members))
+        entry_id = card_id(existing_members)
     else:
         entry_id = card_id(keys)
-    old = existing or {}
 
-    def pick(value: Any, field: str, default: Any) -> Any:
+    def optional(value: Any, field: str, normalizer: Any) -> tuple[Any, bool]:
         if value is not _UNSET:
-            return value
-        return old[field] if field in old else default
+            return normalizer(value), True
+        if existing is not None and field in existing:
+            return normalizer(existing.get(field)), True
+        return None, False
 
-    contextual = _normalize_contextual_variants(
-        pick(contextual_variants, "contextual_variants", []))
-    rejected = _normalize_rejected_alternatives(
-        pick(rejected_alternatives, "rejected_alternatives", []))
-    related = _normalize_text_list(
-        pick(related_terms, "related_terms", []))
-    scope = _strip_text(pick(scope_note, "scope_note", ""))
-    anchors = _normalize_text_list(
-        pick(evidence_anchors, "evidence_anchors", []))
-    decision_status = _strip_text(pick(status, "status", "confirmed"))
-    preferred = _clean(pick(preferred_target, "preferred_target", ""))
-    keep = bool(pick(keep_variants, "keep_variants", False))
-    raw_exceptions = pick(exceptions, "exceptions", [])
+    contextual, has_contextual = optional(
+        contextual_variants, "contextual_variants",
+        _normalize_contextual_variants)
+    rejected, has_rejected = optional(
+        rejected_alternatives, "rejected_alternatives",
+        _normalize_rejected_alternatives)
+    related, has_related = optional(
+        related_terms, "related_terms", _normalize_nonempty_strings)
+    scope, has_scope = optional(scope_note, "scope_note", _strip_text)
+    anchors, has_anchors = optional(
+        evidence_anchors, "evidence_anchors", _normalize_nonempty_strings)
+    decision_status, has_status = optional(status, "status", _strip_text)
+    contextual = contextual or []
+    rejected = rejected or []
+    preferred = _clean(preferred_target)
+    keep = bool(keep_variants)
     if contextual:
+        if preferred:
+            raise ValueError(
+                "该概念已有分译条件，不能直接改为统一译名；"
+                "若确认改为统一译名，请同时显式传入 contextual_variants=[]。")
         keep = True
         preferred = ""
     elif keep:
         preferred = ""
-    _validate_contextual_limits(contextual, rejected, preferred)
+    _validate_contextual_limits(contextual, rejected)
     entry = {
         "member_keys": keys,
         "preferred_target": preferred,
         "keep_variants": keep,
         "exceptions": normalize_concept_decisions({
             "cards": {"x": {"member_keys": keys,
-                            "exceptions": list(raw_exceptions or [])}}})["cards"]["x"]["exceptions"],
+                            "exceptions": list(exceptions or [])}}})["cards"]["x"]["exceptions"],
         "decided_at": _now_iso(),
-        "note": _clean(pick(note, "note", ""), 240),
-        "contextual_variants": contextual,
-        "rejected_alternatives": rejected,
-        "related_terms": related,
-        "scope_note": scope,
-        "evidence_anchors": anchors,
-        "status": decision_status,
+        "note": _clean(note, 240),
     }
+    if has_contextual:
+        entry["contextual_variants"] = contextual
+    if has_rejected:
+        entry["rejected_alternatives"] = rejected
+    if has_related:
+        entry["related_terms"] = related
+    if has_scope:
+        entry["scope_note"] = scope
+    if has_anchors:
+        entry["evidence_anchors"] = anchors
+    if has_status:
+        entry["status"] = decision_status
+    if _existing_id and _existing_id != entry_id:
+        decisions["cards"].pop(_existing_id, None)
     decisions["cards"][entry_id] = entry
     action = "keep" if keep else "decide"
     _log(decisions, action, card_id=entry_id,
@@ -562,13 +579,13 @@ def split_concept_card(state: Dict[str, Any], form_a: str, form_b: str, *,
     if pair not in decisions["manual_splits"]:
         decisions["manual_splits"].append(pair)
         decisions["manual_splits"].sort()
-    hit = decision_for_keys(decisions, [key_a, key_b])
+    _hit_id, hit = _stored_decision(decisions, [key_a, key_b])
     if hit is not None:
-        old_id = card_id(hit["member_keys"])
+        old_id = card_id(hit.get("member_keys") or [])
         # 约定：第二个形式是"离开"的一方。它（及其探测键）离开卡片，
         # 卡片保留其余成员（含 key_a）。
-        removed = {key_b} & set(hit["member_keys"])
-        remaining = sorted(set(hit["member_keys"]) - removed)
+        removed = {key_b} & set(hit.get("member_keys") or [])
+        remaining = sorted(set(hit.get("member_keys") or []) - removed)
         decisions["cards"].pop(old_id, None)
         if remaining:
             moved = dict(hit)

@@ -7,7 +7,7 @@ import json
 import pytest
 
 import core
-from folith import entity_registry, models
+from folith import concept_cards, entity_registry, models
 from folith.application import operations
 from folith.storage import job_repository as repo
 
@@ -15,6 +15,7 @@ from folith.storage import job_repository as repo
 @pytest.fixture()
 def outputs(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(tmp_path))
     repo.invalidate_cache()
     yield tmp_path
     repo.invalidate_cache()
@@ -703,3 +704,91 @@ def test_cli_approval_prints_conflicts_in_human_and_json_output(
     text = capsys.readouterr().out
     assert "冲突" in text
     assert "林岚" in text and "阿岚" in text and "小岚" in text
+
+
+def test_approved_concept_replaces_keep_variants_with_target(outputs):
+    job_id = "approval-concept-unify"
+    _seed(job_id)
+    state = core.load_job_state(job_id)
+    state["concept_decisions"] = {
+        "version": 1, "disabled": False, "manual_splits": [], "log": [],
+        "cards": {"legacy-card": {
+            "member_keys": ["林小姐"], "preferred_target": "",
+            "keep_variants": True,
+            "exceptions": [{"scope": "segment:0", "target": "旧例外",
+                            "note": "旧记录"}],
+            "decided_at": "2026-12-22T18:00:00+00:00",
+            "note": "旧任务保留变体",
+        }},
+    }
+    core.save_job_state(job_id, state)
+    proposal = {
+        "proposal_id": "p-concept", "version": 1, "kind": "concept",
+        "source": "林小姐", "aliases": ["林岚"], "target": "林岚",
+        "scope": "document",
+        "evidence": [{
+            "segment_uid": "u1", "quote": "周衡称她为林小姐。",
+            "start": 4, "end": 7, "source_segment": 0,
+        }],
+    }
+    submitted = _submit(job_id, [proposal])
+    assert submitted["reason"] == "submitted"
+    approved = _approve(job_id, submitted)
+    assert approved["reason"] == "approved"
+    assert approved["materialized"]["concept_decisions"] == 1
+
+    loaded = core.load_job_state(job_id)
+    hit = concept_cards.decision_for_form(
+        loaded["concept_decisions"], "林小姐")
+    assert hit["preferred_target"] == "林岚"
+    assert hit["keep_variants"] is False
+    assert hit["exceptions"] == []
+    stored = loaded["concept_decisions"]["cards"][
+        concept_cards.card_id(["林小姐"])]
+    assert stored["preferred_target"] == "林岚"
+    assert stored["keep_variants"] is False
+    for field in ("contextual_variants", "rejected_alternatives",
+                  "related_terms", "scope_note", "evidence_anchors",
+                  "status"):
+        assert field not in stored
+
+
+def test_approval_concept_with_contextual_variants_refuses_silent_unify(outputs):
+    job_id = "approval-concept-contextual"
+    _seed(job_id)
+    state = core.load_job_state(job_id)
+    state["concept_decisions"] = {
+        "version": 1, "disabled": False, "manual_splits": [], "log": [],
+        "cards": {"context-card": {
+            "member_keys": ["林小姐"], "preferred_target": "",
+            "keep_variants": True, "exceptions": [],
+            "decided_at": "2026-12-22T18:00:00+00:00", "note": "分译",
+            "contextual_variants": [
+                {"target": "林小姐", "context_cues": ["正式称呼"],
+                 "sense_label": "称呼", "rationale": "旁白",
+                 "evidence_segments": [0]},
+                {"target": "阿岚", "context_cues": ["熟人"],
+                 "sense_label": "称呼", "rationale": "对话",
+                 "evidence_segments": [0]},
+            ],
+        }},
+    }
+    core.save_job_state(job_id, state)
+    proposal = {
+        "proposal_id": "p-concept", "version": 1, "kind": "concept",
+        "source": "林小姐", "aliases": ["林岚"], "target": "林岚",
+        "scope": "document",
+        "evidence": [{
+            "segment_uid": "u1", "quote": "周衡称她为林小姐。",
+            "start": 4, "end": 7, "source_segment": 0,
+        }],
+    }
+    submitted = _submit(job_id, [proposal])
+    before = core.job_state_path(job_id).read_bytes()
+    with pytest.raises(ValueError, match="contextual_variants"):
+        _approve(job_id, submitted)
+    assert core.job_state_path(job_id).read_bytes() == before
+    loaded = core.load_job_state(job_id)
+    assert loaded["book_bible_approval"]["work_order"]["status"] == "pending_approval"
+    assert loaded["concept_decisions"]["cards"]["context-card"][
+        "contextual_variants"][0]["target"] == "林小姐"
