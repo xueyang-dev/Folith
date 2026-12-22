@@ -15,6 +15,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import sys
@@ -28,7 +29,27 @@ if str(ROOT) not in sys.path:
 
 SCHEMA_VERSION = 1
 MAX_SEGMENTS = 20
+SUITE_SMOKE = "smoke"
+SUITE_ENTITY_CONSISTENCY = "entity_consistency"
+DEFAULT_SUITE = SUITE_SMOKE
+SUITES = (SUITE_SMOKE, SUITE_ENTITY_CONSISTENCY)
+_SUITE_ALIASES = {
+    SUITE_SMOKE: SUITE_SMOKE,
+    SUITE_ENTITY_CONSISTENCY: SUITE_ENTITY_CONSISTENCY,
+    "entity-consistency": SUITE_ENTITY_CONSISTENCY,
+}
+_SAMPLE_IDS = {
+    "small-sample-467-v1": SUITE_SMOKE,
+    "entity-consistency-479-v1": SUITE_ENTITY_CONSISTENCY,
+}
 DEFAULT_SAMPLE = Path(__file__).resolve().parent / "sample.json"
+ENTITY_CONSISTENCY_SAMPLE = (
+    Path(__file__).resolve().parent / "entity_consistency_sample.json"
+)
+SUITE_SAMPLES = {
+    SUITE_SMOKE: DEFAULT_SAMPLE,
+    SUITE_ENTITY_CONSISTENCY: ENTITY_CONSISTENCY_SAMPLE,
+}
 
 
 class SampleError(ValueError):
@@ -37,6 +58,30 @@ class SampleError(ValueError):
 
 class SampleLimitError(SampleError):
     """The sample has more segments than the small-sample Bench allows."""
+
+
+def resolve_suite(suite: str | None = None) -> str:
+    """Return the canonical Bench suite name or raise ``SampleError``."""
+    name = str(suite or DEFAULT_SUITE).strip() or DEFAULT_SUITE
+    canonical = _SUITE_ALIASES.get(name)
+    if canonical is None:
+        raise SampleError(
+            f"未知的 Bench suite：{name!r}（可用：{'、'.join(SUITES)}）")
+    return canonical
+
+
+def sample_path(suite: str | None = None) -> Path:
+    """Return the bundled sample path for a suite."""
+    return SUITE_SAMPLES[resolve_suite(suite)]
+
+
+def _infer_suite(sample: dict[str, Any]) -> str:
+    sample_id = str(sample.get("sample_id") or "")
+    if sample_id in _SAMPLE_IDS:
+        return _SAMPLE_IDS[sample_id]
+    if sample.get("entity_registry"):
+        return SUITE_ENTITY_CONSISTENCY
+    return SUITE_SMOKE
 
 
 def _canonical(value: Any) -> str:
@@ -72,6 +117,34 @@ def _validate(sample: Any) -> dict[str, Any]:
             if not isinstance(forbidden, list) or any(
                     not isinstance(item, str) for item in forbidden):
                 raise SampleError(f"术语表第 {position} 项的 forbidden 必须是字符串数组")
+    registry = sample.get("entity_registry", [])
+    if not isinstance(registry, list):
+        raise SampleError("样本 entity_registry 必须是数组")
+    for position, record in enumerate(registry, 1):
+        if not isinstance(record, dict):
+            raise SampleError(f"实体注册表第 {position} 项不是对象")
+        source = record.get("source_form") or record.get("source")
+        if not isinstance(source, str) or not source.strip():
+            raise SampleError(f"实体注册表第 {position} 项缺少 source_form")
+        for key in ("preferred_target", "target", "observed_target",
+                    "entity_type", "behavior", "status", "provenance",
+                    "scope", "notes", "note"):
+            if key in record and not isinstance(record[key], str):
+                raise SampleError(
+                    f"实体注册表第 {position} 项的 {key} 必须是字符串")
+        for key in ("aliases", "occurrences", "observations", "conflicts",
+                    "accepted_variants", "segment_exceptions"):
+            if key in record and not isinstance(record[key], list):
+                raise SampleError(
+                    f"实体注册表第 {position} 项的 {key} 必须是数组")
+        for obs in record.get("observations") or []:
+            if not isinstance(obs, dict):
+                raise SampleError(
+                    f"实体注册表第 {position} 项的 observations 项必须是对象")
+            target = obs.get("target") or obs.get("observed_target")
+            if not isinstance(target, str) or not target.strip():
+                raise SampleError(
+                    f"实体注册表第 {position} 项的 observations 缺少 target")
     segments = sample.get("segments")
     if not isinstance(segments, list) or not segments:
         raise SampleError("样本至少需要 1 段")
@@ -93,16 +166,41 @@ def _validate(sample: Any) -> dict[str, Any]:
     return sample
 
 
-def load_sample(path: str | Path = DEFAULT_SAMPLE) -> dict[str, Any]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+def load_sample(path: str | Path | None = None, *,
+                suite: str | None = None) -> dict[str, Any]:
+    target = Path(path) if path is not None else sample_path(suite)
+    data = json.loads(target.read_text(encoding="utf-8"))
     return _validate(data)
+
+
+def _findings_for(pairs: list[dict[str, Any]],
+                  glossary: list[dict[str, Any]],
+                  registry: list[dict[str, Any]],
+                  target_lang: str,
+                  concept_decisions: Any = None) -> list[dict[str, Any]]:
+    """Compute the same read-only findings the replay state exposes."""
+    import core
+    from folith import consistency
+
+    findings = core.check_translation_batch(
+        [pair["source"] for pair in pairs],
+        [pair["target"] for pair in pairs],
+        glossary,
+        target_lang,
+    )
+    if registry:
+        known_state = {"glossary": glossary, "entity_registry": registry}
+        known_forms = consistency.collect_known_forms(known_state)
+        findings = list(findings) + list(consistency.findings(
+            registry, pairs, concept_decisions, known_forms=known_forms))
+    return findings
 
 
 def replay_state(sample: dict[str, Any]) -> dict[str, Any]:
     """Build the state shape consumed by ``eval.metrics`` from replay values."""
     _validate(sample)
-    import core
     from folith import models
+    from folith.entity_registry import EntityRegistry
 
     segments = sample["segments"]
     pairs = []
@@ -118,15 +216,18 @@ def replay_state(sample: dict[str, Any]) -> dict[str, Any]:
             "chapter": str(segment.get("chapter") or ""),
         })
     glossary = models.normalize_glossary(sample.get("glossary") or [])
-    findings = core.check_translation_batch(
-        [pair["source"] for pair in pairs],
-        [pair["target"] for pair in pairs],
-        glossary,
-        str(sample.get("target_lang") or ""),
-    )
+    registry = EntityRegistry(
+        sample.get("entity_registry") or []).to_list()
+    findings = _findings_for(
+        pairs, glossary, registry, str(sample.get("target_lang") or ""),
+        sample.get("concept_decisions"))
     return {
         "pairs": pairs,
+        "glossary": glossary,
+        "entity_registry": registry,
         "findings": findings,
+        "target_lang": str(sample.get("target_lang") or ""),
+        "concept_decisions": sample.get("concept_decisions"),
         "review_stats": {},
         "human_actions": [],
         "tm_used_count": sum(1 for pair in pairs if pair["from_tm"]),
@@ -134,12 +235,169 @@ def replay_state(sample: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_report(sample: dict[str, Any]) -> dict[str, Any]:
+def _consistency_summary(state: dict[str, Any]) -> dict[str, Any]:
+    from folith import consistency_report
+
+    report = consistency_report.build_report(state)
+    summary = report.get("summary") or {}
+    conflicts = []
+    for item in report.get("conflicts") or []:
+        conflicts.append({
+            "source": str(item.get("source") or ""),
+            "kind": str(item.get("kind") or ""),
+            "category": str(item.get("category") or ""),
+            "preferred_target": str(item.get("preferred_target") or ""),
+            "repair_available": bool(item.get("repair_available")),
+            "occurrence_count": int(item.get("occurrence_count") or 0),
+            "changes_count": int(item.get("changes_count") or 0),
+            "protected_count": int(item.get("protected_count") or 0),
+            "manual_count": int(item.get("manual_count") or 0),
+        })
+    return {
+        "total_conflicts": int(summary.get("total_conflicts") or 0),
+        "repairable_conflicts": int(summary.get("repairable_conflicts") or 0),
+        "unrepairable_conflicts": int(
+            summary.get("unrepairable_conflicts") or 0),
+        "by_category": dict(summary.get("by_category") or {}),
+        "by_kind": dict(summary.get("by_kind") or {}),
+        "conflicts": conflicts,
+    }
+
+
+def _apply_offline_repairs(state: dict[str, Any]) -> tuple:
+    """Apply the existing #794/#479 repair previews in memory, offline.
+
+    This is the Bench's after-repair arm: it asks the real read-only
+    ``consistency_repair.suggestions`` projection for current repairable rows,
+    copies the state, applies only those ``before -> after`` target rewrites,
+    and recomputes findings.  It never writes a job directory and never calls
+    a model; protected/manual rows are left untouched and reported in stats.
+    """
+    from folith import consistency_repair
+
+    suggestions = consistency_repair.suggestions(state)
+    repaired = copy.deepcopy(state)
+    changed_indexes = set()
+    applied_rows = 0
+    for item in suggestions:
+        for change in item.get("changes") or []:
+            if not isinstance(change, dict):
+                continue
+            index = change.get("index")
+            if not isinstance(index, int) or isinstance(index, bool)                     or not 0 <= index < len(repaired.get("pairs") or []):
+                continue
+            after = str(change.get("after") or "")
+            pair = repaired["pairs"][index]
+            if str(pair.get("target") or "") != after:
+                pair["target"] = after
+                changed_indexes.add(index)
+                applied_rows += 1
+    repaired["findings"] = _findings_for(
+        repaired.get("pairs") or [],
+        repaired.get("glossary") or [],
+        repaired.get("entity_registry") or [],
+        str(state.get("target_lang") or ""),
+        state.get("concept_decisions"),
+    )
+    by_kind: dict[str, int] = {}
+    items = []
+    for item in suggestions:
+        kind = str(item.get("kind") or "")
+        by_kind[kind] = by_kind.get(kind, 0) + 1
+        changes = item.get("changes") or []
+        items.append({
+            "repair_id": str(item.get("repair_id") or ""),
+            "kind": kind,
+            "source": str(item.get("source") or ""),
+            "preferred_target": str(item.get("preferred_target") or ""),
+            "changes_count": len(changes),
+            "changed_indexes": sorted({
+                int(change["index"]) for change in changes
+                if isinstance(change, dict)
+                and isinstance(change.get("index"), int)
+                and not isinstance(change.get("index"), bool)
+            }),
+            "protected_count": len(item.get("protected") or []),
+            "manual_count": len(item.get("manual") or []),
+        })
+    stats = {
+        "suggestion_count": len(suggestions),
+        "by_kind": dict(sorted(by_kind.items())),
+        "changes_applied": applied_rows,
+        "changed_segments": sorted(changed_indexes),
+        "protected_rows": sum(len(item.get("protected") or [])
+                              for item in suggestions),
+        "manual_rows": sum(len(item.get("manual") or [])
+                           for item in suggestions),
+        "items": items,
+    }
+    return repaired, stats
+
+
+def _rate_delta(before: Any, after: Any) -> float | None:
+    if before is None or after is None:
+        return None
+    return round(float(after) - float(before), 4)
+
+
+def _repair_comparison(state: dict[str, Any],
+                       glossary: list[dict[str, Any]],
+                       registry: list[dict[str, Any]]) -> dict[str, Any]:
+    from eval.metrics.offline_bench import (
+        compute_entity_consistency, compute_term_adherence,
+    )
+
+    repaired_state, stats = _apply_offline_repairs(state)
+    before_terms = compute_term_adherence(state, glossary)
+    after_terms = compute_term_adherence(repaired_state, glossary)
+    before_entities = compute_entity_consistency(state, registry)
+    after_entities = compute_entity_consistency(repaired_state, registry)
+    before_consistency = _consistency_summary(state)
+    after_consistency = _consistency_summary(repaired_state)
+    return {
+        "mode": "offline-preview-apply",
+        "note": (
+            "before = fixed replay sample; after = same sample with the "
+            "existing consistency_repair suggestion rows applied in memory "
+            "(no model call, no job directory written)"
+        ),
+        "repair": stats,
+        "before": {
+            "term_adherence": before_terms,
+            "entity_consistency": before_entities,
+            "consistency": before_consistency,
+        },
+        "after": {
+            "term_adherence": after_terms,
+            "entity_consistency": after_entities,
+            "consistency": after_consistency,
+        },
+        "delta": {
+            "term_adherence_rate": _rate_delta(
+                before_terms.get("adherence_rate"),
+                after_terms.get("adherence_rate")),
+            "entity_adherence_rate": _rate_delta(
+                before_entities.get("adherence_rate"),
+                after_entities.get("adherence_rate")),
+            "entity_consistency_rate": _rate_delta(
+                before_entities.get("consistency_rate"),
+                after_entities.get("consistency_rate")),
+            "total_conflicts": (
+                after_consistency["total_conflicts"]
+                - before_consistency["total_conflicts"]),
+        },
+    }
+
+
+def build_report(sample: dict[str, Any], *,
+                 suite: str | None = None) -> dict[str, Any]:
     """Run the existing metric functions over the offline replay sample."""
     _validate(sample)
+    resolved_suite = resolve_suite(suite) if suite is not None         else _infer_suite(sample)
     from eval.metrics.offline_bench import (
         compute_cost_metrics, compute_cross_chapter_consistency,
-        compute_format_integrity, compute_term_adherence, compute_time_metrics,
+        compute_entity_consistency, compute_format_integrity,
+        compute_term_adherence, compute_time_metrics,
     )
     from eval.metrics.qa_density import compute_qa_density
     from eval.metrics.terminology import compute_terminology_metrics
@@ -147,8 +405,10 @@ def build_report(sample: dict[str, Any]) -> dict[str, Any]:
 
     state = replay_state(sample)
     glossary = sample.get("glossary") or []
-    return {
+    registry = sample.get("entity_registry") or []
+    report = {
         "schema_version": SCHEMA_VERSION,
+        "suite": resolved_suite,
         "sample_id": str(sample.get("sample_id") or ""),
         "sample_sha256": sample_sha256(sample),
         "segment_count": len(sample["segments"]),
@@ -162,11 +422,16 @@ def build_report(sample: dict[str, Any]) -> dict[str, Any]:
             "term_adherence": compute_term_adherence(state, glossary),
             "cross_chapter_consistency": compute_cross_chapter_consistency(
                 state, glossary),
+            "entity_consistency": compute_entity_consistency(state, registry),
             "format_integrity": compute_format_integrity(state),
             "cost": compute_cost_metrics(state),
             "time": compute_time_metrics(),
         },
     }
+    if resolved_suite == SUITE_ENTITY_CONSISTENCY or registry:
+        report["repair_comparison"] = _repair_comparison(
+            state, glossary, registry)
+    return report
 
 
 def _metric_ranges(reports: list[dict[str, Any]]) -> dict[str, Any]:
@@ -195,7 +460,7 @@ def _metric_ranges(reports: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def build_repeat_report(sample: dict[str, Any], *, runs: int = 2,
-                        timer=None) -> dict[str, Any]:
+                        timer=None, suite: str | None = None) -> dict[str, Any]:
     """Run the same offline configuration ``runs`` times and report noise range.
 
     Quality/cost scalar metrics are deterministic for the replay fixture; the
@@ -207,13 +472,18 @@ def build_repeat_report(sample: dict[str, Any], *, runs: int = 2,
     if isinstance(runs, bool) or not isinstance(runs, int) or runs < 2:
         raise SampleError("--repeat-runs 必须是 >= 2 的整数")
     clock = timer or time.perf_counter
+    def _build(sample_data: dict[str, Any]) -> dict[str, Any]:
+        if suite is None:
+            return build_report(sample_data)
+        return build_report(sample_data, suite=suite)
+
     # Warm up lazy imports and caches outside the timed window (#466 B2).
-    build_report(sample)
+    _build(sample)
     reports: list[dict[str, Any]] = []
     elapsed: list[float] = []
     for _ in range(runs):
         started = clock()
-        report = build_report(sample)
+        report = _build(sample)
         elapsed.append(max(0.0, (clock() - started) * 1000.0))
         reports.append(report)
     rounded = [round(value, 4) for value in elapsed]
@@ -286,21 +556,25 @@ def _write_stderr(message: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sample", default=str(DEFAULT_SAMPLE),
-                        help="fixed sample JSON (default: bundled sample)")
+    parser.add_argument("--suite", default=DEFAULT_SUITE,
+                        help="Bench suite: smoke (default) or entity_consistency")
+    parser.add_argument("--sample", default=None,
+                        help="fixed sample JSON (default: the selected suite's bundled sample)")
     parser.add_argument("--json-out", default="", help="also write the JSON report here")
     parser.add_argument("--repeat-runs", type=int, default=1,
                         help="run the same offline configuration N times (>=1) "
                              "and report elapsed-time/metric noise range")
     args = parser.parse_args(argv)
     try:
-        sample = load_sample(args.sample)
+        suite = resolve_suite(args.suite)
+        sample = load_sample(args.sample, suite=suite)
         if args.repeat_runs < 1:
             raise SampleError("--repeat-runs 必须是 >= 1 的整数")
         if args.repeat_runs < 2:
-            report = build_report(sample)
+            report = build_report(sample, suite=suite)
         else:
-            report = build_repeat_report(sample, runs=args.repeat_runs)
+            report = build_repeat_report(sample, runs=args.repeat_runs,
+                                         suite=suite)
         text = render_report(report)
         if args.json_out:
             Path(args.json_out).write_text(

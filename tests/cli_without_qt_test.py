@@ -136,8 +136,11 @@ def test_core_wheel_ships_the_offline_bench_modules_and_sample():
     assert "namespaces = true" in pyproject
     assert '"benchmark.small_sample*"' in pyproject
     assert '"eval.metrics*"' in pyproject
-    assert '"benchmark.small_sample" = ["sample.json"]' in pyproject
+    assert ('"benchmark.small_sample" = ["sample.json", '
+            '"entity_consistency_sample.json"]') in pyproject
     assert (ROOT / "benchmark" / "small_sample" / "sample.json").is_file()
+    assert (ROOT / "benchmark" / "small_sample" /
+            "entity_consistency_sample.json").is_file()
     assert (ROOT / "eval" / "metrics" / "offline_bench.py").is_file()
 
 

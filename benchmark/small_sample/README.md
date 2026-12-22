@@ -18,8 +18,16 @@
 venv/bin/python benchmark/small_sample/run.py
 venv/bin/python benchmark/small_sample/run.py --json-out bench-report.json
 venv/bin/python benchmark/small_sample/run.py --repeat-runs 2
+venv/bin/python benchmark/small_sample/run.py --suite entity_consistency
 venv/bin/python -m folith.cli bench --suite smoke --json --repeat-runs 2
+venv/bin/python -m folith.cli bench --suite entity_consistency --json
 ```
+
+默认 `--suite smoke` 仍使用原来的 20 段 `sample.json`（`small-sample-467-v1`），
+字段和数值保持兼容。`--suite entity_consistency` 使用单独的固定 12 段样本
+`entity_consistency_sample.json`（`entity-consistency-479-v1`）：含锁定术语冲突
+（禁用译名 / 源文泄漏）和 `EntityRegistry` 实体译名冲突（`Mara`、`Crown`），
+全部可经既有 `consistency_repair` 预览回修；不调用模型、不读写任务目录。
 
 输出字段：
 
@@ -38,6 +46,10 @@ venv/bin/python -m folith.cli bench --suite smoke --json --repeat-runs 2
     非首选/禁用/保留原形的未知译文保留实际 target（`other:<target>`），同一段同时
     命中多个已知形式归为 `mixed:...`；未知与 mixed 形式均不判为一致；
     没有 `chapter` 时只按单章处理，不声称跨章结果；
+  - `entity_consistency`：按 `EntityRegistry` 归一化后的实体记录，统计原文命中段
+    是否使用首选译名且未混入其他已知变体（`adherence_rate`），并给出跨章实体
+    一致率（`consistency_rate`）、现有 `consistency.findings` 的冲突实体数及按实体
+    明细；无实体注册表时计数为 0、比率为 `null`；
   - `format_integrity`：逐段比较内联标记（`<b>` 等）、模板占位符
     （`{name}`/`{{name}}`/`%s`/`⟦1⟧`）和硬换行是否完整；
   - `cost`：离线回放不调用 provider，`provider_calls=0`、观察费用为 0，
@@ -45,7 +57,14 @@ venv/bin/python -m folith.cli bench --suite smoke --json --repeat-runs 2
     `folith.usage.estimate_text_tokens` 的字符估算 token（明确标注估算，不是账单）。
   - `time`：默认报告保持确定性，`measured=false` 且 `elapsed_ms=null`；只有加
     `--repeat-runs N`（N≥2）才在本机测量本地回放耗时。脚本与
-    `folith bench --suite smoke --json --repeat-runs N` 都可用。
+    `folith bench --suite smoke --json --repeat-runs N` 都可用；
+- `suite`：当前套件名（`smoke` / `entity_consistency`）；
+- `repair_comparison`（`entity_consistency` 套件，或样本含 `entity_registry` 时）：
+  同一固定样本的离线修复前后对照。`before` 为回放原文/回放译文；`after` 仅把既有
+  `consistency_repair.suggestions` 的 `changes` 行在内存中应用并重算 findings；
+  `repair` 记录建议数、按类型计数、实际改动段与保护/人工行数；`delta` 给出术语
+  遵守率、实体遵守率、跨章实体一致率与冲突总数的差值。全程不写任务目录、不调用
+  模型。
 - `--repeat-runs N`：计时前先做 1 次不计时的 warm-up（`warmup_runs=1`，排除首次
   懒加载 `core`/`eval` 的冷启动 import 成本），再同一配置连续运行 N 次；输出
   `noise_range`，记录每次热运行本地耗时、耗时 min/max/range、warm-up 次数，以及
@@ -62,6 +81,16 @@ UTF-8 字节，Windows 上也是 LF，不随平台变化）。`--repeat-runs N` 
 （例如 `--json-out` 指向目录或父目录不存在）统一为**退出码 2 + stderr 说明、
 stdout 为空**，不截断、不静默放行、不抛 traceback。`load_sample`、`build_report`
 与 `replay_state` 都执行同一套校验。
+
+## 实体一致性 suite（#479）
+
+`entity_consistency_sample.json` 是固定合成样本，保持原 20 段 smoke 样本不变。
+它包含 2 条术语冲突（`iGhetti` 禁用译名/源文泄漏、`monitoring plan` 禁用译名）与
+2 条实体注册表冲突（`Mara`：`玛拉`/`马拉`，`Crown`：`皇冠出版社`/`皇冠`），覆盖
+`ch1`/`ch2`/`ch3` 三章。运行 `--suite entity_consistency` 会在报告的
+`repair_comparison` 中给出修复前后指标：本样本修复前术语遵守率 0.625、实体遵守率
+0.4286、冲突 4 项；应用既有回修建议（7 段）后两项均为 1.0、冲突 0 项。这是离线
+机制回归证据，不代表真实模型质量，也不替代真实书实测。
 
 ## 边界
 

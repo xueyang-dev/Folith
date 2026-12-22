@@ -1320,11 +1320,18 @@ def bench_job(suite: str = "smoke", repeat_runs: int = 1) -> Dict[str, Any]:
     ``repeat_runs >= 2`` uses the small-sample runner's warmed repeat mode and
     adds measured local elapsed times plus the run-to-run noise range.
     """
+    import tempfile
+    from benchmark.small_sample import run as small_sample
+
     name = str(suite or "").strip()
-    if name != "smoke":
-        raise _fail("unknown_suite", f"未知的 Bench suite：{name!r}（目前只支持 smoke）。",
-                    hint="用法：folith bench --suite smoke --json",
-                    next_command="folith bench --suite smoke --json")
+    try:
+        canonical = small_sample.resolve_suite(name)
+    except small_sample.SampleError:
+        raise _fail(
+            "unknown_suite",
+            f"未知的 Bench suite：{name!r}（可用：smoke、entity_consistency）。",
+            hint="用法：folith bench --suite smoke --json",
+            next_command="folith bench --suite smoke --json") from None
     if isinstance(repeat_runs, bool) or not isinstance(repeat_runs, int) \
             or repeat_runs < 1:
         raise _fail(
@@ -1332,23 +1339,22 @@ def bench_job(suite: str = "smoke", repeat_runs: int = 1) -> Dict[str, Any]:
             "--repeat-runs 必须是 >= 1 的整数（>=2 时预热后测量耗时与 noise_range）。",
             hint="用法：folith bench --suite smoke --json --repeat-runs 2",
             next_command="folith bench --suite smoke --json --repeat-runs 2")
-    import tempfile
-    from benchmark.small_sample import run as small_sample
-
     try:
-        sample = small_sample.load_sample()
+        sample = small_sample.load_sample(suite=canonical)
         if repeat_runs < 2:
-            report = small_sample.build_report(sample)
+            report = small_sample.build_report(sample, suite=canonical)
         else:
-            report = small_sample.build_repeat_report(sample, runs=repeat_runs)
+            report = small_sample.build_repeat_report(
+                sample, runs=repeat_runs, suite=canonical)
     except (small_sample.SampleError, OSError, ValueError) as exc:
         raise _fail("invalid_arguments", f"Bench 小样不可用：{exc}",
-                    hint="检查 benchmark/small_sample/sample.json。",
+                    hint="检查 benchmark/small_sample/ 下的固定样本。",
                     next_command="folith bench --suite smoke --json") from exc
     try:
-        work_dir = Path(tempfile.mkdtemp(prefix="folith-bench-smoke-")).resolve()
+        work_dir = Path(tempfile.mkdtemp(
+            prefix=f"folith-bench-{canonical}-")).resolve()
         (work_dir / "sample.json").write_text(
-            small_sample.DEFAULT_SAMPLE.read_text(encoding="utf-8"),
+            small_sample.sample_path(canonical).read_text(encoding="utf-8"),
             encoding="utf-8", newline="\n")
         (work_dir / "report.json").write_text(
             small_sample.render_report(report), encoding="utf-8", newline="\n")
@@ -1356,5 +1362,5 @@ def bench_job(suite: str = "smoke", repeat_runs: int = 1) -> Dict[str, Any]:
         raise _fail("internal_error", f"无法准备 Bench 工作目录：{type(exc).__name__}",
                     hint="检查临时目录权限与磁盘空间。",
                     next_command="folith bench --suite smoke --json", exit_code=1) from exc
-    return {**report, "suite": name, "data_dir": str(work_dir),
+    return {**report, "suite": canonical, "data_dir": str(work_dir),
             "work_dir": str(work_dir)}
