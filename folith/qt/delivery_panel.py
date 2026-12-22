@@ -65,7 +65,7 @@ class DisclosureButton(QPushButton):
             style_module.set_button_icon(self, "chevron-down" if self.isChecked() else (
                 "chevron-left" if rtl else "chevron-right"), 13)
         state = i18n.tr('已展开') if self.isChecked() else i18n.tr('已折叠')
-        spoken = i18n.tr("{v0}，{v1}", v0=self._name, v1=state)
+        spoken = f"{self._name} · {state}"
         if self.accessibleName() != spoken:
             self.setAccessibleName(spoken)
 
@@ -103,7 +103,7 @@ class TechnicalAttachments(QWidget):
         if group is not None:
             self.header.set_label(
                 i18n.tr('技术附件 {v0}', v0=group.count),
-                name=i18n.tr("{v0}，{v1}", v0=group.title, v1=group.meta),
+                name=f"{group.title} · {group.meta}",
                 tip=f"{group.hint}\n{group.meta}")
         self.header.setVisible(group is not None)
         self._sync_open()

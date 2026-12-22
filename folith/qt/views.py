@@ -24,7 +24,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
     QGridLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidgetItem,
     QMenu, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableView, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolButton, QVBoxLayout, QWidget,
@@ -37,6 +37,7 @@ from ._workbench_projection_ui import (ProjectionDeferred as _ProjectionDeferred
                                         projection_tasks as _projection_tasks)
 from ._workbench_review_render import render_review as _render_review_page
 from . import adapter, locate_guard, render_guard
+from folith.application.delivery_plan import planned_outputs
 from folith.engine import tm_snapshot
 from folith.workbench_rows import DOMAINS as _DOMAIN_NAMES
 from . import components
@@ -44,6 +45,8 @@ from . import motion, transitions
 from . import icons
 from . import preferences, qa_row_marker
 from . import delivery_panel
+from .delivery_header import Book as _Book
+from .delivery_page import DeliveryPage
 from .activity_panel import ActivityPanel
 from .cases_panel import CasesPanel
 from .followup_panel import FollowupPanel
@@ -1494,12 +1497,10 @@ class WorkbenchView(QWidget):
         translation_layout.addWidget(self.setup_page, 1)
 
         # ---- 交付标签页 ----------------------------------------------------
-        # 交付页按"内容优先"重做：先看拿到哪些成果（译文 / 双语对照 / 术语表），
-        # 格式只是组内的一行；技术证据与清单收在默认折叠的附件里。
-        # 页面上的文件数、总大小、分组统计全部来自冻结快照的 manifest
-        # （`delivery_panel.build_model`），界面不另算一份。
-        self.delivery = delivery_panel.DeliveryWorkspace()
-        panel = self.delivery
+        # 页面上的文件数、总大小全部来自交付快照的 manifest（`delivery_panel.build_model`），
+        # 界面不另算一份。
+        delivery_page = DeliveryPage()
+        self.delivery = panel = delivery_page.workspace
         self.delivery_panel = panel
         panel.deliverRequested.connect(self.deliverRequested.emit)
         panel.deliverWithRiskRequested.connect(self.deliverWithRiskRequested.emit)
@@ -1521,73 +1522,19 @@ class WorkbenchView(QWidget):
         self.fix_button = panel.fix_button
         self.risk_button = panel.risk_button
         self.export_button = panel.export_button
-        self.save_snapshot_button = panel.save_package_button
+        self.save_snapshot_button = panel.save_package_action
         self.delivery_note = panel.note_edit
         self.delivery_cover = panel.cover
         self.delivery_product = panel.title_label
-        self.delivery_product_detail = panel.filename_label
-        self.delivery_product_row = panel.header.identity_column
+        self.delivery_product_row = panel.identity_column
         self.asset_notice = panel.notice
         self.asset_empty = panel.empty_state
 
-        # 已排除段落：它们已不在工作台里，恢复必须从这里进行。
-        self.excluded_list = QListWidget()
-        self.excluded_list.setMaximumHeight(140)
-        self.restore_excluded_button = QPushButton(i18n.tr('恢复所选段落'))
+        self.excluded_card = excluded = delivery_page.excluded
+        self.excluded_list, self.excluded_empty = excluded.list, excluded.empty
+        self.excluded_title, self.excluded_hint = excluded.title, excluded.hint
+        self.restore_excluded_button = excluded.restore_button
         self.restore_excluded_button.clicked.connect(self._restore_excluded)
-        self.excluded_hint = QLabel(
-            i18n.tr('被排除的段落不进入译文与交付；原文与排除时的译文完整保留。交付包里会附上这份排除清单。'))
-        self.excluded_hint.setObjectName("hint")
-        self.excluded_hint.setWordWrap(True)
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        excluded_card = Card()
-        # F11：0 条时整张卡片不出现（原来一个空状态占满一张卡）。
-        self.excluded_card = excluded_card
-        excluded_card.setVisible(False)
-        excluded_layout = QVBoxLayout(excluded_card)
-        excluded_layout.setContentsMargins(16, 14, 16, 14)
-        excluded_layout.setSpacing(8)
-        self.excluded_title = QLabel(i18n.tr('已排除段落（0）'))
-        self.excluded_title.setObjectName("cardTitle")
-        excluded_layout.addWidget(self.excluded_title)
-        excluded_layout.addWidget(self.excluded_hint)
-        excluded_actions = QHBoxLayout()
-        excluded_layout.addLayout(excluded_actions)
-        excluded_actions.addWidget(self.excluded_list, 1)
-        excluded_actions.addWidget(self.restore_excluded_button)
-        self.excluded_empty = style_module.EmptyState(
-            icon="check-circle", title=i18n.tr('没有被排除的段落'),
-            hint=i18n.tr('排除的段落会出现在这里，并附在交付包中；恢复后段落回到工作台。'))
-        excluded_layout.addWidget(self.excluded_empty)
-
-        # 交付页内容随清单长度变化：套一层滚动区，窗口不高时整页滚动，
-        # 而不是把最后一组文件挤成半行。
-        delivery_content = QWidget()
-        delivery_content.setObjectName("pageCanvas")
-        delivery_column = QWidget()
-        delivery_column.setMaximumWidth(panel.MAX_WIDTH)
-        delivery_content_layout = QVBoxLayout(delivery_column)
-        delivery_content_layout.setContentsMargins(0, theme_module.SPACE["lg"], 0, 0)
-        delivery_content_layout.setSpacing(theme_module.SPACE["md"])
-        delivery_content_layout.addWidget(panel)
-        delivery_content_layout.addWidget(excluded_card)
-        delivery_content_layout.addStretch(1)
-        delivery_centre = QHBoxLayout(delivery_content)
-        delivery_centre.setContentsMargins(0, 0, 0, 0)
-        delivery_centre.addStretch(1)
-        delivery_centre.addWidget(delivery_column, 100)
-        delivery_centre.addStretch(1)
-        delivery_scroll = QScrollArea()
-        delivery_scroll.setWidgetResizable(True)
-        delivery_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        delivery_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        delivery_scroll.viewport().setAutoFillBackground(False)
-        delivery_scroll.setWidget(delivery_content)
-
-        delivery_page = QWidget()
-        delivery_page_layout = QVBoxLayout(delivery_page)
-        delivery_page_layout.setContentsMargins(0, 0, 0, 0)
-        delivery_page_layout.addWidget(delivery_scroll)
 
         # 页面容器：沿用 QTabWidget（页面增删、可见性、`setCurrentWidget` 都现成），
         # 但它自己的标签栏不显示——导航由头部的阶段步骤条承担（见 `show_page`）。
@@ -1860,7 +1807,7 @@ class WorkbenchView(QWidget):
             "report": self.report_panel, "cases": self.cases_panel,
             "qa": self.qa_panel,
         }
-        self.tabs.currentChanged.connect(lambda _index: self._sync_stage_page())
+        self.tabs.currentChanged.connect(lambda _index: (self._sync_stage_page(), self._sync_page_margins()))
         self._followup_count = 0
         self._terms_blocked = False
         self._sync_academic_tabs()
@@ -1871,10 +1818,10 @@ class WorkbenchView(QWidget):
         layout.addWidget(header_card)
         body = self._body = QVBoxLayout()
         layout.addLayout(body, 1)
-        body.setContentsMargins(20, 12, 20, 12)
         body.setSpacing(10)
         body.addWidget(self.terms_gate)
         body.addWidget(self.tabs, 1)
+        self._sync_page_margins()
 
         # ⌘↩：编辑框里由编辑框自己接住（保存并进入下一段）；焦点在表格时是"下一段"。
         next_shortcut = QAction(i18n.tr('下一段'), self)
@@ -2353,6 +2300,11 @@ class WorkbenchView(QWidget):
         # 长语言（俄语）里操作台的宽度下限必须重新取一次，否则右栏会被挤窄、
         # 按钮被裁掉半句。
         self._sync_inspector_min()
+
+    def _sync_page_margins(self) -> None:
+        """交付页铺满到窗口边、底栏通栏；其余几页还是四周留白。"""
+        full = self.tabs.currentWidget() is self._pages["deliver"]
+        self._body.setContentsMargins(*((0, 0, 0, 0) if full else (20, 12, 20, 12)))
 
     def show_page(self, page_id: str) -> None:
         """切到某一页（页面 id 见 `_pages`）。步骤条、跳转链接与测试都走这一个入口。
@@ -3295,7 +3247,7 @@ class WorkbenchView(QWidget):
                 hint.setVisible(False)
 
     def _sync_stage_action(self) -> None:
-        """头部的"下一步"主按钮。交付页自己有「冻结交付」/「去处理」，
+        """头部的"下一步"主按钮。交付页自己有「生成交付」/「去处理」，
         在那一页头部就不再放一个做同一件事的主按钮——一屏只有一个主按钮。"""
         action = getattr(self, "_stage_action", None)
         on_deliver = self.current_page_id() == "deliver"
@@ -4557,8 +4509,7 @@ class WorkbenchView(QWidget):
         issues = preview.get("issues") or []
         detail = (i18n.tr("；还需处理：{v0}",
                           v0=_elide("；".join(i18n.tr_dynamic(str(i)) for i in issues), 200))
-                  if issues
-                  else i18n.tr("；交付文件按任务声明生成，冻结后不可修改。"))
+                  if issues else "")
         missing = [index for index, pair in enumerate(self._state.get("pairs") or [])
                    if not pair.get("excluded") and not str(pair.get("target") or "").strip()]
         if missing:
@@ -4582,12 +4533,12 @@ class WorkbenchView(QWidget):
                      if blocking else i18n.tr('去处理必须处理的问题'))
         if snapshot.get("current"):
             deliver_label = i18n.tr(
-                '已冻结交付 v{v0}',
+                '已交付 v{v0}',
                 v0=(snapshot.get("latest") or {}).get("snapshot_version"))
         elif preview.get("can_deliver"):
-            deliver_label = i18n.tr('冻结交付（生成 v{v0}）', v0=len(self._snapshots) + 1)
+            deliver_label = i18n.tr('生成交付 v{v0}', v0=len(self._snapshots) + 1)
         else:
-            deliver_label = i18n.tr('审校完成后冻结交付')
+            deliver_label = i18n.tr('审校完成后生成交付')
         # 有没有冻结版本：`current` 为假时也要看 `latest` 与已载入的快照——刷新被节流、
         # 或工作版本后来偏离时，成品仍然存在，不能因此把封面收起来（审查阻断项 4）。
         latest = (snapshot.get("latest")
@@ -4599,6 +4550,8 @@ class WorkbenchView(QWidget):
             source_name=str(self._state.get("filename") or ""),
             integrity=bool(snapshot.get("integrity", True)))
         panel = self.delivery
+        panel.set_book(_Book.of(self.job_id, self._state))
+        panel.set_planned(() if frozen or not self.job_id else planned_outputs(self._state))
         panel.set_model(model)
         diverged = bool(snapshot.get("diverged")) or (
             frozen and bool(self._state.get("p2_done"))
@@ -4616,17 +4569,7 @@ class WorkbenchView(QWidget):
             show_gate=(not frozen) or diverged)
         self.export_button.setEnabled(bool(self._state.get("p2_done")))
         self.save_snapshot_button.setEnabled(latest is not None)
-        if frozen:
-            filename = str(self._state.get("filename") or "")
-            # 键必须带任务标识：两个任务同名文件（都叫 report.docx）时，
-            # 只看文件名会让 B 继续显示 A 的第一页封面。
-            cover_key = (self.job_id, filename)
-            if getattr(self, "_delivery_cover_name", None) != cover_key:
-                self._delivery_cover_name = cover_key
-                self.delivery_cover.set_document(
-                    filename, len(self._state.get("pairs") or []))
-                self._request_delivery_cover(filename)
-        # 补生成只在"交付已是当前版本"或"现在就能冻结"时出现：其余时候点了也会被
+        # 补生成只在"交付已是当前版本"或"现在就能交付"时出现：其余时候点了也会被
         # 门禁拒绝，不如不给这个入口。
         offer = bool(snapshot.get("current") or preview.get("can_deliver"))
         panel.set_supplements(self.job_id,
@@ -4643,24 +4586,6 @@ class WorkbenchView(QWidget):
                 self.job_id, version, name)
 
         return resolve
-
-    def _request_delivery_cover(self, filename: str) -> None:
-        """交付页的成品封面：用文档真实的第一页（与首页卡片同一个预览缓存）。"""
-        from . import thumbnails
-
-        loader = thumbnails.loader()
-        if not getattr(self, "_delivery_preview_connected", False):
-            loader.ready.connect(self._delivery_cover_ready)
-            self._delivery_preview_connected = True
-        image = loader.request(self.job_id, adapter.source_path(self.job_id), filename)
-        if image is not None and not image.isNull():
-            self.delivery_cover.set_image(image)
-
-    def _delivery_cover_ready(self, job_id: str) -> None:
-        if job_id != self.job_id or not self.delivery.model().frozen:
-            return
-        filename = str(self._state.get("filename") or "")
-        self._request_delivery_cover(filename)
 
     def _go_fix_blocking(self) -> None:
         """F3：从门禁页一步跳到第一处必须处理的段落（并留在审校/翻译页上处理）。"""

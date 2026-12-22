@@ -204,7 +204,6 @@
   "{v0}（{v1} · 实验）": "{v0} ({v1} · Experimental)",
   "{v0}（{v1}）": "{v0} ({v1})",
   "{v0}（沿用翻译）": "{v0} (heredado de traducción)",
-  "{v0}，{v1}": "{v0}, {v1}",
   "{v0}：原文 {v1} 词 / {v2} 字符 → 译文 {v3} 词 / {v4} 字符": "{v0}: original {v1} palabras / {v2} caracteres → traducción {v3} palabras / {v4} caracteres",
   "{v0}：自动化运行不打开系统面板，交付文件由调用方直接写出。": "{v0}: la ejecución automatizada no abre paneles del sistema; el archivo de entrega lo escribe directamente quien la invoca.",
   "…还有 {v0} 处未显示": "…{v0} más no mostrados",
