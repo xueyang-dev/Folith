@@ -346,6 +346,7 @@ class ProjectsView(QWidget):
         self._fill_nav()
         self._detail_cache.clear()          # 列表刷新 = 有东西变了（确认、移动……）：重新读
         self._request_detail(use_cache=False)
+        transitions.changed(self)
 
     def _exists(self, key: str) -> bool:
         if key == "unsorted":
@@ -553,6 +554,7 @@ class ProjectsView(QWidget):
         if same:
             return
         self._apply_detail_now(detail)
+        transitions.changed(self)
 
     def _apply_detail_now(self, detail: dict) -> None:
         self._detail = detail or {}

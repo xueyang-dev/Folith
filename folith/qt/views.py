@@ -3378,7 +3378,7 @@ class WorkbenchView(QWidget):
 
         # 拖拽有 4px 死区、Esc 撤销、双击把那一栏恢复默认宽度；原页拖得太窄就收起。
         translation_split = components.ResizeSplitter(Qt.Orientation.Horizontal, self)
-        self.right_panel = components.SlidingPanel(inspector_scroll)
+        self.right_panel = components.PanelSlot(inspector_scroll)
         self._inspector_width = self.INSPECTOR_WIDTH
         # 段落表放在一张卡片上（E 层次 v2）：表格本身透明，卡片给出圆角面和投影，
         # 与右侧检查器同一层级，不再是"一块带发丝线的白板 + 一块阴影卡"两种材质。
@@ -3745,7 +3745,7 @@ class WorkbenchView(QWidget):
         self.left_stack.addWidget(self.terms_side)
         self.left_stack.addWidget(self.outline_panel)
         self.left_stack.addWidget(self.concordance_side)
-        self.source_clip = components.ClippedWidget(self.left_stack, 400)
+        self.source_clip = components.PanelSlot(self.left_stack, 400)
         self._source_open = False
         self._left_mode = "source"
         self._source_locate_pending = False
@@ -4512,11 +4512,12 @@ class WorkbenchView(QWidget):
                 key="translation-columns", kind="source")
         if not self._column_stage.hold():
             self._layout_translation_columns()
+            self._place_inline_editor()  # now: rows must not move once this returns
             return
         self.pdf_panel.set_render_deferred(True)
         self._apply_column_sizes()
-        self._settle_row_heights()
         self._place_inline_editor()
+        self._settle_row_heights()
         self._column_stage.play(finished=self._resume_source_render)
 
     def _escape_pressed(self) -> None:
@@ -5193,7 +5194,6 @@ class WorkbenchView(QWidget):
 
     def _apply_column_sizes(self) -> None:
         self.source_clip.setVisible(self.left_open())
-        self.right_panel.settle(False)
         sizes = self._translation_column_sizes()
         self.right_panel.setVisible(bool(sizes[-1]))
         self.translation_split.setSizes(sizes)
@@ -7148,6 +7148,8 @@ class WorkbenchView(QWidget):
             self._applying_heights = False
         if self._heights_pending:
             self._height_timer.start()
+        elif resized:
+            transitions.changed(self)
         if resized and self._term_focus is not None:
             self._term_marker_refresh.start()
 

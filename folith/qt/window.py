@@ -328,14 +328,14 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         # 侧栏属于窗口而不是任务库：任务库 / 项目页切换时它一直在左侧，
         # 「任务库」导航项就是返回入口。进入工作台时收起，把宽度留给段落网格。
         self.sidebar = self.home.take_sidebar()
-        self.sidebar_clip = components.ClippedWidget(self.sidebar, HomeView.SIDEBAR_WIDTH)
+        self.sidebar_clip = components.PanelSlot(self.sidebar, HomeView.SIDEBAR_WIDTH)
         self.sidebar_clip.setFixedWidth(HomeView.SIDEBAR_WIDTH)
         shell = components.ShellCanvas(self)
         shell_layout = QHBoxLayout(shell)
         shell_layout.setContentsMargins(0, 0, 0, 0)
         shell_layout.setSpacing(0)
         shell_layout.addWidget(self.sidebar_clip)
-        self.stack_clip = components.TrailingClip(self.stack)
+        self.stack_clip = components.PageSlot(self.stack)
         self.sheet = components.Sheet(self.stack_clip)
         shell_layout.addWidget(self.sheet, 1)
         self.setCentralWidget(shell)

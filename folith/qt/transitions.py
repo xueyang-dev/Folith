@@ -41,8 +41,6 @@ class Stage(QWidget):
     """Cover ``area`` with its previous picture, then fade to the current one."""
 
     KEY = "stage"
-    #: Past this point the live page is about to show anyway.
-    LATEST_REFRESH = 0.9
 
     def __init__(self, area: QWidget, *, driver: motion.Motion | None = None,
                  key: str = "", kind: str = "fade", parent: QWidget | None = None) -> None:
@@ -54,7 +52,7 @@ class Stage(QWidget):
         self._after: QPixmap | None = None
         self._value = 0.0
         self._held = False
-        self._stale = False
+        self._stale = 0
         self._waiting: list = []
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
@@ -81,6 +79,11 @@ class Stage(QWidget):
         self.raise_()
         return picture
 
+    def _inside_another(self) -> bool:
+        return any(isValid(stage) and isValid(stage.area())
+                   and stage.area().isAncestorOf(self._area)
+                   for stage in _covering if stage is not self)
+
     # ---- the transition -------------------------------------------------------
     def playing(self) -> bool:
         return self._held or self._driver.running(self._key)
@@ -88,6 +91,10 @@ class Stage(QWidget):
     def hold(self) -> bool:
         """Keep showing the present state; False when nothing should move."""
         if motion.reduced() or not self._area.isVisible() or self._area.size().isEmpty():
+            self.release()
+            return False
+        if self._inside_another():
+            # The whole page is on its way in already: one movement at a time.
             self.release()
             return False
         self._before = self._picture()  # includes this stage while it is playing
@@ -108,6 +115,7 @@ class Stage(QWidget):
             self.when_done(finished)
         if not self._held:
             self._settle()
+            changed(self._area)
             return
         self._held = False
         self._value = 0.0
@@ -130,8 +138,13 @@ class Stage(QWidget):
             self._settle()
 
     def refresh(self) -> None:
-        """The live page changed: show its new state from the next frame on."""
-        self._stale = self._after is not None
+        """The live page changed: show its new state in a moment.
+
+        Not in the very next frame: Qt shows a widget that was just added to a
+        layout one turn of the event loop later.
+        """
+        if not self._stale and self._after is not None:
+            self._stale = 2
 
     def release(self) -> None:
         """Show the live page now."""
@@ -145,17 +158,21 @@ class Stage(QWidget):
         if self._after is None and 0.0 < value < 1.0:
             self._after = self._picture_below()
             self._arrive()
-        elif self._stale and value < self.LATEST_REFRESH:
-            self._after = self._picture_below()
-            self._renew()
-        self._stale = False
+        self._catch_up()
         self.update()
+
+    def _catch_up(self) -> None:
+        if self._stale:
+            self._stale -= 1
+            if not self._stale:
+                self._after = self._picture_below()
+                self._renew()
 
     def _settle(self) -> None:
         _covering.discard(self)
         self.hide()
         self._before = self._after = None
-        self._stale = False
+        self._stale = 0
         self._forget()
         waiting, self._waiting = self._waiting, []
         for callback in waiting:
@@ -263,6 +280,7 @@ class PageStage(Stage):
 
     def _move_edge(self, value: float) -> None:
         self._edge = value
+        self._catch_up()
         self.update()
 
     def _edge_done(self) -> None:

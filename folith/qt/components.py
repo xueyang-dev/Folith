@@ -55,106 +55,38 @@ def _tokens() -> dict[str, str]:
 # --------------------------------------------------------------------------
 # Icon badge
 # --------------------------------------------------------------------------
-class SlidingPanel(QWidget):
-    """Inspector and replacement drawer, clipped at their final text widths.
+class PanelSlot(QWidget):
+    """A place in a layout for one panel, which always fills it.
 
-    The splitter resizes this container; its children keep their final widths
-    during a transition, so their paragraphs do not wrap on every frame.
+    The slot reports no size of its own: the splitter or shell decides, whatever
+    the panel would like.  Its opening and closing is a picture (see
+    ``transitions``), so the panel is laid out at its final width only.
     """
 
-    def __init__(self, inspector: QWidget, parent=None) -> None:
+    def __init__(self, content: QWidget, width: int = 0, parent=None) -> None:
         super().__init__(parent)
-        self.inspector = inspector
-        inspector.setParent(self)
-        self.drawer: QWidget | None = None
-        self.fraction = 0.0
-        self._widths: tuple[int, int] | None = None
-
-    def set_drawer(self, drawer: QWidget) -> None:
-        self.drawer = drawer
-        drawer.setParent(self)
-        drawer.hide()
-
-    def begin(self, inspector_width: int, drawer_width: int) -> None:
-        self._widths = (inspector_width, drawer_width)
-        self._place()
-        self.inspector.show()
-        if self.drawer is not None:
-            self.drawer.show()
-            self.drawer.raise_()
-
-    def set_fraction(self, fraction: float) -> None:
-        self.fraction = fraction
-        self._place()
-
-    def settle(self, open_: bool) -> None:
-        self._widths = None
-        open_ = bool(open_) and self.drawer is not None
-        self.fraction = float(open_)
-        self.inspector.setVisible(not open_)
-        if self.drawer is not None:
-            self.drawer.setVisible(open_)
-        self._place()
-
-    def _place(self) -> None:
-        if self.drawer is None:
-            self.inspector.setGeometry(self.rect())
-            return
-        iw, dw = self._widths or (self.width(), self.width())
-        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        self.inspector.setGeometry(QRect(0 if rtl else self.width() - iw, 0, iw, self.height()))
-        offset = round((1.0 - self.fraction) * dw)
-        self.drawer.setGeometry(QRect(-offset if rtl else self.width() - dw + offset,
-                                      0, dw, self.height()))
+        self.content = content
+        content.setParent(self)
+        content.show()
+        if width:
+            self.resize(width, self.height())
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self._place()
+        self.content.setGeometry(self.rect())
 
 
-class ClippedWidget(QWidget):
-    """Reveal a fixed-width panel without rewrapping its contents each frame."""
+class PageSlot(PanelSlot):
+    """A slot whose size hints come from its page.
 
-    def __init__(self, content: QWidget, width: int, parent=None) -> None:
-        super().__init__(parent)
-        self.content, self.content_width = content, width
-        content.setParent(self)
-        content.show()
-        self.resize(width, self.height())
-
-    def freeze(self, width: int | None) -> None:
-        self.content_width = width
-        self._place()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._place()
-
-    def _place(self) -> None:
-        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        width = self.content_width if self.content_width is not None else self.width()
-        self.content.setGeometry(self.width() - width if rtl else 0, 0, width, self.height())
-
-
-class TrailingClip(QWidget):
-    """Hold a page at a fixed width while its container resizes, anchored to
-    the trailing edge -- the way a macOS sidebar collapses: the page slides out
-    from under the sidebar instead of being re-laid out on every frame.
-
-    ``freeze(None)`` lets the page follow the container again.  Size hints come
-    from the page, so the window's minimum size is unchanged.
+    F1（2026-11-04 UI 审查）：内容页的最小尺寸变了，外壳布局却还拿着建窗时的
+    缓存 —— 实测窗口最小宽度偏小 304–499px（870 这个偏小下限会把首页压到它自身
+    的最小宽度以下）。这里把内容页的 LayoutRequest 转成自己的 updateGeometry()，
+    让父布局重新问一次 sizeHint / minimumSizeHint。
     """
 
     def __init__(self, content: QWidget, parent=None) -> None:
-        super().__init__(parent)
-        self.content = content
-        self.content_width: int | None = None
-        content.setParent(self)
-        content.show()
-        # F1（2026-11-04 UI 审查）：内容页的最小尺寸变了，外壳布局却还拿着建窗时的
-        # 缓存 —— 实测窗口最小宽度偏小 304–499px（870 这个偏小下限会把首页压到它自身
-        # 的最小宽度以下）。这里把内容页的 LayoutRequest 转成自己的 updateGeometry()，
-        # 让父布局重新问一次 sizeHint / minimumSizeHint。
+        super().__init__(content, parent=parent)
         content.installEventFilter(self)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 命名
@@ -162,25 +94,11 @@ class TrailingClip(QWidget):
             self.updateGeometry()
         return super().eventFilter(watched, event)
 
-    def freeze(self, width: int | None) -> None:
-        self.content_width = width
-        self._place()
-
     def sizeHint(self) -> QSize:  # noqa: N802
         return self.content.sizeHint()
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return self.content.minimumSizeHint()
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        self._place()
-
-    def _place(self) -> None:
-        width = self.content_width if self.content_width is not None else self.width()
-        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        # LTR: the sidebar is on the left, so the page keeps its right edge.
-        self.content.setGeometry(0 if rtl else self.width() - width, 0, width, self.height())
 
 
 class ButtonActivity(QObject):
@@ -1112,9 +1030,25 @@ class Sheet(QWidget):
         self._lead = 0
         self.setObjectName("transparent")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, self.GAP, self.GAP, self.GAP)
         layout.setSpacing(0)
         layout.addWidget(content)
+        self._sync_margins()
+
+    def _sides(self) -> tuple[int, int]:
+        """左、右留边：靠侧栏的一侧是 ``_lead``，窗口外沿是 GAP；RTL 时镜像。"""
+        if self.layoutDirection() == Qt.LayoutDirection.RightToLeft:
+            return self.GAP, self._lead
+        return self._lead, self.GAP
+
+    def _sync_margins(self) -> None:
+        left, right = self._sides()
+        self.layout().setContentsMargins(left, self.GAP, right, self.GAP)
+        self.update()
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.LayoutDirectionChange:
+            self._sync_margins()
 
     def set_leading_gap(self, gap: int) -> None:
         """侧栏收起时（工作台），页面左边也留出与右边相同的间隙，圆角不贴窗口边。"""
@@ -1122,14 +1056,14 @@ class Sheet(QWidget):
         if gap == self._lead:
             return
         self._lead = gap
-        self.layout().setContentsMargins(gap, self.GAP, self.GAP, self.GAP)
-        self.update()
+        self._sync_margins()
 
     def leading_gap(self) -> int:
         return self._lead
 
     def _sheet_rect(self) -> QRectF:
-        return QRectF(self._lead, self.GAP, self.width() - self.GAP - self._lead,
+        left, right = self._sides()
+        return QRectF(left, self.GAP, self.width() - left - right,
                       self.height() - 2 * self.GAP)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名

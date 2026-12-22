@@ -55,6 +55,7 @@ class FrameClock:
         self._timer.timeout.connect(self._timer_beat)
         self._last = 0.0
         self._last_beat = 0.0
+        self._due = 0.0
         self._period = 1 / 60
 
     def add(self, client, widget=None) -> None:
@@ -73,7 +74,7 @@ class FrameClock:
         rate = screen.refreshRate() if screen is not None else 60.0
         self._period = 1 / (rate if rate and rate > 1 else 60.0)
         # The first step covers one frame, not the work that led up to it.
-        self._last = self._last_beat = 0.0
+        self._last = self._last_beat = self._due = 0.0
         if QGuiApplication.platformName() in _HEADLESS or screen is None:
             self._timer.start(max(1, round(self._period * 1000)))
             return
@@ -89,8 +90,12 @@ class FrameClock:
     def _display_beat(self) -> None:
         if not self._clients:
             return
-        # Platforms without a display link answer after a few milliseconds.
-        if time.perf_counter() - self._last_beat >= 0.6 * self._period:
+        # A platform without a display link answers after a few milliseconds;
+        # keep to the rate of the screen then.  A real one is never early enough
+        # to be turned away.
+        now = time.perf_counter()
+        if now >= self._due - 0.4 * self._period:
+            self._due = max(self._due, now - self._period) + self._period
             self.beat()
         if self._clients and self._window is not None:
             self._window.requestUpdate()
