@@ -122,11 +122,62 @@ def _is_auto_frozen_provenance(value: Any) -> bool:
 
 def is_auto_locked_entry(entry: Mapping[str, Any]) -> bool:
     """Whether a Book Bible entry is locked automatically, not by a human."""
+    if entry.get("confirmed") is True:
+        return False
+    if entry.get("auto_locked") is True:
+        return True
+    if entry.get("auto_locked") is False:
+        return False
     if _is_auto_frozen_provenance(entry.get("provenance")):
         return True
     if _is_auto_frozen_provenance(entry.get("origin")):
         return True
     return str(entry.get("status") or "").strip() == "auto_locked"
+
+
+_HUMAN_GLOSSARY_ACTION_NAMES = frozenset({
+    "glossary_entry_updated",
+    "glossary_status_updated",
+})
+_NON_HUMAN_ACTOR_TOKENS = frozenset({
+    "pipeline", "source_update", "system", "worker", "auto", "auto_repair",
+    "deterministic", "scheduler", "model", "llm", "ai", "assistant", "bot",
+    "gpt", "claude", "deepseek", "agent", "rule", "mcp",
+    "系统", "自动", "自动流程", "模型", "规则",
+})
+
+
+def _is_human_action(action: Mapping[str, Any]) -> bool:
+    actor_type = str(action.get("actor_type") or "").strip().casefold()
+    if actor_type and actor_type not in {"human", "user"}:
+        return False
+    actor = str(action.get("actor") or "").strip().casefold()
+    if not actor:
+        return False
+    if actor in _NON_HUMAN_ACTOR_TOKENS:
+        return False
+    for token in _NON_HUMAN_ACTOR_TOKENS:
+        if actor.startswith(f"{token}:") or actor.startswith(f"{token}_") \
+                or actor.startswith(f"{token}-"):
+            return False
+    return True
+
+
+def _human_modified_glossary_ids(state: Mapping[str, Any]) -> set[str]:
+    modified: set[str] = set()
+    for action in state.get("human_actions") or ():
+        if not isinstance(action, Mapping):
+            continue
+        if str(action.get("action") or "").strip() \
+                not in _HUMAN_GLOSSARY_ACTION_NAMES:
+            continue
+        finding_id = str(action.get("finding_id") or "").strip()
+        if not finding_id.startswith("glossary:"):
+            continue
+        entry_id = finding_id[len("glossary:"):]
+        if entry_id and _is_human_action(action):
+            modified.add(entry_id)
+    return modified
 
 
 def _entry_usage(entry: Mapping[str, Any]) -> str:
@@ -564,7 +615,9 @@ def _entry_id(unit: Mapping[str, Any]) -> str:
     return _unit_id(unit)
 
 
-def _public_entry(unit: Mapping[str, Any], paragraphs: Sequence[str]) -> dict[str, Any]:
+def _public_entry(unit: Mapping[str, Any], paragraphs: Sequence[str],
+                  *, human_modified_ids: Optional[set[str]] = None
+                  ) -> dict[str, Any]:
     segments = _occurrence_indexes(unit, paragraphs)
     if not segments and unit.get("_hints"):
         segments = sorted({int(value) for value in unit.get("_hints") or []
@@ -575,10 +628,13 @@ def _public_entry(unit: Mapping[str, Any], paragraphs: Sequence[str]) -> dict[st
     aliases = list(unit.get("aliases") or [])
     members = [dict(member) for member in unit.get("members") or []
                if isinstance(member, Mapping)]
+    entry_id = _entry_id(unit)
     provenance = str(unit.get("provenance") or "")
-    auto_locked = _is_auto_frozen_provenance(provenance)
+    human_modified = bool(entry_id and human_modified_ids
+                          and entry_id in human_modified_ids)
+    auto_locked = _is_auto_frozen_provenance(provenance) and not human_modified
     entry = {
-        "id": _entry_id(unit),
+        "id": entry_id,
         "kind": kind,
         "category": (
             "concept" if kind == "concept"
@@ -883,10 +939,12 @@ def build_book_bible(state: Optional[Mapping[str, Any]], *,
         state = dict(state)
         state["section_digests"] = list(section_digests)
     units = _authority_units(state, texts)
+    human_modified_ids = _human_modified_glossary_ids(state)
     confirmed: list[dict[str, Any]] = []
     auto_locked: list[dict[str, Any]] = []
     for unit in units:
-        entry = _public_entry(unit, texts)
+        entry = _public_entry(unit, texts,
+                              human_modified_ids=human_modified_ids)
         if entry.get("confirmed"):
             confirmed.append(entry)
         elif is_auto_locked_entry(entry):

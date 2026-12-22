@@ -118,3 +118,87 @@ def test_approval_proposals_skip_auto_frozen_and_runtime_still_enforces_it():
     assert any(row["source"] == "pending term" for row in proposals)
     assert book_bible.approved_rule_records(state) == []
     assert book_bible_runtime.derive_runtime(state).rules
+
+
+def test_user_updated_auto_frozen_entry_becomes_confirmed(tmp_path, monkeypatch):
+    import core
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "oc360b-user-edit"
+    state = core.new_job_state("book.docx")
+    state["glossary"] = core.normalize_glossary([{
+        "id": "auto-term", "source": "Mr. Bingley", "target": "彬格莱先生",
+        "preferred": "彬格莱先生", "status": "locked",
+        "behavior": "translate", "origin": "auto_frozen",
+    }])
+    core.save_job_state(job_id, state)
+    updated, ok, message = core.update_glossary_entry(
+        job_id, "auto-term", preferred="宾利先生")
+    assert ok, message
+    assert updated["glossary"][0]["origin"] == "auto_frozen"
+    action = updated["human_actions"][-1]
+    assert action["action"] == "glossary_entry_updated"
+    assert action["finding_id"] == "glossary:auto-term"
+    assert action["actor"] == "user"
+
+    bible = book_bible.build_book_bible(updated)
+    entry = next(item for item in bible["entries"]
+                 if item["id"] == "auto-term")
+    assert entry["confirmed"] is True
+    assert entry["status"] == "confirmed"
+    assert entry["auto_locked"] is False
+    assert entry["provenance"] == "auto_frozen"
+    assert bible["auto_locked"] == []
+    assert [item["source"] for item in bible["confirmed"]] == ["Mr. Bingley"]
+
+
+@pytest.mark.parametrize("action", [
+    {"action": "glossary_entry_updated", "finding_id": "glossary:auto-1",
+     "actor": "system", "actor_type": "human"},
+    {"action": "glossary_entry_updated", "finding_id": "glossary:auto-1",
+     "actor": "model", "actor_type": "human"},
+    {"action": "glossary_entry_updated", "finding_id": "glossary:auto-1",
+     "actor": "user", "actor_type": "model"},
+    {"action": "glossary_entry_updated", "finding_id": "glossary:auto-1",
+     "actor": "auto", "actor_type": "human"},
+    {"action": "glossary_entry_updated", "finding_id": "glossary:auto-1",
+     "actor": "worker", "actor_type": "human"},
+    {"action": "glossary_status_updated", "finding_id": "glossary:auto-1",
+     "actor": "system", "actor_type": "human"},
+])
+def test_automatic_action_records_do_not_make_auto_frozen_confirmed(action):
+    state = _state()
+    state["human_actions"] = [dict(action)]
+    bible = book_bible.build_book_bible(state)
+    entry = next(item for item in bible["entries"]
+                 if item["source"] == "auto term")
+    assert entry["confirmed"] is False
+    assert entry["status"] == "auto_locked"
+    assert entry["auto_locked"] is True
+    assert entry["provenance"] == "auto_frozen"
+
+
+def test_batch_status_change_leaves_a_human_record_that_confirms(tmp_path,
+                                                                  monkeypatch):
+    import core
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "oc360b-status-edit"
+    state = core.new_job_state("book.docx")
+    state["glossary"] = core.normalize_glossary([{
+        "id": "auto-1", "source": "auto term", "target": "自动译名",
+        "preferred": "自动译名", "status": "provisional",
+        "behavior": "translate", "origin": "auto_frozen",
+    }])
+    core.save_job_state(job_id, state)
+    updated = core.set_glossary_entry_status(job_id, ["auto-1"], "locked")
+    action = updated["human_actions"][-1]
+    assert action["action"] == "glossary_status_updated"
+    assert action["finding_id"] == "glossary:auto-1"
+    assert action["actor"] == "user"
+    bible = book_bible.build_book_bible(updated)
+    entry = next(item for item in bible["entries"]
+                 if item["id"] == "auto-1")
+    assert entry["confirmed"] is True
+    assert entry["auto_locked"] is False
+    assert entry["provenance"] == "auto_frozen"
