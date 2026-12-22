@@ -37,6 +37,9 @@ from .entity_registry import (
     EntityRegistry,
     record_usage,
 )
+from .glossary_human_edits import (
+    human_modified_glossary_ids as _human_modified_glossary_ids,
+)
 
 __all__ = [
     "BIBLE_VERSION",
@@ -133,51 +136,6 @@ def is_auto_locked_entry(entry: Mapping[str, Any]) -> bool:
     if _is_auto_frozen_provenance(entry.get("origin")):
         return True
     return str(entry.get("status") or "").strip() == "auto_locked"
-
-
-_HUMAN_GLOSSARY_ACTION_NAMES = frozenset({
-    "glossary_entry_updated",
-    "glossary_status_updated",
-})
-_NON_HUMAN_ACTOR_TOKENS = frozenset({
-    "pipeline", "source_update", "system", "worker", "auto", "auto_repair",
-    "deterministic", "scheduler", "model", "llm", "ai", "assistant", "bot",
-    "gpt", "claude", "deepseek", "agent", "rule", "mcp",
-    "系统", "自动", "自动流程", "模型", "规则",
-})
-
-
-def _is_human_action(action: Mapping[str, Any]) -> bool:
-    actor_type = str(action.get("actor_type") or "").strip().casefold()
-    if actor_type and actor_type not in {"human", "user"}:
-        return False
-    actor = str(action.get("actor") or "").strip().casefold()
-    if not actor:
-        return False
-    if actor in _NON_HUMAN_ACTOR_TOKENS:
-        return False
-    for token in _NON_HUMAN_ACTOR_TOKENS:
-        if actor.startswith(f"{token}:") or actor.startswith(f"{token}_") \
-                or actor.startswith(f"{token}-"):
-            return False
-    return True
-
-
-def _human_modified_glossary_ids(state: Mapping[str, Any]) -> set[str]:
-    modified: set[str] = set()
-    for action in state.get("human_actions") or ():
-        if not isinstance(action, Mapping):
-            continue
-        if str(action.get("action") or "").strip() \
-                not in _HUMAN_GLOSSARY_ACTION_NAMES:
-            continue
-        finding_id = str(action.get("finding_id") or "").strip()
-        if not finding_id.startswith("glossary:"):
-            continue
-        entry_id = finding_id[len("glossary:"):]
-        if entry_id and _is_human_action(action):
-            modified.add(entry_id)
-    return modified
 
 
 def _entry_usage(entry: Mapping[str, Any]) -> str:
