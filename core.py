@@ -114,6 +114,7 @@ from folith.storage.save_gc import suspend_cycles as _suspend_save_cycles
 from folith.storage import state_journal as _state_journal
 from folith.storage import atomic_file as _atomic_file
 from folith.storage import json_codec as _storage_json
+from folith.engine import tm_persistence as _tm_persistence
 from folith import translation_target as _translation_target
 from folith import finalization as _finalization
 from folith import rendered_qa as _rendered_qa
@@ -4221,18 +4222,13 @@ def load_tm(project_id=None):
     `project_id=None` 表示默认项目（即历史的全局记忆）。
     """
     p = tm_path(project_id)
-    if p.is_file():
-        try:
-            raw = _storage_json.loads(p.read_bytes(), utf8_only=True)
-        except Exception:
-            return _TranslationMemory()
-        return _TranslationMemory({k: v for k, v in raw.items()
-                if isinstance(v, dict)
-                and (v.get("reviewed") or v.get("withdrawn_reason")
-                     or _tm_scope.tm_provenance_tier(v)
-                     == _tm_scope.TM_PROVENANCE_GENERATED)
-                and _tm_eligible(tm_unscope_key(k)[1], v.get("target"))})
-    return _TranslationMemory()
+    # Shared reader: Windows lets a concurrent ReplaceFileW swap the destination.
+    try:
+        raw = _storage_json.loads(
+            _atomic_file.read_shared_bytes(p), utf8_only=True)
+    except Exception as exc:
+        return _tm_persistence.load_failed_tm(exc)
+    return _TranslationMemory(_tm_persistence.clean_tm_entries(raw))
 
 
 #: Parent directories whose TM file we have already created in this process.
@@ -4260,36 +4256,7 @@ def save_tm(tm, project_id=None):
     写路径与 `state.json` 共用同一个紧凑序列化器与"编码一次再写 bytes"的做法；
     目录创建也只在进程内做一次。
     """
-    p = tm_path(project_id)
-    with _persistence_profiler.phase("tm_prepare"):
-        _ensure_tm_dir(p)
-    with _job_lock.exclusive(p.with_suffix(".write.lock")):
-        if isinstance(tm, _TranslationMemory):
-            # The lock covers re-read, delta merge and replacement across tasks
-            # and processes. Unchanged stale entries must not resurrect deletes.
-            merged = dict(load_tm(project_id))
-            for key in tm.baseline.keys() - tm.keys():
-                merged.pop(key, None)
-            for key, value in tm.items():
-                if key not in tm.baseline or value != tm.baseline[key]:
-                    merged[key] = value
-        else:
-            # Explicit replacement mappings (project import/initialisation).
-            merged = dict(tm)
-        tmp = p.with_suffix(".json.tmp")
-        try:
-            with _persistence_profiler.phase("tm_json_serialization") as sink:
-                encoded = _storage_json.dumps(merged)
-                sink.serialized(len(encoded))
-            with _persistence_profiler.phase("tm_file_write") as sink:
-                _write_tm_bytes(tmp, encoded)
-                sink.written(len(encoded))
-            with _persistence_profiler.phase("tm_atomic_replace"):
-                tmp.replace(p)
-        finally:
-            tmp.unlink(missing_ok=True)
-        if isinstance(tm, _TranslationMemory):
-            tm.baseline = {key: dict(value) for key, value in tm.items()}
+    _tm_persistence.save_tm(tm, project_id)
 
 
 

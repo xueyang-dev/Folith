@@ -219,12 +219,11 @@ def _unreadable_tm_warning(project_id: Optional[str]) -> str:
     """
     from folith.engine.tm_store import tm_path
     from folith.storage import json_codec
+    from folith.storage.atomic_file import read_shared_bytes
 
     path = tm_path(project_id)
     try:
-        if not path.is_file():
-            return ""
-        payload = path.read_bytes()
+        payload = read_shared_bytes(path)
     except FileNotFoundError:
         return ""
     except OSError as exc:
