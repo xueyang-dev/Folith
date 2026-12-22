@@ -252,6 +252,35 @@ def test_event_loop_gaps_during_save_stay_under_one_second(client):  # noqa: F81
     assert max(gaps) < 1000.0, f"save blocked the GUI event loop: {max(gaps):.0f} ms"
 
 
+def test_save_notice_activity_read_runs_off_the_gui_thread(client, monkeypatch):  # noqa: F811
+    adapter, app = client["adapter"], client["app"]
+    job_id = _seed_job(client, ["甲。", "乙。", "丙。"])
+    workbench = _open_settled(client, job_id)
+    window = client["window"]
+    gui = threading.get_ident()
+    calls = []
+    real = adapter.activity_events
+
+    def spy(*args, **kwargs):
+        calls.append(threading.get_ident())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, "activity_events", spy)
+    workbench.select_segment(1)
+    workbench.set_editor_text_for_test("乙的人工修改。")
+    window.submit_edit(1)
+    window.flush_edits_now()
+    _settle_save(window, app)
+    loader = getattr(workbench, "_activity_loader", None)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and (loader is None or loader.busy):
+        app.processEvents()
+        time.sleep(0.005)
+    assert loader is not None and not loader.busy
+    assert calls and all(tid != gui for tid in calls), (
+        "the save notice must not read the activity log on the GUI thread")
+
+
 def test_qt_window_lowers_the_gil_switch_interval():
     from folith.qt import bootstrap
 

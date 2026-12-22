@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,23 @@ def _banner_hidden(panel) -> None:
     assert banner is not None
     assert banner.isHidden()
     assert not banner.isVisibleTo(panel)
+
+
+def _wait_activity(view, timeout: float = 5.0) -> None:
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if app is not None:
+            app.processEvents()
+        loader = getattr(view, "_activity_loader", None)
+        if loader is None or not loader.busy:
+            if app is not None:
+                app.processEvents()
+            return
+        time.sleep(0.005)
+    raise AssertionError("activity background read did not finish")
 
 
 @pytest.fixture()
@@ -231,6 +249,8 @@ def test_expected_failures_log_a_visible_line_and_the_next_success_clears_it(
         spec["reset"](bench)
         _install(monkeypatch, spec["fail"])
         spec["call"](bench)
+        if spec["slot"] == "activity":
+            _wait_activity(bench)
         panel = getattr(bench, spec["panel"])
         text = _banner_text(panel)
         assert "/tmp/folith-secret" not in text
@@ -249,6 +269,8 @@ def test_expected_failures_log_a_visible_line_and_the_next_success_clears_it(
         # No cache reset here: a failed render must not stick its skip key.
         _install(monkeypatch, spec["ok"])
         spec["call"](bench)
+        if spec["slot"] == "activity":
+            _wait_activity(bench)
         _banner_hidden(panel)
         if review_slot:
             bench.show_page("translate")

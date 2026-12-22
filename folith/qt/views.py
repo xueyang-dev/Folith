@@ -3561,19 +3561,9 @@ class WorkbenchView(QWidget):
         self.details_panel.apply_run_facts(facts)
 
     def _render_activity(self) -> None:
-        """活动记录按事件日志的签名重读：日志没变就不碰（轮询每秒一次）。"""
-        if not self.job_id:
-            return
-        revision = adapter.activity_signature(self.job_id)
-        signature = f"{self.job_id}|{revision}"
-        if signature == self.activity_panel.signature():
-            return
-        rows = self._models.get("activity") if self._models.get("activity_signature") == revision else None
-        with render_guard.protect(self.activity_panel, "activity") as guard:
-            if rows is None: rows = adapter.activity_events(self.job_id, state=self._state)
-        if guard.failed:
-            rows, signature = [], ""
-        self.activity_panel.set_rows((rows or [])[-50:], signature=signature)
+        """活动记录按事件日志的签名重读；无现成投影时后台读取（#1009）。"""
+        from . import _workbench_activity
+        _workbench_activity.render_activity(self)
 
     def _render_terms(self, *, force: bool = False) -> None:
         key = (self.job_id, self._domain_version("terms"))

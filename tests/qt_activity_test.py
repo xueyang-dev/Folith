@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -115,6 +117,18 @@ def test_panel_shows_an_empty_hint_then_the_timeline(qapp):
     assert panel.texts()[0].startswith("✓") and panel.texts()[1].startswith("✕")
 
 
+def _pump_activity(app, bench, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()
+        loader = getattr(bench, "_activity_loader", None)
+        if loader is None or not loader.busy:
+            app.processEvents()
+            return
+        time.sleep(0.005)
+    raise AssertionError("activity background read did not finish")
+
+
 def test_workbench_rereads_only_when_the_log_changes(qapp, job, monkeypatch):
     from folith.qt import views
 
@@ -123,16 +137,102 @@ def test_workbench_rereads_only_when_the_log_changes(qapp, job, monkeypatch):
     state = adapter.load_state(job)
     bench.load(job, adapter.EngineConfig(target_lang="简体中文"), state,
                adapter.segment_rows(job, state), [])
+    _pump_activity(qapp, bench)
     assert len(bench.activity_panel.texts()) == 1
     calls = []
     original = adapter.activity_events
     monkeypatch.setattr(adapter, "activity_events",
                         lambda *a, **k: calls.append(1) or original(*a, **k))
     bench.apply(job, state, adapter.segment_rows(job, state), {}, [])
+    _pump_activity(qapp, bench)
     assert calls == [], "日志没变不应重读"
     _write_events(job, [_event("llm_request_started"), _event("job_completed")])
     bench.apply(job, state, adapter.segment_rows(job, state), {}, [])
+    _pump_activity(qapp, bench)
     assert calls == [1] and len(bench.activity_panel.texts()) == 2
+
+
+def test_activity_read_is_background_and_stale_result_cannot_overwrite_newer(
+        qapp, job, monkeypatch):
+    from folith.qt import views
+
+    _write_events(job, [_event("llm_request_started")])
+    bench = views.WorkbenchView()
+    state = adapter.load_state(job)
+    bench.load(job, adapter.EngineConfig(target_lang="简体中文"), state,
+               adapter.segment_rows(job, state), [])
+    _pump_activity(qapp, bench)
+
+    gui = threading.get_ident()
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    real = adapter.activity_events
+
+    def slow(*args, **kwargs):
+        calls.append(threading.get_ident())
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, "activity_events", slow)
+    _write_events(job, [_event("llm_request_started"), _event("job_completed")])
+    bench.apply(job, state, adapter.segment_rows(job, state), {}, [])
+    assert entered.wait(2), "activity read should run on a worker"
+    assert calls == [calls[0]] and calls[0] != gui
+
+    # A newer save/log revision lands while the old read is still in flight.
+    _write_events(job, [_event("llm_request_started"), _event("job_completed"),
+                        _event("llm_request_started")])
+    bench.apply(job, state, adapter.segment_rows(job, state), {}, [])
+    release.set()
+    _pump_activity(qapp, bench)
+    assert len(calls) == 2 and all(tid != gui for tid in calls)
+    assert len(bench.activity_panel.texts()) == 3
+    assert bench.activity_panel.signature() == f"{job}|{adapter.activity_signature(job)}"
+
+
+def test_task_switch_drops_an_inflight_activity_result(qapp, job, monkeypatch):
+    from folith.qt import views
+
+    other = "activity000000002"
+    core.save_job_state(other, core.new_job_state("other.docx"))
+    _write_events(job, [_event("llm_request_started")])
+    _write_events(other, [_event("job_completed")])
+    bench = views.WorkbenchView()
+    config = adapter.EngineConfig(target_lang="简体中文")
+    state = adapter.load_state(job)
+    bench.load(job, config, state, adapter.segment_rows(job, state), [])
+    _pump_activity(qapp, bench)
+    assert len(bench.activity_panel.texts()) == 1
+
+    entered, release = threading.Event(), threading.Event()
+    gui = threading.get_ident()
+    calls = []
+    real = adapter.activity_events
+
+    def slow(*args, **kwargs):
+        calls.append(threading.get_ident())
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, "activity_events", slow)
+    _write_events(job, [_event("llm_request_started"), _event("job_completed")])
+    bench.apply(job, state, adapter.segment_rows(job, state), {}, [])
+    assert entered.wait(2)
+    assert calls[0] != gui
+
+    other_state = adapter.load_state(other)
+    bench.load(other, config, other_state, adapter.segment_rows(other, other_state), [])
+    assert bench.activity_panel.texts() == []
+    release.set()
+    _pump_activity(qapp, bench)
+    assert calls and all(tid != gui for tid in calls)
+    assert bench.activity_panel.signature().startswith(f"{other}|")
+    texts = bench.activity_panel.texts()
+    assert len(texts) == 1 and "任务已完成" in texts[0]
 
 
 def test_reveal_signal_carries_the_job_id(qapp, job):
