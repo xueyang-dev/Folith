@@ -96,6 +96,30 @@ def test_corrupt_content_is_backed_up_without_overwriting_earlier_backup(isolate
     assert on_disk == {key: _record("恢复的译文。")}
 
 
+def test_corrupt_file_after_normal_load_saves_all_in_memory_entries(isolated):
+    project = "corrupt-after-load"
+    original = _seed(project)
+    path = core.tm_path(project)
+    tm = core.load_tm(project)
+    assert len(tm) == 50
+    assert not getattr(tm, "read_failed", False)
+
+    corrupt = b'{"Source paragraph 0.": {"broken": '
+    path.write_bytes(corrupt)
+
+    new_source = "Added after corruption."
+    core.tm_put(tm, new_source, "损坏后新增。", LANGS)
+    core.save_tm(tm, project)
+
+    backup = path.with_name(path.name + ".corrupt")
+    assert backup.read_bytes() == corrupt
+    loaded = core.load_tm(project)
+    assert len(loaded) == 51
+    for key, value in original.items():
+        assert loaded[key] == value
+    assert loaded[core.tm_scope_key(LANGS, new_source)] == _record("损坏后新增。")
+
+
 def test_missing_file_is_created_from_empty_baseline(isolated):
     project = "missing-file"
     path = core.tm_path(project)

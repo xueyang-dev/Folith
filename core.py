@@ -4098,19 +4098,6 @@ def _batch_section_profile(document_profile, offset, batch_len):
 # ================= 翻译记忆（对齐 localize-anything 的 TM：仅收录审校通过段落）=================
 DEFAULT_TARGET_LANG = "简体中文"
 
-# ---- 翻译记忆写入安全（OC-353b / #456） ----
-# `load_tm` 保持只读容错：缺失、读取失败、内容损坏都对只读调用方返回空记忆。
-# `save_tm` 不能把这个“空”当成文件真为空，锁内严格重读由新模块
-# `folith.engine.tm_persistence` 负责并区分三种情况：
-#   1. 文件不存在 -> 空基线合并；
-#   2. 读取失败（权限 / IO）-> 原样抛出并中止，原文件一字节不动；
-#   3. 内容损坏 -> 先把原文件改名到未占用的 `*.corrupt[.N]` 留底，
-#      不覆盖已有留底，再以空基线继续写。
-# 读失败得到的空结果带 `read_failed` 标记，`tm_snapshot` 不把它当正常空结果缓存；
-# 临时文件清理失败不会掩盖真正的保存错误，也不会把成功保存变失败。
-# 新逻辑全部在新模块，core 只保留公开入口与契约说明。
-# 留底文件不会被自动清理或自动读回，供人工检查或恢复。
-
 
 
 # ---------------- 翻译记忆的作用域键 ----------------
@@ -4219,11 +4206,6 @@ def tm_lookup(tm, source, index=None, *, target_lang=None, context=None,
 
 
 
-# 说明：`save_tm` 对显式替换映射（非 `_TranslationMemory`）也在写前做同样的读取
-# 分类，因此损坏的旧文件同样会先留底；读取失败同样中止。只有写入成功后才会更新
-# `_TranslationMemory.baseline`，失败不会改变调用方下次保存的增量基线。
-
-
 def load_tm(project_id=None):
     """加载指定项目的翻译记忆并自清洗：非法条目直接丢弃。
 
@@ -4238,10 +4220,6 @@ def load_tm(project_id=None):
     才可再次用于自动匹配。
 
     `project_id=None` 表示默认项目（即历史的全局记忆）。
-
-    只读调用方仍把任何读取失败当作空记忆；返回对象会带上读取失败标记，
-    供快照缓存拒绝把这次空的瞬时结果当成正常结果缓存。文件不存在仍是
-    正常空记忆，内容损坏的只读容错也与之前一致。
     """
     p = tm_path(project_id)
     # Shared reader: Windows lets a concurrent ReplaceFileW swap the destination.
@@ -4277,17 +4255,6 @@ def save_tm(tm, project_id=None):
 
     写路径与 `state.json` 共用同一个紧凑序列化器与"编码一次再写 bytes"的做法；
     目录创建也只在进程内做一次。
-
-    锁内重读必须区分三种情况：文件不存在按空合并；读取失败（权限/IO）抛错并
-    中止，原文件一字节不动；内容损坏先把原文件改名留底（不覆盖已有留底），
-    再以空基线继续写。临时文件清理失败不会盖掉真正的保存错误，也不会把成功
-    保存变成失败。
-
-    留底文件与原翻译记忆同目录，命名为 `<name>.corrupt`；该名字已被占用时
-    依次使用 `<name>.corrupt.1`、`<name>.corrupt.2`……，绝不覆盖已有留底。
-    暂存文件使用每次唯一的 `<name>.<uuid>.tmp`，清理失败不会改变保存结果。
-    `load_tm` 的条目过滤规则在这里仍作为合并基线沿用；本次不改变该行为，
-    只在结论中记录其影响。
     """
     _tm_persistence.save_tm(tm, project_id)
 

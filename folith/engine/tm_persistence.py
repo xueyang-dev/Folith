@@ -102,20 +102,24 @@ def save_tm(tm, project_id=None):
         _c._ensure_tm_dir(p)
     with _c._job_lock.exclusive(p.with_suffix(".write.lock")):
         existing = None
+        corrupt = False
         try:
             existing = _read_existing(p)
         except TmContentCorrupt:
             _backup_corrupt(p)
-            existing = None
+            corrupt = True
         if isinstance(tm, _c._TranslationMemory):
             # The lock covers re-read, delta merge and replacement across tasks
             # and processes. Unchanged stale entries must not resurrect deletes.
-            merged = dict(existing or {})
-            for key in tm.baseline.keys() - tm.keys():
-                merged.pop(key, None)
-            for key, value in tm.items():
-                if key not in tm.baseline or value != tm.baseline[key]:
-                    merged[key] = value
+            if corrupt and not tm_load_failed(tm):
+                merged = dict(tm)
+            else:
+                merged = dict(existing or {})
+                for key in tm.baseline.keys() - tm.keys():
+                    merged.pop(key, None)
+                for key, value in tm.items():
+                    if key not in tm.baseline or value != tm.baseline[key]:
+                        merged[key] = value
         else:
             # Explicit replacement mappings (project import/initialisation).
             merged = dict(tm)
