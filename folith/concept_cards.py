@@ -16,7 +16,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 from types import SimpleNamespace
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from . import consistency
 from . import terminology_variants as tv
@@ -42,6 +42,144 @@ def _clean(value: Any, limit: int = 300) -> str:
 
 def _casefold(value: Any) -> str:
     return tv.casefold_key(value)
+
+
+_UNSET = object()
+
+# #976 分译条件的保存上限；超限拒绝保存，不静默截断。
+MAX_CONTEXTUAL_TARGETS = 6
+MAX_CONTEXT_CUES = 8
+MAX_CUE_CHARS = 80
+
+
+def _strip_text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _normalize_payload(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, Mapping):
+        return {str(key): _normalize_payload(item)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_payload(item) for item in value]
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return str(value).strip()
+
+
+def _normalize_text_list(value: Any) -> List[Any]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    result: List[Any] = []
+    for item in value:
+        if isinstance(item, str):
+            text = item.strip()
+            if text:
+                result.append(text)
+        elif isinstance(item, Mapping):
+            result.append(_normalize_payload(item))
+        elif isinstance(item, (int, float, bool)) or item is None:
+            result.append(item)
+        elif isinstance(item, (list, tuple)):
+            result.append(_normalize_payload(list(item)))
+        else:
+            text = str(item).strip()
+            if text:
+                result.append(text)
+    return result
+
+
+def _normalize_evidence_segments(value: Any) -> List[int]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    result: List[int] = []
+    for item in value:
+        if isinstance(item, bool):
+            continue
+        try:
+            number = int(item)
+        except (TypeError, ValueError):
+            continue
+        if number >= 0:
+            result.append(number)
+    return result
+
+
+def _normalize_contextual_variants(value: Any) -> List[Dict[str, Any]]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    variants: List[Dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        target = _strip_text(item.get("target"))
+        if not target:
+            continue
+        cues = item.get("context_cues")
+        if isinstance(cues, str):
+            cues = [cues]
+        if not isinstance(cues, (list, tuple)):
+            cues = []
+        clean_cues = []
+        for cue in cues:
+            text = _strip_text(cue)
+            if text:
+                clean_cues.append(text)
+        variants.append({
+            "target": target,
+            "context_cues": clean_cues,
+            "sense_label": _strip_text(item.get("sense_label")),
+            "rationale": _strip_text(item.get("rationale")),
+            "evidence_segments": _normalize_evidence_segments(
+                item.get("evidence_segments")),
+        })
+    return variants
+
+
+def _normalize_rejected_alternatives(value: Any) -> List[Dict[str, str]]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    alternatives: List[Dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        target = _strip_text(item.get("target"))
+        if not target:
+            continue
+        alternatives.append({
+            "target": target,
+            "reason": _strip_text(item.get("reason")),
+        })
+    return alternatives
+
+
+def _validate_contextual_limits(variants: Sequence[Mapping[str, Any]],
+                                rejected: Sequence[Mapping[str, Any]],
+                                preferred_target: str) -> None:
+    names = {str(preferred_target or "").casefold()} if preferred_target else set()
+    names.update(str(item.get("target") or "").casefold()
+                 for item in (*variants, *rejected)
+                 if str(item.get("target") or "").strip())
+    names.discard("")
+    if len(variants) > MAX_CONTEXTUAL_TARGETS or len(names) > MAX_CONTEXTUAL_TARGETS:
+        raise ValueError(
+            f"每个概念最多保存 {MAX_CONTEXTUAL_TARGETS} 个译名；"
+            "当前超出上限，未保存。")
+    for variant in variants:
+        cues = list(variant.get("context_cues") or [])
+        if len(cues) > MAX_CONTEXT_CUES:
+            raise ValueError(
+                f"每个译名最多保存 {MAX_CONTEXT_CUES} 条语境线索；"
+                "当前超出上限，未保存。")
+        for cue in cues:
+            if len(str(cue)) > MAX_CUE_CHARS:
+                raise ValueError(
+                    f"每条语境线索最多 {MAX_CUE_CHARS} 个字符；"
+                    "当前超出上限，未保存。")
 
 
 # ---------------- 决策结构 ----------------
@@ -92,13 +230,29 @@ def normalize_concept_decisions(raw: Any) -> Dict[str, Any]:
                 continue
             exceptions.append({"scope": scope, "target": target,
                                "note": _clean(exception.get("note"), 240)})
+        contextual_variants = _normalize_contextual_variants(
+            entry.get("contextual_variants"))
+        preferred_target = _clean(entry.get("preferred_target"))
+        keep_variants = bool(entry.get("keep_variants"))
+        if contextual_variants:
+            keep_variants = True
+            preferred_target = ""
         decisions["cards"][str(key)] = {
             "member_keys": member_keys,
-            "preferred_target": _clean(entry.get("preferred_target")),
-            "keep_variants": bool(entry.get("keep_variants")),
+            "preferred_target": preferred_target,
+            "keep_variants": keep_variants,
             "exceptions": exceptions,
             "decided_at": _clean(entry.get("decided_at"), 40),
             "note": _clean(entry.get("note"), 240),
+            "contextual_variants": contextual_variants,
+            "rejected_alternatives": _normalize_rejected_alternatives(
+                entry.get("rejected_alternatives")),
+            "related_terms": _normalize_text_list(entry.get("related_terms")),
+            "scope_note": _strip_text(entry.get("scope_note")),
+            "evidence_anchors": _normalize_text_list(
+                entry.get("evidence_anchors")),
+            "status": (_strip_text(entry.get("status"))
+                       if "status" in entry else "confirmed"),
         }
     for entry in raw.get("log") or []:
         if isinstance(entry, dict):
@@ -305,10 +459,16 @@ def record_concept_decision(
     *,
     card: Optional[Dict[str, Any]] = None,
     member_keys: Optional[Sequence[str]] = None,
-    preferred_target: Optional[str] = None,
-    keep_variants: bool = False,
-    exceptions: Optional[Sequence[dict]] = None,
-    note: str = "",
+    preferred_target: Any = _UNSET,
+    keep_variants: Any = _UNSET,
+    exceptions: Any = _UNSET,
+    note: Any = _UNSET,
+    contextual_variants: Any = _UNSET,
+    rejected_alternatives: Any = _UNSET,
+    related_terms: Any = _UNSET,
+    scope_note: Any = _UNSET,
+    evidence_anchors: Any = _UNSET,
+    status: Any = _UNSET,
     registry: Any = None,
 ) -> Dict[str, Any]:
     """记录一次人工概念决策（state 就地更新，返回归一化后的决策结构）。
@@ -331,18 +491,50 @@ def record_concept_decision(
         entry_id = card_id(existing["member_keys"])
     else:
         entry_id = card_id(keys)
+    old = existing or {}
+
+    def pick(value: Any, field: str, default: Any) -> Any:
+        if value is not _UNSET:
+            return value
+        return old[field] if field in old else default
+
+    contextual = _normalize_contextual_variants(
+        pick(contextual_variants, "contextual_variants", []))
+    rejected = _normalize_rejected_alternatives(
+        pick(rejected_alternatives, "rejected_alternatives", []))
+    related = _normalize_text_list(
+        pick(related_terms, "related_terms", []))
+    scope = _strip_text(pick(scope_note, "scope_note", ""))
+    anchors = _normalize_text_list(
+        pick(evidence_anchors, "evidence_anchors", []))
+    decision_status = _strip_text(pick(status, "status", "confirmed"))
+    preferred = _clean(pick(preferred_target, "preferred_target", ""))
+    keep = bool(pick(keep_variants, "keep_variants", False))
+    raw_exceptions = pick(exceptions, "exceptions", [])
+    if contextual:
+        keep = True
+        preferred = ""
+    elif keep:
+        preferred = ""
+    _validate_contextual_limits(contextual, rejected, preferred)
     entry = {
         "member_keys": keys,
-        "preferred_target": _clean(preferred_target) if not keep_variants else "",
-        "keep_variants": bool(keep_variants),
+        "preferred_target": preferred,
+        "keep_variants": keep,
         "exceptions": normalize_concept_decisions({
             "cards": {"x": {"member_keys": keys,
-                            "exceptions": list(exceptions or [])}}})["cards"]["x"]["exceptions"],
+                            "exceptions": list(raw_exceptions or [])}}})["cards"]["x"]["exceptions"],
         "decided_at": _now_iso(),
-        "note": _clean(note, 240),
+        "note": _clean(pick(note, "note", ""), 240),
+        "contextual_variants": contextual,
+        "rejected_alternatives": rejected,
+        "related_terms": related,
+        "scope_note": scope,
+        "evidence_anchors": anchors,
+        "status": decision_status,
     }
     decisions["cards"][entry_id] = entry
-    action = "keep" if keep_variants else "decide"
+    action = "keep" if keep else "decide"
     _log(decisions, action, card_id=entry_id,
          preferred_target=entry["preferred_target"], note=entry["note"])
     if registry is not None and entry["preferred_target"]:

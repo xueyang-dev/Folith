@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from folith import consistency, state_migration
@@ -257,6 +259,190 @@ def test_registry_write_through_locks_preferred():
     assert kafka["preferred_target"] == "卡夫卡"
 
 
+# ---------------- #976 可选字段（092-A1） ----------------
+
+def test_old_task_loads_without_semantic_change():
+    raw = {"cards": {"legacy": {
+        "member_keys": ["Kafka", "Kafka’s Project"],
+        "preferred_target": "卡夫卡",
+        "keep_variants": False,
+        "exceptions": [{"scope": "segment:2", "target": "弗朗茨·卡夫卡",
+                        "note": "修辞"}],
+        "decided_at": "2026-12-22T18:00:00+00:00",
+        "note": "旧任务",
+    }}}
+    decisions = cc.normalize_concept_decisions(raw)
+    card = decisions["cards"]["legacy"]
+    assert card["member_keys"] == ["kafka", "kafka’s project"]
+    assert card["preferred_target"] == "卡夫卡"
+    assert card["keep_variants"] is False
+    assert card["exceptions"][0]["target"] == "弗朗茨·卡夫卡"
+    assert card["note"] == "旧任务"
+    assert card["contextual_variants"] == []
+    assert card["rejected_alternatives"] == []
+    assert card["related_terms"] == []
+    assert card["scope_note"] == ""
+    assert card["evidence_anchors"] == []
+    assert card["status"] == "confirmed"
+    assert cc.decision_for_form(decisions, "Kafka")["preferred_target"] == "卡夫卡"
+    assert cc.decision_for_form(
+        decisions, "Kafka", segment_id=2)["preferred_target"] == "弗朗茨·卡夫卡"
+
+
+def test_new_optional_fields_roundtrip_and_contextual_invariant():
+    raw = {"cards": {"kafka": {
+        "member_keys": ["Kafka", "Kafka’s Project"],
+        "preferred_target": "不应保留",
+        "keep_variants": False,
+        "contextual_variants": [
+            {"target": " 卡夫卡 ", "context_cues": ["lingering", "bank"],
+             "sense_label": "人物", "rationale": "指作家本人",
+             "evidence_segments": [0, 2, 2]},
+            {"target": "卡夫卡的", "context_cues": ["project"],
+             "sense_label": "所有格", "rationale": "指项目",
+             "evidence_segments": ["3"]},
+        ],
+        "rejected_alternatives": [
+            {"target": " 卡夫咖 ", "reason": "误译"}],
+        "related_terms": ["metamorphosis", " 城堡 "],
+        "scope_note": "小说段落",
+        "evidence_anchors": [0, {"segment": 2, "quote": "Franz Kafka"}],
+        "status": "confirmed",
+    }}}
+    normalized = cc.normalize_concept_decisions(raw)
+    card = normalized["cards"]["kafka"]
+    assert card["keep_variants"] is True
+    assert card["preferred_target"] == ""
+    assert card["contextual_variants"] == [
+        {"target": "卡夫卡", "context_cues": ["lingering", "bank"],
+         "sense_label": "人物", "rationale": "指作家本人",
+         "evidence_segments": [0, 2, 2]},
+        {"target": "卡夫卡的", "context_cues": ["project"],
+         "sense_label": "所有格", "rationale": "指项目",
+         "evidence_segments": [3]},
+    ]
+    assert card["rejected_alternatives"] == [
+        {"target": "卡夫咖", "reason": "误译"}]
+    assert card["related_terms"] == ["metamorphosis", "城堡"]
+    assert card["scope_note"] == "小说段落"
+    assert card["evidence_anchors"] == [
+        0, {"segment": 2, "quote": "Franz Kafka"}]
+    assert card["status"] == "confirmed"
+    assert cc.normalize_concept_decisions(
+        json.loads(json.dumps(normalized))) == normalized
+
+
+def test_record_decision_preserves_omitted_new_fields_and_clears_explicitly():
+    state = {}
+    cc.record_concept_decision(
+        state, member_keys=["Kafka"],
+        contextual_variants=[{
+            "target": "卡夫卡", "context_cues": ["writer"],
+            "sense_label": "人物", "rationale": "作者",
+            "evidence_segments": [0]}],
+        rejected_alternatives=[{"target": "卡夫咖", "reason": "误译"}],
+        related_terms=["metamorphosis"], scope_note="小说",
+        evidence_anchors=["Kafka was born"], status="confirmed",
+        exceptions=[{"scope": "segment:1", "target": "弗兰茨",
+                     "note": "例外"}],
+        note="首次")
+    entry_id = cc.card_id(["kafka"])
+    first = state["cards"][entry_id]
+    assert first["keep_variants"] is True and first["preferred_target"] == ""
+    assert first["contextual_variants"][0]["target"] == "卡夫卡"
+    assert first["rejected_alternatives"][0]["target"] == "卡夫咖"
+    assert first["related_terms"] == ["metamorphosis"]
+    assert first["scope_note"] == "小说"
+    assert first["evidence_anchors"] == ["Kafka was born"]
+    assert first["status"] == "confirmed"
+    assert first["exceptions"][0]["target"] == "弗兰茨"
+
+    # Omitting the new fields (and old exceptions) keeps their existing values.
+    cc.record_concept_decision(state, card=first, note="更新")
+    updated = state["cards"][entry_id]
+    for field in ("contextual_variants", "rejected_alternatives",
+                  "related_terms", "scope_note", "evidence_anchors",
+                  "status", "exceptions"):
+        assert updated[field] == first[field], field
+    assert updated["note"] == "更新"
+    assert updated["keep_variants"] is True
+    assert updated["preferred_target"] == ""
+
+    # Explicit empty values clear each optional field.
+    cc.record_concept_decision(
+        state, card=updated, preferred_target="卡夫卡",
+        keep_variants=False, contextual_variants=[],
+        rejected_alternatives=[], related_terms=[], scope_note="",
+        evidence_anchors=[], status="", exceptions=[], note="")
+    cleared = state["cards"][entry_id]
+    assert cleared["contextual_variants"] == []
+    assert cleared["rejected_alternatives"] == []
+    assert cleared["related_terms"] == []
+    assert cleared["scope_note"] == ""
+    assert cleared["evidence_anchors"] == []
+    assert cleared["status"] == ""
+    assert cleared["exceptions"] == []
+    assert cleared["preferred_target"] == "卡夫卡"
+    assert cleared["keep_variants"] is False
+
+
+def test_contextual_limits_refuse_save_without_truncating():
+    state = {}
+    max_variants = [
+        {"target": f"译名{i}", "context_cues": ["x" * 80] * 8}
+        for i in range(6)]
+    cc.record_concept_decision(
+        state, member_keys=["Kafka"], contextual_variants=max_variants)
+    card = state["cards"][cc.card_id(["kafka"])]
+    assert len(card["contextual_variants"]) == 6
+    assert len(card["contextual_variants"][0]["context_cues"]) == 8
+    assert len(card["contextual_variants"][0]["context_cues"][0]) == 80
+
+    before = json.loads(json.dumps(state))
+    for bad, marker in (
+        ([{"target": f"T{i}"} for i in range(7)], "6"),
+        ([{"target": "T", "context_cues": ["c"] * 9}], "8"),
+        ([{"target": "T", "context_cues": ["x" * 81]}], "80"),
+    ):
+        with pytest.raises(ValueError, match=marker):
+            cc.record_concept_decision(
+                state, member_keys=["Kafka"], contextual_variants=bad)
+        assert state == before
+
+    # The loader keeps what is on disk; it never silently truncates either.
+    raw = {"cards": {"kafka": {
+        "member_keys": ["Kafka"],
+        "contextual_variants": [{"target": f"T{i}"} for i in range(7)]}}}
+    loaded = cc.normalize_concept_decisions(raw)["cards"]["kafka"]
+    assert len(loaded["contextual_variants"]) == 7
+
+
+def test_split_concept_card_preserves_new_fields():
+    state = {}
+    cc.record_concept_decision(
+        state, member_keys=["Alpha", "Beta"],
+        contextual_variants=[{
+            "target": "甲", "context_cues": ["alpha cue"],
+            "sense_label": "人物", "rationale": "说明",
+            "evidence_segments": [0, 1]}],
+        rejected_alternatives=[{"target": "乙", "reason": "不适用"}],
+        related_terms=["Gamma"], scope_note="范围",
+        evidence_anchors=["anchor"], status="confirmed", note="保留")
+    cc.split_concept_card(state, "Alpha", "Beta", note="拆分")
+    remaining = state["cards"][cc.card_id(["alpha"])]
+    assert remaining["member_keys"] == ["alpha"]
+    assert remaining["contextual_variants"][0]["target"] == "甲"
+    assert remaining["contextual_variants"][0]["context_cues"] == ["alpha cue"]
+    assert remaining["contextual_variants"][0]["evidence_segments"] == [0, 1]
+    assert remaining["rejected_alternatives"] == [
+        {"target": "乙", "reason": "不适用"}]
+    assert remaining["related_terms"] == ["Gamma"]
+    assert remaining["scope_note"] == "范围"
+    assert remaining["evidence_anchors"] == ["anchor"]
+    assert remaining["status"] == "confirmed"
+    assert cc.decision_for_form(state, "Beta") is None
+
+
 if __name__ == "__main__":
     test_one_card_per_concept_combines_forms_and_translations()
     test_card_with_decision_is_resolved()
@@ -272,4 +458,9 @@ if __name__ == "__main__":
     test_disabled_switch_keeps_decisions_and_registry_evidence()
     test_decision_log_records_human_actions()
     test_registry_write_through_locks_preferred()
+    test_old_task_loads_without_semantic_change()
+    test_new_optional_fields_roundtrip_and_contextual_invariant()
+    test_record_decision_preserves_omitted_new_fields_and_clears_explicitly()
+    test_contextual_limits_refuse_save_without_truncating()
+    test_split_concept_card_preserves_new_fields()
     print("\n全部通过 ✅")
