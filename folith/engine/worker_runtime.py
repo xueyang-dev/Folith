@@ -47,7 +47,7 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
         kwargs = dict(pipeline_kwargs or {})
         kwargs.pop("on_status", None)
         kwargs.pop("on_caption", None)
-        state = core.load_job_state(job_id) or core.new_job_state(filename)
+        state = core.load_job_state_for_write(job_id) or core.new_job_state(filename)
         queued = core.load_runtime_state(job_id)
         core._take_pending_restart(job_id)  # a new worker never inherits an old request
         own_token = getattr(threading.current_thread(), "launch_token", None)
@@ -426,7 +426,7 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
                 runtime = core.get_job_runtime_status(job_id)
                 if runtime.get("status") in core.RUNTIME_ACTIVE_STATUSES:
                     return False
-            state = core.load_job_state(job_id) or core.new_job_state(filename)
+            state = core.load_job_state_for_write(job_id) or core.new_job_state(filename)
             if core._book_bible_approval_state.block_worker_start(
                     job_id, state, core_module=core):
                 return False
@@ -575,7 +575,7 @@ def resume_job(job_id, filename, pipeline_kwargs, base_url=None,
                 and status not in core.REQUEST_ONLY_STATUSES
                 and status != "paused"):
             return False
-        state = core.load_job_state(job_id) or core.new_job_state(filename)
+        state = core.load_job_state_for_write(job_id) or core.new_job_state(filename)
         request_id = resume_request_id or uuid.uuid4().hex
         if runtime.get("resume_request_id") == request_id:
             return False

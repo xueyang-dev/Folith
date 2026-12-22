@@ -1281,6 +1281,7 @@ from folith.engine.segments import (  # noqa: F401  (re-export: core keeps its p
     excluded_segments_summary,
     is_excluded,
     load_translation_drafts,
+    load_translation_drafts_for_write,
     mutate_translation_segments,
     next_segment_uid,
     repair_positional_columns,
@@ -8600,42 +8601,12 @@ def save_provider_config(provider, model, api_key, base_url=None, reviewer=None,
                          connection_models=None, connection_levels=None,
                          may_forward=None):
     """把 AI 引擎配置落盘（本地单机工具，0600 权限），重启后自动加载。"""
-    _ensure_output_dir()
-    normalized_base = normalize_openai_base_url(base_url) if base_url else ""
-    normalized_reasoning = (str(reasoning_effort or "").strip().lower()
-                            if str(reasoning_effort or "").strip().lower()
-                            in _REASONING_EFFORT_VALUES else "")
-    cfg = {
-        "provider": provider or "",
-        "model": model or "",
-        "api_key": api_key or "",
-        "base_url": normalized_base,
-        "reasoning_effort": normalized_reasoning,
-    }
-    if isinstance(reviewer, dict) and reviewer.get("provider") and reviewer.get("model"):
-        cfg["reviewer"] = {
-            "provider": reviewer.get("provider", ""),
-            "model": reviewer.get("model", ""),
-            "api_key": reviewer.get("api_key", ""),
-            "base_url": normalize_openai_base_url(reviewer.get("base_url"))
-            if reviewer.get("base_url") else "",
-        }
-        if reviewer.get("may_forward"):
-            cfg["reviewer"]["may_forward"] = True
-    if may_forward:
-        cfg["may_forward"] = True
-    previous = load_provider_config() or {}
-    cfg["connections"] = connections if connections is not None else previous.get("connections", [])
-    cfg["connection_roles"] = (connection_roles if connection_roles is not None
-                               else previous.get("connection_roles", {}))
-    cfg["connection_models"] = (connection_models if connection_models is not None
-                                else previous.get("connection_models", {}))
-    cfg["connection_levels"] = (connection_levels if connection_levels is not None
-                                else previous.get("connection_levels", {}))
-    path = provider_config_path()
-    from folith.engine.credential_file import write_credential_json
-    write_credential_json(path, cfg)
-    return path
+    from folith.engine.provider_config_persistence import save_provider_config as _save
+    return _save(
+        provider, model, api_key, base_url=base_url, reviewer=reviewer,
+        reasoning_effort=reasoning_effort, connections=connections,
+        connection_roles=connection_roles, connection_models=connection_models,
+        connection_levels=connection_levels, may_forward=may_forward)
 
 
 def load_provider_config():
@@ -11021,6 +10992,11 @@ def load_job_state(job_id):
     if isinstance(state, dict) and before is not None             and before == _job_repo.state_signature(job_id):
         _state_hint.remember(state, job_id, _state_signature_text(before))
     return state
+
+
+def load_job_state_for_write(job_id):
+    """严格读取：缺失为新任务、读失败报错、损坏先留底。"""
+    return _job_repo.load_job_state_for_write(job_id)
 
 
 def _check_snapshot_revision(job_id, state):

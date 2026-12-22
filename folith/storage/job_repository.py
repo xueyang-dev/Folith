@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from folith import profiler
-from folith.storage import cold_state, json_codec, state_journal
+from folith.storage import cold_state, json_codec, persistence_guard, state_journal
 from folith.storage.atomic_file import read_shared_bytes, replace_file, stat_shared
 
 # Cache mapping (job_id, mtime_ns, file_size, journal_mtime_ns, journal_size)
@@ -347,6 +347,35 @@ def load_job_state_cached(
         state = _read_projected(job_id, output_dir, force_reload=force_reload,
                                 include_layout=include_layout)
         return None if state is None else _isolated_copy(state)
+
+
+def load_job_state_for_write(
+    job_id: str,
+    output_dir: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Strict read for writers that may create or resume a task snapshot.
+
+    A missing ``state.json`` is a new task (``None``).  A read failure raises
+    unchanged.  Corrupt content is moved aside to an unused ``.corrupt[.N]``
+    backup before ``None`` lets the writer create a clean snapshot.
+    """
+    path = get_job_state_path(job_id, output_dir=output_dir)
+    for _attempt in range(2):
+        try:
+            raw = persistence_guard.read_existing_json_for_write(
+                path,
+                loads=lambda payload: json_codec.loads(payload, utf8_only=True),
+                validate=lambda value: isinstance(value, dict))
+        except persistence_guard.ContentCorrupt:
+            persistence_guard.backup_corrupt(path)
+            invalidate_cache(job_id)
+            return None
+        if raw is persistence_guard.MISSING:
+            return None
+        state = load_job_state_cached(job_id, output_dir=output_dir)
+        if state is not None:
+            return state
+    raise OSError("任务状态文件无法读取")
 
 
 def materialize_layout(job_id: str, view: dict) -> dict:

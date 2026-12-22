@@ -452,7 +452,7 @@ def _start_job_impl(
     name = str(filename or "").strip()
 
     with core.job_state_mutation_lock(job_id):
-        state = core.load_job_state(job_id) or core.new_job_state(name or "当前任务")
+        state = core.load_job_state_for_write(job_id) or core.new_job_state(name or "当前任务")
         if target_lang and not state.get("target_lang"):
             state["target_lang"] = target_lang
         if project_id is not None and not state.get("p2_done"):
