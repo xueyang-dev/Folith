@@ -436,25 +436,32 @@ def test_mascot_stage_changes_and_delivery(client, monkeypatch):
     assert stage.parcel.isHidden() and stage._deliver_progress == 0
     b._delivery_preview = {"snapshot": {"current": True}}
     b.studio._refresh_panorama()
+    from folith.qt.studios.scene import (
+        DELIVERY_HANDOFF_FRAMES, DELIVERY_PLACE_FRAMES,
+        DELIVERY_TRAVEL_FRAMES)
     journey = stage._trips["deliver"]
-    assert courier.pose[0] == "work" and stage.parcel.isHidden()
-    step(journey.start - tick + 20)
+    assert journey.duration == DELIVERY_HANDOFF_FRAMES == 21
+    assert round(journey.handoff_ms) == 700
     assert courier.pose[0] == "carry" and not stage.parcel.isEnabled()
+    assert stage.parcel.isVisible()
     halfway = courier._sprite_h
-    step(journey.travel - 20)
-    assert courier._sprite_h > halfway > home.height() - 28
+    step(DELIVERY_TRAVEL_FRAMES // 2)
+    assert courier.pose[0] == "carry" and courier.geometry() != home
+    step(journey.travel - journey.elapsed)
+    assert courier.pose[0] == "offer"
+    assert courier._sprite_h >= halfway > home.height() - 34
     assert courier.geometry().bottom() <= stage.chief_tray.y()
-    step(15)
-    assert .45 < stage._deliver_progress < .55
-    step(15)
+    step(DELIVERY_PLACE_FRAMES // 2)
+    assert .3 < stage._deliver_progress < .7
+    step(journey.travel + journey.transfer_frames - journey.elapsed)
     assert courier.pose[0] == "return" and stage.parcel.isEnabled()
     package = stage.parcel.geometry()
     assert stage.childAt(package.center()) is stage.parcel
     assert not package.intersects(stage.chief_tray.geometry())
-    step(journey.travel)
-    assert courier.geometry() == home and courier.pose[0] == "doze"
-    step(SETTLE_FRAMES)
-    assert courier.pose[0] == "rest" and stage.parcel.geometry() == package
+    step(journey.duration - journey.elapsed)
+    assert courier.geometry() == home and courier.pose == ("rest", 0)
+    assert stage.parcel.geometry() == package
+    assert not stage._timer.isActive()
     QTest.mouseClick(stage.parcel, Qt.MouseButton.LeftButton)
     assert not b.studio.in_panorama() and b.current_page_id() == "deliver"
     assert not stage._timer.isActive()
@@ -470,16 +477,20 @@ def test_delivery_interrupted_or_revoked(client, monkeypatch):
     monkeypatch.setattr(stage, "_tick", lambda: tick)
     b._delivery_preview = {"snapshot": {"current": True}}
     b.studio._refresh_panorama()
-    tick = stage._trips["deliver"].start + 36
+    journey = stage._trips["deliver"]
+    tick = journey.start + 5
     stage._advance_tick()
     assert courier.geometry() != home
+    assert stage._timer.isActive()
     b._delivery_preview = {"snapshot": {"current": False}}
     b.studio._refresh_panorama()
     assert stage.parcel.isHidden() and courier.geometry() == home and not stage._trips
     assert not courier._pill_rect.isEmpty()
+    assert not stage._timer.isActive()
     b._delivery_preview = {"snapshot": {"current": True}}
     b.studio._refresh_panorama()
-    tick = stage._trips["deliver"].start + 36
+    journey = stage._trips["deliver"]
+    tick = journey.start + 5
     stage._advance_tick()
     b.studio.enter_workbench()
     assert not stage._trips and not stage._timer.isActive()
@@ -1042,6 +1053,8 @@ def test_studio_reduced_motion_static_poses_and_delivery(client, monkeypatch):
     b.studio._refresh_panorama()
     assert stage._deliver_progress == 1.0
     assert stage.parcel.isVisible() and stage.parcel.isEnabled()
+    assert stage.chief_tray.delivered is True
+    assert "deliver" not in stage._trips
     assert not stage._timer.isActive()
 
 
@@ -1125,6 +1138,127 @@ def test_studio_inspector_shows_latest_committed_segment(client, monkeypatch):
     state = stage._seats["translate-0"].state
     assert state.sample_source and state.sample_target
     assert state.sample_source != "—" and state.sample_target != "—"
+
+
+def test_role_event_seats_and_inspector_show_real_basis(client, monkeypatch):
+    from folith import role_events
+
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(client, batch_plan={"concurrency": 2, "review_overlap_in_flight_cap": 2})
+    row = b._rows_by_index[3]
+    translator_event = role_events.RoleEvent(
+        event_id="ev-translate-2", job_id=b.job_id, attempt=1,
+        operation="translation_generation", role="translator", stage="translate",
+        batch=2, section_id="ch2", segment_ids=(3,), status="running",
+    )
+    reviewer_event = role_events.RoleEvent(
+        event_id="ev-review-2", job_id=b.job_id, attempt=1,
+        operation="review", role="reviewer", stage="review",
+        batch=2, section_id="ch2", segment_ids=(3,),
+        status="needs_review", reason="称谓待核",
+    )
+    b._models["role_events"] = (translator_event, reviewer_event)
+    b.studio._refresh_panorama()
+    client["app"].processEvents()
+    stage, inspector = b.studio.stage, b.studio.inspector
+
+    stage.select_seat("translate-0")
+    client["app"].processEvents()
+    seat = stage._seats["translate-0"].state
+    assert seat.activity == "working"
+    assert seat.progress_text == "处理批次 #2"
+    assert seat.role_event["event_id"] == "ev-translate-2"
+    assert seat.role_event["batch"] == 2 and seat.role_event["section_id"] == "ch2"
+    assert seat.event_basis
+    assert "2" in inspector.src_heading.text() and "ch2" in inspector.src_heading.text()
+    assert inspector.src_body.text() == row.source
+    assert inspector.tgt_body.text() == row.target
+    assert inspector.event_body.isVisible()
+    assert "ch2" in inspector.event_body.text() and "批次 2" in inspector.event_body.text()
+
+    stage.select_seat("review-0")
+    client["app"].processEvents()
+    review_seat = stage._seats["review-0"].state
+    assert review_seat.activity == "needs_chief"
+    assert review_seat.role_event["event_id"] == "ev-review-2"
+    assert review_seat.event_basis
+    assert inspector.tgt_heading.text() == "问题依据"
+    assert inspector.tgt_body.text() == "称谓待核"
+    assert "称谓待核" in inspector.event_body.text()
+
+    # A role event only proves what it carries; missing scopes stay empty.
+    minimal = role_events.RoleEvent(
+        event_id="ev-minimal", job_id=b.job_id, role="translator",
+        status="running",
+    )
+    b._models["role_events"] = (minimal,)
+    b.studio._refresh_panorama()
+    client["app"].processEvents()
+    state = stage._seats["translate-0"].state
+    assert state.role_event["batch"] is None
+    assert state.role_event["segment_ids"] == []
+    assert state.role_event["reason"] is None
+
+
+def test_delivery_handoff_waits_for_persisted_state_timer_and_narrow_window(
+        client, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from folith.qt.studios.scene import (
+        DELIVERY_HANDOFF_FRAMES, DELIVERY_PLACE_FRAMES,
+        DELIVERY_TRAVEL_FRAMES)
+
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
+    b = _open(client, batch_plan={"concurrency": 2})
+    window, app = client["window"], client["app"]
+    window.resize(980, 720)
+    app.processEvents()
+    stage = b.studio.stage
+    courier = stage._seats["deliver"]
+    home = courier.geometry()
+    tick = 100
+    monkeypatch.setattr(stage, "_tick", lambda: tick)
+
+    # Preflight ready is not persisted delivery: no animation may start.
+    b._delivery_preview = {
+        "can_deliver": True,
+        "snapshot": {"current": False},
+        "blocking_count": 0,
+    }
+    b.studio._refresh_panorama()
+    assert "deliver" not in stage._trips
+    assert not stage._timer.isActive()
+    assert not stage.parcel.isVisible()
+    assert stage._deliver_progress == 0.0
+
+    def step(frames):
+        nonlocal tick
+        tick += frames
+        stage._advance_tick()
+
+    b._delivery_preview = {
+        "can_deliver": False,
+        "snapshot": {"current": True},
+    }
+    b.studio._refresh_panorama()
+    journey = stage._trips["deliver"]
+    assert journey.duration == DELIVERY_HANDOFF_FRAMES == 21
+    assert round(journey.handoff_ms) == 700
+    assert stage._timer.isActive()
+    assert courier.pose[0] == "carry" and stage.parcel.isVisible()
+    step(DELIVERY_TRAVEL_FRAMES // 2)
+    assert courier.geometry() != home
+    step(journey.travel + DELIVERY_PLACE_FRAMES // 2 - journey.elapsed)
+    assert .3 < stage._deliver_progress < .7
+    step(journey.duration - journey.elapsed)
+    assert "deliver" not in stage._trips
+    assert not stage._timer.isActive()
+    assert all(not timer.isActive() for timer in stage.findChildren(QTimer))
+    assert stage._deliver_progress == 1.0
+    assert stage.parcel.isVisible() and stage.parcel.isEnabled()
+    assert courier.geometry() == home and courier.pose == ("rest", 0)
+    assert stage.parcel.geometry().right() <= stage.width()
+    assert stage.chief_tray.geometry().right() <= stage.width()
+    assert not stage.parcel.geometry().intersects(stage.chief_tray.geometry())
 
 
 def test_studio_panorama_save_updates_review_facts_without_rebuilding_list(client, monkeypatch):

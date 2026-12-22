@@ -7,10 +7,14 @@ used by the Living Editorial Studio stage.  It keeps zero engine logic here.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .. import i18n, stage
 from .projection import (
+    ROLE_ARCHIVIST,
     ROLE_DELIVERER,
     ROLE_REVIEWER,
+    ROLE_TERMINOLOGIST,
     ROLE_TRANSLATOR,
     STATE_NEEDS_CHIEF,
     STATE_WORKING,
@@ -56,7 +60,8 @@ def _build_snapshot(bench, *, loading: bool, review: dict, blocking: int, must: 
     state = bench._state or {}
     runtime = dict(bench._last_runtime or {})
     delivery = {} if loading else (getattr(bench, "_delivery_preview", {}) or {})
-    role_events = list((getattr(bench, "_models", {}) or {}).get("role_events") or ())
+    role_events = ([] if loading else list(
+        (getattr(bench, "_models", {}) or {}).get("role_events") or ()))
     operation_role = _operation_role(bench)
     if loading:
         review_map = {}
@@ -92,6 +97,17 @@ def _working_role(bench, snapshot) -> str:
     operation_role = _operation_role(bench)
     if operation_role:
         return operation_role
+    active_roles = set(snapshot.active_roles)
+    if active_roles & {ROLE_TRANSLATOR, "translate"}:
+        return "translate"
+    if active_roles & {ROLE_REVIEWER, "repairer", "review"}:
+        return "review"
+    if active_roles & {ROLE_DELIVERER, "deliver"}:
+        return "deliver"
+    if ROLE_ARCHIVIST in active_roles or "details" in active_roles:
+        return "details"
+    if ROLE_TERMINOLOGIST in active_roles or "terms" in active_roles:
+        return "terms"
     if (snapshot.status or "") not in _ACTIVE_RUNTIME_STATUSES:
         return ""
     stage_id = (snapshot.stage or "").strip()
@@ -108,13 +124,6 @@ def _working_role(bench, snapshot) -> str:
         return "details"
     if lowered in ("annotation", "academic_writing"):
         return ""
-    active_roles = set(snapshot.active_roles)
-    if ROLE_TRANSLATOR in active_roles:
-        return "translate"
-    if ROLE_REVIEWER in active_roles:
-        return "review"
-    if ROLE_DELIVERER in active_roles:
-        return "deliver"
     # Fall back to the existing shared stage helper for legacy phase ids.
     try:
         headline = stage.stage_headline(
@@ -150,6 +159,149 @@ def _seat_hint(seat) -> tuple[str, str]:
     if seat.hint_kind in ("terms_conflict", "terms_pending") and count not in (None, 0):
         return text, f"{text} · {count}"
     return text, text
+
+
+def _event_field(event, key: str, default=None):
+    if isinstance(event, dict):
+        return event.get(key, default)
+    return getattr(event, key, default)
+
+
+def _event_dict(event) -> dict:
+    if event is None:
+        return {}
+    as_dict = getattr(event, "as_dict", None)
+    if callable(as_dict):
+        return as_dict()
+    if isinstance(event, dict):
+        return dict(event)
+    return {}
+
+
+def _event_scope(event) -> str:
+    parts = []
+    section_id = _event_field(event, "section_id")
+    if section_id:
+        parts.append(i18n.tr("章节 {c}", c=section_id))
+    batch = _event_field(event, "batch")
+    if batch is not None:
+        parts.append(i18n.tr("批次 {b}", b=batch))
+    return " · ".join(parts)
+
+
+_EVENT_STATUS_LABELS = {
+    "running": "运行中",
+    "completed": "已完成",
+    "failed": "失败",
+    "paused": "已暂停",
+    "cancelled": "已取消",
+    "cancelling": "正在取消",
+    "interrupted": "已中断",
+    "stalled": "已停滞",
+    "needs_review": "待审校",
+    "rejected": "已拒绝",
+    "skipped": "已跳过",
+}
+
+
+def _event_basis_text(event) -> str:
+    if event is None:
+        return ""
+    parts = []
+    operation = _event_field(event, "operation")
+    if operation:
+        parts.append(str(operation))
+    status = str(_event_field(event, "status") or "").strip().lower()
+    if status:
+        parts.append(i18n.tr(_EVENT_STATUS_LABELS.get(status, status)))
+    scope = _event_scope(event)
+    if scope:
+        parts.append(scope)
+    reason = _event_field(event, "reason")
+    if reason:
+        parts.append(str(reason))
+    artifacts = _event_field(event, "artifacts") or ()
+    for artifact in artifacts:
+        if isinstance(artifact, dict):
+            ref = artifact.get("path") or artifact.get("ref") or artifact.get("kind")
+            if ref:
+                parts.append(str(ref))
+                break
+    handoff_from = _event_field(event, "handoff_from")
+    handoff_to = _event_field(event, "handoff_to")
+    if handoff_from or handoff_to:
+        parts.append(i18n.tr("交接 {a} → {b}", a=handoff_from or "—", b=handoff_to or "—"))
+    return " · ".join(parts)
+
+
+def _review_event_reason(bench, event, index):
+    reason = _event_field(event, "reason")
+    if reason:
+        return str(reason)
+    if isinstance(index, int):
+        grouped = getattr(bench, "_review_items_by_segment", None) or {}
+        for item in grouped.get(index) or ():
+            if isinstance(item, dict) and item.get("reason"):
+                return str(item["reason"])
+        view = bench.review_panel.view() if not bench._projections_loading else {}
+        for item in (view or {}).get("queue_items") or ():
+            if (isinstance(item, dict) and item.get("segment_index") == index
+                    and item.get("reason")):
+                return str(item["reason"])
+    return ""
+
+
+def _with_role_event(state: SeatState, event, bench) -> SeatState:
+    """Attach the latest real RoleEvent basis to one inspector seat."""
+    if event is None:
+        return state
+    role = _event_field(event, "studio_role") or state.role
+    scope = _event_scope(event)
+    basis = _event_basis_text(event)
+    event_dict = _event_dict(event)
+    segment_ids = _event_field(event, "segment_ids") or ()
+    segment_index = None
+    if isinstance(segment_ids, (list, tuple)) and segment_ids:
+        candidate = segment_ids[-1]
+        if isinstance(candidate, int):
+            segment_index = candidate
+    row = (bench._rows_by_index.get(segment_index)
+           if isinstance(segment_index, int) else None)
+    reason = _review_event_reason(bench, event, segment_index)
+    updates = {
+        "role_event": event_dict,
+        "event_basis": basis,
+    }
+    if role in (ROLE_TRANSLATOR, "translate"):
+        updates["source_heading"] = (
+            f"{i18n.tr('最近落盘')} · {scope}" if scope else i18n.tr("最近落盘"))
+        updates["target_heading"] = i18n.tr("已落盘译文")
+        if row is not None:
+            updates["sample_source"] = row.source or state.sample_source
+            updates["sample_target"] = row.target or basis
+        elif reason:
+            updates["sample_target"] = reason
+        else:
+            updates["sample_target"] = basis or state.sample_target
+    elif role in (ROLE_REVIEWER, "review"):
+        updates["source_heading"] = (
+            f"{i18n.tr('最近审校')} · {scope}" if scope else i18n.tr("最近审校"))
+        updates["target_heading"] = i18n.tr("问题依据")
+        if row is not None:
+            updates["sample_source"] = row.source or state.sample_source
+            updates["translation"] = row.target
+        updates["sample_target"] = reason or basis or state.sample_target
+    elif role in (ROLE_DELIVERER, "deliver"):
+        updates["source_heading"] = (
+            f"{i18n.tr('最近交付')} · {scope}" if scope else i18n.tr("最近交付"))
+        updates["target_heading"] = i18n.tr("交付依据")
+        updates["sample_target"] = reason or basis or state.sample_target
+    else:
+        if reason:
+            updates["sample_target"] = reason
+        elif scope or basis:
+            updates["sample_target"] = basis or state.sample_target
+    return replace(state, **updates)
 
 
 def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> dict:
@@ -253,6 +405,8 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
     ))
     if not arch_needs_chief:
         seats[-1].badge = ""
+    seats[-1] = _with_role_event(
+        seats[-1], None if loading else getattr(archivist, "role_event", None), bench)
 
     # 2. Terminologist (术语专员) — clear stale previous-job terms while loading.
     terms_working = role == "terms"
@@ -317,6 +471,8 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         target_page="terms",
         phase_offset=0.2,
     ))
+    seats[-1] = _with_role_event(
+        seats[-1], None if loading else getattr(terminologist, "role_event", None), bench)
 
     # 3. Dynamic parallel translator seats — 1..6 mapped 1:1 to StudioSnapshot.
     def _latest_row_for(segment_range):
@@ -336,6 +492,8 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         name = i18n.tr("译员 {n}", n=i + 1) if trans_count > 1 else i18n.tr("译员")
         batch_no = (snap_seat.batches[0] if snap_seat and snap_seat.batches else
                     in_flight[i] if i < len(in_flight) else None)
+        event = None if loading else getattr(snap_seat, "role_event", None)
+        event_active = bool(event is not None and event.status == "running")
         failed = _needs_chief(snap_seat)
         if loading:
             active = False
@@ -356,7 +514,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             pill = progress_text
             tone = "error" if (snap_seat and snap_seat.tone == "danger") else "attention"
         elif batch_no is not None:
-            active = bool(_working(snap_seat) and running) or (
+            active = bool(_working(snap_seat) and (running or event_active)) or (
                 snap_seat is None and batch_no is not None and running)
             progress_text = i18n.tr("处理批次 #{b}", b=batch_no)
             chapter_range = str(getattr(snap_seat, "chapter_range", "") or "") if snap_seat else ""
@@ -429,6 +587,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             target_page="translate",
             phase_offset=(.1 + i * 0.25) % 1.0,
         ))
+        seats[-1] = _with_role_event(seats[-1], event, bench)
 
 
     # 4. Dynamic parallel reviewer seats — 0..4 mapped from StudioSnapshot.
@@ -444,10 +603,12 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         is_primary_alert = (i == 0 and must > 0)
         snap_alert = _needs_chief(snap_seat)
         hint_text = _hint_value(snap_seat)
+        event = None if loading else getattr(snap_seat, "role_event", None)
+        event_active = bool(event is not None and event.status == "running")
         rev_needs_chief = bool(snap_alert or assigned or is_primary_alert)
         rev_working = (
             not rev_needs_chief
-            and ((_working(snap_seat) and running)
+            and ((_working(snap_seat) and (running or event_active))
                  or (review_running and not assigned and i == 0))
         )
         seg_idx = assigned.get("segment_index") if isinstance(assigned, dict) else None
@@ -515,12 +676,17 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             target_page="review",
             phase_offset=0.15 + i * 0.35,
         ))
+        seats[-1] = _with_role_event(seats[-1], event, bench)
 
     # 5. Delivery Specialist (交付专员 -> walks to Chief's Desk ONLY when frozen snapshot exists)
     delivery_snaps = snapshot.delivery_seats
     deliver_seat = delivery_snaps[0] if delivery_snaps else None
+    deliver_event = None if loading else getattr(deliver_seat, "role_event", None)
+    deliver_event_active = bool(
+        deliver_event is not None and deliver_event.status == "running")
     packing = (not loading) and (not delivered) and (
-        role == "deliver" or (_working(deliver_seat) and running))
+        role == "deliver"
+        or (_working(deliver_seat) and (running or deliver_event_active)))
     deliver_needs_chief = (not loading) and (
         deliver_blocked or _needs_chief(deliver_seat)) and not delivered
     deliver_hint = _hint_value(deliver_seat)
@@ -584,6 +750,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         target_page="deliver",
         phase_offset=0.74,
     ))
+    seats[-1] = _with_role_event(seats[-1], deliver_event, bench)
 
     # The overview reflects configured capacity and observed batches separately.
     zone_labels = {
