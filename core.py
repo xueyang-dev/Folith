@@ -10995,8 +10995,8 @@ def load_job_state(job_id):
 
 
 def load_job_state_for_write(job_id):
-    """严格读取：缺失为新任务、读失败报错、损坏先留底。"""
-    return _job_repo.load_job_state_for_write(job_id)
+    """严格读取：缺失为新任务，读失败或损坏报错且原文件不变。"""
+    return _job_repo.load_job_state_for_write(job_id, loader=load_job_state)
 
 
 def _check_snapshot_revision(job_id, state):
@@ -13811,7 +13811,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         set_llm_base_url(translator_base_url)
     set_llm_reasoning_effort(reasoning_effort)
     base = new_job_state(filename)
-    state = {**base, **(load_job_state(job_id) or base)}  # 兼容旧版本状态缺字段
+    state = {**base, **(load_job_state_for_write(job_id) or base)}  # 兼容旧版本状态缺字段
     state = _state_migration.migrate_state(state)
     if (_blocked := _book_bible_approval_state.gate_pipeline_state(job_id, state)) is not None: return _blocked
     effective_segmentation_mode = _source_segmentation_mode(

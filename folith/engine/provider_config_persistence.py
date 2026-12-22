@@ -13,8 +13,9 @@ def save_provider_config(provider, model, api_key, base_url=None, reviewer=None,
     """Persist the AI engine profile without overwriting on an unreadable file."""
     core = _c
     path = core.provider_config_path()
-    _persistence_guard.recover_existing_json_for_write(
+    existing = _persistence_guard.recover_existing_json_for_write(
         path, validate=lambda value: isinstance(value, dict))
+    previous = {} if existing is _persistence_guard.MISSING else existing
     core._ensure_output_dir()
     normalized_base = core.normalize_openai_base_url(base_url) if base_url else ""
     normalized_reasoning = (str(reasoning_effort or "").strip().lower()
@@ -39,7 +40,6 @@ def save_provider_config(provider, model, api_key, base_url=None, reviewer=None,
             cfg["reviewer"]["may_forward"] = True
     if may_forward:
         cfg["may_forward"] = True
-    previous = core.load_provider_config() or {}
     cfg["connections"] = connections if connections is not None else previous.get("connections", [])
     cfg["connection_roles"] = (connection_roles if connection_roles is not None
                                else previous.get("connection_roles", {}))

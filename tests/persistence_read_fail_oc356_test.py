@@ -1,11 +1,13 @@
-"""OC-356: read failures and corrupt files must not be overwritten as empty.
+"""OC-356 / OC-356b: read failures and corrupt files must not overwrite user data.
 
 Each protected store gets a fail-before-fix regression:
 
 * missing file -> empty baseline / create normally;
 * read failure -> the call raises and the original file stays byte-identical;
-* corrupt content -> moved aside to an unused ``.corrupt[.N]`` backup first,
-  then the new value is written without overwriting an earlier backup.
+* project/notes/drafts/provider config corrupt content -> moved aside to an
+  unused ``.corrupt[.N]`` backup first, then the new value is written;
+* ``state.json`` corrupt content -> the task fails/refuses to start, the file
+  stays byte-identical (not renamed, not rewritten), and no model is called.
 """
 from __future__ import annotations
 
@@ -244,27 +246,28 @@ def test_start_job_read_failure_keeps_state_untouched(isolated, monkeypatch):
     assert not _backups(path)
 
 
-def test_start_job_corrupt_state_is_backed_up_before_write(isolated, monkeypatch):
+def test_start_job_corrupt_state_reports_and_keeps_file(isolated, monkeypatch):
     job_id = "start-corrupt-state"
     path = core.job_state_path(job_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     corrupt = b'{"snapshot_revision": 2, "pairs": ['
     path.write_bytes(corrupt)
+    before_mtime = path.stat().st_mtime_ns
     earlier = path.with_name(path.name + ".corrupt")
     earlier.write_bytes(b"earlier backup bytes")
     started = []
     _start_job_kwargs(monkeypatch, started)
 
-    assert commands.start_job(job_id, _values(), filename="book.docx",
-                              file_bytes=b"docx-bytes") is True
+    with pytest.raises(commands.CommandRejected) as excinfo:
+        commands.start_job(job_id, _values(), filename="book.docx",
+                           file_bytes=b"docx-bytes")
 
-    assert started == [1]
+    assert "任务状态文件已损坏，任务没有启动，原文件已保留" in str(excinfo.value)
+    assert started == []
+    assert path.read_bytes() == corrupt
+    assert path.stat().st_mtime_ns == before_mtime
     assert earlier.read_bytes() == b"earlier backup bytes"
-    new_backups = [entry for entry in _backups(path) if entry != earlier]
-    assert len(new_backups) == 1
-    assert new_backups[0].read_bytes() == corrupt
-    saved = core.load_job_state(job_id)
-    assert saved is not None and saved["filename"] == "book.docx"
+    assert [entry for entry in _backups(path) if entry != earlier] == []
 
 
 def test_start_job_worker_read_failure_aborts_before_launch(isolated, monkeypatch):
@@ -311,6 +314,53 @@ def test_resume_job_read_failure_aborts_before_start(isolated, monkeypatch):
     assert not _backups(path)
 
 
+def test_resume_job_corrupt_state_reports_and_keeps_file(isolated, monkeypatch):
+    job_id = "resume-corrupt-state"
+    path = core.job_state_path(job_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt = b'{"snapshot_revision": 2, "pairs": ['
+    path.write_bytes(corrupt)
+    before_mtime = path.stat().st_mtime_ns
+    starts = []
+    monkeypatch.setattr(core, "start_job_worker",
+                        lambda *args, **kwargs: starts.append((args, kwargs)) or True)
+    try:
+        with pytest.raises(ValueError) as excinfo:
+            core.resume_job(job_id, "book.docx", {"enable_report": False})
+    finally:
+        core._RUNTIME_WORKERS.pop(job_id, None)
+
+    assert "任务状态文件已损坏，任务没有启动，原文件已保留" in str(excinfo.value)
+    assert starts == []
+    assert path.read_bytes() == corrupt
+    assert path.stat().st_mtime_ns == before_mtime
+    assert _backups(path) == []
+
+
+def test_start_job_worker_corrupt_state_reports_and_keeps_file(isolated, monkeypatch):
+    job_id = "worker-start-corrupt-state"
+    path = core.job_state_path(job_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt = b'{"snapshot_revision": 2, "pairs": ['
+    path.write_bytes(corrupt)
+    before_mtime = path.stat().st_mtime_ns
+    launched = []
+    monkeypatch.setattr(core, "_run_job_worker",
+                        lambda *args, **kwargs: launched.append((args, kwargs)))
+    try:
+        with pytest.raises(ValueError) as excinfo:
+            core.start_job_worker(job_id, "book.docx", None,
+                                  {"enable_report": False})
+    finally:
+        core._RUNTIME_WORKERS.pop(job_id, None)
+
+    assert "任务状态文件已损坏，任务没有启动，原文件已保留" in str(excinfo.value)
+    assert launched == []
+    assert path.read_bytes() == corrupt
+    assert path.stat().st_mtime_ns == before_mtime
+    assert _backups(path) == []
+
+
 def test_worker_loop_read_failure_does_not_save_over_state(isolated, monkeypatch):
     job_id = "worker-loop-read-failure"
     _state_job(job_id)
@@ -341,6 +391,86 @@ def test_worker_loop_read_failure_does_not_save_over_state(isolated, monkeypatch
     assert path.read_bytes() == before
     assert path.stat().st_mtime_ns == before_mtime
     assert not _backups(path)
+
+
+def test_worker_loop_corrupt_state_reports_failure_and_keeps_file(
+        isolated, monkeypatch):
+    job_id = "worker-loop-corrupt-state"
+    path = core.job_state_path(job_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt = b'{"snapshot_revision": 2, "pairs": ['
+    path.write_bytes(corrupt)
+    before_mtime = path.stat().st_mtime_ns
+
+    monkeypatch.setattr(core, "_runtime_heartbeat_loop", lambda *args, **kwargs: None)
+    monkeypatch.setattr(core, "_append_runtime_technical_log", lambda *args, **kwargs: None)
+    pipeline_calls = []
+    monkeypatch.setattr(core, "run_job_pipeline",
+                        lambda *args, **kwargs: pipeline_calls.append(args))
+    try:
+        core._run_job_worker(job_id, "book.docx", None,
+                             {"enable_report": False})
+    finally:
+        core._RUNTIME_WORKERS.pop(job_id, None)
+
+    runtime = core.load_runtime_state(job_id)
+    assert runtime["status"] == "failed"
+    assert "任务状态文件已损坏，任务没有启动，原文件已保留" in (
+        runtime.get("error") or {}).get("message", "")
+    assert pipeline_calls == []
+    assert path.read_bytes() == corrupt
+    assert path.stat().st_mtime_ns == before_mtime
+    assert _backups(path) == []
+
+
+def test_continue_job_corrupt_state_reports_and_keeps_file(isolated, monkeypatch):
+    job_id = "continue-corrupt-state"
+    path = core.job_state_path(job_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt = b'{"snapshot_revision": 2, "pairs": ['
+    path.write_bytes(corrupt)
+    before_mtime = path.stat().st_mtime_ns
+    continued = []
+    monkeypatch.setattr(core, "continue_job",
+                        lambda *args, **kwargs: continued.append((args, kwargs)) or True)
+
+    with pytest.raises(commands.CommandRejected) as excinfo:
+        commands.continue_job(job_id, _values())
+
+    assert "任务状态文件已损坏，任务没有启动，原文件已保留" in str(excinfo.value)
+    assert continued == []
+    assert path.read_bytes() == corrupt
+    assert path.stat().st_mtime_ns == before_mtime
+    assert _backups(path) == []
+
+
+def test_run_job_pipeline_corrupt_state_reports_before_model_calls(
+        isolated, monkeypatch):
+    job_id = "pipeline-corrupt-state"
+    path = core.job_state_path(job_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt = b'{"snapshot_revision": 2, "pairs": ['
+    path.write_bytes(corrupt)
+    before_mtime = path.stat().st_mtime_ns
+    model_calls = []
+
+    def no_model(*args, **kwargs):
+        model_calls.append(args)
+        raise AssertionError("pipeline must not call a model for a corrupt state")
+
+    monkeypatch.setattr(core, "call_llm", no_model)
+    with pytest.raises(ValueError) as excinfo:
+        core.run_job_pipeline(
+            job_id, "book.docx", b"docx-bytes",
+            provider="OpenAI", api_key="sk", model="gpt-5.1",
+            target_lang="English", auto_term=False, enable_report=False,
+            translation_theory="")
+
+    assert "任务状态文件已损坏，任务没有启动，原文件已保留" in str(excinfo.value)
+    assert model_calls == []
+    assert path.read_bytes() == corrupt
+    assert path.stat().st_mtime_ns == before_mtime
+    assert _backups(path) == []
 
 
 # ---------------------------------------------------------------------------
@@ -376,6 +506,42 @@ def test_save_provider_config_read_failure_keeps_saved_connections(isolated, mon
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert [item["id"] for item in saved["connections"]] == ["c1", "c2"]
     assert saved["connection_roles"] == {"translation": "c1", "reviewer": "c2"}
+
+
+def test_save_provider_config_single_read_keeps_connections_when_later_read_fails(
+        isolated, monkeypatch):
+    connections = [
+        {"id": "c1", "name": "Fake A", "provider": "OpenAI",
+         "model": "gpt-5.1", "api_key": "fake-key-a", "base_url": ""},
+        {"id": "c2", "name": "Fake B", "provider": "DeepSeek",
+         "model": "deepseek-chat", "api_key": "fake-key-b", "base_url": ""},
+    ]
+    roles = {"translation": "c1", "reviewer": "c2"}
+    models = {"translation": "gpt-5.1", "reviewer": "deepseek-chat"}
+    levels = {"translation": "high", "reviewer": "low"}
+    core.save_provider_config(
+        "OpenAI", "gpt-5.1", "fake-key-a",
+        connections=connections, connection_roles=roles,
+        connection_models=models, connection_levels=levels)
+
+    # The first (strict) read succeeds; any conventional second read fails.
+    real_read = atomic_file.read_shared_bytes
+    reads = []
+
+    def counting_read(path):
+        reads.append(path)
+        return real_read(path)
+
+    monkeypatch.setattr(atomic_file, "read_shared_bytes", counting_read)
+    with _read_failure(monkeypatch, (project_module.Path, "read_text")):
+        core.save_provider_config("OpenAI", "gpt-5.1", "fake-key-new")
+
+    assert len(reads) == 1
+    saved = json.loads(core.provider_config_path().read_text(encoding="utf-8"))
+    assert saved["connections"] == connections
+    assert saved["connection_roles"] == roles
+    assert saved["connection_models"] == models
+    assert saved["connection_levels"] == levels
 
 
 def test_save_provider_config_corrupt_content_is_backed_up(isolated):

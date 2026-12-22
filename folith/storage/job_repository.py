@@ -349,33 +349,55 @@ def load_job_state_cached(
         return None if state is None else _isolated_copy(state)
 
 
+JOB_STATE_CORRUPT_MESSAGE = "任务状态文件已损坏，任务没有启动，原文件已保留。"
+JOB_STATE_UNREADABLE_MESSAGE = "任务状态文件无法读取，任务没有启动，原文件已保留。"
+
+
+class JobStateCorruptError(ValueError):
+    """``state.json`` exists but its content cannot be parsed; keep it intact."""
+
+
+def _job_state_read_error(exc, path):
+    message = JOB_STATE_UNREADABLE_MESSAGE
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) is not None:
+        return type(exc)(exc.errno, message, str(path))
+    return OSError(message)
+
+
 def load_job_state_for_write(
     job_id: str,
     output_dir: Optional[Path] = None,
+    *,
+    loader=None,
 ) -> Optional[Dict[str, Any]]:
     """Strict read for writers that may create or resume a task snapshot.
 
-    A missing ``state.json`` is a new task (``None``).  A read failure raises
-    unchanged.  Corrupt content is moved aside to an unused ``.corrupt[.N]``
-    backup before ``None`` lets the writer create a clean snapshot.
+    A missing ``state.json`` is a new task (``None``).  A read failure or corrupt
+    content raises without renaming, rewriting or replacing the original file.
     """
     path = get_job_state_path(job_id, output_dir=output_dir)
-    for _attempt in range(2):
-        try:
-            raw = persistence_guard.read_existing_json_for_write(
-                path,
-                loads=lambda payload: json_codec.loads(payload, utf8_only=True),
-                validate=lambda value: isinstance(value, dict))
-        except persistence_guard.ContentCorrupt:
-            persistence_guard.backup_corrupt(path)
-            invalidate_cache(job_id)
-            return None
-        if raw is persistence_guard.MISSING:
-            return None
-        state = load_job_state_cached(job_id, output_dir=output_dir)
+    try:
+        raw = persistence_guard.read_existing_json_for_write(
+            path,
+            loads=lambda payload: json_codec.loads(payload, utf8_only=True),
+            validate=lambda value: isinstance(value, dict))
+    except persistence_guard.ContentCorrupt as exc:
+        raise JobStateCorruptError(JOB_STATE_CORRUPT_MESSAGE) from exc
+    except OSError as exc:
+        raise _job_state_read_error(exc, path) from exc
+    if loader is not None:
+        state = loader(job_id)
         if state is not None:
             return state
-    raise OSError("任务状态文件无法读取")
+        if raw is persistence_guard.MISSING:
+            return None
+        raise OSError(JOB_STATE_UNREADABLE_MESSAGE)
+    if raw is persistence_guard.MISSING:
+        return None
+    state = load_job_state_cached(job_id, output_dir=output_dir)
+    if state is not None:
+        return state
+    raise OSError(JOB_STATE_UNREADABLE_MESSAGE)
 
 
 def materialize_layout(job_id: str, view: dict) -> dict:
