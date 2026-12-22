@@ -1519,7 +1519,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             return None
         paper = card.paper
         page = paper.page_rect().toRect()
-        if page.isEmpty() or not paper.visibleRegion().contains(page.center()):
+        view = self.home.card_scroll.viewport()  # a running transition may cover it
+        if page.isEmpty() or not view.rect().contains(paper.mapTo(view, page.center())):
             return None
         top_left = paper.mapTo(self, page.topLeft())
         return paper.grab(page), QRectF(top_left.x(), top_left.y(), page.width(), page.height())
@@ -1771,6 +1772,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
                     if ready is not None:
                         self._on_outline_ready(job_id)
                 self._sync_menu_state()
+                transitions.changed(self.workbench)
             if self._current_job_id == job_id and isinstance(self._cached_state, dict) and self._cached_state:
                 self._start_workbench_warmup(job_id, self._cached_state, self._cached_signature)
             self._poll_workbench()

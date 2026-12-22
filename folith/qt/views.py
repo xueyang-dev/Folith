@@ -954,6 +954,7 @@ class HomeView(QWidget):
         self._materialize_timer.setSingleShot(True)
         self._materialize_timer.setInterval(0)
         self._materialize_timer.timeout.connect(self._materialize_cards)
+        self._materialize_timer.timeout.connect(lambda: transitions.changed(self))
 
         # ---- 空状态 --------------------------------------------------------
         # 一个任务都没有：整张「任务列表」卡（筛选、视图切换、排序、底部动作）让位给
@@ -1320,6 +1321,7 @@ class HomeView(QWidget):
         self._sync_project_tabs()
         self._apply_filter()
         self._skeleton.finish()
+        transitions.changed(self)
 
     def set_projects(self, projects: list[dict]) -> None:
         current = self.project_filter.currentData() or ""
@@ -3884,7 +3886,8 @@ class WorkbenchView(QWidget):
     def _update_offscreen_hint(self, *_args) -> None:
         """Show the "back to the selected segment" hint when it scrolls away."""
         position = self.segment_list.currentIndex().row()
-        if position < 0 or not self._rows:
+        # Before the first layout the viewport has no height: nothing scrolled away.
+        if position < 0 or not self._rows or self.segment_list.viewport().height() <= 0:
             self.offscreen_hint.setVisible(False)
             return
         rect = self.segment_list.visualRect(

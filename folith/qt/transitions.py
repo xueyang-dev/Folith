@@ -16,14 +16,33 @@ from contextlib import contextmanager
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QMainWindow, QWidget
+from shiboken6 import isValid
 
 from . import motion
+
+
+#: Stages that are covering something right now.
+_covering: set["Stage"] = set()
+
+
+def changed(widget: QWidget) -> None:
+    """``widget`` got new content: a stage over it takes its picture again.
+
+    Cheap when nothing is covering the widget, which is nearly always.
+    """
+    for stage in tuple(_covering):
+        if not isValid(stage) or not isValid(stage.area()):
+            _covering.discard(stage)
+        elif stage.area() is widget or stage.area().isAncestorOf(widget):
+            stage.refresh()
 
 
 class Stage(QWidget):
     """Cover ``area`` with its previous picture, then fade to the current one."""
 
     KEY = "stage"
+    #: Past this point the live page is about to show anyway.
+    LATEST_REFRESH = 0.9
 
     def __init__(self, area: QWidget, *, driver: motion.Motion | None = None,
                  key: str = "", kind: str = "fade", parent: QWidget | None = None) -> None:
@@ -35,11 +54,15 @@ class Stage(QWidget):
         self._after: QPixmap | None = None
         self._value = 0.0
         self._held = False
+        self._stale = False
         self._waiting: list = []
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.hide()
+
+    def area(self) -> QWidget:
+        return self._area
 
     # ---- taking pictures ------------------------------------------------------
     def _picture(self) -> QPixmap:
@@ -73,6 +96,7 @@ class Stage(QWidget):
         self._held = True
         self.setGeometry(QRect(self._area.mapTo(self.parentWidget(), QPoint(0, 0)),
                                self._area.size()))
+        _covering.add(self)
         self.show()
         self.raise_()
         self.update()
@@ -105,6 +129,10 @@ class Stage(QWidget):
         if not self.playing() and not self.isVisible():
             self._settle()
 
+    def refresh(self) -> None:
+        """The live page changed: show its new state from the next frame on."""
+        self._stale = self._after is not None
+
     def release(self) -> None:
         """Show the live page now."""
         self._held = False
@@ -117,11 +145,17 @@ class Stage(QWidget):
         if self._after is None and 0.0 < value < 1.0:
             self._after = self._picture_below()
             self._arrive()
+        elif self._stale and value < self.LATEST_REFRESH:
+            self._after = self._picture_below()
+            self._renew()
+        self._stale = False
         self.update()
 
     def _settle(self) -> None:
+        _covering.discard(self)
         self.hide()
         self._before = self._after = None
+        self._stale = False
         self._forget()
         waiting, self._waiting = self._waiting, []
         for callback in waiting:
@@ -133,6 +167,9 @@ class Stage(QWidget):
 
     def _arrive(self) -> None:
         """``_after`` was just taken; the layout is the final one."""
+
+    def _renew(self) -> None:
+        """``_after`` was taken again; places are the same, the content is newer."""
 
     def _forget(self) -> None:
         """Drop pictures: a page at 2x is some 20 MB."""
@@ -207,6 +244,10 @@ class PageStage(Stage):
         if self._edge != self._edge_after:
             self._driver.animate("edge", self._edge, self._edge_after, self._move_edge,
                                  kind="view", finished=self._edge_done)
+
+    def _renew(self) -> None:
+        if self._pages is not None:
+            self._pages = (self._pages[0], self._page(self._after, self._edge_after))
 
     def _page(self, picture: QPixmap, edge: float) -> QPixmap:
         """The page alone, continued under the room the sidebar occupies."""
@@ -345,9 +386,9 @@ class ColumnStage(Stage):
 
     def _compose(self, painter: QPainter) -> None:
         painter.fillRect(self.rect(), self._backdrop)
-        ratio = self._after.devicePixelRatio()
         rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        mix = max(0.0, min(1.0, self._value * 1.6))
+        # Two wrappings of one text are only briefly on top of each other.
+        mix = max(0.0, min(1.0, (self._value - 0.06) / 0.3))
         main = self._area.indexOf(self._main)
         for i, rect in enumerate(self._now()):
             if rect.width() < 0.5:
@@ -364,10 +405,32 @@ class ColumnStage(Stage):
             for picture, part, opacity in layers:
                 x = rect.x() + rect.width() - part.width() if hold_right else rect.x()
                 painter.setOpacity(opacity)
-                painter.drawPixmap(QPointF(round(x * ratio) / ratio, part.y()), picture,
-                                   QRectF(part.x() * ratio, part.y() * ratio,
-                                          part.width() * ratio, part.height() * ratio))
+                if picture is self._before and part.width() > b.width() > 0:
+                    # Where the new picture does not reach, the old one fades itself.
+                    new = QRectF(x + part.width() - b.width() if hold_right else x,
+                                 rect.y(), b.width(), rect.height())
+                    rest = QRectF(x, rect.y(), part.width() - b.width(), rect.height())
+                    if not hold_right:
+                        rest.moveLeft(new.right())
+                    painter.save()
+                    painter.setClipRect(rest, Qt.ClipOperation.IntersectClip)
+                    painter.setOpacity(1.0 - mix)
+                    self._draw_part(painter, picture, part, x)
+                    painter.restore()
+                    painter.save()
+                    painter.setClipRect(new, Qt.ClipOperation.IntersectClip)
+                    self._draw_part(painter, picture, part, x)
+                    painter.restore()
+                    continue
+                self._draw_part(painter, picture, part, x)
             painter.restore()
+
+    @staticmethod
+    def _draw_part(painter: QPainter, picture: QPixmap, part: QRectF, x: float) -> None:
+        ratio = picture.devicePixelRatio()
+        painter.drawPixmap(QPointF(round(x * ratio) / ratio, part.y()), picture,
+                           QRectF(part.x() * ratio, part.y() * ratio,
+                                  part.width() * ratio, part.height() * ratio))
 
 
 def switch(stack, page: QWidget, *, kind: str = "fade") -> None:

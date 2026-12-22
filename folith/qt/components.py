@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, 
                                QLineEdit, QPushButton, QSizePolicy, QSplitter, QSplitterHandle,
                                QStackedWidget, QTableWidget, QToolButton, QVBoxLayout, QWidget)
 
-from shiboken6 import isValid
 
 from . import platform_ui, i18n, popup_guard
 from . import icons
@@ -1748,7 +1747,7 @@ class DocumentFlight(QWidget):
         # The document stays until the page it lands on is live, so the hand-over
         # from picture to real page never shows an empty spot.
         self._motion.animate("flight", 0.0, 1.0, self._step, kind="view",
-                             finished=finished if stage is None or not land
+                             finished=finished if stage is None or (opening and not land)
                              else lambda: stage.when_done(finished))
 
     def _rect(self) -> QRectF:
@@ -1772,7 +1771,7 @@ class DocumentFlight(QWidget):
         elif self._opening:
             opacity = 1.0 if t < 0.6 else max(0.0, 1.0 - (t - 0.6) / 0.4)
         else:
-            opacity = min(1.0, 0.35 + t)
+            opacity = min(1.0, 2.5 * t)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.setOpacity(opacity)
@@ -2714,7 +2713,11 @@ def outline_colour() -> QColor:
 
 
 class _PopoverGhost(QWidget):
-    """The last picture of a popover that has closed, fading out."""
+    """The last picture of a popover that has closed, fading out.
+
+    A popover keeps one for its lifetime: creating a system window costs more
+    than a frame, showing it again does not.
+    """
 
     def __init__(self, popover: QWidget) -> None:
         super().__init__(popover.parentWidget(), Qt.WindowType.ToolTip
@@ -2724,17 +2727,24 @@ class _PopoverGhost(QWidget):
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._picture = QPixmap()
+        self._motion = motion.Motion(self)
+
+    def take_over(self, popover: QWidget) -> None:
+        """Stand where ``popover`` is, look like it, and fade."""
+        self._motion.stop("fade")
         self._picture = popover.grab()
         self.setGeometry(popover.geometry())
-        self.setWindowOpacity(popover.windowOpacity())
+        opacity = popover.windowOpacity()
+        self.setWindowOpacity(opacity)
         self.show()
-        self._motion = motion.Motion(self)
-        self._motion.animate("fade", self.windowOpacity(), 0.0, self.setWindowOpacity,
-                             kind="popover-close", finished=self._gone)
+        self._motion.animate("fade", opacity, 0.0, self.setWindowOpacity,
+                             kind="popover-close", finished=self.vanish)
 
-    def _gone(self) -> None:
+    def vanish(self) -> None:
+        self._motion.stop("fade")
         self.hide()
-        self.deleteLater()
+        self._picture = QPixmap()
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
         painter = QPainter(self)
@@ -3010,7 +3020,7 @@ class Popover(QFrame):
         self._accept_close = False
         # 正在收起时又打开：从还没淡完的那个程度接着展开。
         ghost = self._ghost
-        share = ghost.windowOpacity() if ghost is not None and isValid(ghost) else 0.0
+        share = ghost.windowOpacity() if ghost is not None and ghost.isVisible() else 0.0
         if self.isVisible():
             share = self._shown_share
         inner = QRect(QPoint(0, 0), target.size())
@@ -3029,8 +3039,17 @@ class Popover(QFrame):
         # Usable from the first frame: the entrance only uncovers it.
         if self.isVisible() and QApplication.activePopupWidget() is self:
             self.close_button.setFocus(Qt.FocusReason.PopupFocusReason)
-        self._motion.animate("popup", self._shown_share, 1.0, self._show_share, kind="popover")
+        self._motion.animate("popup", self._shown_share, 1.0, self._show_share, kind="popover",
+                             finished=self._prepare_ghost)
         return True
+
+    def _prepare_ghost(self) -> None:
+        # The first window and the first picture are the slow ones; make them
+        # while the popover is being read, not in the frame it closes in.
+        if self._ghost is None and self.isVisible() and not motion.reduced():
+            self._ghost = _PopoverGhost(self)
+            self._ghost.winId()
+            self.grab()
 
     #: 不系锚点的浮层淡入时滑动的距离。
     SLIDE = 6
@@ -3052,17 +3071,16 @@ class Popover(QFrame):
         self.update()
 
     def _drop_ghost(self) -> None:
-        ghost, self._ghost = self._ghost, None
-        if ghost is not None and isValid(ghost):
-            ghost.hide()
-            ghost.deleteLater()
+        if self._ghost is not None:
+            self._ghost.vanish()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         # Closed is closed: focus and clicks go back to the page at once, and a
         # picture that takes no input fades out in its place.
         if not self._accept_close and self.isVisible() and not motion.reduced():
-            self._drop_ghost()
-            self._ghost = _PopoverGhost(self)
+            if self._ghost is None:
+                self._ghost = _PopoverGhost(self)
+            self._ghost.take_over(self)
         super().closeEvent(event)
 
     def _set_tether(self, anchor: QWidget | None) -> None:
