@@ -13,7 +13,20 @@ from qt_client_window_test import (  # noqa: E402
 import qt_client_window_test as _qt_window_test  # noqa: E402
 from folith.qt.selftest import open_job_and_wait  # noqa: E402
 
-client = _qt_window_test.client
+from qt_client_window_test import shared_client as _shared_client  # noqa: E402,F401
+
+
+@pytest.fixture(scope="module", name="client")
+def client(_shared_client):  # noqa: F811
+    return _shared_client
+
+
+@pytest.fixture(autouse=True)
+def _clear_failures(client):
+    client["window"].failures.clear()
+    yield
+
+
 qt_app = _qt_window_test.qt_app
 
 

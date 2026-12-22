@@ -1,6 +1,8 @@
 """The Studio is a second navigation surface on the same live job."""
 from __future__ import annotations
 
+import time
+
 # ruff: noqa: F811 - pytest fixtures imported from the window suite
 
 from qt_client_window_test import client, qt_app  # noqa: F401
@@ -22,6 +24,22 @@ def _open(client, **fields):
     open_job_and_wait(window, job)
     client["app"].processEvents()
     return window.workbench
+
+
+def _quiesce_poll(window, app, timeout=10.0):
+    """Stop the 1 s poll and wait out a read it already submitted.
+
+    ``timer.stop()`` alone is not enough: an in-flight read still lands later
+    and replaces a synthetic runtime with the one on disk (OC-331/342/343).
+    """
+    window.timer.stop()
+    deadline = time.monotonic() + timeout
+    quiet = 0
+    while quiet < 3:
+        assert time.monotonic() < deadline, "background state load never settled"
+        app.processEvents()
+        quiet = 0 if window._state_load_in_flight else quiet + 1
+        time.sleep(0.005)
 
 
 def test_workspace_changes_on_reopen_only(client):
@@ -538,6 +556,8 @@ def test_living_studio_panorama_concurrency_and_inspection(client):
     )
     studio = b.studio
     app = client["app"]
+    # The 1 s background poll would replace the synthetic runtime with the real idle one.
+    _quiesce_poll(client["window"], client["app"])
     commands = []
     for signal in (b.startRequested, b.reviewAllRequested, b.reviewSelectedRequested,
                    b.retranslateRequested, b.deliverRequested):
@@ -966,6 +986,10 @@ def test_studio_animation_timers_stop_when_window_hidden_or_closed(client, monke
     monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
     b = _open(client, batch_plan={"concurrency": 2})
     window, app = client["window"], client["app"]
+    # This test injects a synthetic runtime and pumps events to deliver
+    # hide/show/close.  Stop the 1 s workbench poll so a real disk runtime
+    # cannot replace the injected working seats in between (OC-331).
+    _quiesce_poll(window, app)
     stage = b.studio.stage
     _apply_runtime_translation(b, in_flight=(1,))
     app.processEvents()
@@ -986,6 +1010,8 @@ def test_studio_member_animations_stop_when_window_hidden_or_closed(client, monk
     monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
     b = _open(client, batch_plan={"concurrency": 2})
     window, app = client["window"], client["app"]
+    # Keep the periodic disk poll from racing the synthetic member animations.
+    _quiesce_poll(window, app)
     desk = b.studio
     window.resize(1440, 900)
     desk.enter_workbench()
@@ -1233,3 +1259,47 @@ def test_delivery_handoff_waits_for_persisted_state_timer_and_narrow_window(
     assert stage.parcel.geometry().right() <= stage.width()
     assert stage.chief_tray.geometry().right() <= stage.width()
     assert not stage.parcel.geometry().intersects(stage.chief_tray.geometry())
+
+
+def test_studio_panorama_save_updates_review_facts_without_rebuilding_list(client, monkeypatch):
+    from qt_save_edit_background_1009_test import _settle_save
+
+    window, app = client["window"], client["app"]
+    b = _open(client, findings=[{
+        "finding_id": "f1", "segment_index": 2, "severity": "blocking",
+        "reason": "待核问题", "resolved": False,
+    }])
+    desk = b.studio
+    panel = b.review_panel
+    assert desk.in_panorama()
+    app.processEvents()
+    assert panel._is_page_active() is False
+
+    calls = {"apply": 0, "rebuild": 0}
+    real_apply, real_rebuild = panel.apply, panel._rebuild_list
+
+    def spy_apply(view, **kwargs):
+        calls["apply"] += 1
+        return real_apply(view, **kwargs)
+
+    def spy_rebuild():
+        calls["rebuild"] += 1
+        return real_rebuild()
+
+    monkeypatch.setattr(panel, "apply", spy_apply)
+    monkeypatch.setattr(panel, "_rebuild_list", spy_rebuild)
+    b.select_segment(2)
+    b.set_editor_text_for_test("第 3 段人工修改。")
+    window.submit_edit(2)
+    window.flush_edits_now()
+    _settle_save(window, app)
+
+    assert desk.in_panorama() and panel._is_page_active() is False
+    assert calls["apply"] >= 1
+    assert calls["rebuild"] == 0
+    assert panel._list_dirty is True
+    state = client["core"].load_job_state(b.job_id)
+    full = client["adapter"].review_queue(b.job_id, state)
+    view = panel.view()
+    assert view["queue_counts"] == full["queue_counts"]
+    assert view["filter_counts"] == full["filter_counts"]

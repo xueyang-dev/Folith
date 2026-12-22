@@ -6,7 +6,7 @@
 1. 页面栈最小宽度 = max(首页, 工作台, 项目) —— QStackedWidget 连**不可见**的页也算；
 2. 首页最小宽度 = 主区左右边距 48 + 主区最大子项；
 3. 窗口最小宽度落在 [侧栏240 + 8 + 项目页, 侧栏240 + 8 + 页面栈] 之间。上界是"布局缓存
-   刷新后"的值；`TrailingClip`（`components.py:134`）没有把内容的最小尺寸变化转成
+   刷新后"的值；`PageSlot`（`components.py`，当时叫 `TrailingClip`）没有把内容的最小尺寸变化转成
    `updateGeometry()`，所以新会话里窗口最小值可能一直停在建窗时的值（当时首页还没有任务，
    最大页是工作台）——见 `docs/ui-overhaul/10-f1-width-evidence.md` 的复核一节。
 

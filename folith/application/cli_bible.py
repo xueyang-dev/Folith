@@ -296,55 +296,6 @@ def _preview_result(*, action: str, job_id: str, data_dir: Path,
     return result
 
 
-def _compat_workspace_preview(
-        preview: Dict[str, Any], state: Mapping[str, Any]) -> Dict[str, Any]:
-    """Make a #1137 workspace preview envelope apply-compatible.
-
-    ``workspace.preview_book_bible_ripple(...).to_dict()`` carries the rich
-    categories but not the coordinator-only rule/approval fingerprints or
-    top-level occurrences.  When the preview's own fingerprints still match
-    the live task, mirror the canonical commit fingerprints and occurrences so
-    the existing freshness checks stay strict (a changed rule/approval still
-    mismatches and is rejected by the coordinator).
-    """
-    if "current_rules_fingerprint" in preview and "occurrences" in preview:
-        return preview
-    try:
-        from folith import book_bible as _bible  # noqa: PLC0415
-        from folith import book_bible_ripple as _ripple  # noqa: PLC0415
-        from folith.engine import book_bible_commit as _commit  # noqa: PLC0415
-
-        current_fp = _commit._rule_set_fingerprint(
-            _commit._state_rule_set(state))
-        preview_rules = str(preview.get("rules_fingerprint")
-                            or preview.get("rule_fingerprint") or "")
-        if "current_rules_fingerprint" not in preview \
-                and preview_rules == str(current_fp):
-            preview["current_rules_fingerprint"] = current_fp
-        approval = preview.get("approval_fingerprint")
-        if approval is not None:
-            live_approval_fp = _ripple._approval_fingerprint_value(
-                _bible.approval_snapshot(state))
-            if str(approval) == live_approval_fp:
-                preview["approval_fingerprint"] = _commit._approval_fingerprint(
-                    state.get("book_bible_approval"))
-            elif not live_approval_fp:
-                preview["approval_fingerprint"] = ""
-        if "occurrences" not in preview:
-            occurrences: list[Dict[str, Any]] = []
-            for row in preview.get("rows") or ():
-                if not isinstance(row, Mapping):
-                    continue
-                for item in row.get("occurrences") or ():
-                    if isinstance(item, Mapping):
-                        occurrences.append(dict(item))
-            if occurrences:
-                preview["occurrences"] = occurrences
-    except Exception:  # noqa: BLE001 - normalization is best effort only
-        pass
-    return preview
-
-
 def _resolve_preview_file(job_id: str, data_dir: Path, preview_arg: Any,
                           state: Mapping[str, Any]) -> Mapping[str, Any]:
     loaded = _read_json_arg(preview_arg, "preview", data_dir=data_dir)
@@ -364,8 +315,8 @@ def _resolve_preview_file(job_id: str, data_dir: Path, preview_arg: Any,
             preview["preview_id"] = loaded.get("preview_id")
         if "tier" not in preview and loaded.get("tier"):
             preview["tier"] = loaded.get("tier")
-        return _compat_workspace_preview(preview, state)
-    return _compat_workspace_preview(dict(loaded), state)
+        return preview
+    return dict(loaded)
 
 
 def _error_from_operation(exc: Exception, *, job_id: str,

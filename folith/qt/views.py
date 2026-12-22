@@ -33,11 +33,15 @@ from PySide6.QtWidgets import (
 
 from . import i18n, open_deferral, platform_ui, update_pill
 from . import _workbench_save_projection as _save_projection
+from ._workbench_row_sync import ProjectionRowSync as _ProjectionRowSync
+from ._workbench_projection_ui import (ProjectionDeferred as _ProjectionDeferred,
+                                        projection_tasks as _projection_tasks)
+from ._workbench_review_render import render_review as _render_review_page
 from . import adapter, xliff_io, locate_guard, render_guard
 from folith.engine import tm_snapshot
 from folith.workbench_rows import DOMAINS as _DOMAIN_NAMES
 from . import components
-from . import motion
+from . import motion, transitions
 from . import icons
 from . import preferences, qa_row_marker
 from . import delivery_panel
@@ -950,6 +954,7 @@ class HomeView(QWidget):
         self._materialize_timer.setSingleShot(True)
         self._materialize_timer.setInterval(0)
         self._materialize_timer.timeout.connect(self._materialize_cards)
+        self._materialize_timer.timeout.connect(lambda: transitions.changed(self))
 
         # ---- 空状态 --------------------------------------------------------
         # 一个任务都没有：整张「任务列表」卡（筛选、视图切换、排序、底部动作）让位给
@@ -1316,6 +1321,7 @@ class HomeView(QWidget):
         self._sync_project_tabs()
         self._apply_filter()
         self._skeleton.finish()
+        transitions.changed(self)
 
     def set_projects(self, projects: list[dict]) -> None:
         current = self.project_filter.currentData() or ""
@@ -2500,6 +2506,8 @@ class WorkbenchView(QWidget):
         self._restore_outline_on_load = False
         self._delivery_state: dict | None = None  # state object the preview was built from
         self._grid_source: tuple | None = None  # (rows, state, job_id, look) last rendered
+        self._row_sync = _ProjectionRowSync(self)
+        self._proj_ui = _ProjectionDeferred(self)
         #: 本视图渲染的权威状态。**普通属性**：赋值本身没有副作用；换状态一律走
         #: ``_replace_state()``（它才让全部域版本前进，静态检查拦直接赋值）。
         #: 这里是初始化：还没有任何派生缓存，所以不需要（也没有东西可以）失效。
@@ -3370,7 +3378,7 @@ class WorkbenchView(QWidget):
 
         # 拖拽有 4px 死区、Esc 撤销、双击把那一栏恢复默认宽度；原页拖得太窄就收起。
         translation_split = components.ResizeSplitter(Qt.Orientation.Horizontal, self)
-        self.right_panel = components.SlidingPanel(inspector_scroll)
+        self.right_panel = components.PanelSlot(inspector_scroll)
         self._inspector_width = self.INSPECTOR_WIDTH
         # 段落表放在一张卡片上（E 层次 v2）：表格本身透明，卡片给出圆角面和投影，
         # 与右侧检查器同一层级，不再是"一块带发丝线的白板 + 一块阴影卡"两种材质。
@@ -3737,7 +3745,7 @@ class WorkbenchView(QWidget):
         self.left_stack.addWidget(self.terms_side)
         self.left_stack.addWidget(self.outline_panel)
         self.left_stack.addWidget(self.concordance_side)
-        self.source_clip = components.ClippedWidget(self.left_stack, 400)
+        self.source_clip = components.PanelSlot(self.left_stack, 400)
         self._source_open = False
         self._left_mode = "source"
         self._source_locate_pending = False
@@ -3795,6 +3803,7 @@ class WorkbenchView(QWidget):
         self.followup_drawer.setAccessibleDescription(i18n.tr('处理任务中需要注意的问题；按 {v0} 收起并返回编辑框。', v0=components.key_hint_text("escape")))
         self._drawer_open = False
         self._motion = motion.Motion(self)
+        self._column_stage = None  # made for the first transition
         drawer_layout = QVBoxLayout(self.followup_drawer)
         drawer_layout.setContentsMargins(0, 0, 0, 0)
         drawer_layout.setSpacing(0)
@@ -3877,7 +3886,8 @@ class WorkbenchView(QWidget):
     def _update_offscreen_hint(self, *_args) -> None:
         """Show the "back to the selected segment" hint when it scrolls away."""
         position = self.segment_list.currentIndex().row()
-        if position < 0 or not self._rows:
+        # Before the first layout the viewport has no height: nothing scrolled away.
+        if position < 0 or not self._rows or self.segment_list.viewport().height() <= 0:
             self.offscreen_hint.setVisible(False)
             return
         rect = self.segment_list.visualRect(
@@ -3935,11 +3945,15 @@ class WorkbenchView(QWidget):
         if self.job_id and self.job_id != job_id:
             self.flush_draft()
             self._note_saver.flush()
-        from .studios import open_workspace
-        open_workspace(self)
+        # 换任务总是从翻译页开始：上一个任务停在哪一页（交付、术语……）与这个任务
+        # 无关，带过来只会让人以为"怎么直接是交付页"。下一步在头部的步骤条上。
+        self._row_sync.cancel()
+        self._proj_ui.cancel()
         self._projections_loading = defer_projections
         self._pending_projection_page = ""
-        self.tabs.setCurrentWidget(self._pages["translate"])
+        self.show_page("translate")
+        from .studios import open_workspace
+        open_workspace(self)
         if defer_projections:
             self._restore_outline_on_load = self.settings.value(
                 self.OUTLINE_OPEN_KEY, False, type=bool)
@@ -4116,10 +4130,12 @@ class WorkbenchView(QWidget):
         if not defer_projections:
             self._projections_loading = False
             self._render_excluded()
-            self._render_review()
+            _render_review_page(self, allow_hidden=True)
         if not grid_unchanged:
             updated_rows = ([self._with_pending_save(row) for row in rows]
                             if self._pending_saved else list(rows))
+            self._row_sync.cancel()
+            self._proj_ui.cancel()
             self._reset_all_rows(updated_rows)
             if job_id != getattr(self, "_notes_job", None) \
                     or not self._notes_loaded_at_state(state):
@@ -4139,7 +4155,7 @@ class WorkbenchView(QWidget):
         # 交付预检先于运行区：头部状态芯片要用它给出的任务状态标签。
         open_deferral.render_or_defer_delivery(self, force=refresh_delivery)
         self._render_runtime()
-        self._render_review()
+        _render_review_page(self)
         self._render_segment_detail()
         self._render_terms()
         self._render_followup()
@@ -4274,6 +4290,7 @@ class WorkbenchView(QWidget):
         """
         self.job_id = job_id
         self._replace_state(state)
+        self._row_sync.schedule(state)
         self.row_delegate.source_language = str(state.get("source_lang") or "")
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._last_runtime = runtime or {}
@@ -4285,19 +4302,8 @@ class WorkbenchView(QWidget):
         self._projections_loading = False
         self._render_excluded()
         self._render_outline()
-        open_deferral.render_or_defer_delivery(self, force=refresh_delivery)
         self._render_runtime()
-        self._render_review()
         self._render_segment_detail()
-        self._render_terms()
-        self._render_followup()
-        self._sync_academic_tabs()
-        self._render_report()
-        self._render_cases()
-        self._render_qa()
-        self._render_activity()
-        self._render_details()
-        self._render_stage()
         # The body is whichever of prepare / grid / empty card applies, and the
         # grid keeps the rows the incremental path applied: the segments are not
         # rebuilt here (that is O(n); ``_render_segments`` owns it).  But a start
@@ -4308,9 +4314,9 @@ class WorkbenchView(QWidget):
         if opening:
             self._sync_word_count()
         else:
-            # CX-85 阻断 1：非首次的整投影刷新也要把底栏阶段改到最新（词数可缓存，
-            # 阶段必须跟着这次运行态走），否则底栏停在上一阶段。
             self._sync_stage_footer()
+        self._proj_ui.schedule(_projection_tasks(
+            self, refresh_delivery=refresh_delivery))
         self._finish_projection_navigation()
 
     def _finish_projection_navigation(self) -> None:
@@ -4366,7 +4372,10 @@ class WorkbenchView(QWidget):
             return
         page = self._pages.get(page_id)
         if page is not None:
-            self.tabs.setCurrentWidget(page)
+            was_current = self.tabs.currentWidget() is page
+            transitions.switch(self.tabs, page)
+            if page_id == "review" and was_current:
+                self._render_review()
         # 页面切换后按钮的可见性变了，操作台的宽度下限跟着变。
         self._sync_inspector_min()
 
@@ -4496,46 +4505,20 @@ class WorkbenchView(QWidget):
         self.focus_editor()
 
     def _transition_columns(self) -> None:
-        """A single interruptible transition coordinates both side panels."""
-        split = self.translation_split
-        start_sizes = split.sizes()
-        end_sizes = self._translation_column_sizes()
-        start_fraction = self.right_panel.fraction
-        self._motion.stop("translation-columns")
-        side = split.indexOf(self.right_panel)
-        source = split.indexOf(self.source_clip)
-        self.followup_panel.set_preview_deferred(True)
+        """Lay the columns out once, at their final widths, and glide there."""
+        if self._column_stage is None:
+            self._column_stage = transitions.ColumnStage(
+                self.translation_split, self.grid_card, driver=self._motion,
+                key="translation-columns", kind="source")
+        if not self._column_stage.hold():
+            self._layout_translation_columns()
+            self._place_inline_editor()  # now: rows must not move once this returns
+            return
         self.pdf_panel.set_render_deferred(True)
-        self.source_clip.setVisible(bool(start_sizes[source] or end_sizes[source]))
-        self.source_clip.freeze(max(1, end_sizes[source] or start_sizes[source]))
-        self.right_panel.setVisible(bool(start_sizes[side] or end_sizes[side]))
-        # Both sides are laid out at their own *final* widths even when this
-        # transition interrupts another one halfway (P4 review item 7): the
-        # current, intermediate split width would re-wrap the panel once.
-        self.right_panel.begin(
-            max(1, self._translation_column_sizes(drawer_open=False)[side]
-                or self._inspector_width),
-            max(1, self._translation_column_sizes(drawer_open=True)[side]))
-
-        def frame(value: float) -> None:
-            # Sizes share a curve. Text inside the clipped panel is laid out
-            # once at its destination width, never at each intermediate width.
-            split.setSizes([round(a + (b - a) * value)
-                            for a, b in zip(start_sizes, end_sizes)])
-            self.right_panel.set_fraction(start_fraction * (1.0 - value))
-            self._place_inline_editor()
-
-        def settled() -> None:
-            self.source_clip.setVisible(self._source_open)
-            self.source_clip.freeze(None)
-            self.right_panel.settle(False)
-            self.right_panel.setVisible(bool(end_sizes[side]))
-            self.followup_panel.set_preview_deferred(False)
-            self._resume_source_render()
-
-        self._motion.animate("translation-columns", 0.0, 1.0, frame,
-                             kind="source" if start_sizes[source] != end_sizes[source] else "panel",
-                             finished=settled)
+        self._apply_column_sizes()
+        self._place_inline_editor()
+        self.settle_row_heights()
+        self._column_stage.play(finished=self._resume_source_render)
 
     def _escape_pressed(self) -> None:
         """侧栏打开时的 Esc：焦点在译文编辑框里，Esc 仍按编辑框的约定把焦点还给表格
@@ -5170,11 +5153,7 @@ class WorkbenchView(QWidget):
         self.pdf_panel.set_render_deferred(False)
 
     def _remember_source_width(self, *_args) -> None:
-        self._motion.stop("translation-columns")
-        self.source_clip.freeze(None)
-        self.source_clip.setVisible(self._source_open)
-        self.right_panel.settle(False)
-        self.followup_panel.set_preview_deferred(False)
+        self._motion.finish("translation-columns")
         self._resume_source_render()
         if self.right_panel.isVisibleTo(self):
             self._inspector_width = self.translation_split.sizes()[
@@ -5206,21 +5185,26 @@ class WorkbenchView(QWidget):
     def _layout_translation_columns(self) -> None:
         """按当前打开的面板分配宽度：原页约 40%（或用户拖过的宽度）、右栏（检查器
         或检查与修复）共用一个宽度；窗口太窄时，原页打开会让检查器让位。"""
-        split = self.translation_split
-        self._motion.stop("translation-columns")
-        drawer_open = False  # 检查与修复是浮层，不占右栏
-        source = self.left_open()
-        self.source_clip.setVisible(source)
-        self.source_clip.freeze(None)
-        self.right_panel.settle(drawer_open)
-        self.followup_panel.set_preview_deferred(False)
+        self._motion.finish("translation-columns")
         self._resume_source_render()
-        sizes = self._translation_column_sizes()
-        self.right_panel.setVisible(bool(sizes[-1]))
-        split.setSizes(sizes)
+        self._apply_column_sizes()
         # The grid's columns are re-laid out after this returns; the inline
         # editor must follow them, or it hangs past the grid's new right edge.
         QTimer.singleShot(0, self, self._place_inline_editor)
+
+    def _apply_column_sizes(self) -> None:
+        self.source_clip.setVisible(self.left_open())
+        sizes = self._translation_column_sizes()
+        self.right_panel.setVisible(bool(sizes[-1]))
+        self.translation_split.setSizes(sizes)
+
+    def settle_row_heights(self) -> None:
+        """Re-wrap the visible rows now, instead of after the resize debounce."""
+        self._height_resize.stop()
+        self._schedule_row_heights(reset=True)
+        while self._heights_pending:
+            self._apply_row_height_chunk()
+        self._height_timer.stop()
 
     def inspector_min_width(self) -> int:
         """操作台完整显示所需的宽度：内容的最小宽度 + 纵向滚动条。"""
@@ -5386,7 +5370,8 @@ class WorkbenchView(QWidget):
             i18n.tr("还有 {v0} 个问题待处理", v0=blocking) if blocking else "")
         view = stage_model.stage_view(
             started=self._task_started(), runtime=self._last_runtime,
-            state=self._state, review={} if loading else self.review_panel.view(),
+            state=self._state,
+            review={} if loading else _save_projection.stage_review_view(self),
             delivery=self._delivery_preview, terms_blocked=self._terms_blocked,
             blocking=blocking, blocking_state_version=blocking_version,
             role_events=self._models.get("role_events"))
@@ -5488,6 +5473,8 @@ class WorkbenchView(QWidget):
 
     def _tab_changed(self, index: int) -> None:
         """打开"合规与 QA"页时，把 DOCX 结构检查的最新结论记下（和旧界面一样，写入只发生在这里）。"""
+        if self.tabs.widget(index) is self.review_panel:
+            self._render_review()
         if self.tabs.widget(index) is self.details_panel:
             self._render_details()
         if self.tabs.widget(index) is not self.qa_panel or not self.job_id:
@@ -5811,29 +5798,9 @@ class WorkbenchView(QWidget):
         self.terms_panel.mark_clean()
         self._render_terms(force=True)
 
-    def _render_review(self) -> None:
-        """审校页只在 review 域脏时重算（队列要过一遍原文质量门禁）。"""
-        key = (self.job_id, self._domain_version("review"))
-        if key == self._review_key:
-            return
-        view = None
-        with render_guard.protect(
-                self.review_panel, "review",
-                remember=lambda: setattr(self, "_review_key", key)):
-            prepared = getattr(self, "_prepared_review", None)
-            self._prepared_review = None
-            view = (prepared[1] if prepared is not None and prepared[0] is self._state
-                    else self._models.get("review"))
-            if view is None:
-                view = adapter.review_queue(self.job_id, self._state)
-        view = view or {}
-        self._review_items = list(view.get("queue_items") or [])
-        self._review_items_by_segment = self._index_segment_records(
-            item for item in self._review_items if item.get("kind") == "finding")
-        # 原文可能刚被改过（补读 / 重新扫描）：定位要按新的状态来。
-        self.review_panel.set_source_state(self._state or {})
-        self.terms_panel.set_review_items(self._review_items)
-        self.review_panel.apply(view)
+    def _render_review(self, *, allow_hidden: bool = False) -> None:
+        """审校页可见或全景需要事实时重算；普通隐藏页不跑。"""
+        _render_review_page(self, allow_hidden=allow_hidden)
 
     def _load_pdf(self, job_id: str) -> None:
         """PDF 有「原页」，流式源有「原位置」上下文；切换任务时判断一次（#61）。
@@ -6054,7 +6021,7 @@ class WorkbenchView(QWidget):
         self.translation_split.setVisible(started and has_rows and bool(visible_rows))
         self.no_segments_card.setVisible(started and (not has_rows or not visible_rows))
         if was_setup and started and has_rows:
-            self._motion.reveal("translation-body", self.translation_split, kind="body")
+            self._motion.reveal("translation-body", self.translation_split, kind="body", travel=0)
         if not visible_rows:
             self.selection_title.setText("")
         if show_setup or (has_rows and visible_rows):
@@ -6084,6 +6051,7 @@ class WorkbenchView(QWidget):
 
     def _render_segments(self) -> None:
         """Publish row identities and restore the editor by stable segment UID."""
+        self._row_sync.cancel()
         previous_row = (self._rows[self._active_position]
                         if self._current_index >= 0 and 0 <= self._active_position < len(self._rows)
                         else None)
@@ -6925,7 +6893,7 @@ class WorkbenchView(QWidget):
         resolved_count = len(all_findings) - open_count
         # 可处置的检查项用审校队列里的同一份（带 finding_id / 建议译文 / 能否决定），
         # 这样「保留译文」「采用建议」与审校页走同一条路径。
-        queue = self._review_items_by_segment.get(row.index, [])
+        queue = _save_projection.segment_review_items(self, row.index)
         decisions = adapter.segment_decisions(
             self._state, row.index, findings=all_findings,
             source_quality_blocked=bool(self._source_flags_by_segment.get(row.index)))
@@ -7004,6 +6972,7 @@ class WorkbenchView(QWidget):
         if position < 0 or position >= len(self._rows):
             self._activate_position(-1)
             return
+        self._row_sync.flush_index(self._rows[position].index)
         row = self._rows[position]
         self._activate_position(-1 if row.excluded else position)
         if row.segment_uid == self._loaded_uid:
@@ -7179,6 +7148,8 @@ class WorkbenchView(QWidget):
             self._applying_heights = False
         if self._heights_pending:
             self._height_timer.start()
+        elif resized:
+            transitions.changed(self.segment_list)
         if resized and self._term_focus is not None:
             self._term_marker_refresh.start()
 

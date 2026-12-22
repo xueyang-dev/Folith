@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QHeaderView, QWidget
 
-from folith.qt import adapter, motion, platform_motion, style, views
+from folith.qt import adapter, frame_clock, motion, platform_motion, style, views
 
 
 def _wait_for(predicate, timeout_ms=1500):
@@ -111,15 +111,15 @@ def test_animation_is_interruptible_and_latest_completion_wins(app, monkeypatch)
     values, completions = [], []
     controller.animate("panel", 0, 1, values.append,
                        finished=lambda: completions.append("old"))
-    controller._active["panel"].setCurrentTime(80)
+    frame_clock.clock().beat(.08)
     assert 0 < values[-1] < 1
     for i in range(20):
         controller.animate("panel", values[-1], float(i % 2), values.append,
                            finished=lambda: completions.append("latest"))
-    assert values[-1] == 1
-    assert not controller.running("panel")
-    QTest.qWait(300)
-    assert values[-1] == 1 and "old" not in completions
+    # Redirected from where it was, not queued and not snapped to an end.
+    assert controller.running("panel") and 0 < values[-1] < 1
+    assert _wait_for(lambda: not controller.running("panel"), 3000)
+    assert values[-1] == 1 and completions == ["latest"]
     owner.deleteLater()
 
 
@@ -297,10 +297,12 @@ def test_progress_never_runs_ahead_and_stage_reset_is_immediate(app, monkeypatch
     track.set_stage("translation")
     track.setValue(20)
     track.setValue(70)
-    track._motion._active["value"].setCurrentTime(80)
-    assert 20 < track._display_value < track.value() == 70
-    track.setValue(75)  # rapid updates settle rather than queue
-    assert track._display_value == 75
+    frame_clock.clock().beat(.03)
+    shown = track._display_value
+    assert 20 < shown < track.value() == 70
+    track.setValue(75)  # a rapid update redirects the bar, it never queues or jumps
+    assert shown <= track._display_value < 75
+    assert _wait_for(lambda: track._display_value == 75, 3000)
     track.set_stage("review")
     track.setValue(5)
     assert track._display_value == track.value() == 5
@@ -341,17 +343,17 @@ def test_popover_interruptions_and_native_escape(app, monkeypatch):
     popup.closed.connect(lambda: closed.append(True))
     popup.open_at(anchor)
     assert popup._motion.running("popup")
-    assert popup.body.isHidden()
-    assert _wait_for(lambda: popup.isVisible() and popup.body.isVisible())
+    # Final size and content from the first frame; the entrance only uncovers it.
+    assert popup.isVisible() and popup.body.isVisible()
     assert popup.size() == popup._popup_size
-    popup.close()
+    popup.close()  # closed is closed: input is back at once, a picture fades out
+    assert not popup.isVisible() and len(closed) == 1
     QTest.qWait(30)
-    popup.open_at(anchor)  # cancellation cannot run the old close completion
-    assert _wait_for(lambda: popup.isVisible() and popup.body.isVisible())
-    assert not closed
+    popup.open_at(anchor)
+    assert _wait_for(lambda: not popup._motion.running("popup"), 3000)
+    assert popup.isVisible() and popup.windowOpacity() == 1.0 and len(closed) == 1
     QTest.keyClick(popup, Qt.Key.Key_Escape)
-    assert _wait_for(lambda: not popup.isVisible())
-    assert len(closed) == 1
+    assert not popup.isVisible() and len(closed) == 2
     monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
     popup.open_at(anchor)
     assert popup.body.isVisible() and not popup._motion.running("popup")
@@ -511,18 +513,33 @@ def test_reveal_removes_its_effect_when_finished(app, monkeypatch):
     assert owner.graphicsEffect() is None
 
 
-def test_trailing_clip_keeps_the_page_width_and_its_minimum(app):
+def test_page_slot_is_filled_by_its_page_and_reports_its_minimum(app):
     from folith.qt import components
 
     page = QWidget()
     page.setMinimumSize(300, 200)
-    clip = components.TrailingClip(page)
-    assert clip.minimumSizeHint() == page.minimumSizeHint()
-    clip.resize(800, 400)
-    clip.freeze(600)
-    assert page.geometry().width() == 600 and page.geometry().right() == 799
-    clip.freeze(None)
-    assert page.geometry().width() == 800
+    slot = components.PageSlot(page)
+    assert slot.minimumSizeHint() == page.minimumSizeHint()
+    slot.resize(800, 400)
+    slot.show()
+    assert page.geometry() == slot.rect()
+
+
+@pytest.mark.parametrize("reduced", ["0", "1"])
+def test_source_panel_fills_its_column_after_the_transition(bench, monkeypatch, reduced):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", reduced)
+    bench._source_available = True
+    before = bench.grid_card.width()
+    bench.set_source_open(True)
+    # The real columns have their final widths at once; only pictures move.
+    column = bench.source_clip.width()
+    assert column > 0 and bench.grid_card.width() < before
+    assert _wait_for(lambda: not bench._motion.running("translation-columns"), 3000)
+    assert bench.source_clip.width() == column
+    assert bench.left_stack.geometry() == bench.source_clip.rect()
+    bench.set_source_open(False)
+    assert _wait_for(lambda: not bench._motion.running("translation-columns"), 3000)
+    assert not bench.source_clip.isVisible() and bench.grid_card.width() == before
 
 
 def test_check_and_repair_card_leaves_the_columns_alone(bench, app, monkeypatch):
@@ -595,10 +612,24 @@ def test_column_rewrap_keeps_first_visible_row_anchored_when_active_row_is_off_s
 
 def test_motion_stops_when_owner_hidden_or_closed(app, monkeypatch):
     monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
-    owner = QWidget()
+
+    class _LifecycleOwner(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.controller = motion.Motion(self)
+
+        def hideEvent(self, event):  # noqa: N802
+            self.controller.stop_all(finalize=True)
+            super().hideEvent(event)
+
+        def closeEvent(self, event):  # noqa: N802
+            self.controller.stop_all(finalize=True)
+            super().closeEvent(event)
+
+    owner = _LifecycleOwner()
     owner.resize(120, 60)
     owner.show()
-    controller = motion.Motion(owner)
+    controller = owner.controller
     seen = []
     controller.animate("panel", 0.0, 1.0, seen.append, kind="panel")
     assert controller.running("panel")

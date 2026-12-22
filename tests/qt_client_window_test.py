@@ -209,6 +209,68 @@ def client(tmp_path, monkeypatch, qt_app):
     qt_app.processEvents()
 
 
+@pytest.fixture(scope="module")
+def shared_client(qt_app, tmp_path_factory):
+    """Module-scoped real window for independent Qt files (OC-327)."""
+    tmp_path = tmp_path_factory.mktemp("shared-client")
+    mp = pytest.MonkeyPatch()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    mp.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
+    mp.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
+    mp.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+
+    import core
+
+    mp.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
+    from folith.desktop import paths as desktop_paths
+    from folith.qt import adapter, i18n as i18n_module, preferences
+    from folith.qt import window as window_module
+
+    mp.setenv(preferences.SETTINGS_DIR_ENV, str(tmp_path / "settings"))
+    settings = preferences.settings()
+    saved_language = settings.value("appearance/language")
+    settings.remove("appearance/language")
+    settings.sync()
+    i18n_module.set_language("zh-CN")
+    paths = desktop_paths.resolve_paths()
+    config = adapter.EngineConfig(
+        provider="自定义中转站", model="stub-model", api_key="stub-key",
+        base_url="", target_lang="简体中文", enable_review=True,
+        enable_report=False, enable_understanding=False,
+        enable_source_cleanup=False)
+    main = window_module.MainWindow(config, paths, None)
+    main._folith_keep_alive_fixture = True
+    main.setProperty("_folith_keep_alive_fixture", True)
+    main.show()
+    qt_app.processEvents()
+    try:
+        yield {"window": main, "adapter": adapter, "core": core,
+               "data_dir": data_dir, "tmp": tmp_path, "app": qt_app}
+    finally:
+        from qt_workers import drain_job_workers
+
+        drain_job_workers(core)
+        if saved_language is None:
+            settings.remove("appearance/language")
+        else:
+            settings.setValue("appearance/language", saved_language)
+        settings.sync()
+        i18n_module.set_language("zh-CN")
+        from PySide6.QtTest import QTest
+
+        for key in (Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_Meta):
+            QTest.keyRelease(main, key)
+        main.timer.stop()
+        main._closing_accepted = True
+        main.close()
+        qt_app.removeEventFilter(main)
+        main.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qt_app.processEvents()
+        mp.undo()
+
+
 def _pump(app, seconds: float, predicate=None) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -3898,7 +3960,7 @@ def test_resize_and_fullscreen_round_trip_keep_the_workbench_usable(client):
         f"主窗口最小高度 {window.minimumHeight()} 超过 1440x900 屏幕的可用高度（约 875pt）")
 
     # The sidebar transition changes the layout's minimum until it settles.
-    assert _pump(app, 2, lambda: window._sidebar_settle is None)
+    assert _pump(app, 2, lambda: not window._page_stage.playing())
     # The previous page's explicit minimum must not cap the new layout.
     window.resize(1400, 900)
     _pump(app, 0.5)
@@ -4683,52 +4745,47 @@ def test_save_acknowledges_latest_queued_text_only(client, monkeypatch):
 
 
 def test_sidebar_transition_lays_the_page_out_once(client, monkeypatch):
-    """P4 审校第 5 条：侧栏开合时页面按终态宽度排一次版、从侧栏下滑出，
+    """P4 审校第 5 条：侧栏开合时页面按终态宽度排一次版；动的是新旧两张画面，
     不在每一帧改变页面宽度（那会让任务库卡片与段落网格逐帧重排）。"""
-    from folith.qt import views as views_module
+    from folith.qt import frame_clock
 
     adapter, core, window, app, tmp = (client[key] for key in
                                        ("adapter", "core", "window", "app", "tmp"))
     _seed_job_for_keyboard(adapter, core, tmp, "sidebar-motion.docx", ["甲。", "乙。"])
     window.show_home()
+    window.resize(1400, 900)  # no page's minimum size may resize it: that ends a transition
     _pump(app, 0.5)
     monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
-    # 先摆回展开态：前面的用例可能已经把侧栏收起来，那样 240 → 0 没有位移，
-    # 动画会走同步分支（CI 上 setter 只被调用一次）。
-    window.sidebar_clip.setFixedWidth(views_module.HomeView.SIDEBAR_WIDTH)
-    window.sidebar_clip.show()
-    _pump(app, 0.05)
-    window._motion._last.clear()  # not a "rapid repeat" of the first navigation
+    clock = frame_clock.clock()
+    monkeypatch.setattr(clock, "_start", lambda _widget: None)  # stepped by hand
+    stage = window._page_stage
 
-    widths: list[int] = []
-    original_animate = window._motion.animate
-
-    def recording_animate(key, start_value, end_value, setter, **kwargs):
-        if key != "sidebar":
-            return original_animate(key, start_value, end_value, setter, **kwargs)
-
-        def recording_setter(value):
-            widths.append(window.stack.width())
-            return setter(value)
-
-        return original_animate(key, start_value, end_value, recording_setter, **kwargs)
-
-    monkeypatch.setattr(window._motion, "animate", recording_animate)
-    # 直接切页，让过渡只被触发一次：走 open_job 的话同一帧里可能连触发两次，
-    # 第二次会被 motion 当成"快速重复"直接跳帧。
+    # A direct page change: open_job would switch more than once.
     window.stack.setCurrentWidget(window.workbench)
-    # 等过渡真的结束（有界）：固定 0.4s 在忙的 CI 机器上可能还没播完，
-    # 于是 settled() 没跑、侧栏还是可见的（macOS candidate 上就是 assert not True）。
-    assert _pump(app, 5.0, lambda: not window._motion.running("sidebar")), \
-        "the transition should have finished"
-    _pump(app, 0.1)
-
-    assert len(widths) >= 2, (
-        f"the transition should have run (setter calls={len(widths)}, "
-        f"running={window._motion.running('sidebar')})")
+    assert not window.sidebar_clip.isVisible(), "the layout is final before the first frame"
+    assert stage.isVisible() and stage.playing()
+    widths, edges = [window.stack.width()], []
+    while stage.playing():
+        clock.beat(1 / 60)
+        app.processEvents()
+        widths.append(window.stack.width())
+        edges.append(stage._edge)
     assert len(set(widths)) == 1, f"page width changed during the transition: {sorted(set(widths))}"
-    assert not window.sidebar_clip.isVisible()
-    assert window.stack.width() == window.stack_clip.width(), "the page follows the window again"
+    assert len(set(edges)) > 6 and edges == sorted(edges, reverse=True)
+    assert not stage.isVisible() and stage._before is None
+
+    # Turning round halfway continues from where the edge is.
+    window.stack.setCurrentWidget(window.home)
+    for _ in range(4):
+        clock.beat(1 / 60)
+    halfway = stage._edge
+    window.stack.setCurrentWidget(window.workbench)
+    clock.beat(1 / 60)
+    assert abs(stage._edge - halfway) < 60
+    while clock.active():
+        clock.beat(1 / 60)
+    assert not stage.isVisible() and not window.sidebar_clip.isVisible()
+    assert window.stack.width() == window.stack_clip.width(), "the page follows the window"
     assert window.stack.graphicsEffect() is None, "no effect is left installed on the page"
 
 

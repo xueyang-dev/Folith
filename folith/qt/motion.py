@@ -13,25 +13,24 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QEvent, QObject, QEasingCurve, QVariantAnimation, Qt
+from PySide6.QtCore import QEasingCurve, QObject, QPoint, Qt
 from PySide6.QtWidgets import QGraphicsEffect, QWidget
+from shiboken6 import isValid
 
-from . import platform_motion
+from . import frame_clock, platform_motion
 
-DURATION = {"select": 140, "local": 180, "panel": 240, "view": 300,
-            "body": 250, "source": 280, "progress": 250, "popover": 200, "popover-close": 150,
+#: How long each kind of movement takes to come to rest, in milliseconds.
+DURATION = {"select": 160, "local": 200, "panel": 300, "view": 360, "fade": 180,
+            "body": 240, "source": 320, "progress": 280, "popover": 240, "popover-close": 140,
             "save": 400, "studio-action": 1000}
-EASING = {"select": QEasingCurve.Type.OutCubic,
-          "local": QEasingCurve.Type.OutCubic,
-          "panel": QEasingCurve.Type.InOutCubic,
-          "view": QEasingCurve.Type.OutCubic,
-          "body": QEasingCurve.Type.OutCubic,
-          "source": QEasingCurve.Type.InOutCubic,
-          "progress": QEasingCurve.Type.OutCubic,
-          "popover": QEasingCurve.Type.OutCubic,
-          "popover-close": QEasingCurve.Type.OutCubic,
-          "save": QEasingCurve.Type.OutCubic,
+#: Kinds that follow a fixed curve. Everything else is a critically damped
+#: spring: it never overshoots on its own, and it can be redirected at any
+#: moment without a visible change of speed.
+EASING = {"save": QEasingCurve.Type.OutCubic,
           "studio-action": QEasingCurve.Type.Linear}
+#: ``frequency * duration`` for a spring: it is within 0.3 % of the end then.
+_SPRING_REST = 8.0
+_SETTLED = 0.002
 
 #: Re-read the system setting at most this often (it can change while running).
 _SYSTEM_TTL_S = 5.0
@@ -80,105 +79,134 @@ def reduced_transparency() -> bool:
     return bool(_transparency_cache["value"])
 
 
-class Motion(QObject):
-    """Transitions owned by a widget, with one animation per local key.
+class _Run:
+    """One value on its way to ``end``."""
 
-    Replacing an animation stops it at its current value. Rapid repeated input
-    snaps to the latest destination rather than queuing work. Completion belongs
-    to the latest request only; cancelled requests cannot restore stale layouts.
+    def __init__(self, start, end, velocity, kind, setter, finished, shown) -> None:
+        self.start, self.end = float(start), float(end)
+        self.value, self.velocity = float(start), float(velocity)
+        self.setter, self.finished, self.shown = setter, finished, shown
+        self.seconds = DURATION[kind] / 1000
+        self.elapsed = 0.0
+        self.curve = QEasingCurve(EASING[kind]) if kind in EASING else None
+
+    def advance(self, seconds: float) -> bool:
+        """Move by ``seconds``; False once the value has come to rest."""
+        self.elapsed += seconds
+        if self.curve is not None:
+            progress = min(1.0, self.elapsed / self.seconds)
+            self.value = self.start + (self.end - self.start) * self.curve.valueForProgress(progress)
+            return progress < 1.0
+        # Critically damped spring, solved exactly: the result does not depend
+        # on how the time was cut into frames.
+        frequency = _SPRING_REST / self.seconds
+        away = self.value - self.end
+        drift = (self.velocity + frequency * away) * seconds
+        decay = pow(2.718281828459045, -frequency * seconds)
+        self.velocity = (self.velocity - frequency * drift) * decay
+        self.value = self.end + (away + drift) * decay
+        limit = _SETTLED * max(abs(self.end - self.start), 1e-9)
+        return (abs(self.value - self.end) > limit
+                or abs(self.velocity) > 4 * limit * frequency)
+
+
+class Motion(QObject):
+    """Transitions owned by a widget, one per key, all on the shared clock.
+
+    Asking for a new destination while a key is moving redirects it: called with
+    the current value as ``start`` it keeps its speed, so a reversal slows down,
+    turns and comes back.  Nothing is queued.  Only the latest request completes;
+    a replaced one cannot restore a stale layout.
+
+    There is deliberately no event filter on the owner: a filter is still called
+    while the owner is being destroyed.  Each frame looks at the owner instead.
+    A transition whose owner was hidden jumps to its end.
     """
 
     def __init__(self, parent: QObject) -> None:
         super().__init__(parent)
-        self._active: dict[str, QVariantAnimation] = {}
-        self._meta: dict[str, tuple] = {}
-        self._last: dict[str, float] = {}
-        # A widget cannot animate while hidden/closed.  Watch the owning
-        # widget so hiding/closing a window cannot leave per-frame timers
-        # ticking in the background (OC-318 CI/offscreen investigation).
+        self._active: dict[str, _Run] = {}
         self._widget = parent if isinstance(parent, QWidget) else None
-        if self._widget is not None:
-            self._widget.installEventFilter(self)
 
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
-        if watched is self._widget:
-            if event.type() in (QEvent.Type.Hide, QEvent.Type.Close):
-                self.stop_all(finalize=True)
-            elif event.type() == QEvent.Type.Destroy:
-                self.stop_all(finalize=False)
-        return super().eventFilter(watched, event)
+    def _hidden(self, run: _Run) -> bool:
+        return run.shown and not (isValid(self._widget) and self._widget.isVisible())
 
     def stop(self, key: str) -> None:
-        self._meta.pop(key, None)
-        animation = self._active.pop(key, None)
-        if animation is not None:
-            animation.stop()
-            animation.deleteLater()
+        self._active.pop(key, None)
 
     def stop_all(self, *, finalize: bool = False) -> None:
-        """Stop every owned animation; optionally jump to the final state."""
+        """Stop everything; optionally jump to the final state."""
         for key in list(self._active):
-            animation = self._active.pop(key, None)
-            meta = self._meta.pop(key, None)
-            if animation is None:
-                continue
-            animation.stop()
-            animation.deleteLater()
-            if not finalize or meta is None:
-                continue
-            setter, end, finished = meta
-            try:
-                setter(end)
-            except RuntimeError:
-                continue
-            if finished is not None:
-                try:
-                    finished()
-                except RuntimeError:
-                    pass
+            run = self._active.pop(key, None)
+            if run is not None and finalize:
+                self._complete(run)
+
+    def _complete(self, run: _Run) -> None:
+        run.setter(run.end)
+        if run.finished is not None:
+            run.finished()
+
+    def finish(self, key: str) -> None:
+        """Jump to the final state now (a resize, a page that must be ready)."""
+        run = self._active.pop(key, None)
+        if run is not None:
+            self._complete(run)
 
     def running(self, key: str) -> bool:
+        run = self._active.get(key)
+        if run is not None and self._hidden(run):
+            self.finish(key)
         return key in self._active
 
+    def velocity(self, key: str) -> float:
+        run = self._active.get(key)
+        return run.velocity if run is not None else 0.0
+
+    def redirect(self, key: str, velocity: float) -> None:
+        """Give a running transition the speed of the one it took over from."""
+        run = self._active.get(key)
+        if run is not None:
+            run.velocity = velocity
+
     def animate(self, key: str, start: float, end: float, setter, *,
-                kind: str = "panel", finished=None) -> None:
-        self.stop(key)
-        now = time.monotonic()
-        rapid = (now - self._last.get(key, float("-inf"))) * 1000 < DURATION[kind]
-        self._last[key] = now
-        if start == end or rapid or reduced():
-            self._meta.pop(key, None)
+                kind: str = "panel", finished=None, velocity: float | None = None) -> None:
+        previous = self._active.pop(key, None)
+        if velocity is None:
+            velocity = 0.0
+            if previous is not None and abs(previous.value - start) <= 1e-6 + abs(start) * 1e-6:
+                velocity = previous.velocity
+        if (start == end and not velocity) or reduced():
             setter(end)
             if finished is not None:
                 finished()
             return
-        animation = QVariantAnimation(self)
-        animation.setDuration(DURATION[kind])
-        animation.setEasingCurve(EASING[kind])
-        animation.setStartValue(float(start))
-        animation.setEndValue(float(end))
-        animation.valueChanged.connect(setter)
-
-        def complete() -> None:
-            self._active.pop(key, None)
-            self._meta.pop(key, None)
-            animation.deleteLater()
-            if finished is not None:
-                finished()
-
-        animation.finished.connect(complete)
-        self._active[key] = animation
-        self._meta[key] = (setter, float(end), finished)
+        shown = self._widget is not None and self._widget.isVisible()
+        self._active[key] = _Run(start, end, velocity, kind, setter, finished, shown)
         setter(start)
-        animation.start()
+        if key in self._active:
+            frame_clock.clock().add(self, self._widget)
 
-    def reveal(self, key: str, widget, *, kind: str = "view") -> None:
-        """Reveal a view at its final layout; do not move its input geometry."""
+    def step(self, seconds: float) -> bool:
+        """One frame of the shared clock."""
+        for key, run in list(self._active.items()):
+            if self._active.get(key) is not run:
+                continue  # replaced by an earlier key of this same frame
+            if self._hidden(run) or not run.advance(seconds):
+                self.finish(key)
+            else:
+                run.setter(run.value)
+        return bool(self._active)
+
+    def reveal(self, key: str, widget, *, kind: str = "view", travel: int = 8) -> None:
+        """Reveal a view at its final layout; do not move its input geometry.
+
+        ``travel=0`` only fades: text that is about to be read stays in place.
+        """
         effect = widget.graphicsEffect()
         if not isinstance(effect, RevealEffect):
             effect = RevealEffect(widget)
             widget.setGraphicsEffect(effect)
-        effect.setEnabled(True)
+        effect.travel = travel
         self.animate(key, 0.0, 1.0, effect.set_fraction, kind=kind,
                      finished=lambda: _remove_effect(widget, effect))
 
@@ -187,7 +215,6 @@ class Motion(QObject):
         if not isinstance(effect, NodEffect):
             effect = NodEffect(widget)
             widget.setGraphicsEffect(effect)
-        effect.setEnabled(True)
         self.animate(key, 0.0, 1.0, effect.set_fraction, kind="popover",
                      finished=lambda: _remove_effect(widget, effect))
 
@@ -201,32 +228,38 @@ def _remove_effect(widget, effect) -> None:
 
 
 class RevealEffect(QGraphicsEffect):
-    """One clipped 8 px entrance, with no per-frame text re-layout."""
+    """A fade with a short slide, drawn from one rendering of the widget."""
 
     def __init__(self, parent) -> None:
         super().__init__(parent)
         self.fraction = 1.0
+        self.travel = 8
 
     def set_fraction(self, value: float) -> None:
         self.fraction = value
         self.update()
 
-    def draw(self, painter) -> None:
-        painter.save()
-        painter.setOpacity(self.fraction)
+    def transform(self, painter) -> None:
+        painter.setOpacity(max(0.0, min(1.0, self.fraction)))
         rtl = self.parent().layoutDirection() == Qt.LayoutDirection.RightToLeft
-        painter.translate((-1 if rtl else 1) * 8 * (1 - self.fraction), 0)
-        self.drawSource(painter)
+        painter.translate((-1 if rtl else 1) * self.travel * (1 - self.fraction), 0)
+
+    def draw(self, painter) -> None:
+        # sourcePixmap() keeps its rendering until the widget itself changes, so
+        # a frame copies pixels instead of painting the whole subtree again.
+        offset = QPoint()
+        pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates, offset,
+                                   QGraphicsEffect.PixmapPadMode.NoPad)
+        painter.save()
+        self.transform(painter)
+        painter.drawPixmap(offset, pixmap)
         painter.restore()
 
 
 class NodEffect(RevealEffect):
-    def draw(self, painter) -> None:
-        painter.save()
+    def transform(self, painter) -> None:
         center = self.parent().rect().center()
         scale = 1 - .06 * (1 - (2 * self.fraction - 1) ** 2)
         painter.translate(center)
         painter.scale(scale, scale)
         painter.translate(-center)
-        self.drawSource(painter)
-        painter.restore()

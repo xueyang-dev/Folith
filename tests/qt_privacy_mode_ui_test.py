@@ -79,7 +79,14 @@ def test_sidebar_settings_and_persistent_badges_stay_in_sync_without_losing_task
         # Task is completely intact after mode toggles.
         assert core.load_job_state(job_id)["filename"] == "important.docx"
     finally:
+        win.timer.stop()
+        win._closing_accepted = True
         win.close()
+        app.removeEventFilter(win)
+        win.deleteLater()
+        from PySide6.QtCore import QCoreApplication, QEvent
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
 
 
 def test_updater_and_external_links_are_blocked_in_privacy_mode(
@@ -254,5 +261,7 @@ def test_gui_disable_invalidates_the_running_engine_audit(app, isolated_ui, monk
         win.timer.stop()
         win.close()
         app.removeEventFilter(win)
+        from PySide6.QtCore import QCoreApplication, QEvent
         win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()

@@ -197,7 +197,25 @@ def _discard_test_top_level_widgets():
         return
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
-    for widget in list(QApplication.topLevelWidgets()):
+    def _keep_alive(widget) -> bool:
+        current = widget
+        while current is not None:
+            try:
+                if current.property("_folith_keep_alive_fixture"):
+                    return True
+                current = current.parentWidget()
+            except RuntimeError:
+                return False
+        return False
+
+    widgets = list(QApplication.topLevelWidgets())
+    # Module/session-scoped fixtures own their real window (and its popups) for
+    # the whole file; those widgets may include intentionally parentless
+    # helper widgets of that window, so leave the whole set to the fixture's
+    # own teardown instead of sweeping only part of it mid-file.
+    if any(_keep_alive(widget) for widget in widgets):
+        return
+    for widget in widgets:
         try:
             widget.deleteLater()
         except RuntimeError:

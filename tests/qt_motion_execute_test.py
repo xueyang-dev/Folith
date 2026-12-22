@@ -3,7 +3,7 @@
 The shared Qt job sets QT_QPA_PLATFORM=offscreen, which makes reduced() true
 before the system setting. This file is the FOLITH_REDUCE_MOTION=0 group: each
 test sets that variable itself, and the workflow step sets it for the process
-so the group is not only a monkeypatch. Proof is setCurrentTime, not a sleep.
+so the group is not only a monkeypatch. Proof is a stepped clock, not a sleep.
 """
 from __future__ import annotations
 
@@ -13,10 +13,9 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QAbstractAnimation
 from PySide6.QtWidgets import QApplication, QWidget
 
-from folith.qt import motion
+from folith.qt import frame_clock, motion
 
 
 @pytest.fixture()
@@ -41,12 +40,11 @@ def test_running_animation_emits_intermediate_frames(app, monkeypatch):
     controller = motion.Motion(owner)
     seen: list[float] = []
     controller.animate("panel", 0.0, 1.0, seen.append, kind="local")
-    animation = controller._active["panel"]
-    assert animation.state() == QAbstractAnimation.State.Running
+    assert controller.running("panel")
     duration = motion.DURATION["local"]
     frames = []
-    for step in range(1, 5):
-        animation.setCurrentTime(duration * step // 5)
+    for _ in range(4):
+        frame_clock.clock().beat(duration / 5 / 1000)
         frames.append(seen[-1])
     assert len(frames) == 4
     assert all(0 < value < 1 for value in frames), frames

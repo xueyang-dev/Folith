@@ -18,9 +18,10 @@ Every seat is in exactly one of ``working`` / ``idle`` / ``needs_chief``.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from folith import delivery as _delivery
 from folith import role_events as _role_events
@@ -260,7 +261,7 @@ def _has_any_sequence(*values: Any) -> bool:
 def _state_pairs(state: Mapping[str, Any]) -> List[Mapping[str, Any]]:
     pairs = state.get("pairs")
     if isinstance(pairs, list):
-        return [pair if isinstance(pair, Mapping) else {} for pair in pairs]
+        return pairs
     return []
 
 
@@ -391,12 +392,16 @@ def _progress_for_ranges(
     if not pairs or segment_range is None:
         return None, None, None
     start, end = segment_range
-    indexes = [index for index in range(max(0, start), min(len(pairs), end + 1))
-               if not pairs[index].get("excluded")]
+    indexes = [
+        index for index in range(max(0, start), min(len(pairs), end + 1))
+        if not (pairs[index] if isinstance(pairs[index], Mapping) else {}).get(
+            "excluded")]
     if not indexes:
         return None, None, None
-    done = sum(1 for index in indexes
-               if str(pairs[index].get("target") or "").strip())
+    done = sum(
+        1 for index in indexes
+        if str((pairs[index] if isinstance(pairs[index], Mapping) else {}).get(
+            "target") or "").strip())
     total = len(indexes)
     return done, total, int(round(100 * done / total))
 
@@ -753,7 +758,7 @@ def _read_counts(
             blocking = _int(delivery.get("blocking_count"))
         if must is None and _int(delivery.get("blocking_count")) is not None:
             must = _int(delivery.get("blocking_count"))
-    if state:
+    if state and (blocking is None or must is None or not review):
         try:
             state_blocking = len(_delivery.unresolved_blocking(dict(state)))
         except Exception:  # noqa: BLE001
@@ -839,11 +844,16 @@ def _read_progress(
         return None, None, max(0, min(100, percent))
     pairs = _state_pairs(state)
     if pairs:
-        required = [pair for pair in pairs if not pair.get("excluded")]
-        if required:
-            done = sum(1 for pair in required
-                       if str(pair.get("target") or "").strip())
-            total_count = len(required)
+        total_count = 0
+        done = 0
+        for raw_pair in pairs:
+            pair = raw_pair if isinstance(raw_pair, Mapping) else {}
+            if pair.get("excluded"):
+                continue
+            total_count += 1
+            if str(pair.get("target") or "").strip():
+                done += 1
+        if total_count:
             return done, total_count, int(round(100 * done / total_count))
     return None, None, None
 
