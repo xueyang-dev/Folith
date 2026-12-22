@@ -14,6 +14,7 @@ from typing import Any, Dict
 #: One line per command: subcommand name -> import path (or module object).
 COMMAND_MODULES: Dict[str, Any] = {
     "init": "folith.cli.init_command",
+    "batch": "folith.cli.batch_command",
 }
 
 
