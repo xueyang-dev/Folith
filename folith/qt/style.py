@@ -255,6 +255,10 @@ QWidget {{
 QMainWindow, QDialog, QStackedWidget, QTabWidget::pane {{ background: {t['bg-page']}; }}
 /* 应用自己的确认 / 通知：窗口本身就是一张纸（最亮的表面），里面不再套卡片。 */
 QDialog#promptDialog {{ background: {t['bg-surface-raised']}; }}
+QDialog#promptDialog QScrollArea,
+QDialog#promptDialog QScrollArea > QWidget > QWidget {{
+    background: transparent; border: none;
+}}
 QToolTip {{
     background: {t['bg-surface-raised']};
     color: {t['text-primary']};
@@ -797,6 +801,22 @@ QFrame#popover QScrollArea, QFrame#popover QScrollArea > QWidget > QWidget {{ ba
 /* #520 小通知卡片：与页面同一层表面，圆角 + 发丝线；语气只在图标和文字上，不铺彩底。 */
 QFrame#noticeToast {{ background: {t['bg-surface']}; border: 1px solid {t['border-hairline']}; border-radius: {r['md']}px; }}
 QFrame#noticeBanner {{ background: {t['bg-surface']}; border: 1px solid {t['border-hairline']}; border-radius: {r['md']}px; }}
+/* #944 审批：工作台横条、审批卡片与引文块只用主题 token；文字字号/颜色交给 style 角色。 */
+QFrame#approvalBanner {{
+    background: {t['bg-surface']}; border: 1px solid {t['border-hairline']};
+    border-radius: {r['md']}px;
+}}
+QFrame#approvalBanner QLabel {{ background: transparent; }}
+QFrame#approvalProposalCard {{
+    background: {t['bg-surface']}; border: 1px solid {t['border-hairline']};
+    border-radius: {r['md']}px;
+}}
+QFrame#approvalProposalCard QLabel {{ background: transparent; }}
+QFrame#approvalQuoteBlock {{
+    background: {t['bg-surface-sunken']}; border: 1px solid {t['border-hairline']};
+    border-left: 2px solid {t['border-strong']}; border-radius: {r['sm']}px;
+}}
+QFrame#approvalQuoteBlock QLabel {{ background: transparent; }}
 /* #521：准备页与交付页共用的交付摘要行：一张带圆角的浅面，图标 + 方案 + 文件数。 */
 QFrame#deliverySummaryRow {{ background: {t['bg-surface']}; border: 1px solid {t['border-hairline']}; border-radius: {r['md']}px; }}
 /* 检查与修复是浮层里的内容：底色交给浮层（「凸」字卡片同一层表面），自己不再铺一层。 */

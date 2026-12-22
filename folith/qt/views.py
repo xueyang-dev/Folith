@@ -2428,6 +2428,7 @@ class WorkbenchView(QWidget):
     saveDeliveryAssetRequested = Signal(str, int)      # 资产名, 版本
     showDeliveryAssetInfoRequested = Signal(str, int)  # 资产名, 版本
     refreshRequested = Signal()
+    runtimeRendered = Signal()                 # 每次 _render_runtime 发一次
     termAddRequested = Signal(str, str)     # 从选中文字加入术语库：原文, 译文
     termEditRequested = Signal(object)      # 从术语建议卡编辑这条术语
     askAgentRequested = Signal(int, str)    # 询问 Agent：段索引, 问题
@@ -6256,6 +6257,7 @@ class WorkbenchView(QWidget):
                 "completed": completed, "total": total, "unit": unit}
 
     def _render_runtime(self) -> None:
+        self.runtimeRendered.emit()
         runtime = self._last_runtime or {}
         raw_status = str(runtime.get("status") or "")
         headline = str(runtime.get("headline_status") or "")
