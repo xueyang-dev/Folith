@@ -206,6 +206,43 @@ def test_export_copy_failure_hides_progress_and_reports_error(client, monkeypatc
     assert not window.workbench.progress.isVisible(), "export progress stayed visible after failure"
 
 
+def test_seeded_jobs_with_the_same_text_are_separate_tasks(client, tmp_path):
+    """共享窗口的用例靠它隔离：同样的正文连着建两次，也必须是两个任务。"""
+    adapter, core = client["adapter"], client["core"]
+    first = _seed_job_for_keyboard(adapter, core, tmp_path, "same-a.docx", ["甲。", "乙。"])
+    second = _seed_job_for_keyboard(adapter, core, tmp_path, "same-b.docx", ["甲。", "乙。"])
+    assert first != second
+
+
+def test_notices_keep_the_progress_bar_as_the_task_state_left_it(client, tmp_path):
+    """提示和保存状态只换文字：已完成的任务不冒出进度条，进行中的操作也不丢进度条。"""
+    from folith.qt._workbench_save_projection import set_save_status
+
+    window, adapter, core = client["window"], client["adapter"], client["core"]
+    job_id = _seed_job_for_keyboard(adapter, core, tmp_path, "notice-done.docx",
+                                    ["甲。", "乙。"])
+    open_job_and_wait(window, job_id)
+    bench = window.workbench
+    status = bench.run_status
+    assert bench.task_started() and status.track.isHidden()
+
+    bench.set_task_notice("导出失败 · 合成", error=True)
+    assert status.line.text() == "导出失败 · 合成"
+    assert status.track.isHidden() and status.percent.isHidden()
+
+    set_save_status(bench, "正在保存…")
+    assert status.track.isHidden() and status.percent.isHidden()
+    set_save_status(bench, "")
+
+    bench.begin_operation(job_id, "合成操作")
+    try:
+        bench.set_task_notice("一条提示")
+        assert not status.track.isHidden()
+    finally:
+        bench.end_operation(job_id)
+    assert status.track.isHidden()
+
+
 def test_export_copy_write_failure_removes_temporary_file(client, monkeypatch, tmp_path):
     window, adapter, core, app = client["window"], client["adapter"], client["core"], client["app"]
     job_id = _seed_job_for_keyboard(adapter, core, tmp_path, "export-write-fail.docx",

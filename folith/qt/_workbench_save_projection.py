@@ -121,12 +121,10 @@ def _apply_save_status(view, text: str) -> None:
         return
     view._save_status = text
     if text:
-        started_runtime = view.task_started()
         view.run_status.setVisible(True)
         view.run_status.set_state(tone=view.run_status.track.tone() or "idle",
                                   line=text, quiet=True)
-        view.run_status.track.setVisible(started_runtime)
-        view.run_status.percent.setVisible(started_runtime)
+        # 只换文字：进度条该不该在，由 ``_render_runtime`` 决定（已完成的任务没有）。
     else:
         view._render_runtime()
 
