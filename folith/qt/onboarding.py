@@ -28,6 +28,7 @@ from . import i18n, platform_ui
 from . import icons
 from . import style as style_module
 from . import theme as theme_module
+from . import transitions
 
 COMPLETED_KEY = "onboarding/completed_version"
 TIPS_SEEN_KEY = "onboarding/tips_seen"
@@ -298,7 +299,7 @@ class WelcomeDialog(QDialog):
     # ---- 导航 ----
     def go(self, index: int) -> None:
         index = max(0, min(index, self.stack.count() - 1))
-        self.stack.setCurrentIndex(index)
+        transitions.switch(self.stack, self.stack.widget(index))
         for position, label in enumerate(self.step_labels):
             label.setProperty("state", "current" if position == index
                               else "done" if position < index else "todo")

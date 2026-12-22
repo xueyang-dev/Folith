@@ -63,6 +63,7 @@ class Toast(QFrame):
         self._motion = motion.Motion(self)
         self._effect = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(self._effect)
+        self._share, self._rest_y = 1.0, 0.0
         self._detail = ""
         self._message = ""
         self._tone = "info"
@@ -74,8 +75,7 @@ class Toast(QFrame):
 
     def present(self, message: str, *, error=False, detail="", tone: str = "",
                 slot: int = 0):
-        self._motion.stop("fade")
-        self._effect.setOpacity(1)
+        entering = self.isHidden()
         self._tone = tone_of(error, tone)
         self._message = " ".join(message.split())
         self._detail = detail
@@ -92,12 +92,35 @@ class Toast(QFrame):
         self.details.setVisible(bool(detail) or len(self._message) > 240)
         self.details.setAccessibleDescription(message)
         self._place()
+        if entering:
+            self._show_share(0.0)
         self.show()
         self.raise_()
+        self._bring_back()
         if self._tone in ("error", "warning"):
             self.timer.stop()          # 错误 / 警告常驻，等用户关闭
         else:
             self.timer.start(DISMISS_MS)
+
+    #: 出现时从下方滑上来的距离。
+    RISE = 12
+
+    def _show_share(self, share: float) -> None:
+        """出现 / 消失的程度（0–1）：透明度与位移同一条曲线，可随时折返。"""
+        self._share = share
+        self._effect.setOpacity(max(0.0, min(1.0, share)))
+        self.move(self.x(), round(self._rest_y + self.RISE * (1 - share)))
+
+    def _bring_back(self) -> None:
+        if motion.reduced_transparency():
+            self._motion.stop("shown")
+            self._show_share(1.0)
+            return
+        self._motion.animate("shown", self._share, 1.0, self._show_share, kind="panel")
+
+    def _settle_at(self, y: float) -> None:
+        self._rest_y = y
+        self._show_share(self._share)
 
     def _elided(self) -> str:
         """长文件名中间省略：保留开头和结尾，完整文字留在 tooltip / 辅助名里。"""
@@ -105,7 +128,7 @@ class Toast(QFrame):
         return QFontMetrics(self.label.font()).elidedText(
             self._message, Qt.TextElideMode.ElideMiddle, width)
 
-    def _place(self):
+    def _place(self, *, resized: bool = False):
         parent = self.parentWidget()
         self.setFixedWidth(max(320, min(580, parent.width() - 40)))
         self.label.setText(self._elided())
@@ -127,19 +150,24 @@ class Toast(QFrame):
         h = self.height()
         y_last = parent.height() - 24 - h
         y = y_last - (count - 1 - self._slot) * (h + 8)
-        self.move(left + (content_width - self.width()) // 2, max(0, y))
+        self.move(left + (content_width - self.width()) // 2, self.y())
+        # 已经在屏幕上的那条给新的一条让位：滑过去，不跳过去。
+        if self.isVisible() and not resized:
+            self._motion.animate("place", self._rest_y, max(0, y), self._settle_at, kind="panel")
+        else:
+            self._motion.stop("place")
+            self._settle_at(max(0, y))
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.Resize and watched is self.parentWidget() and self.isVisible():
-            self._place()
+            self._place(resized=True)
         if event.type() == QEvent.Type.FocusOut and self.isVisible():
             self._resume_timer()
         return False
 
     def enterEvent(self, event):
         self.timer.stop()
-        self._motion.stop("fade")
-        self._effect.setOpacity(1)
+        self._bring_back()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
@@ -159,12 +187,12 @@ class Toast(QFrame):
         if motion.reduced_transparency():
             self.hide()
             return
-        self._motion.animate("fade", 1, 0, self._effect.setOpacity,
+        self._motion.animate("shown", self._share, 0.0, self._show_share,
                              kind="local", finished=self.hide)
 
     def hideEvent(self, event):
         self.timer.stop()
-        self._motion.stop("fade")
+        self._motion.stop_all()
         super().hideEvent(event)
         # A-50: reflow the remaining stack as soon as one toast disappears
         # (auto-fade or close button), so the bottom stays glued to 24 px.
