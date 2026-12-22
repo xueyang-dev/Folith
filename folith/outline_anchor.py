@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import threading
+from bisect import bisect_left
 from datetime import datetime, timezone
 
 from folith import source_outline as _source_outline
@@ -458,8 +459,23 @@ def _cleaned_count(state: dict, output_inputs) -> int:
     return len(state.get("source_paras") or [])
 
 
+def _cleaned_membership_bounds(output_inputs):
+    """Precompute cleaned-paragraph raw bounds once per resolution."""
+    entries: list[tuple[int, int, int]] = []
+    for position, raws in enumerate(output_inputs or []):
+        indexes = [int(item) for item in (raws or [])
+                   if isinstance(item, (int, float))]
+        if indexes:
+            entries.append((min(indexes), max(indexes), position))
+    fast = all(entries[index][0] <= entries[index + 1][0]
+               and entries[index][1] <= entries[index + 1][1]
+               for index in range(len(entries) - 1))
+    return entries, [entry[1] for entry in entries], fast
+
+
 def _cleaned_membership(cleaned_count: int, output_inputs,
-                        raw_start: int, raw_end: int, raw_total: int):
+                        raw_start: int, raw_end: int, raw_total: int,
+                        *, bounds=None):
     """Cleaned paragraphs that belong to a raw span, plus boundary count.
 
     A cleaned paragraph is node content only when *all* of its output inputs sit
@@ -469,18 +485,29 @@ def _cleaned_membership(cleaned_count: int, output_inputs,
     """
     if isinstance(output_inputs, list) and cleaned_count \
             and len(output_inputs) == cleaned_count:
+        entries, highs, fast = (
+            bounds if bounds is not None
+            else _cleaned_membership_bounds(output_inputs))
         inside: list[int] = []
         boundary = 0
-        for position, raws in enumerate(output_inputs):
-            indexes = [int(item) for item in (raws or [])
-                       if isinstance(item, (int, float))]
-            if not indexes:
-                continue
-            hits = sum(1 for item in indexes if raw_start <= item <= raw_end)
-            if hits == len(indexes):
-                inside.append(position)
-            elif hits:
-                boundary += 1
+        if fast:
+            start = bisect_left(highs, raw_start)
+            for index in range(start, len(entries)):
+                lo, hi, position = entries[index]
+                if lo > raw_end:
+                    break
+                if lo >= raw_start and hi <= raw_end:
+                    inside.append(position)
+                else:
+                    boundary += 1
+        else:
+            for lo, hi, position in entries:
+                if hi < raw_start or lo > raw_end:
+                    continue
+                if lo >= raw_start and hi <= raw_end:
+                    inside.append(position)
+                else:
+                    boundary += 1
         return inside, boundary
     if raw_total and cleaned_count == raw_total:
         return list(range(raw_start, min(raw_end + 1, cleaned_count))), 0
@@ -504,14 +531,21 @@ def _excluded_paragraphs(state: dict) -> set[int]:
 
 
 def _all_inside_excluded(inside: list[int], ranges: dict[int, list[int]],
-                         segment_count: int, excluded_paragraphs: set[int]) -> bool:
-    """Whether every cleaned paragraph of a node really left via the ledger."""
-    if not inside or not all(index in excluded_paragraphs for index in inside):
+                         excluded_paragraphs: set[int]) -> bool:
+    """Whether every cleaned paragraph of a node really left via the ledger.
+
+    One recorded paragraph is enough to prove the exclusion path was taken;
+    blank or image-only paragraphs have no segment range of their own and must
+    not turn the whole node back into an unexplained miss.  Conversely every
+    paragraph of the span still needs an empty current range: a single
+    excluded segment of a multi-segment paragraph leaves the rest untranslated
+    rather than excluded.
+    """
+    if not inside or not any(index in excluded_paragraphs for index in inside):
         return False
     for index in inside:
-        for segment_index in ranges.get(index) or []:
-            if 0 <= segment_index < segment_count:
-                return False
+        if ranges.get(index):
+            return False
     return True
 
 
@@ -560,6 +594,10 @@ def _resolve_from_paragraphs(outline: dict, state: dict,
         (state.get("streaming_ingest") or {}).get("paragraph_pages") or [])
     output_inputs = (state.get("source_cleanup") or {}).get("output_input_indices")
     cleaned_count = _cleaned_count(state, output_inputs)
+    membership_bounds = (
+        _cleaned_membership_bounds(output_inputs)
+        if isinstance(output_inputs, list) and cleaned_count
+        and len(output_inputs) == cleaned_count else None)
     ranges = _by_paragraph(state.get("segmentation"))
     segments = _segment_list(state)
     uid_index, segment_count = _uid_index(state)
@@ -582,7 +620,8 @@ def _resolve_from_paragraphs(outline: dict, state: dict,
             continue
         raw_start, raw_end = raw_span
         inside, boundary = _cleaned_membership(
-            cleaned_count, output_inputs, raw_start, raw_end, len(source_paras))
+            cleaned_count, output_inputs, raw_start, raw_end, len(source_paras),
+            bounds=membership_bounds)
         if inside is None:
             nodes[node_id] = _entry(UNRESOLVED, "cleanup_lineage_missing",
                                     matched=matched, unmatched=max(total - matched, 0))
@@ -592,13 +631,16 @@ def _resolve_from_paragraphs(outline: dict, state: dict,
                                     matched=matched, unmatched=max(total - matched, 0))
             continue
         segment_indexes: set[int] = set()
+        coverage_incomplete = False
         for cleaned_index in inside:
             for segment_index in ranges.get(cleaned_index) or []:
                 if 0 <= segment_index < segment_count:
                     segment_indexes.add(segment_index)
+                else:
+                    coverage_incomplete = True
         if not segment_indexes:
             reason = ("node_excluded"
-                      if _all_inside_excluded(inside, ranges, segment_count,
+                      if _all_inside_excluded(inside, ranges,
                                               excluded_paragraphs)
                       else "no_segment_match")
             nodes[node_id] = _entry(UNRESOLVED, reason, matched=matched,
@@ -612,7 +654,7 @@ def _resolve_from_paragraphs(outline: dict, state: dict,
             uid = str(item.get("segment_uid") or "") if isinstance(item, dict) else ""
             if uid:
                 uids.append(uid)
-        partial = matched < total or boundary > 0
+        partial = matched < total or boundary > 0 or coverage_incomplete
         reason = "partial_paragraph_match" if partial else match_reason
         if not uids:
             reason = "positional_fallback"
@@ -717,8 +759,11 @@ def _cached_node_excluded_valid(outline: dict, state: dict,
         (state.get("streaming_ingest") or {}).get("paragraph_pages") or [])
     output_inputs = (state.get("source_cleanup") or {}).get("output_input_indices")
     cleaned_count = _cleaned_count(state, output_inputs)
+    membership_bounds = (
+        _cleaned_membership_bounds(output_inputs)
+        if isinstance(output_inputs, list) and cleaned_count
+        and len(output_inputs) == cleaned_count else None)
     ranges = _by_paragraph(state.get("segmentation"))
-    segment_count = len(_segment_list(state))
     excluded_paragraphs = _excluded_paragraphs(state)
     for node_id, entry in cached_nodes.items():
         if not isinstance(entry, dict) or entry.get("reason") != "node_excluded":
@@ -730,9 +775,9 @@ def _cached_node_excluded_valid(outline: dict, state: dict,
         if raw_span is None:
             return False
         inside, _boundary = _cleaned_membership(
-            cleaned_count, output_inputs, raw_span[0], raw_span[1], len(source_paras))
-        if not _all_inside_excluded(inside, ranges, segment_count,
-                                    excluded_paragraphs):
+            cleaned_count, output_inputs, raw_span[0], raw_span[1],
+            len(source_paras), bounds=membership_bounds)
+        if not _all_inside_excluded(inside, ranges, excluded_paragraphs):
             return False
     return True
 
@@ -842,6 +887,13 @@ def resolve(job_id: str, state: dict, payload: dict | None = None, *,
         # exclusion below.
         cached = (_read_sidecar(job_id) or {}).get("mapping") or {}
     cached_nodes = cached.get("nodes") if isinstance(cached.get("nodes"), dict) else {}
+    segment_count = len(_segment_list(state))
+    cached_segment_count = cached.get("segment_count")
+    segment_count_changed = cached_segment_count != segment_count
+    cached_needs_recount = (
+        not isinstance(cached_segment_count, int)
+        or any(not isinstance(entry, dict) or entry.get("state") != RESOLVED
+               for entry in cached_nodes.values()))
 
     same_document = (cached.get("fingerprint") == fingerprint and bool(cached_nodes))
     # A mapping written before the structure signature existed, or one whose
@@ -864,12 +916,18 @@ def resolve(job_id: str, state: dict, payload: dict | None = None, *,
         and (same_structure
              or (revision_changed
                  and _has_unexplained_uid_loss(cached_nodes, state))))
-    if same_document and same_structure and cached_revision == revision:
+    segment_count_recount = (
+        same_document and same_structure and cached_revision == revision
+        and segment_count_changed and cached_needs_recount)
+    if segment_count_recount:
+        nodes = _resolve_from_paragraphs(outline, state, cached_nodes)
+        source = "paragraphs"
+    elif same_document and same_structure and cached_revision == revision:
         if _verify_cached(cached_nodes, state):
             if _cached_node_excluded_valid(outline, state, cached_nodes):
                 return {"fingerprint": fingerprint, "structure_revision": revision,
                         "structure_signature": signature, "nodes": cached_nodes,
-                        "source": "cache"}
+                        "segment_count": segment_count, "source": "cache"}
             nodes = _resolve_from_paragraphs(outline, state, cached_nodes)
             source = "paragraphs"
         else:
@@ -887,6 +945,7 @@ def resolve(job_id: str, state: dict, payload: dict | None = None, *,
         "fingerprint": fingerprint,
         "structure_revision": revision,
         "structure_signature": signature,
+        "segment_count": segment_count,
         "nodes": nodes,
     }
     if persist:

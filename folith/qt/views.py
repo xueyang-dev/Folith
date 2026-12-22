@@ -2991,7 +2991,7 @@ class WorkbenchView(QWidget):
         self._outline_key = None
         if self._outline_mapping.get("nodes"):
             self._outline_key = (str(outline.get("fingerprint") or ""), adapter.outline_revision(state),
-                                 adapter.outline_structure_signature(state))
+                                 adapter.outline_structure_signature(state), len(state.get("pairs") or []))
 
     def update_outline(self, payload: dict, mapping: dict) -> None:
         """Apply a freshly-built outline payload (called by the window after a background parse).
@@ -3044,7 +3044,7 @@ class WorkbenchView(QWidget):
             return
         revision = adapter.outline_revision(self._state)
         signature = adapter.outline_structure_signature(self._state)
-        key = (str(outline.get("fingerprint") or ""), revision, signature)
+        key = (str(outline.get("fingerprint") or ""), revision, signature, len(self._state.get("pairs") or []))
         if key != self._outline_key:
             self._outline_mapping = adapter.outline_mapping(
                 self.job_id, self._state, self._outline_payload)

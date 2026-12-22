@@ -393,6 +393,41 @@ def test_apply_without_a_new_outline_does_not_rebuild_the_tree(job):
     assert rebuilt == []
 
 
+def test_growing_segments_reresolve_once_when_the_panel_is_open(
+        job, monkeypatch):
+    """OC-358: polls with an unchanged count skip the resolver; a new batch
+    re-resolves the open panel so a finished chapter stops saying unresolved."""
+    state = core.load_job_state(job)
+    full_pairs = list(state["pairs"])
+    state["pairs"] = full_pairs[:4]
+    core.save_job_state(job, state)
+    bench = _bench(job, _nested_outline())
+    bench.set_outline_open(True)
+    assert bench.outline_panel._mapping["n0004"]["state"] == "unresolved"
+
+    calls = []
+    original = adapter.outline_mapping
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, "outline_mapping", spy)
+
+    same = adapter.load_state(job)
+    bench.apply(job, same, bench._all_rows, {}, [])
+    assert calls == [], "an unchanged segment count must not re-resolve"
+
+    grown = adapter.load_state(job)
+    grown["pairs"] = list(full_pairs)
+    bench.apply(job, grown, adapter.segment_rows(job, grown), {}, [])
+    assert len(calls) == 1
+    assert bench.outline_panel._mapping["n0004"]["state"] == "resolved"
+
+    bench.apply(job, grown, adapter.segment_rows(job, grown), {}, [])
+    assert len(calls) == 1, "polling the same grown state reuses the mapping"
+
+
 def test_a_cleanup_with_an_unchanged_segment_count_reresolves_the_mapping(
         job, monkeypatch):
     """The view cache is keyed by structure, not by the segment count (#186)."""
