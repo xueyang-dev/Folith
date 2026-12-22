@@ -166,20 +166,26 @@ def render_preview(source: Path, filename: str) -> QImage | None:
     return None
 
 
+class _JobSignals(QObject):
+    done = Signal(object, object)
+
+
 class _Job(QRunnable):
-    def __init__(self, loader: "PreviewLoader", key: tuple, source: Path, filename: str) -> None:
+    def __init__(self, render, signals: _JobSignals, key: tuple,
+                 source: Path, filename: str) -> None:
         super().__init__()
-        self._loader = loader
+        self._render = render
+        self._signals = signals
         self._key = key
         self._source = source
         self._filename = filename
 
     def run(self) -> None:
         try:
-            image = self._loader._render(self._source, self._filename)
+            image = self._render(self._source, self._filename)
         except Exception:  # noqa: BLE001 - 坏文件只是没有预览，不能影响首页
             image = None
-        self._loader._finished.emit(self._key, image)
+        self._signals.done.emit(self._key, image)
 
 
 class PreviewLoader(QObject):
@@ -190,7 +196,6 @@ class PreviewLoader(QObject):
     """
 
     ready = Signal(str)
-    _finished = Signal(object, object)
 
     #: 缓存上限（张）。每张约 240×340 RGB32 ≈ 0.3 MB。
     LIMIT = 160
@@ -200,9 +205,20 @@ class PreviewLoader(QObject):
         self._render = render or render_preview
         self._cache: dict[tuple, object] = {}
         self._pending: set[tuple] = set()
+        # 完成信号 QObject 归 loader 所有（主线程），任务只借用它发信号：
+        # worker 释放任务引用时不会顺手销毁 QObject。
+        self._signals = _JobSignals(self)
+        self._signals.done.connect(self._store)
         # 一个线程就够：预览只在首页卡片出现，不值得与翻译 worker 抢 CPU。
         self._pool = new_thread_pool(self, max_threads=1, name="PreviewLoader")
-        self._finished.connect(self._store)
+
+    def __del__(self) -> None:
+        pool = getattr(self, "_pool", None)
+        if pool is not None:
+            try:
+                pool.waitForDone()
+            except RuntimeError:
+                pass
 
     @staticmethod
     def _key(job_id: str, source: Path) -> tuple | None:
@@ -227,7 +243,9 @@ class PreviewLoader(QObject):
             return self._cache[key]
         if key not in self._pending:
             self._pending.add(key)
-            self._pool.start(_Job(self, key, Path(source), filename), priority)
+            self._pool.start(
+                _Job(self._render, self._signals, key, Path(source), filename),
+                priority)
         return None
 
     def _store(self, key: tuple, image) -> None:
