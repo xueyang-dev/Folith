@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://folith.local/eval/capability/schema.json",
+  "title": "Capability Rubric Eval Item v1",
+  "type": "object",
+  "required": ["schema_version", "id", "capability", "source", "deterministic", "rubric"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "capability-eval-v1"},
+    "id": {"type": "string", "minLength": 1},
+    "capability": {
+      "type": "string",
+      "enum": [
+        "contextual_sense",
+        "terminology_traceability",
+        "syntax_subject",
+        "contrast_limitation",
+        "cross_paragraph_imagery",
+        "intertextual_attribution",
+        "modality_stance"
+      ]
+    },
+    "source": {"type": "string", "minLength": 1},
+    "context": {"type": "object"},
+    "group": {"type": "string"},
+    "failure_attribution": {
+      "type": "string",
+      "enum": [
+        "initial_translation_solvable",
+        "needs_context_decision",
+        "needs_post_translation_review",
+        "needs_deep_semantic_review"
+      ]
+    },
+    "deterministic": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/assertion"}
+    },
+    "rubric": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/criterion"}
+    }
+  },
+  "$defs": {
+    "stringList": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "quotePairs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {"type": "string", "minLength": 1}
+      }
+    },
+    "failureAttribution": {
+      "type": "string",
+      "enum": [
+        "initial_translation_solvable",
+        "needs_context_decision",
+        "needs_post_translation_review",
+        "needs_deep_semantic_review"
+      ]
+    },
+    "term": {
+      "type": "object",
+      "required": ["allowed"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "allowed": {"$ref": "#/$defs/stringList"},
+        "forbidden": {"$ref": "#/$defs/stringList"},
+        "required": {"type": "boolean"}
+      }
+    },
+    "assertion": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "terms"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "term_set"},
+            "id": {"type": "string"},
+            "failure_attribution": {"$ref": "#/$defs/failureAttribution"},
+            "terms": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"$ref": "#/$defs/term"}
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "allowed"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "determiner"},
+            "id": {"type": "string"},
+            "name": {"type": "string"},
+            "failure_attribution": {"$ref": "#/$defs/failureAttribution"},
+            "allowed": {"$ref": "#/$defs/stringList"},
+            "forbidden": {"$ref": "#/$defs/stringList"},
+            "required": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "allowed"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "entity"},
+            "id": {"type": "string"},
+            "name": {"type": "string"},
+            "failure_attribution": {"$ref": "#/$defs/failureAttribution"},
+            "allowed": {"$ref": "#/$defs/stringList"},
+            "forbidden": {"$ref": "#/$defs/stringList"},
+            "required": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "allowed_pairs"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "quotes"},
+            "id": {"type": "string"},
+            "failure_attribution": {"$ref": "#/$defs/failureAttribution"},
+            "allowed_pairs": {"$ref": "#/$defs/quotePairs"},
+            "forbidden_pairs": {"$ref": "#/$defs/quotePairs"},
+            "required_quoted": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["allowed_contents"],
+                "additionalProperties": false,
+                "properties": {
+                  "allowed_contents": {"$ref": "#/$defs/stringList"},
+                  "allowed_pairs": {"$ref": "#/$defs/quotePairs"}
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "criterion": {
+      "type": "object",
+      "required": ["criterion_id", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "criterion_id": {"type": "string", "minLength": 1},
+        "description": {"type": "string", "minLength": 1},
+        "required": {"type": "boolean"},
+        "failure_attribution": {"$ref": "#/$defs/failureAttribution"}
+      }
+    }
+  }
+}

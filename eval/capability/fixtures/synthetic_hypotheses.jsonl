@@ -1,0 +1,8 @@
+{"item_id": "syn-context-01", "hypothesis": "这里的“regime”指一种观看方式，而非政府。", "group": "synthetic-valid"}
+{"item_id": "syn-term-01", "hypothesis": "“行星性”指的是行星归属，而不是一个共同体。", "group": "synthetic-valid"}
+{"item_id": "syn-syntax-01", "hypothesis": "历史学家穿过档案时，发现了前任藏起的信件。", "group": "synthetic-valid"}
+{"item_id": "syn-contrast-01", "hypothesis": "档案并非中立的容器，而是一种选择性的记忆技术。", "group": "synthetic-valid"}
+{"item_id": "syn-imagery-01", "hypothesis": "前文中的刀锋已被磨利。", "group": "synthetic-valid"}
+{"item_id": "syn-intertext-01", "hypothesis": "正如尼采所写，概念的“potential”并非其本质。", "group": "synthetic-valid"}
+{"item_id": "syn-modality-01", "hypothesis": "这些数据可能提示一种潜在风险，但不足以据此下结论。", "group": "synthetic-valid"}
+{"item_id": "syn-context-02", "hypothesis": "“可见性”的机制塑造了共同体能感知的内容。", "group": "synthetic-valid"}
