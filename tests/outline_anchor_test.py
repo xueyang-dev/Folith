@@ -236,7 +236,7 @@ def test_unmatched_paragraphs_make_a_node_partial_not_resolved(data_dir):
     assert entry["first_segment_index"] == 0
 
 
-def test_a_node_whose_paragraphs_are_all_excluded_says_so(data_dir):
+def test_missing_segment_ranges_alone_are_not_called_excluded(data_dir):
     paragraphs = _paragraphs()
     state = _save(_state(paragraphs))
     outline = _outline(paragraphs, [("被排除的一节", 2, 1)])
@@ -248,7 +248,113 @@ def test_a_node_whose_paragraphs_are_all_excluded_says_so(data_dir):
 
     entry = _resolve(state, outline)["nodes"]["n0000"]
     assert entry["state"] == "unresolved"
-    assert entry["reason"] == "node_excluded"
+    assert entry["reason"] == "no_segment_match"
+
+
+def test_untranslated_chapters_during_running_are_not_called_excluded(data_dir):
+    """pairs grows batch by batch while translating; absent segments stay honest."""
+    paragraphs = _paragraphs()
+    state = _save(_state(paragraphs))
+    state["pairs"] = state["pairs"][:2]
+    outline = _outline(paragraphs, [("第一章", 0, 2), ("第二章", 2, 2)])
+
+    mapping = _resolve(state, outline)
+
+    assert mapping["nodes"]["n0000"]["state"] == "resolved"
+    second = mapping["nodes"]["n0001"]
+    assert second["state"] == "unresolved"
+    assert second["reason"] == "no_segment_match"
+
+
+def test_growing_segments_while_running_update_the_cached_mapping(data_dir):
+    """OC-358: an unresolved chapter cached during translation must recover
+    when its segments arrive even though revision/signature did not move."""
+    paragraphs = _paragraphs()
+    state = _save(_state(paragraphs))
+    source_pairs = list(state["pairs"])
+    state["pairs"] = source_pairs[:2]
+    outline = _outline(paragraphs, [("第一章", 0, 2), ("第二章", 2, 2)])
+    anchor.store_outline(JOB, outline, data=SOURCE)
+    payload = {"outline": outline, "fingerprint": outline["fingerprint"],
+               "mapping": {}}
+
+    mid = anchor.resolve(JOB, state, payload, persist=True)
+    assert mid["source"] == "paragraphs"
+    assert mid["segment_count"] == 2
+    assert mid["nodes"]["n0000"]["state"] == "resolved"
+    assert mid["nodes"]["n0001"]["state"] == "unresolved"
+    assert mid["nodes"]["n0001"]["reason"] == "no_segment_match"
+
+    state["pairs"] = source_pairs[:3]
+    partial = anchor.resolve(JOB, state, payload, persist=True)
+    assert partial["source"] == "paragraphs"
+    assert partial["segment_count"] == 3
+    assert partial["nodes"]["n0001"]["state"] == "partial"
+    assert partial["nodes"]["n0001"]["first_segment_index"] == 2
+    assert partial["nodes"]["n0001"]["last_segment_index"] == 2
+
+    state["pairs"] = list(source_pairs)
+    done = anchor.resolve(JOB, state, payload, persist=True)
+    assert done["source"] == "paragraphs"
+    assert done["segment_count"] == 4
+    chapter = done["nodes"]["n0001"]
+    assert chapter["state"] == "resolved"
+    assert chapter["reason"] == "paragraph_match"
+    assert (chapter["first_segment_index"],
+            chapter["last_segment_index"]) == (2, 3)
+    stored = json.loads(anchor.outline_sidecar_path(JOB).read_text(
+        encoding="utf-8"))
+    assert stored["mapping"]["segment_count"] == 4
+
+    cached = anchor.resolve(JOB, state, payload)
+    assert cached["source"] == "cache"
+
+
+def test_an_excluded_node_with_a_blank_paragraph_stays_excluded(data_dir):
+    """A blank/image paragraph inside an excluded node must not turn it into
+    an unexplained miss: one recorded paragraph plus empty ranges is enough."""
+    from folith.engine import segments as segments_module
+
+    paragraphs = _paragraphs()
+    state = _save(_state(paragraphs))
+    state["segmentation"]["paragraph_ranges"][3] = {
+        "paragraph_index": 3, "start": 3, "end": 3}
+    state["pairs"].pop()
+    state["paras"].pop()
+    artifacts = segments_module._capture_positional_artifacts(state, 2)
+    state["excluded_segments"] = [
+        {"positional_artifacts": artifacts, "pair": state["pairs"][2]}]
+    state["pairs"].pop()
+    state["paras"].pop()
+    state["segmentation"]["paragraph_ranges"][2]["end"] = 2
+    state["segmentation"]["paragraph_ranges"][3].update(start=2, end=2)
+    outline = _outline(paragraphs, [("第一章", 0, 2), ("第二章", 2, 2)])
+
+    mapping = _resolve(state, outline)
+
+    assert mapping["nodes"]["n0001"]["state"] == "unresolved"
+    assert mapping["nodes"]["n0001"]["reason"] == "node_excluded"
+
+
+def test_one_excluded_segment_of_a_multi_segment_paragraph_is_not_excluded(
+        data_dir):
+    """An excluded record must not swallow a paragraph whose other segments
+    still have untranslated ranges."""
+    paragraphs = _paragraphs()
+    state = _save(_state(paragraphs))
+    state["pairs"] = state["pairs"][:2]
+    state["segmentation"]["paragraph_ranges"][2] = {
+        "paragraph_index": 2, "start": 2, "end": 4}
+    state["excluded_segments"] = [{
+        "positional_artifacts": {
+            "paragraph": {"row": 2, "paragraph_index": 2}},
+        "pair": state["pairs"][1]}]
+    outline = _outline(paragraphs, [("一段多句", 2, 1)])
+
+    entry = _resolve(state, outline)["nodes"]["n0000"]
+
+    assert entry["state"] == "unresolved"
+    assert entry["reason"] == "no_segment_match"
 
 
 def test_a_node_without_readable_paragraphs_says_so(data_dir):
@@ -471,6 +577,44 @@ def test_a_range_exclusion_of_a_whole_node_stays_node_excluded(data_dir):
     second = mapping["nodes"]["n0001"]
     assert second["state"] == "unresolved"
     assert second["reason"] == "node_excluded"
+
+
+def test_a_cached_wrong_node_excluded_marker_is_recovered(data_dir):
+    """Older sidecars stored node_excluded for untranslated nodes; re-check them."""
+    outline = _outline(_paragraphs(), [("第一章", 0, 2), ("第二章", 2, 2)])
+    _persisted_mapping(outline)
+    state = core.load_job_state(JOB)
+    path = anchor.outline_sidecar_path(JOB)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["mapping"]["nodes"]["n0001"].update(
+        state="unresolved", reason="node_excluded", segment_uids=[],
+        first_segment_index=None, last_segment_index=None)
+    path.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+    fixed = anchor.resolve(JOB, state)
+
+    assert fixed["nodes"]["n0001"]["state"] == "resolved"
+    assert fixed["nodes"]["n0001"]["reason"] == "paragraph_match"
+    assert json.loads(path.read_text(encoding="utf-8"))["mapping"]["nodes"][
+        "n0001"]["reason"] == "paragraph_match"
+
+
+def test_a_cached_wrong_node_excluded_marker_becomes_no_segment_match(data_dir):
+    outline = _outline(_paragraphs(), [("第一章", 0, 2), ("第二章", 2, 2)])
+    _persisted_mapping(outline)
+    state = core.load_job_state(JOB)
+    state["pairs"] = state["pairs"][:2]
+    path = anchor.outline_sidecar_path(JOB)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["mapping"]["nodes"]["n0001"].update(
+        state="unresolved", reason="node_excluded", segment_uids=[],
+        first_segment_index=None, last_segment_index=None)
+    path.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+    fixed = anchor.resolve(JOB, state)
+
+    assert fixed["nodes"]["n0001"]["state"] == "unresolved"
+    assert fixed["nodes"]["n0001"]["reason"] == "no_segment_match"
 
 
 def test_a_split_segment_refuses_the_old_position(data_dir):

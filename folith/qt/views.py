@@ -2203,21 +2203,15 @@ class WorkbenchView(QWidget):
             return False
         positions = [int(position) for position in positions]
         rows = list(rows)
-        # "Lines up with the rows on screen" includes the *number* of rows: the
-        # grid is what the user sees, and a delta applied by position needs the
-        # grid to have those positions.  The first feed of a run arrives before
-        # the first render, so ``rowCount()`` is 0 while ``_rows`` already holds
-        # the committed batch; painting then addressed cells that did not exist
-        # (P1-5e).  Returning False is the documented contract, and the caller
-        # reloads the authoritative state, so the batch is not dropped.
+        # A delta applied by position needs the grid to hold those positions.
+        # The first feed can arrive before the first render (rowCount 0 while
+        # _rows holds the batch), so that mismatch still falls back to state.
         if self._segment_model.rowCount() != len(self._rows):
             return False
+        before = len(self._rows)
         if positions and not self._apply_row_delta(rows, positions):
             return False
-        if self._segment_model.rowCount() != len(self._rows):
-            # The delta appended rows: growing the grid is a whole render, not a
-            # paint.  Same fallback, same reason.
-            return False
+        appended = len(self._rows) - before
         self._bump_domains(set(domains or ()))
         if counters or positions or (set(domains or ()) & {"review", "followup", "delivery", "rows"}):
             _save_projection.clear_blocking_cache(self, self._models)
@@ -2228,11 +2222,17 @@ class WorkbenchView(QWidget):
                 # only happens while the user has a filter enabled.
                 self._render_segments()
             else:
-                self._segment_model.update_rows(self._rows, positions)
-                self._schedule_row_heights(positions=positions)
+                if appended:
+                    self._segment_model.append_rows(self._rows[before:])
+                changed_positions = [position for position in positions if position < before]
+                if changed_positions:
+                    self._segment_model.update_rows(self._rows, changed_positions)
+                self._schedule_row_heights(positions=(
+                    positions if not appended else changed_positions
+                    + list(range(before, len(self._rows)))))
                 self._sync_drafts_banner()
                 self._sync_word_count(counts)
-                changed = set(positions)
+                changed = set(changed_positions)
                 if self._current_index in changed and not self.has_unsaved_editor_text():
                     self._render_segment_detail()
                 if changed & set(self.selected_indexes() or [self._current_index]):
@@ -2991,7 +2991,7 @@ class WorkbenchView(QWidget):
         self._outline_key = None
         if self._outline_mapping.get("nodes"):
             self._outline_key = (str(outline.get("fingerprint") or ""), adapter.outline_revision(state),
-                                 adapter.outline_structure_signature(state))
+                                 adapter.outline_structure_signature(state), len(state.get("pairs") or []))
 
     def update_outline(self, payload: dict, mapping: dict) -> None:
         """Apply a freshly-built outline payload (called by the window after a background parse).
@@ -3044,7 +3044,7 @@ class WorkbenchView(QWidget):
             return
         revision = adapter.outline_revision(self._state)
         signature = adapter.outline_structure_signature(self._state)
-        key = (str(outline.get("fingerprint") or ""), revision, signature)
+        key = (str(outline.get("fingerprint") or ""), revision, signature, len(self._state.get("pairs") or []))
         if key != self._outline_key:
             self._outline_mapping = adapter.outline_mapping(
                 self.job_id, self._state, self._outline_payload)

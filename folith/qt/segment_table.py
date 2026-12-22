@@ -209,6 +209,20 @@ class SegmentTableModel(QAbstractTableModel):
                                          if 0 <= p < len(self._rows)})
         self.notify_rows(positions)
 
+    def append_rows(self, rows: list[WorkbenchRow]) -> None:
+        """Append rows that were added at the end by an incremental delta."""
+        if not rows:
+            return
+        start = len(self._rows)
+        self.beginInsertRows(QModelIndex(), start, start + len(rows) - 1)
+        try:
+            for row in rows:
+                self._rows.append(row)
+                self._descriptions[row.index] = self.row_description(row)
+        finally:
+            self.endInsertRows()
+        self._notify_header_rows(list(range(start, len(self._rows))))
+
     def update_note(self, segment_uid: str, note: dict | None) -> None:
         """Update one row's note marker without rebuilding the table (#820)."""
         if note:
