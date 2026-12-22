@@ -12,6 +12,7 @@ from folith.cli.project_query_schema import (
     PROJECT_QUERY_COMMANDS,
     PROJECT_QUERY_ERRORS,
 )
+from folith.cli.registry import command_schemas
 
 SCHEMA_VERSION = 1
 
@@ -1672,22 +1673,8 @@ PROJECTS_RESULT_SCHEMA = {
     },
 }
 
-INIT_RESULT_SCHEMA = {
-    "type": "object",
-    "required": ["schema_version", "command", "data_dir", "created"],
-    "properties": {
-        **_COMMON_RESULT_PROPS,
-        "command": {"type": "string", "const": "init"},
-        "created": _BOOL,
-    },
-}
-
 COMMANDS: Dict[str, Dict[str, Any]] = {
-    "init": {
-        "summary": "初始化数据目录（默认目录或 --data-dir）；已存在时保留已有连接和任务，不覆盖文件",
-        "arguments": [*_COMMON_ARGS],
-        "result_schema": INIT_RESULT_SCHEMA,
-    },
+    **command_schemas(),
     "jobs": {
         "summary": "列出任务（状态/项目/文件名或任务 ID 搜索、稳定排序、数量限制），找回任务 ID",
         "arguments": [
