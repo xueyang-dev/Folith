@@ -2009,6 +2009,8 @@ def html_color(name: str = "text-primary", over: str = "bg-surface") -> str:
 #: 折行中文段落的行高（%）。字体栈里拉丁字体在前，中文回退到苹方时沿用的是拉丁字体的
 #: 行距（约 1.2 倍），中文挤成一团；折行说明统一放宽到 1.5 倍（画布 E 层次 v2）。
 PARAGRAPH_LINE_HEIGHT = 150
+#: 提示条是一句短话，折成两行时要读成一条，行高收紧。
+NOTICE_LINE_HEIGHT = 120
 
 
 class ParagraphLabel(QLabel):
@@ -2018,9 +2020,11 @@ class ParagraphLabel(QLabel):
     带行高的段落。``text()`` 仍然返回调用方给的纯文本（测试、读屏、复制都不受影响）。
     """
 
-    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+    def __init__(self, text: str = "", parent: QWidget | None = None, *,
+                 line_height: int = PARAGRAPH_LINE_HEIGHT) -> None:
         super().__init__(parent)
         self._plain = ""
+        self._line_height = line_height
         self.setTextFormat(Qt.TextFormat.RichText)
         self.setWordWrap(True)
         self.setText(text)
@@ -2030,7 +2034,7 @@ class ParagraphLabel(QLabel):
 
         self._plain = str(text or "")
         body = html.escape(self._plain).replace("\n", "<br>")
-        super().setText(f'<p style="margin:0; line-height:{PARAGRAPH_LINE_HEIGHT}%">{body}</p>'
+        super().setText(f'<p style="margin:0; line-height:{self._line_height}%">{body}</p>'
                         if body else "")
 
     def text(self) -> str:  # noqa: D401 - Qt 命名
@@ -2198,7 +2202,7 @@ class NoticeStrip(QFrame):
         from . import icons
 
         self._icon = icons.IconLabel(size=16)
-        self._label = ParagraphLabel(text)
+        self._label = ParagraphLabel(text, line_height=NOTICE_LINE_HEIGHT)
         self._action = QPushButton("")
         set_button(self._action, "plain")
         self._action.setVisible(False)

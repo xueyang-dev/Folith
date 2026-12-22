@@ -307,9 +307,13 @@ class DeliveryModel:
         return tuple(item for item in self.all_files if item.missing)
 
     @property
+    def damaged(self) -> tuple[FileEntry, ...]:
+        """还在磁盘上，但内容和交付时的记录对不上。"""
+        return tuple(item for item in self.all_files if item.damaged and not item.missing)
+
+    @property
     def broken_count(self) -> int:
-        """缺失或内容对不上的文件数。"""
-        return sum(item.missing or item.damaged for item in self.all_files)
+        return len(self.missing) + len(self.damaged)
 
     def signature(self) -> tuple:
         """内容签名：只有它变了才重建控件树（后台每秒刷新，重建会产生 AX churn）。"""

@@ -158,8 +158,36 @@ def test_missing_and_damaged_files_show_on_the_picture(app, panel, tmp_path):
     assert panel.status_label.tone() == "attention"
     assert "2 个文件缺失或未通过校验" in panel.status_label.text()
     assert "清零" not in panel.status_label.text()
+    # 提示条把两种问题都点名，和状态行的数字对得上。
+    notice = panel.notice.text()
+    assert "找不到：terms.xlsx" in notice and "未通过校验：translation.epub" in notice
+    assert "translation.docx" not in notice
     # 丢失的文件打不开；损坏的还能打开看看。
     assert not missing.open_button.isEnabled() and damaged.open_button.isEnabled()
+
+
+def test_the_notice_names_damaged_files_on_their_own_too(panel, tmp_path):
+    names = ["translation.docx", "translation.epub", "bilingual.docx", "terms.xlsx"]
+    manifest = _deliver(tmp_path, names)
+    for name in names:
+        (tmp_path / name).write_bytes(b"changed on disk")
+    panel.set_model(delivery_panel.build_model(
+        manifest, resolve=lambda name: tmp_path / name, integrity=False))
+    notice = panel.notice.text()
+    assert "4 个交付文件未通过校验" in notice and "等 4 个" in notice
+    assert "找不到" not in notice
+
+
+@pytest.mark.parametrize("name", theme.THEME_ORDER)
+def test_the_band_label_stays_readable(app, name):
+    """色带上的白字在每个主题里都达到 4.5:1。"""
+    tokens = theme.tokens(name)
+    ink = QColor("white")
+    ratios = {key: round(button_style.contrast(theme.qcolor(value), ink), 2)
+              for key, value in tokens.items()
+              if key.startswith("format-") and key.endswith("-fill")}
+    assert len(ratios) == 6
+    assert min(ratios.values()) >= 4.5, ratios
 
 
 # ================= 悬停 =================

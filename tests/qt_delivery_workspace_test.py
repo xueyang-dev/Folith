@@ -381,7 +381,7 @@ def test_integrity_failure_is_reported_not_hidden(workspace, tmp_path):
         manifest, resolve=lambda name: tmp_path / name, integrity=False))
     # 文件都在，但内容与记录不一致：必须显式提示，而不是当"没变化"。
     assert workspace.notice.objectName() == "warnStrip"
-    assert "完整性校验" in workspace.notice.text()
+    assert "未通过校验（translation.docx、delivery_manifest.json）" in workspace.notice.text()
     assert workspace.download_button.isEnabled() is False
     assert workspace.model().integrity is False
     # 文件仍然列出来（不隐藏），行上也不假装"文件缺失"。

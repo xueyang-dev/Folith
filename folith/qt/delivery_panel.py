@@ -475,7 +475,7 @@ class DeliveryWorkspace(QWidget):
         signature = model.signature()
         if signature != self._model_signature:
             self._model_signature = signature
-            self._sync_missing_notice(model)
+            self._sync_broken_notice(model)
             self._sync_original_layout_notice(model)
         self._apply()
 
@@ -572,18 +572,30 @@ class DeliveryWorkspace(QWidget):
                            v0=len(sizes), v1=total, v2=model.technical.count)
         return i18n.tr_n('{v0} 个文件，共 {v1}', len(sizes), v0=len(sizes), v1=total)
 
-    def _sync_missing_notice(self, model: DeliveryModel) -> None:
-        missing = model.missing
-        if missing:
-            names = _list_separator().join(item.name for item in missing[:3])
-            more = "" if len(missing) <= 3 else i18n.tr(" 等 {v0} 个", v0=len(missing))
-            self.notice.set_text(i18n.tr(
-                '有 {v0} 个交付文件在磁盘上找不到（{v1}{v2}）：交付后的版本不可修改，请重新生成交付或从备份恢复。',
-                v0=len(missing), v1=names, v2=more))
+    def _sync_broken_notice(self, model: DeliveryModel) -> None:
+        """缺失的和未通过校验的都点名；状态行的数字要能在这里对上。"""
+        def names(files) -> str:
+            shown = _list_separator().join(item.name for item in files[:3])
+            return shown if len(files) <= 3 else shown + i18n.tr(" 等 {v0} 个", v0=len(files))
+
+        missing, damaged = model.missing, model.damaged
+        if missing and damaged:
+            text = i18n.tr(
+                '磁盘上找不到：{v0}；未通过校验：{v1}。交付后的版本不可修改，请重新生成交付或从备份恢复。',
+                v0=names(missing), v1=names(damaged))
+        elif missing:
+            text = i18n.tr(
+                '有 {v0} 个交付文件在磁盘上找不到（{v1}）：交付后的版本不可修改，请重新生成交付或从备份恢复。',
+                v0=len(missing), v1=names(missing))
+        elif damaged:
+            text = i18n.tr(
+                '有 {v0} 个交付文件未通过校验（{v1}）：内容和交付时的记录不一致，请重新生成交付或从备份恢复。',
+                v0=len(damaged), v1=names(damaged))
         elif model.frozen and not model.integrity:
-            self.notice.set_text(i18n.tr('交付文件的完整性校验未通过：文件内容与记录不一致，请重新生成交付。'))
+            text = i18n.tr('交付文件的完整性校验未通过：文件内容与记录不一致，请重新生成交付。')
         else:
-            self.notice.set_text("")
+            text = ""
+        self.notice.set_text(text)
 
     def _sync_original_layout_notice(self, model: DeliveryModel) -> None:
         lines = []
