@@ -1,6 +1,8 @@
 """The Studio is a second navigation surface on the same live job."""
 from __future__ import annotations
 
+import time
+
 # ruff: noqa: F811 - pytest fixtures imported from the window suite
 
 from qt_client_window_test import client, qt_app  # noqa: F401
@@ -22,6 +24,22 @@ def _open(client, **fields):
     open_job_and_wait(window, job)
     client["app"].processEvents()
     return window.workbench
+
+
+def _quiesce_poll(window, app, timeout=10.0):
+    """Stop the 1 s poll and wait out a read it already submitted.
+
+    ``timer.stop()`` alone is not enough: an in-flight read still lands later
+    and replaces a synthetic runtime with the one on disk (OC-331/342/343).
+    """
+    window.timer.stop()
+    deadline = time.monotonic() + timeout
+    quiet = 0
+    while quiet < 3:
+        assert time.monotonic() < deadline, "background state load never settled"
+        app.processEvents()
+        quiet = 0 if window._state_load_in_flight else quiet + 1
+        time.sleep(0.005)
 
 
 def test_workspace_changes_on_reopen_only(client):
@@ -528,7 +546,7 @@ def test_living_studio_panorama_concurrency_and_inspection(client):
     studio = b.studio
     app = client["app"]
     # The 1 s background poll would replace the synthetic runtime with the real idle one.
-    client["window"].timer.stop()
+    _quiesce_poll(client["window"], client["app"])
     commands = []
     for signal in (b.startRequested, b.reviewAllRequested, b.reviewSelectedRequested,
                    b.retranslateRequested, b.deliverRequested):
@@ -960,7 +978,7 @@ def test_studio_animation_timers_stop_when_window_hidden_or_closed(client, monke
     # This test injects a synthetic runtime and pumps events to deliver
     # hide/show/close.  Stop the 1 s workbench poll so a real disk runtime
     # cannot replace the injected working seats in between (OC-331).
-    window.timer.stop()
+    _quiesce_poll(window, app)
     stage = b.studio.stage
     _apply_runtime_translation(b, in_flight=(1,))
     app.processEvents()
@@ -982,7 +1000,7 @@ def test_studio_member_animations_stop_when_window_hidden_or_closed(client, monk
     b = _open(client, batch_plan={"concurrency": 2})
     window, app = client["window"], client["app"]
     # Keep the periodic disk poll from racing the synthetic member animations.
-    window.timer.stop()
+    _quiesce_poll(window, app)
     desk = b.studio
     window.resize(1440, 900)
     desk.enter_workbench()

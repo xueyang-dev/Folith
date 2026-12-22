@@ -1095,8 +1095,10 @@ class StudioStage(QWidget):
     def _tick(self) -> int:
         return self._clock.elapsed() * FPS // 1000
 
-    def _advance_tick(self, *, relayout=False) -> None:
-        if not self._seat_order or not self.isVisible() or motion.reduced():
+    def _advance_tick(self, *, relayout=False, visible=None) -> None:
+        if visible is None:
+            visible = self.isVisible()
+        if not self._seat_order or not visible or motion.reduced():
             self._timer.stop()
             self._trips.clear()
             for seat in self._seats.values():
@@ -1108,7 +1110,7 @@ class StudioStage(QWidget):
                 else:
                     seat.pose = ("work", 0)
             self._deliver_progress = float(self._delivered)
-            if self.isVisible():
+            if visible:
                 self._layout_overlays()
                 self.update()
             return
@@ -1163,20 +1165,24 @@ class StudioStage(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        self._advance_tick(relayout=True)
+        # showEvent marks the moment the stage becomes visible; resume the
+        # shared timer even on QPA platforms where isVisible() lags inside it.
+        self._advance_tick(relayout=True, visible=True)
 
-    def closeEvent(self, event) -> None:  # noqa: N802
-        self._timer.stop()
-        self._trips.clear()
-        super().closeEvent(event)
-
-    def hideEvent(self, event) -> None:  # noqa: N802
-        super().hideEvent(event)
+    def stop_animations(self) -> None:
         self._timer.stop()
         self._trips.clear()
         for seat in self._seats.values():
             seat.cue = None
         self._deliver_progress = float(self._delivered)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.stop_animations()
+        super().closeEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self.stop_animations()
 
     # ---- Geometry mapping from normalized room coords to stage pixels ------
     def _room_rect(self) -> QRectF:
