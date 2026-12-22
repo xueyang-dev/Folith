@@ -1546,7 +1546,7 @@ class HomeView(QWidget):
         """换主题时，自己写了颜色的富文本（字标副标题、统计行）跟着重画。"""
         super().changeEvent(event)
         if event.type() == QEvent.Type.StyleChange and not getattr(self, "_restyle_pending", False):
-            # 样式表先换、当前主题名后改（window.apply_theme_preference）：下一轮再取颜色。
+            # 换一次主题会连发几个 StyleChange：合并到下一轮只重画一次。
             self._restyle_pending = True
             QTimer.singleShot(0, self, self._restyle_rich_text)
 
