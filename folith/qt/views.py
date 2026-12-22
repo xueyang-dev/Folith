@@ -2477,6 +2477,7 @@ class WorkbenchView(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.settings = preferences.settings()
+        self.studio = None
         self.job_id = ""
         self.config: adapter.EngineConfig | None = None
         self._all_rows: list[adapter.SegmentRow] = []
@@ -2685,17 +2686,10 @@ class WorkbenchView(QWidget):
         for button in (self.start_button, self.pause_button, self.stage_action_button):
             run_controls.addWidget(button)
 
-        # ---- Golden Gate 统一工具栏（一行，贴住窗口顶边，底部一条发丝线） ----------
-        #   返回 · 文件名（下面一行是状态芯片 + 运行说明） · 阶段胶囊（居中）
-        #   · 术语/更多 · 进度 · 运行动作
-        # 文件名一行。任务状态不再在这里另起一枚芯片：步骤条已经说了每一步的状态，
-        # 主按钮说下一步（设计审校 40 号第四节：一件事只在一处说）。
-        identity = QVBoxLayout()
-        identity.setContentsMargins(0, 0, 0, 0)
-        identity.setSpacing(0)
-        identity.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
         identity_box = QWidget()
-        identity_box.setLayout(identity)
+        identity = QVBoxLayout(identity_box)
+        identity.setContentsMargins(0, 0, 0, 0)
+        identity.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
         # The title elides; it must not keep the entire workbench above a
         # narrow desktop width after the stage hints and run status compact.
         identity_box.setMinimumWidth(120)
@@ -2828,7 +2822,7 @@ class WorkbenchView(QWidget):
         self.concordance_button.setObjectName("toolbarButton")
         self.concordance_button.setCheckable(True)
         self.concordance_button.setText(i18n.tr('语料检索'))
-        self.concordance_button.setIcon(icons.icon("search", 16, "text-secondary"))
+        self.concordance_button.setIcon(icons.icon("book-open", 16, "text-secondary"))
         self.concordance_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.concordance_button.setAccessibleName(i18n.tr('语料检索'))
@@ -3851,7 +3845,6 @@ class WorkbenchView(QWidget):
             "review": self.review_panel, "deliver": delivery_page,
             "report": self.report_panel, "cases": self.cases_panel,
             "qa": self.qa_panel,
-
         }
         self.tabs.currentChanged.connect(lambda _index: self._sync_stage_page())
         self._followup_count = 0
@@ -3862,8 +3855,7 @@ class WorkbenchView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(header_card)
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        body = QVBoxLayout()
+        body = self._body = QVBoxLayout()
         layout.addLayout(body, 1)
         body.setContentsMargins(20, 12, 20, 12)
         body.setSpacing(10)
@@ -3942,7 +3934,7 @@ class WorkbenchView(QWidget):
     def load(self, job_id: str, config: adapter.EngineConfig,
              state: dict, rows: list[adapter.SegmentRow],
              snapshots: list[dict], *, prepared: dict | None = None, defer_projections: bool = False) -> None:
-        """Attach a job.  Only call this when switching jobs."""
+        """Attach a job and read the local workspace preference once."""
         for saved_index in self.row_delegate.saved:
             self._motion.stop(f"saved:{saved_index}")
         self.row_delegate.saved.clear()
@@ -3956,6 +3948,8 @@ class WorkbenchView(QWidget):
         self._projections_loading = defer_projections
         self._pending_projection_page = ""
         self.show_page("translate")
+        from .studios import open_workspace
+        open_workspace(self)
         if defer_projections:
             self._restore_outline_on_load = self.settings.value(
                 self.OUTLINE_OPEN_KEY, False, type=bool)
@@ -4017,14 +4011,7 @@ class WorkbenchView(QWidget):
             self._outline_payload = dict(
                 adapter.task_outline(job_id, state, no_parse=True) or {})
             self._outline_mapping = {}
-        outline = self._outline_payload.get("outline") or {}
-        # Segment count is not part of the key: a cleanup can move every
-        # position without changing it.  The structure signature can (#186).
-        self._outline_key = (
-            (str(outline.get("fingerprint") or ""),
-             adapter.outline_revision(state),
-             adapter.outline_structure_signature(state))
-            if self._outline_mapping.get("nodes") else None)
+        self._remember_outline_key(state)
         self.apply(job_id, state, rows, (prepared or {}).get("runtime", self._last_runtime), snapshots,
                    refresh_delivery=True, prepared=prepared,
                    defer_projections=defer_projections)
@@ -4245,6 +4232,7 @@ class WorkbenchView(QWidget):
             # 不补这一句底栏就会停在上一阶段，直到下次整投影刷新。
             self._sync_stage_footer()
         domain_set = set(domains or ())
+        if self.studio and self.studio.enabled and positions: self.studio.patch([self._all_rows[pos] for pos in positions])
         if "stage" in domain_set or counters:
             self._render_stage()
         self._render_activity()
@@ -4362,6 +4350,7 @@ class WorkbenchView(QWidget):
                 self._pending_projection_page = page_id
                 return
             self._pending_projection_page = ""
+        if self.studio and page_id not in ("details", "activity", "followup"): self.studio.leave_panorama()
         if page_id == "followup":
             self.set_followup_drawer_open(True)
             return
@@ -4993,6 +4982,7 @@ class WorkbenchView(QWidget):
 
     def _sync_left_buttons(self) -> None:
         self.terms_button.setChecked(self.terms_open())
+        if self.studio is not None: self.studio.sync_selection()
         self.outline_button.setChecked(self.outline_open())
         self.concordance_button.setChecked(self.concordance_open())
 
@@ -5008,6 +4998,13 @@ class WorkbenchView(QWidget):
         extracted = (self._outline_payload or {}).get("extracted_outline") or {}
         return bool(self.job_id and (outline.get("nodes") or extracted.get("nodes")))
 
+    def _remember_outline_key(self, state):
+        outline = self._outline_payload.get("outline") or {}
+        self._outline_key = None
+        if self._outline_mapping.get("nodes"):
+            self._outline_key = (str(outline.get("fingerprint") or ""), adapter.outline_revision(state),
+                                 adapter.outline_structure_signature(state))
+
     def update_outline(self, payload: dict, mapping: dict) -> None:
         """Apply a freshly-built outline payload (called by the window after a background parse).
 
@@ -5020,13 +5017,9 @@ class WorkbenchView(QWidget):
             return
         self._outline_payload = dict(payload or {})
         self._outline_mapping = dict(mapping or {})
-        outline = self._outline_payload.get("outline") or {}
-        self._outline_key = (
-            (str(outline.get("fingerprint") or ""),
-             adapter.outline_revision(self._state),
-             adapter.outline_structure_signature(self._state))
-            if self._outline_mapping.get("nodes") else None)
+        self._remember_outline_key(self._state)
         self._render_outline()
+        if self.studio and self.studio.enabled: self.studio.rebuild()
         if self._restore_outline_on_load and self._outline_available():
             self._set_left_panel("outline", True)
         # Re-enable the workbench scope button if rows are present (#28).
@@ -5222,14 +5215,14 @@ class WorkbenchView(QWidget):
         self._motion.stop("translation-columns")
         drawer_open = False  # 检查与修复是浮层，不占右栏
         source = self.left_open()
-        narrow = self.width() and self.width() < INSPECTOR_YIELD_WIDTH
         self.source_clip.setVisible(source)
         self.source_clip.freeze(None)
         self.right_panel.settle(drawer_open)
         self.followup_panel.set_preview_deferred(False)
         self._resume_source_render()
-        self.right_panel.setVisible(drawer_open or not (source and narrow))
-        split.setSizes(self._translation_column_sizes())
+        sizes = self._translation_column_sizes()
+        self.right_panel.setVisible(bool(sizes[-1]))
+        split.setSizes(sizes)
         # The grid's columns are re-laid out after this returns; the inline
         # editor must follow them, or it hangs past the grid's new right edge.
         QTimer.singleShot(0, self, self._place_inline_editor)
@@ -5262,11 +5255,11 @@ class WorkbenchView(QWidget):
         index = {widget: split.indexOf(widget) for widget in (
             self.grid_card, self.right_panel)}
         index[self.pdf_panel] = split.indexOf(self.source_clip)
-        # 右栏是"一个位置一个宽度"：检查器和检查与修复轮流占它，宽度相同，
-        # 打开抽屉时网格不重排（设计审校 40 号 3.8）。
         side = 0
         minimum = self._sync_inspector_min()
-        if drawer_open or not (source and self.width() < INSPECTOR_YIELD_WIDTH):
+        if self.studio and self.studio.enabled:
+            side = minimum if self.studio.tools.isChecked() else 0
+        elif drawer_open or not (source and self.width() < INSPECTOR_YIELD_WIDTH):
             side = max(self._inspector_width, minimum)
         pdf = 0
         if source:
@@ -5301,6 +5294,7 @@ class WorkbenchView(QWidget):
 
     def _sync_stage_page(self) -> None:
         self.stage_bar.set_active_page(self.current_page_id())
+        if self.studio is not None: self.studio.sync_selection()
         self._sync_stage_action()
         # CX-96: the hint belongs to the translate table only; the review page has
         # its own scroll position and must not inherit it.
@@ -5325,7 +5319,7 @@ class WorkbenchView(QWidget):
             on_its_page = True
         if on_deliver and not self.fix_button.isHidden():
             on_its_page = True
-        self.stage_action_button.setVisible(bool(action) and not on_its_page)
+        self.stage_action_button.setVisible(bool(action) and not on_its_page and not (self.studio and self.studio.enabled))
         if action:
             label = str(action.get("label") or "")
             self.stage_action_button.setText(label)
@@ -5403,6 +5397,7 @@ class WorkbenchView(QWidget):
             blocking=blocking, blocking_state_version=blocking_version,
             role_events=self._models.get("role_events"))
         self.stage_bar.set_stages(view)
+        if self.studio is not None: self.studio.refresh(view, blocking)
         # 术语、检查与修复、任务详情与"更多"里的页面只对已经开始的任务有意义：
         # 准备阶段没有术语表、没有记录。
         started = self._task_started()
@@ -5824,9 +5819,9 @@ class WorkbenchView(QWidget):
         self.terms_panel.mark_clean()
         self._render_terms(force=True)
 
-    def _render_review(self) -> None:
-        """审校页只在可见且 review 域脏时重算（不可见完全不跑）。"""
-        _render_review_page(self)
+    def _render_review(self, *, allow_hidden: bool = False) -> None:
+        """审校页可见或全景需要事实时重算；普通隐藏页不跑。"""
+        _render_review_page(self, allow_hidden=allow_hidden)
 
     def _load_pdf(self, job_id: str) -> None:
         """PDF 有「原页」，流式源有「原位置」上下文；切换任务时判断一次（#61）。
@@ -6370,8 +6365,9 @@ class WorkbenchView(QWidget):
             tone, line = status_voice.finished_run_line(task_copy, tone, line)
         # 跑完了就不要进度条：没有阶段进度时它停在 0，和下面的"已完成"自相矛盾；
         # 有进度时它是一根满条，也只是把"已完成"再说一遍。文字行仍可点开运行记录。
-        self.run_status.track.setVisible(tone != "done" and not run_finished)
-        self.run_status.percent.setVisible(tone != "done" and not run_finished)
+        progress_visible = tone != "done" and not run_finished and not (self.studio and self.studio.enabled)
+        self.run_status.track.setVisible(progress_visible)
+        self.run_status.percent.setVisible(progress_visible)
         # 运行头显示这条任务实际在用的连接（服务商 · 模型，以及哪些角色在用它），
         # 而不是设置里"现在选的是什么"：切换连接后用户能立刻看出是不是已经生效。
         connection = runtime.get("active_connection") or {}
@@ -6438,12 +6434,15 @@ class WorkbenchView(QWidget):
         self._sync_header_actions()
 
     # ---- 一次性操作（审校、交付、导出…）显示在顶栏状态组里 ----
-    def begin_operation(self, job_id: str, message: str, progress_text=None, *, quiet: bool = False) -> None:
+    def begin_operation(self, job_id: str, message: str, progress_text=None, *,
+                        quiet: bool = False, studio_role: str = "") -> None:
         """``progress_text(done, total)`` 给出有进度时的那一行（没有就一直显示 ``message``）。"""
         self._operations[job_id] = {"message": message, "done": 0, "total": 0,
-                                    "progress_text": progress_text, "quiet": quiet}
+                                    "progress_text": progress_text, "quiet": quiet,
+                                    "studio_role": studio_role}
         if job_id == self.job_id:
             self._render_runtime()
+            if studio_role and self.studio: self.studio._refresh_panorama()
 
     def set_operation_progress(self, job_id: str, done: int, total: int) -> None:
         operation = self._operations.get(job_id)
@@ -6454,8 +6453,10 @@ class WorkbenchView(QWidget):
             self._render_runtime()
 
     def end_operation(self, job_id: str) -> None:
-        if self._operations.pop(job_id, None) is not None and job_id == self.job_id:
+        operation = self._operations.pop(job_id, None)
+        if operation is not None and job_id == self.job_id:
             self._render_runtime()
+            if operation.get("studio_role") and self.studio: self.studio._refresh_panorama()
 
     def operation_active(self, job_id: str) -> bool:
         return job_id in self._operations
@@ -7339,6 +7340,7 @@ class WorkbenchView(QWidget):
         else:
             self._reset_all_rows([overlaid if item.index == index else item
                                   for item in self._all_rows])
+        if self.studio and self.studio.enabled: self.studio.patch([overlaid])
         position = self._pos_by_index.get(index)
         if position is not None:
             self._rows[position] = overlaid

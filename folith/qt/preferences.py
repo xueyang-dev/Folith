@@ -22,6 +22,7 @@ from PySide6.QtCore import QSettings
 
 ORGANIZATION = "Folith"
 APPLICATION = "QtDesktop"
+WORKSPACE_KEY = "appearance/workspace"
 
 #: Directory a probe uses for its own preferences; unset in normal use.
 SETTINGS_DIR_ENV = "FOLITH_QT_SETTINGS_DIR"

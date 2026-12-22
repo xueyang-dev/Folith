@@ -591,3 +591,37 @@ def test_column_rewrap_keeps_first_visible_row_anchored_when_active_row_is_off_s
     assert worst <= 1, f"the first visible row moved {worst} px during the rewrap"
     heights_after = sum(table.rowHeight(position) for position in range(60))
     assert abs(heights_after - heights_before) > 200, "the rewrap must change heights"
+
+
+def test_motion_stops_when_owner_hidden_or_closed(app, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
+
+    class _LifecycleOwner(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.controller = motion.Motion(self)
+
+        def hideEvent(self, event):  # noqa: N802
+            self.controller.stop_all(finalize=True)
+            super().hideEvent(event)
+
+        def closeEvent(self, event):  # noqa: N802
+            self.controller.stop_all(finalize=True)
+            super().closeEvent(event)
+
+    owner = _LifecycleOwner()
+    owner.resize(120, 60)
+    owner.show()
+    controller = owner.controller
+    seen = []
+    controller.animate("panel", 0.0, 1.0, seen.append, kind="panel")
+    assert controller.running("panel")
+    owner.hide()
+    assert not controller.running("panel")
+    assert seen[-1] == 1.0  # hidden widget jumps to final state, no timer left
+    owner.show()
+    controller.animate("panel-2", 0.0, 1.0, seen.append, kind="panel")
+    assert controller.running("panel-2")
+    owner.close()
+    assert not controller.running("panel-2")
+    owner.deleteLater()

@@ -89,7 +89,8 @@ binaries = []
 if BUILD_INFO.exists():
     datas.append((str(BUILD_INFO), "."))
 # Brand assets, locale catalogs and other package resources.
-datas += collect_data_files("folith", includes=["resources/**"])
+# Studio poses are drawn by Qt. Retain the original sheets in the source tree only.
+datas += collect_data_files("folith", includes=["resources/**"], excludes=["resources/studio/*_sheet.png"])
 datas += [(str(ROOT / "folith/desktop/install-update.ps1"), "folith/desktop")]
 _update_key = os.environ.get("FOLITH_UPDATE_PUBLIC_KEY", "").strip()
 if _update_key:

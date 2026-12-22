@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import time
 
+from shiboken6 import isValid
+
 
 def _window_module():
     from . import window
@@ -18,6 +20,7 @@ from . import i18n
 from ._workbench_save_flow import _WorkbenchSaveFlowMixin  # noqa: F401 - re-export for window
 from . import _save_timing
 from . import _workbench_save_projection as _save_projection
+from ._workbench_review_render import review_facts_live
 
 
 
@@ -285,7 +288,7 @@ class _WorkbenchPollMixin:
         self._save_projection_in_flight = True
         self._state_load_in_flight = True
         count_occurrences = self.workbench.terms_open()
-        review_active = bool(self.workbench.review_panel._is_page_active())
+        review_active = review_facts_live(self.workbench)
         rebaseline_delta = bool(
             adapter.delta_enabled()
             and self._delta_feed is not None
@@ -706,7 +709,7 @@ class _WorkbenchPollMixin:
         # wait for a settled workbench wait for the projections too.
         self._state_load_in_flight = True
         count_occurrences = self.workbench.terms_open()
-        review_active = bool(self.workbench.review_panel._is_page_active())
+        review_active = review_facts_live(self.workbench)
         refresh_delivery = terminal_change
         save_token = self._save_projection_token
 
@@ -725,13 +728,14 @@ class _WorkbenchPollMixin:
 
         def done(payload) -> None:
             self._delta_projection_in_flight = False
-            self._state_load_in_flight = False
             if save_token != self._save_projection_token:
+                self._state_load_in_flight = False
                 self._kick_save_projection()
                 self._flush_pending_poll()
                 return
             if (job_id != self._current_job_id or self._open_request is not None
                     or self._closing_accepted or payload is None):
+                self._state_load_in_flight = False
                 self._kick_save_projection()
                 return
             state, models, signature = payload
@@ -750,14 +754,44 @@ class _WorkbenchPollMixin:
             # the prepare sheet every _window_module().DELTA_PROJECTION_SECONDS.
             if self._state_started(state) != self.workbench.task_started():
                 self._load_setup(job_id, state)
-            self.workbench.apply_projection(
-                job_id, state, runtime_view, snapshots, models=models,
-                refresh_delivery=refresh_delivery)
+
+            def projection_ui_idle() -> None:
+                self._state_load_in_flight = False
+                if self._closing_accepted:
+                    return
+                workbench = getattr(self, "workbench", None)
+                if workbench is None or not isValid(workbench):
+                    return
+                self._kick_save_projection()
+                self._flush_pending_poll()
+                if job_id == self._current_job_id:
+                    self._repoll_if_changed(job_id, signature)
+
+            try:
+                self.workbench.apply_projection(
+                    job_id, state, runtime_view, snapshots, models=models,
+                    refresh_delivery=refresh_delivery)
+                # ``apply_projection`` paints the panels in deferred idle slices.
+                # Keep the read observable as in flight until those slices land,
+                # otherwise a settled workbench can still show the previous
+                # delivery preview on event loops that dispatch the queued timer
+                # on the next turn (Linux/offscreen CI flake).
+                self.workbench._proj_ui.set_on_idle(projection_ui_idle)
+            except Exception as exc:  # noqa: BLE001 - a bad render must not wedge polling
+                self._state_load_in_flight = False
+                try:
+                    self._log(f"projection apply failed: {type(exc).__name__}: {exc}")
+                except Exception:  # noqa: BLE001 - diagnostics must not raise again
+                    pass
+                workbench = getattr(self, "workbench", None)
+                if workbench is not None and isValid(workbench):
+                    workbench._proj_ui.cancel()
+                    if not self._closing_accepted:
+                        self._kick_save_projection()
+                        self._flush_pending_poll()
+                return
             self._sync_menu_state()
             self._delta_projection_at = time.monotonic()
-            self._repoll_if_changed(job_id, signature)
-            self._kick_save_projection()
-            self._flush_pending_poll()
 
         def failed(_message: str, _detail: str) -> None:
             self._delta_projection_in_flight = False
@@ -802,7 +836,7 @@ class _WorkbenchPollMixin:
         self._state_load_in_flight = True
 
         count_occurrences = self.workbench.terms_open()
-        review_active = bool(self.workbench.review_panel._is_page_active())
+        review_active = review_facts_live(self.workbench)
 
         def read():
             state = (cached_state if signature == cached_at_start

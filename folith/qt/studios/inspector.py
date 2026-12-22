@@ -1,0 +1,227 @@
+"""Live Desk Inspector drawer paired with the panoramic Living Editorial Studio."""
+from __future__ import annotations
+
+from PySide6.QtCore import QEvent, QPointF, Qt, Signal
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import (
+    QBoxLayout, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget,
+)
+
+from folith import privacy_mode
+from .. import i18n, icons, style
+from .editorial_desk import Evidence, _Hairline, usage_line
+from .portrait import portrait
+from .scene import SeatState
+
+
+class _Portrait(QWidget):
+    role = ""
+    action = "rest"
+
+    def paintEvent(self, event):  # noqa: N802
+        if self.role:
+            pix = portrait(self.role, self.height(), self.devicePixelRatioF(), style.current_theme(),
+                           action=self.action)
+            with QPainter(self) as painter:
+                painter.drawPixmap(QPointF((self.width() - pix.deviceIndependentSize().width()) / 2, 0), pix)
+
+
+class LiveInspector(style.Surface):
+    """Right-hand live work inspector showing what the selected mascot is doing right now."""
+
+    locateRequested = Signal(int)
+    openPageRequested = Signal(str)
+    openWorkbenchRequested = Signal()
+
+    def __init__(self, bench) -> None:
+        super().__init__(bench, elevation="flat")
+        self.b = bench
+        self._state: SeatState | None = None
+        self.grid = QGridLayout(self)
+        self.grid.setHorizontalSpacing(20)
+        self.identity = QWidget()
+        header = QGridLayout(self.identity)
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setHorizontalSpacing(10)
+        header.setVerticalSpacing(5)
+        self.avatar = _Portrait()
+        self.avatar.setFixedSize(52, 46)
+        self.title = style.set_text_role(style.ElideLabel(), "card-title")
+        self.status_chip = style.Chip()
+        self.status_chip.setMaximumWidth(158)
+        self.scope = style.set_text_role(style.ElideLabel(), "label")
+        self.connection = style.set_text_role(style.ElideLabel(), "meta")
+        header.addWidget(self.avatar, 0, 0, 2, 1)
+        header.addWidget(self.title, 0, 1)
+        header.addWidget(self.status_chip, 0, 2)
+        header.addWidget(self.connection, 1, 1, 1, 2)
+        header.addWidget(self.scope, 2, 0, 1, 3)
+        header.setColumnStretch(1, 1)
+        self.rule = _Hairline(self)
+
+        # Only the evidence scrolls. Navigation stays in reach at every text length.
+        self.preview = Evidence(self)
+        self.src_heading, self.src_body = self.preview.add_field()
+        self.translation_heading, self.translation = self.preview.add_field(i18n.tr("当前译文"))
+        self.tgt_heading, self.tgt_body = self.preview.add_field()
+
+        self.actions = QWidget()
+        buttons = QVBoxLayout(self.actions)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(8)
+        self.locate_btn = style.ElideButton()
+        style.mark_primary(self.locate_btn)
+        self.locate_btn.clicked.connect(self._on_locate)
+        self.open_btn = style.ElideButton(i18n.tr("打开完整工作台"))
+        style.set_button(self.open_btn)
+        self.open_btn.setIcon(icons.icon("workbench"))
+        self.open_btn.clicked.connect(self.openWorkbenchRequested.emit)
+        for button in (self.locate_btn, self.open_btn):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            buttons.addWidget(button)
+
+        self.footer = QWidget()
+        self.foot_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, self.footer)
+        self.foot_layout.setContentsMargins(0, 0, 0, 0)
+        self.foot_layout.setSpacing(6)
+        self.usage = style.set_text_role(style.ElideLabel(), "label")
+        self.privacy = style.set_text_role(style.ElideLabel(), "meta")
+        self.audit = style.set_text_role(style.ElideLabel(), "meta")
+        for glyph, lbl in (("pulse", self.usage), ("shield", self.privacy), ("file", self.audit)):
+            line = QHBoxLayout()
+            self.foot_layout.addLayout(line, 1)
+            line.setSpacing(7)
+            line.addWidget(icons.IconLabel(glyph, 15))
+            line.addWidget(lbl, 1)
+        for lbl in (self.scope, self.connection, self.usage, self.privacy, self.audit):
+            lbl.setTextFormat(Qt.TextFormat.PlainText)
+        self.set_narrow(False)
+        self.b.privacy_badge.installEventFilter(self)
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        if obj is self.b.privacy_badge and event.type() in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
+            self.sync_footer()
+        return super().eventFilter(obj, event)
+
+    def set_narrow(self, narrow: bool) -> None:
+        self.preview.arrange(narrow)
+        grid = self.grid
+        for widget in (self.identity, self.rule, self.preview, self.actions, self.footer):
+            grid.removeWidget(widget)
+        self.foot_layout.setDirection(QBoxLayout.Direction.LeftToRight if narrow
+                                      else QBoxLayout.Direction.TopToBottom)
+        grid.setContentsMargins(18, 12 if narrow else 20, 18, 12 if narrow else 18)
+        grid.setVerticalSpacing(8 if narrow else 16)
+        grid.setRowStretch(0, int(narrow))
+        grid.setRowStretch(2, int(not narrow))
+        grid.setColumnStretch(0, 3 if narrow else 1)
+        grid.setColumnStretch(1, 5 if narrow else 0)
+        grid.setColumnStretch(2, 2 if narrow else 0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed if narrow
+                           else QSizePolicy.Policy.Expanding)
+        self.setMinimumWidth(0 if narrow else 312)
+        self.setMaximumWidth(16777215 if narrow else 328)
+        self.setMinimumHeight(178 if narrow else 0)
+        self.setMaximumHeight(178 if narrow else 16777215)
+        if narrow:
+            grid.addWidget(self.identity, 0, 0, Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(self.preview, 0, 1)
+            grid.addWidget(self.actions, 0, 2, Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(self.rule, 1, 0, 1, 3)
+            grid.addWidget(self.footer, 2, 0, 1, 3)
+        else:
+            for row, widget in enumerate((self.identity, self.rule, self.preview, self.actions, self.footer)):
+                grid.addWidget(widget, row, 0)
+
+    def show_seat(self, state: SeatState | None) -> None:
+        if state == self._state and state is not None:
+            self.sync_footer()
+            return
+        if not state or not self._state or state.seat_id != self._state.seat_id or (
+            state.segment_index != self._state.segment_index
+        ):
+            self.preview.verticalScrollBar().setValue(0)
+        self._state = state
+        self.avatar.role = state.role if state else ""
+        self.avatar.action = "rest" if state and state.activity == "idle" else "work"
+        self.avatar.update()
+        has_translation = bool(state and state.translation)
+        self.translation_heading.setVisible(has_translation)
+        self.translation.setVisible(has_translation)
+        self.translation.setText(state.translation if state else "")
+        if state and state.review_id:
+            self.open_btn.setText(i18n.tr("进入审校"))
+            self.open_btn.setIcon(icons.icon("review"))
+        else:
+            self.open_btn.setText(i18n.tr("打开完整工作台"))
+            self.open_btn.setIcon(icons.icon("workbench"))
+        if state is None:
+            self.title.setText("—")
+            self.status_chip.setText("—")
+            self.status_chip.set_tone("muted")
+            self.scope.setText("—")
+            self.connection.setText("")
+            self.src_heading.setText(i18n.tr("当前内容"))
+            self.tgt_heading.setText(i18n.tr("当前状态"))
+            self.src_body.setText("—")
+            self.tgt_body.setText("—")
+            self.locate_btn.setVisible(False)
+            self.open_btn.setVisible(True)
+            self.sync_footer()
+            return
+
+        self.title.setText(state.title)
+        chip_tone = {
+            "done": "ok",
+            "active": "info",
+            "attention": "warn",
+            "error": "danger",
+        }.get(state.tone, "muted")
+        chip_text = state.progress_text or (
+            i18n.tr("工作中") if state.activity == "working"
+            else i18n.tr("待处理") if state.activity == "needs_chief"
+            else i18n.tr("待机")
+        )
+        self.status_chip.setText(chip_text)
+        self.status_chip.setToolTip(chip_text)
+        if self.status_chip.property("tone") != chip_tone:
+            self.status_chip.set_tone(chip_tone)
+
+        self.scope.setText(state.scope or "—")
+        self.connection.setText(state.connection)
+        self.connection.setVisible(bool(state.connection))
+        self.src_heading.setText(state.source_heading or i18n.tr("当前内容"))
+        self.tgt_heading.setText(state.target_heading or i18n.tr("当前状态"))
+        self.src_body.setText(state.sample_source or "—")
+        self.tgt_body.setText(state.sample_target or "—")
+
+        cta = state.primary_cta or (
+            i18n.tr("在工作台定位此段") if state.segment_index is not None
+            else i18n.tr("打开完整工作台")
+        )
+        self.locate_btn.setText(cta)
+        self.locate_btn.setAccessibleName(cta)
+        self.locate_btn.setVisible(True)
+        # Keep a single clear workbench entry when the primary CTA already opens translation workbench.
+        self.open_btn.setVisible(state.role != "translate")
+        self.sync_footer()
+
+    def sync_footer(self) -> None:
+        b = self.b
+        self.usage.setText("—" if b._projections_loading else usage_line(b._state))
+        self.privacy.setText(
+            i18n.tr("隐私模式开启中") if privacy_mode.is_enabled() else i18n.tr("隐私模式已关闭")
+        )
+        verified = not b._projections_loading and privacy_mode.evaluate_job_fully_local(b._state)
+        self.audit.setText(i18n.tr("本任务全程本机") if verified else i18n.tr("本机核验 · —"))
+
+    def _on_locate(self) -> None:
+        if self._state is None:
+            self.openWorkbenchRequested.emit()
+            return
+        if self._state.segment_index is not None:
+            self.locateRequested.emit(self._state.segment_index)
+        elif self._state.target_page:
+            self.openPageRequested.emit(self._state.target_page)
+        else:
+            self.openWorkbenchRequested.emit()

@@ -49,6 +49,9 @@ BIG_FILES = ("core.py", "folith/qt/views.py", "folith/qt/adapter.py", "folith/qt
 #: 留在本地（`.loop-evidence/` 已忽略）。只查新增文件，已有文件不追溯。
 FORBIDDEN_NEW_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif")
 FORBIDDEN_NEW_SCRIPT = re.compile(r"^scripts/(?:shot_|qt_probe_|evidence_)[^/]*\.py$")
+#: Shipped UI artwork (e.g. the Editorial Studio room backdrops) is a product
+#: resource, not PR evidence.  Screenshots still live outside the repo.
+PRODUCT_RESOURCE_PREFIX = "folith/resources/"
 
 #: 单条命令的墙钟上限：自检不该自己变成瓶颈。
 TEST_TIMEOUT_SECONDS = 1800
@@ -229,7 +232,7 @@ def forbidden_additions(paths: list[str]) -> list[str]:
     problems: list[str] = []
     for path in paths:
         lowered = path.lower()
-        if lowered.endswith(FORBIDDEN_NEW_SUFFIXES):
+        if lowered.endswith(FORBIDDEN_NEW_SUFFIXES) and not path.startswith(PRODUCT_RESOURCE_PREFIX):
             problems.append(f"{path}（新增图片：截图贴 PR/issue，不要入库）")
         elif FORBIDDEN_NEW_SCRIPT.match(path):
             problems.append(f"{path}（新增一次性探针脚本：留在本地证据目录）")

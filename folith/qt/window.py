@@ -2552,7 +2552,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
                 self._notice(i18n.tr('上一个操作还在进行，请等它完成。'),
                              error=True, job_id=job_id)
                 return
-            self.workbench.begin_operation(job_id, message, progress_text)
+            self.workbench.begin_operation(job_id, message, progress_text,
+                                           studio_role="deliver" if fn is adapter.deliver else "")
             busy = _HeaderOperation(self.workbench, job_id)
         else:
             busy = self._busy(message)
@@ -2561,7 +2562,6 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             def on_progress(done: int, total: int) -> None:
                 if in_header:
                     self.workbench.set_operation_progress(job_id, done, total)
-
         def done(result) -> None:
             busy.close()
             if on_done is not None:
@@ -3329,7 +3329,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         if self.workbench.operation_active(job_id):
             self._notice(i18n.tr('上一个操作还在进行，请等它完成。'), error=True, job_id=job_id)
             return False
-        self.workbench.begin_operation(job_id, i18n.tr('正在保存术语…'), None)
+        self.workbench.begin_operation(job_id, i18n.tr('正在保存术语…'), studio_role="terms")
         self.workbench.terms_panel.setEnabled(False)
 
         def finished():
@@ -4482,6 +4482,11 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             event.accept()
 
     def _release_instance(self) -> None:
+        self._state_load_in_flight = False
+        self._delta_projection_in_flight = False
+        workbench = getattr(self, "workbench", None)
+        if workbench is not None and isValid(workbench):
+            workbench._proj_ui.cancel()
         self._cancel_workbench_warmup()
         self._cancel_open_job()
         self.timer.stop()
