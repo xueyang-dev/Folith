@@ -29,7 +29,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QRect, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget  # noqa: E402
 
-from folith.qt import flow_layout, i18n, style, views  # noqa: E402
+from folith.qt import flow_layout, i18n, library_sidebar, style, views  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -294,6 +294,10 @@ def test_status_line_elides_in_rtl_too(app):
 # --------------------------------------------------------- 侧栏角标 --------
 
 
+#: 角标离行边的距离 = 图标离另一边的距离。
+EDGE = library_sidebar.NavItem.PAD
+
+
 def _badge_metrics(home: views.HomeView) -> tuple[int, int, int]:
     button = home.manage_projects_button
     badge = home.pending_badge
@@ -312,7 +316,7 @@ def test_pending_badge_sits_on_the_trailing_edge_in_ltr(app):
         assert home.manage_projects_button.layoutDirection() == Qt.LayoutDirection.LeftToRight
         assert home.pending_badge.isVisible()
         width, x, badge_width = _badge_metrics(home)
-        assert x == width - badge_width - 12
+        assert x == width - badge_width - EDGE
         # 角标在右侧、标签从左侧开始，两者不相交。
         label_width = home.manage_projects_button.fontMetrics().horizontalAdvance(
             QPushButton.text(home.manage_projects_button))
@@ -335,7 +339,7 @@ def test_pending_badge_is_mirrored_in_rtl(app):
         button = home.manage_projects_button
         assert button.layoutDirection() == Qt.LayoutDirection.RightToLeft
         width, x, badge_width = _badge_metrics(home)
-        assert x == 12, "RTL 下角标应贴在按钮的起始边（视觉左侧）"
+        assert x == EDGE, "RTL 下角标应贴在按钮的起始边（视觉左侧）"
         # 文字在按钮右侧：角标右缘不得越过文字起点。
         label_width = button.fontMetrics().horizontalAdvance(QPushButton.text(button))
         assert x + badge_width < width - label_width
@@ -352,11 +356,11 @@ def test_pending_badge_follows_a_runtime_layout_direction_change(app):
         home.set_pending_badge(999)
         app.processEvents()
         width, ltr_x, badge_width = _badge_metrics(home)
-        assert ltr_x == width - badge_width - 12
+        assert ltr_x == width - badge_width - EDGE
         home.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         app.processEvents()
         home.set_pending_badge(999)
         app.processEvents()
-        assert home.pending_badge.x() == 12
+        assert home.pending_badge.x() == EDGE
     finally:
         home.close()

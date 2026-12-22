@@ -5,7 +5,7 @@
 * 图标只携带 token，主题切换后同一个 ``QIcon`` 再画出来的颜色必须变（不需要重建）；
 * 禁用态用 ``disabled-ink``，可勾选按钮选中（``QIcon.State.On``）用 ``color_on``；
 * 三套主题的 token 键集一致，新增的 ``info`` / 渐变 token 都在；
-* 首页：状态筛选只影响列表、不影响指标；侧栏「最近项目」与项目筛选双向同步。
+* 任务库：侧栏的状态分组只影响列表、不影响数量；项目用一个筛选框，没有项目就不出现。
 """
 from __future__ import annotations
 
@@ -25,9 +25,9 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QSize, Qt  # noqa: E402
 from PySide6.QtGui import QIcon  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
-from folith.qt import adapter, components, icons, style, theme, views  # noqa: E402
+from folith.qt import adapter, components, icons, library_sidebar, style, theme, views  # noqa: E402
 from folith.ui import theme_tokens  # noqa: E402
 
 
@@ -142,79 +142,71 @@ def home(app):
     view.deleteLater()
 
 
-def test_status_chip_filters_the_list_but_not_the_metrics(home):
+def test_sidebar_group_filters_the_list_but_not_the_counts(home):
     assert home.table.rowCount() == 4
-    home.status_filter.set_value("errored")
-    home.status_filter.changed.emit("errored")
-    assert home.table.rowCount() == 1
-    # 指标仍按"项目 + 搜索"的范围统计
-    assert home.stats.value("total") == "4"
-    # 概览是四格（总数 / 运行中 / 待处理问题 / 已交付）；出错的任务数写在「已交付」下面一行。
-    assert "1" in home.stats.cell("delivered").hint.text()
-    home.status_filter.changed.emit("active")
-    assert home.table.rowCount() == 1
-    home.status_filter.changed.emit("all")
-    assert home.table.rowCount() == 4
+    assert list(home.group_buttons) == ["active", "ready", "delivered", "errored"]
+
+    def counts():
+        return [home.tasks_button.count(),
+                *(button.count() for button in home.group_buttons.values())]
+
+    # 总数 / 运行中 / 待交付 / 已交付 / 有错误：始终按整个任务库数。
+    assert counts() == [4, 1, 0, 1, 1]
+    for key, job_id in (("errored", "c"), ("active", "a"), ("delivered", "b")):
+        home.group_buttons[key].click()
+        assert [row.job_id for row in home._visible_rows()] == [job_id]
+        assert home.group_buttons[key].isChecked() and not home.tasks_button.isChecked()
+        assert counts() == [4, 1, 0, 1, 1]
+    home.tasks_button.click()
+    assert home.table.rowCount() == 4 and home.tasks_button.isChecked()
 
 
-def test_sidebar_projects_follow_and_drive_the_project_filter(home):
-    buttons = home._project_nav_buttons
-    assert list(buttons) == ["p1", "p2"]            # 系统项目（未分类）不进快捷入口
-    assert home.project_nav_label.isHidden() is False
-    buttons["p2"].click()
-    assert home.project_filter.currentData() == "p2"
-    assert buttons["p2"].isChecked() and not buttons["p1"].isChecked()
-    assert home.table.rowCount() == 2
-    buttons["p2"].click()                            # 再点一次 = 取消筛选
-    assert home.project_filter.currentData() == ""
-    assert not buttons["p2"].isChecked()
-    home.project_filter.setCurrentIndex(home.project_filter.findData("p1"))
-    assert buttons["p1"].isChecked()
-
-
-def test_recent_projects_preserve_distinguishing_suffix_and_full_name(home):
+def test_project_filter_keeps_full_names(home):
     names = ["R&D 技术专著本地化 · 第六章修订版 " + suffix for suffix in ("01", "02")]
-    home._rebuild_project_nav([{"project_id": key, "name": name}
-                               for key, name in zip(("p1", "p2"), names)])
-    for button, name in zip(home._project_nav_buttons.values(), names):
-        assert button.toolTip() == button.accessibleName() == name
-        assert button.text().startswith("R&&D") and button.text().endswith(name[-2:])
-        assert button.shortcut().isEmpty()
+    home.set_projects([{"project_id": key, "name": name} for key, name in zip(("p1", "p2"), names)])
+    picker = home.project_filter
+    assert [picker.itemText(index) for index in (1, 2)] == names
 
 
-def test_project_tabs_replace_the_dropdown(home):
-    """任务列表上方是一排项目标签（全部 / 每个项目 + 任务数），下拉框只是数据模型。"""
-    tabs = home.project_tabs
-    assert not home.project_tabs_row.isHidden() and home.project_filter.isHidden()
-    assert home.list_card.isAncestorOf(tabs), "tabs sit inside the list card, under its header"
-    assert list(tabs.tabs) == ["", "p1", "p2"], "空着的系统项目不占标签"
-    assert [tab.count for tab in tabs.tabs.values()] == [4, 2, 2]
-    assert tabs.tabs["p1"].text() == "Alpha"
-    tabs.tabs["p2"].click()
-    assert home.project_filter.currentData() == "p2"
+def test_project_filter_narrows_the_list(home):
+    """项目只有一个入口：列表标题右边的筛选框。系统项目也在里面，且名字不重复写两遍。"""
+    picker = home.project_filter
+    assert not picker.isHidden()
+    assert [picker.itemText(index) for index in range(picker.count())] == [
+        "全部项目", "Alpha", "Beta", "未分类"]
+    picker.setCurrentIndex(picker.findData("p2"))
     assert home.table.rowCount() == 2
-    assert home._project_nav_buttons["p2"].isChecked(), "sidebar follows the tabs"
-    home._project_nav_buttons["p1"].click()
-    assert tabs.value() == "p1" and tabs.tabs["p1"].isChecked()
-    tabs.tabs[""].click()
-    assert home.project_filter.currentData() == "" and home.table.rowCount() == 4
+    home.set_projects(PROJECTS)          # 后台刷新项目列表不丢掉正在用的筛选
+    assert picker.currentData() == "p2" and home.table.rowCount() == 2
+    home.tasks_button.click()            # 「任务库」= 看全部
+    assert picker.currentData() == "" and home.table.rowCount() == 4
     # 颜色按项目 id 固定：刷新、换顺序都不变。
     assert components.project_dot_token("p1") == components.project_dot_token("p1")
     assert components.project_dot_token("") == "text-muted"
 
 
-def test_project_tabs_hide_without_user_projects(app):
+def test_project_filter_hides_without_user_projects(app):
     view = views.HomeView()
     view.set_projects([{"project_id": "sys", "name": "未分类", "is_system": True}])
     view.set_rows(ROWS)
-    assert view.project_tabs_row.isHidden()
+    assert view.project_filter.isHidden()
     view.deleteLater()
 
 
 def test_nav_item_is_themed_and_checkable(app):
-    button = components.nav_item("任务库", "projects", checkable=True)
+    button = library_sidebar.NavItem("任务库", "library")
     assert button.isCheckable() and button.objectName() == "navItem"
-    assert not button.icon().isNull()
+    button.resize(184, button.height())
+    pictures = []
+    for name in ("light", "dark"):
+        style.apply_theme(app, name)
+        pictures.append(button.grab().toImage())
+    style.apply_theme(app, "light")
+    assert pictures[0] != pictures[1], "图标和文字按主题取色"
+    button.set_count(0)
+    assert button.accessibleName() == "任务库"
+    button.set_count(1234)
+    assert button.accessibleName() == "任务库 · 1,234"
 
 
 def test_metric_cards_keep_the_stat_strip_api(app):
@@ -235,12 +227,13 @@ def test_search_bar_hint_hides_while_typing(app):
     assert not bar.hint.isHidden()
 
 
-def test_sidebar_logo_is_large_enough_to_read(home):
-    assert home.LOGO_HEIGHT >= 48
-    assert "Folith" in home._logo_label.text()
-    assert "智能体翻译工作台" in home._logo_label.text()
-    assert "Agentic Translation Workspace" not in home._logo_label.text()
-    assert not home._brand_mark.pixmap().isNull()
+def test_sidebar_brand_is_the_mark_and_the_name(home):
+    side = home.sidebar
+    assert side.MARK_HEIGHT >= 24
+    assert not side.brand_mark.pixmap().isNull()
+    assert (side.brand_name.text(), side.brand_local.text()) == ("Folith", "译页")
+    texts = " ".join(label.text() for label in side.findChildren(QLabel))
+    assert "工作台" not in texts and "Workspace" not in texts, "标语不再出现在主界面"
 
 
 def test_filter_chips_use_the_pill_skin(app):
@@ -295,11 +288,11 @@ def test_logo_follows_the_theme_accent(app):
 def test_home_sidebar_logo_is_tinted_per_theme(app):
     style.apply_theme(app, "light")
     light_view = views.HomeView()
-    light_hue = _hue(light_view._brand_mark.pixmap())
+    light_hue = _hue(light_view.sidebar.brand_mark.pixmap())
     theme.set_accent("green")
     style.apply_theme(app, "light")
     green_view = views.HomeView()
-    assert _hue(green_view._brand_mark.pixmap()) < light_hue - 0.1
+    assert _hue(green_view.sidebar.brand_mark.pixmap()) < light_hue - 0.1
     theme.set_accent("blue")
     style.apply_theme(app, "light")
     light_view.deleteLater()
@@ -327,9 +320,9 @@ def test_day_sidebar_logo_is_the_untouched_asset(app):
 
     style.apply_theme(app, "light")
     view = views.HomeView()
-    shown = view._brand_mark.pixmap()
+    shown = view.sidebar.brand_mark.pixmap()
     dpr = max(1.0, view.devicePixelRatioF())
-    original = branding.mark_pixmap(28, "blue", dpr)
+    original = branding.mark_pixmap(view.sidebar.MARK_HEIGHT, "blue", dpr)
     assert shown.devicePixelRatio() == original.devicePixelRatio()
     assert shown.toImage() == original.toImage()
     view.deleteLater()
@@ -341,20 +334,20 @@ def test_accent_switch_redraws_the_mark_from_its_own_svg_and_back(app):
 
     style.apply_theme(app, "light")
     view = views.HomeView()
-    first = view._brand_mark.pixmap().toImage()
-    size = view._brand_mark.pixmap().deviceIndependentSize()
+    view.show()
+    first = view.sidebar.brand_mark.pixmap().toImage()
+    size = view.sidebar.brand_mark.pixmap().deviceIndependentSize()
     try:
         for accent in ("green", "slate", "blue"):
             theme.set_accent(accent)
             style.apply_theme(app, "light")
             app.processEvents()
-            view._restyle_rich_text()
-            shown = view._brand_mark.pixmap()
+            shown = view.sidebar.brand_mark.pixmap()
             assert shown.deviceIndependentSize() == size, accent
-            expected = branding.mark_pixmap(28, branding.mark_variant("light", accent),
+            expected = branding.mark_pixmap(view.sidebar.MARK_HEIGHT, branding.mark_variant("light", accent),
                                             max(1.0, view.devicePixelRatioF()))
             assert shown.toImage() == expected.toImage(), accent
-        assert view._brand_mark.pixmap().toImage() == first
+        assert view.sidebar.brand_mark.pixmap().toImage() == first
     finally:
         theme.set_accent("blue")
         style.apply_theme(app, "light")

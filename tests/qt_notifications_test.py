@@ -114,21 +114,29 @@ def test_summary_count_matches_drawer_without_loading_state_for_listing(window, 
     monkeypatch.setattr(core, 'load_job_state', lambda *_a, **_k: pytest.fail('full state read'))
     row = adapter.list_jobs()[0]
     assert row.attention_count == count and row.attention_tone == tone
-    card = views._TaskCard(row, tone='muted')
-    assert card.attention.badge.text() == str(count)
-    assert card.attention.tone() == tone
+    # 任务库里这个数写在悬停提示和菜单里（封面上不再压一个角标）。
+    home = main.home
+    home.set_rows([row])
+    assert f'{count} 项需要处理' in home._cards['one'].toolTip()
+    menu = home.open_menu('one', home.mapToGlobal(home.rect().center()))
+    assert any(f'（{count}）' in action.text() for action in menu.actions())
+    menu.close()
 
 
-@pytest.mark.parametrize('status,token', [('running','accent'), ('failed','danger'),
-                                          ('paused','text-muted'), ('completed','success'),
-                                          ('stalled','warning')])
-def test_card_progress_tones_include_terminal_states(app, status, token):
+@pytest.mark.parametrize('status,state', [('running', 'active'), ('failed', 'danger'),
+                                          ('paused', 'warn'), ('completed', 'muted'),
+                                          ('stalled', 'warn')])
+def test_card_status_tones_include_terminal_states(app, status, state):
     row = adapter.JobRow('job', 'book.txt', None, 'zh', status, '50%', status,
                          10, '', status == 'running')
-    card = views._TaskCard(row, tone='muted')
-    assert card.progress._token == token
+    card = views._TaskCard(row)
+    assert card.status.tone == state and card.status_label.token == card.status.token
+    if status == 'running':
+        assert card.progress._token == 'accent'
+    else:
+        assert card.progress is None, '进度条只在运行中显示；停下来以后靠状态文字说明'
     if status == 'stalled':
-        assert '暂无运行信号' in card.status_label.text() or 'stalled' in card.status_label.text()
+        assert '暂无运行信号' in card.toolTip()
 
 
 def test_card_uses_same_retry_and_stall_clock_as_workbench(app):

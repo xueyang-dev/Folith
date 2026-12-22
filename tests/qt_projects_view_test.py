@@ -249,7 +249,7 @@ def test_sidebar_badge_shows_the_total_pending(env, app):  # noqa: F811
     assert not hasattr(home, "library_button")
 
 
-def test_unsorted_hides_the_more_menu_and_projects_page_hides_recent_projects(env, app):  # noqa: F811
+def test_unsorted_hides_the_more_menu_and_the_sidebar_shows_where_you_are(env, app):  # noqa: F811
     from folith.qt import views
 
     adapter, ids, view, _r = _view(env, app)
@@ -263,12 +263,12 @@ def test_unsorted_hides_the_more_menu_and_projects_page_hides_recent_projects(en
 
     home = views.HomeView()
     home.set_projects(adapter.project_options())
-    assert not home.project_nav_label.isHidden() or True
+    home.group_buttons["delivered"].click()
     home.set_current_nav("projects")
-    assert home.project_nav_label.isHidden()
-    assert all(b.isHidden() for b in home._project_nav_buttons.values())
-    home.set_current_nav("tasks")
-    assert not home.project_nav_label.isHidden()
+    assert home.manage_projects_button.isChecked()
+    assert not home.tasks_button.isChecked() and not home.group_buttons["delivered"].isChecked()
+    home.set_current_nav("tasks")        # 回来时还在离开前的那一组
+    assert home.group_buttons["delivered"].isChecked() and home.group() == "delivered"
 
 
 def test_preview_hides_zero_lines_and_says_so_when_every_term_conflicts(env, app):  # noqa: F811

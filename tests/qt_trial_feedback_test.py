@@ -206,16 +206,25 @@ def test_connection_card_collapses_inherited_roles_and_labels_estimates(isolated
     assert "1,200" in panel.usage.text() and "300" in panel.usage_note.text()
 
 
-def test_home_counts_once_and_attention_link_filters_actual_tasks(isolated, app):
+def test_home_counts_once_and_only_tasks_with_problems_offer_them(isolated, app):
     home = views.HomeView()
     rows = [adapter.JobRow(str(i), f"doc{i}.pdf", None, "English", "待处理", "", "idle", 2, "", False,
                            attention_count=i) for i in range(2)]
     home.set_rows(rows)
-    assert home.stats.isHidden()
-    assert home.status_filter.button("all").text() == "全部"
-    assert 'href="attention"' in home.stats_line.text()
-    home.stats_line.linkActivated.emit("attention")
-    assert [row.job_id for row in home._visible_rows()] == ["1"]
+    # 总数只在侧栏「任务库」上出现一次；为零的分组不显示数字。
+    assert home.tasks_button.count() == 2
+    assert [button.count() for button in home.group_buttons.values()] == [0, 0, 0, 0]
+    assert not hasattr(home, "stats") and not hasattr(home, "stats_line")
+    checked = []
+    home.checkRequested.connect(checked.append)
+    for job_id, expected in (("0", []), ("1", ["1"])):
+        menu = home.open_menu(job_id, home.mapToGlobal(home.rect().center()))
+        for action in menu.actions():
+            if "需要处理" in action.text():
+                action.trigger()
+        menu.close()
+        assert checked == expected
+    home.deleteLater()
 
 
 def test_saved_reviewer_never_borrows_the_translation_api_key(isolated, monkeypatch):
@@ -240,7 +249,7 @@ def test_first_cover_fits_even_with_the_selection_toolbar(isolated, app, size):
             for i in range(4)]
     home.set_rows(rows)
     home.show()
-    home._select_job_from_card("0")
+    home.select_job("0")
     for _ in range(5):
         app.processEvents()
     first = home._cards["0"]
@@ -332,23 +341,26 @@ def test_same_api_and_model_collapse_even_with_resolved_official_review_url(isol
 
 
 # ---- 整改阶段 0（remediation-plan.md）------------------------------------------
-def test_short_window_slims_the_continue_card_instead_of_hiding_it(isolated, app):
+def test_short_window_keeps_the_continue_block(isolated, app):
     home = views.HomeView()
     rows = [adapter.JobRow(str(i), f"doc{i}.pdf", None, "English", "翻译中", "", "running", 2,
                            "", True) for i in range(2)]
     home.set_rows(rows)
-    home.resize(980, 640)
+    home.resize(980, 600)
     home.show()
     for _ in range(5):
         app.processEvents()
-    if home._continue_candidate() is not None:
-        assert home.continue_card.isVisible(), "最常用的入口不能在小窗口里消失"
-        assert not home.continue_paper.isVisible() and not home.continue_meta.isVisible()
+    assert home._continue_candidate() is not None
+    assert home.continue_card.isVisible(), "最常用的入口不能在小窗口里消失"
+    # 卡片视图里它随内容滚走，不和网格抢高度；表格视图里它不动，矮窗口就让给表格。
+    assert home.card_page.isAncestorOf(home.continue_card)
+    home.set_view_mode("table")
+    app.processEvents()
+    assert not home.continue_card.isVisible() and home.table.isVisible()
     home.resize(1200, 900)
     for _ in range(5):
         app.processEvents()
-    if home._continue_candidate() is not None:
-        assert home.continue_paper.isVisible()
+    assert home.continue_card.isVisible() and home.continue_paper.isVisible()
     home.close()
 
 
@@ -380,18 +392,13 @@ def test_every_interface_string_is_translated():
 
 
 @pytest.mark.parametrize("language, expected", [("ru", "Фолит"), ("es", "Folith"), ("ar", "فوليث")])
-def test_foreign_wordmark_is_a_short_name_and_a_short_tagline(language, expected, app, monkeypatch):
+def test_foreign_wordmark_is_a_short_name(language, expected, app, monkeypatch):
     from folith.qt import i18n
     monkeypatch.setattr(i18n, "language", lambda: language)
     home = views.HomeView()
-    home._logo_theme = None
-    home._refresh_logo()
-    from PySide6.QtGui import QTextDocument
-    document = QTextDocument()
-    document.setHtml(home._logo_label.text())
-    name, tagline = document.toPlainText().splitlines()
-    assert name == expected, "只写名字的音译，不直译「译页」"
-    assert len(tagline) <= 30
+    home.sidebar.refresh_brand()
+    assert home.sidebar.brand_name.text() == expected, "只写名字的音译，不直译「译页」"
+    assert home.sidebar.brand_local.text() == "", "外文界面没有第二个名字，也不再有标语"
     home.close()
 
 
@@ -507,21 +514,23 @@ def test_ampersand_in_a_sidebar_label_is_shown_not_eaten(app):
     button.close()
 
 
-def test_stats_line_redraws_its_colours_after_a_theme_change(isolated, app):
-    from folith.qt import style
+def test_table_redraws_its_colours_after_a_theme_change(isolated, app):
+    from folith.qt import style, theme
     home = views.HomeView()
     home.show()
     rows = [adapter.JobRow(str(i), f"doc{i}.docx", None, "English", "翻译中", "", "running", 2,
                            "", True) for i in range(2)]
     style.apply_theme(app, "light"); views.set_current_theme("light")
     home.set_rows(rows)
-    light = home.stats_line.text()
-    assert style.html_color("text-secondary") in light
+
+    def ink():
+        return home.table.item(0, 0).foreground().color().name()
+
+    assert ink() == theme.qcolor(theme.tokens("light")["library-ink"]).name()
     style.apply_theme(app, "dark"); views.set_current_theme("dark")
     for _ in range(5):
         app.processEvents()
-    assert style.html_color("text-secondary") in home.stats_line.text()
-    assert "rgba" not in home.stats_line.text(), "Qt 富文本读不懂 rgba()"
+    assert ink() == theme.qcolor(theme.tokens("dark")["library-ink"]).name()
     style.apply_theme(app, "light"); views.set_current_theme("light")
     home.close()
 

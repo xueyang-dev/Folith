@@ -8,9 +8,9 @@
 用户批准改回硬失败**（0.8.7 rules 第 1 条），并把水位设成当时 `origin/main` 的实测行数：
 
     core.py              15,395
-    folith/qt/views.py    7,873
+    folith/qt/views.py    7,873（任务库搬出后 5,865）
     folith/qt/adapter.py  1,639
-    folith/qt/window.py   4,852
+    folith/qt/window.py   4,852（现在 4,756）
 
 **只降不升**：拆走逻辑后把数字往下调；涨一行就红。真要把逻辑留在这四个文件里，必须在
 PR 描述里写明理由，并且新逻辑确实没法放进新模块——「这个 PR 需要多写几十行」不是理由。
@@ -30,10 +30,10 @@ ROOT = Path(__file__).resolve().parent.parent
 #: 只降不升。抬这些数字要么被拦下，要么在 PR 里给出「为什么不能放新模块」的理由。
 LINE_BUDGETS = {
     "core.py": 15_395,
-    "folith/qt/views.py": 7_873,
+    # 任务库页搬到 folith/qt/library_*.py 以后，水位跟着降到实测行数。
+    "folith/qt/views.py": 5_865,
     "folith/qt/adapter.py": 1_639,
-    # #1009 save hint signature wiring (OC-220); +2 lines, new logic stays in storage
-    "folith/qt/window.py": 4_854,
+    "folith/qt/window.py": 4_756,
 }
 
 #: 提示里统一指向的落点，避免每个 PR 各写一套说法。

@@ -237,6 +237,9 @@ class PageStage(Stage):
         super().__init__(shell, parent=shell)
         self._sheet = sheet
         self._edge = self._edge_before = self._edge_after = 0.0
+        #: (top, bottom, far side, paper): the page's distances from the window's edges,
+        #: and how much of a sheet of paper it is (0 = a flat plane, edge to edge).
+        self._frame_before = self._frame_after = (0.0, 0.0, 0.0, 1.0)
         self._sidebar: QPixmap | None = None
         self._pages: tuple[QPixmap, QPixmap] | None = None
 
@@ -249,6 +252,18 @@ class PageStage(Stage):
         if self._rtl():
             return float(self._area.width() - sheet.x() - sheet.width() + sheet.leading_gap())
         return float(sheet.x() + sheet.leading_gap())
+
+    def _live_page(self) -> tuple[float, float, float, float]:
+        sheet, area = self._sheet, self._area
+        page = sheet._sheet_rect().translated(sheet.x(), sheet.y())
+        far = page.x() if self._rtl() else area.width() - page.right()
+        return (page.y(), area.height() - page.bottom(), far, 0.0 if sheet.is_plane() else 1.0)
+
+    def _page_now(self) -> tuple[float, ...]:
+        """The page's frame on its way: it travels together with the leading edge."""
+        span = self._edge_after - self._edge_before
+        done = max(0.0, min(1.0, (self._edge - self._edge_before) / span)) if span else 1.0
+        return tuple(a + (b - a) * done for a, b in zip(self._frame_before, self._frame_after))
 
     def _leading(self, start: float, width: float) -> QRectF:
         x = self.width() - start - width if self._rtl() else start
@@ -264,10 +279,14 @@ class PageStage(Stage):
         if not self._driver.running("edge"):
             self._edge = self._live_edge()
             self._sidebar = None
+            self._frame_before = self._live_page()
+        else:
+            self._frame_before = self._page_now()
         self._edge_before = self._edge
 
     def _arrive(self) -> None:
         self._edge_after = self._live_edge()
+        self._frame_after = self._live_page()
         wide = max(self._edge_before, self._edge_after)
         if self._sidebar is None and self._edge_before != self._edge_after:
             source = self._before if self._edge_before == wide else self._after
@@ -325,10 +344,12 @@ class PageStage(Stage):
         if self._edge_before == self._edge_after and self._sidebar is None:
             super()._compose(painter)
             return
-        edge, gap, radius = self._edge, self._sheet.GAP, self._sheet.RADIUS
+        edge, gap = self._edge, self._sheet.GAP
+        top, bottom, far, paper = self._page_now()
+        radius = self._sheet.RADIUS * paper
         painter.drawPixmap(0, 0, self._after)
         # The bare shell behind the sidebar: its colour only changes downwards.
-        strip = self._leading(0, edge + radius)
+        strip = self._leading(0, edge + self._sheet.RADIUS)
         painter.drawPixmap(strip, self._after,
                            self._pixels(self._after, self._leading(1, 1)))
         wide = max(self._edge_before, self._edge_after, 1.0)
@@ -340,10 +361,11 @@ class PageStage(Stage):
             painter.setOpacity(shown)
             painter.drawPixmap(corner + QPointF(away, 0), self._sidebar)
             painter.setOpacity(1.0)
-        rect = self._leading(edge, self.width() - edge - gap).adjusted(0, gap, 0, -gap)
+        rect = self._leading(edge, self.width() - edge - far).adjusted(0, top, 0, -bottom)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.save()
         painter.setClipRect(strip)  # elsewhere the picture has the shadow already
+        painter.setOpacity(paper)
         self._sheet.paint_shadow(painter, rect)
         painter.restore()
         path = QPainterPath()

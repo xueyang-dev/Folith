@@ -19,7 +19,7 @@ os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from folith.qt import adapter, style, views  # noqa: E402
 from folith.qt.projects_view import ProjectsView  # noqa: E402
@@ -138,18 +138,25 @@ def _job(job_id: str) -> adapter.JobRow:
                           updated_at="2026-10-05T19:40:00", active=False)
 
 
-def test_home_with_no_tasks_replaces_the_list_card(app):
+def test_home_with_no_tasks_shows_only_the_drop_area(app):
     home = views.HomeView()
     home.resize(1400, 900)
     home.set_rows([])
-    assert home.list_card.isHidden() and not home.empty_state.isHidden()
-    assert home.empty_state.action_button.property("kind") == "secondary", \
-        "主行动在侧栏，空状态里的导入是次级按钮"
-    home.set_rows([_job("j1")])
-    assert not home.list_card.isHidden() and home.empty_state.isHidden()
-    home.table.clearSelection()
-    home._selection_changed()
-    assert home.delete_button.isHidden() and home.open_button.isHidden()
+    assert home.stack.currentWidget() is home.empty_state
+    assert home.drop_tile.isVisibleTo(home)
+    # 没有任务就没有东西可搜、可排、可切换；实心按钮仍然只有页头那一个「导入」。
+    for widget in (home.search_edit, home.view_switch, home.sort_box, home.footer):
+        assert not widget.isVisibleTo(home)
+    solid = [button for button in home.findChildren(QPushButton)
+             if button.isVisibleTo(home) and button.property("kind") == "primary"]
+    assert solid == [home.import_button]
+    home.set_rows([_job("j1"), _job("j2")])
+    assert home.stack.currentWidget() is home.card_scroll
+    assert not home.drop_tile.isVisibleTo(home), "虚线大拖放区只在任务库为空时出现"
+    home.clear_selection()
+    assert not home.delete_button.isVisibleTo(home)
     home.select_job("j1")
-    assert not home.delete_button.isHidden() and home.open_button.isEnabled()
+    assert not home.delete_button.isVisibleTo(home), "一个任务的操作在菜单里，不占底部"
+    home.select_all()
+    assert home.delete_button.isVisibleTo(home) and home.move_button.isVisibleTo(home)
     home.deleteLater()
