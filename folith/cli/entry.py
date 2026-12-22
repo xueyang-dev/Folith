@@ -197,7 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--timeout", type=float, default=None,
                                help="超时秒数（默认一直等待；超时退出码 4）")
         elif name == "bench":
-            child.add_argument("--suite", default="smoke", help="Bench 套件（默认 smoke）")
+            child.add_argument("--suite", default="smoke", help="Bench 套件（smoke / entity_consistency，默认 smoke）")
             child.add_argument("--repeat-runs", type=int, default=1,
                                help="同一离线配置重复运行次数（>=2 时预热后测量本机耗时与噪声范围）")
         elif name == "segments":

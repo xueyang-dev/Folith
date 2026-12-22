@@ -221,3 +221,80 @@ def test_report_makes_no_network_calls(monkeypatch):
     report = bench.build_report(bench.load_sample())
     assert calls == []
     assert report["metrics"]["workflow"]["total_segments"] == 20
+    entity_report = bench.build_report(
+        bench.load_sample(suite=bench.SUITE_ENTITY_CONSISTENCY))
+    assert calls == []
+    assert entity_report["metrics"]["workflow"]["total_segments"] == 12
+
+
+def test_entity_consistency_suite_is_fixed_repairable_and_offline():
+    sample = bench.load_sample(suite=bench.SUITE_ENTITY_CONSISTENCY)
+    assert sample["sample_id"] == "entity-consistency-479-v1"
+    assert len(sample["segments"]) == 12 <= bench.MAX_SEGMENTS
+    assert [record["source_form"] for record in sample["entity_registry"]] == [
+        "Mara", "Crown"]
+    assert [entry["source"] for entry in sample["glossary"]] == [
+        "iGhetti", "monitoring plan"]
+
+    report = bench.build_report(sample)
+    assert report["suite"] == "entity_consistency"
+    comparison = report["repair_comparison"]
+    repair = comparison["repair"]
+    assert repair["suggestion_count"] == 4
+    assert repair["by_kind"] == {
+        "entity_conflict": 2, "glossary_consistency": 2}
+    assert repair["changes_applied"] == 7
+    assert repair["changed_segments"] == [0, 2, 4, 6, 7, 9, 11]
+    assert repair["protected_rows"] == 0
+    assert repair["manual_rows"] == 0
+    assert comparison["before"]["term_adherence"]["adherence_rate"] == 0.625
+    assert comparison["after"]["term_adherence"]["adherence_rate"] == 1.0
+    assert comparison["before"]["entity_consistency"]["adherence_rate"] == 0.4286
+    assert comparison["after"]["entity_consistency"]["adherence_rate"] == 1.0
+    assert comparison["before"]["consistency"]["total_conflicts"] == 4
+    assert comparison["before"]["consistency"]["repairable_conflicts"] == 4
+    assert comparison["after"]["consistency"]["total_conflicts"] == 0
+    assert comparison["delta"] == {
+        "term_adherence_rate": 0.375,
+        "entity_adherence_rate": 0.5714,
+        "entity_consistency_rate": 1.0,
+        "total_conflicts": -4,
+    }
+    assert report == bench.build_report(
+        bench.load_sample(suite=bench.SUITE_ENTITY_CONSISTENCY))
+
+
+def test_entity_suite_cli_is_deterministic_and_keeps_smoke_sample_intact():
+    first = _run_cli("--suite", "entity_consistency")
+    second = _run_cli("--suite", "entity_consistency")
+    assert first.returncode == 0, first.stderr.decode("utf-8", "replace")
+    assert second.returncode == 0, second.stderr.decode("utf-8", "replace")
+    assert first.stdout == second.stdout
+    assert b"\r" not in first.stdout
+    assert first.stdout.endswith(b"\n")
+    report = json.loads(first.stdout.decode("utf-8"))
+    assert report["suite"] == "entity_consistency"
+    assert report["segment_count"] == 12
+    assert report["repair_comparison"]["after"]["consistency"]["total_conflicts"] == 0
+    smoke = bench.load_sample()
+    assert smoke["sample_id"] == "small-sample-467-v1"
+    assert len(smoke["segments"]) == 20
+    assert "entity_registry" not in smoke
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda s: s.update(entity_registry="not-a-list"),
+    lambda s: s.update(entity_registry=[1]),
+    lambda s: s.update(entity_registry=[{"source_form": ""}]),
+    lambda s: s.update(entity_registry=[{
+        "source_form": "Mara", "preferred_target": 5}]),
+    lambda s: s.update(entity_registry=[{
+        "source_form": "Mara", "observations": [{"target": ""}]}]),
+])
+def test_malformed_entity_registry_is_rejected(mutation):
+    sample = bench.load_sample(suite=bench.SUITE_ENTITY_CONSISTENCY)
+    mutation(sample)
+    with pytest.raises(bench.SampleError):
+        bench.build_report(sample)
+    with pytest.raises(bench.SampleError):
+        bench.replay_state(sample)
