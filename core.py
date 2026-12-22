@@ -4221,18 +4221,18 @@ def load_tm(project_id=None):
     `project_id=None` 表示默认项目（即历史的全局记忆）。
     """
     p = tm_path(project_id)
-    if p.is_file():
-        try:
-            raw = _storage_json.loads(p.read_bytes(), utf8_only=True)
-        except Exception:
-            return _TranslationMemory()
-        return _TranslationMemory({k: v for k, v in raw.items()
-                if isinstance(v, dict)
-                and (v.get("reviewed") or v.get("withdrawn_reason")
-                     or _tm_scope.tm_provenance_tier(v)
-                     == _tm_scope.TM_PROVENANCE_GENERATED)
-                and _tm_eligible(tm_unscope_key(k)[1], v.get("target"))})
-    return _TranslationMemory()
+    # Shared reader: Windows lets a concurrent ReplaceFileW swap the destination.
+    try:
+        raw = _storage_json.loads(
+            _atomic_file.read_shared_bytes(p), utf8_only=True)
+    except Exception:
+        return _TranslationMemory()
+    return _TranslationMemory({k: v for k, v in raw.items()
+            if isinstance(v, dict)
+            and (v.get("reviewed") or v.get("withdrawn_reason")
+                 or _tm_scope.tm_provenance_tier(v)
+                 == _tm_scope.TM_PROVENANCE_GENERATED)
+            and _tm_eligible(tm_unscope_key(k)[1], v.get("target"))})
 
 
 #: Parent directories whose TM file we have already created in this process.
@@ -4276,7 +4276,7 @@ def save_tm(tm, project_id=None):
         else:
             # Explicit replacement mappings (project import/initialisation).
             merged = dict(tm)
-        tmp = p.with_suffix(".json.tmp")
+        tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex}.tmp")
         try:
             with _persistence_profiler.phase("tm_json_serialization") as sink:
                 encoded = _storage_json.dumps(merged)
@@ -4285,9 +4285,9 @@ def save_tm(tm, project_id=None):
                 _write_tm_bytes(tmp, encoded)
                 sink.written(len(encoded))
             with _persistence_profiler.phase("tm_atomic_replace"):
-                tmp.replace(p)
+                _atomic_file.replace_file(tmp, p)
         finally:
-            tmp.unlink(missing_ok=True)
+            _atomic_file.unlink_file(tmp)
         if isinstance(tm, _TranslationMemory):
             tm.baseline = {key: dict(value) for key, value in tm.items()}
 
