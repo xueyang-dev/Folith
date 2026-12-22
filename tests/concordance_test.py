@@ -616,18 +616,17 @@ def test_healthy_nonempty_tm_is_parsed_once(monkeypatch, tmp_path):
 
 def test_oserror_warning_does_not_leak_absolute_path(monkeypatch, tmp_path):
     """``OSError`` text includes ``filename``; the status line must not."""
-    from pathlib import Path
-
     from folith import concordance as engine
+    from folith.storage import atomic_file
 
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     tm_file = tmp_path / "translation_memory.json"
     tm_file.write_bytes(b"{}")
 
-    def denied(self, *args, **kwargs):
+    def denied(path, *args, **kwargs):
         raise OSError(13, "Permission denied", str(tm_file))
 
-    monkeypatch.setattr(Path, "read_bytes", denied)
+    monkeypatch.setattr(atomic_file, "read_shared_bytes", denied)
     report = engine.search_concordance_report("quantum", state=_pair_state())
     assert report.warnings
     warning = report.warnings[0]

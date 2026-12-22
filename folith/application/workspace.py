@@ -1395,8 +1395,10 @@ def _segment_terms_impl(state: dict, index: int, *, glossary=None) -> list[dict]
     target = str(pair.get("target") or "")
     attached = {str(item) for item in pair.get("glossary_entry_ids") or []}
     rows: list[tuple[int, int, dict]] = []
-    from folith.terminology import entry_matches, source_forms
+    from folith.terminology import (entry_matches, preferred_owner_index,
+                                    preferred_present, source_forms)
     entries, matcher = glossary if glossary is not None else segment_glossary(state)
+    preferred_owners = preferred_owner_index(entries)
     for entry in entries:
         term = str(entry.get("source") or "")
         hit = str(entry.get("id") or "") in attached
@@ -1415,7 +1417,9 @@ def _segment_terms_impl(state: dict, index: int, *, glossary=None) -> list[dict]
             # 原文出现了术语、译文已经有了，却没有用首选译名（可能是同义写法，也可能是漏改）。
             "missing_preferred": bool(target.strip() and preferred and preferred != "—"
                                       and matches_source
-                                      and not matcher.matches(preferred, target)),
+                                      and not preferred_present(
+                                          entry, preferred, source, target,
+                                          matcher, preferred_owners)),
         }))
     rows.sort(key=lambda item: (item[0], item[1]))
     return [row for _rank, _position, row in rows[:SEGMENT_TERM_LIMIT]]
