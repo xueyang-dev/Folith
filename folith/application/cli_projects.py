@@ -129,19 +129,21 @@ def create_project_view(data_dir: Path, *, name: Any,
             next_command="folith schema projects --json",
             exit_code=2,
         )
-    existing = core.find_project_by_name(cleaned_name)
-    if existing is not None:
-        existing_id = str(existing.get("project_id") or "")
+    source = _project_language("--source", "原文语言", source)
+    target = _project_language("--target", "目标语言", target)
+    if source == target:
+        options = " / ".join(
+            saved for saved, _english, _code in _languages().SOURCE_LANGUAGES)
         raise _fail(
             "invalid_arguments",
-            f"已存在同名项目「{existing.get('name') or cleaned_name}」"
-            f"（项目 ID：{existing_id}），未创建新项目。",
-            hint=f"现有项目 ID：{existing_id}；用 folith projects show {existing_id} --json 查看。",
-            next_command=f"folith projects show {existing_id} --json",
+            f"原文语言与目标语言相同（{source}），未创建项目。",
+            hint=f"请为 --source 与 --target 指定不同的语言。可用写法：{options}。",
+            next_command="folith schema projects --json",
             exit_code=2,
-            details={"existing_project_id": existing_id, "project_id": existing_id},
-            extra={"existing_project_id": existing_id},
         )
+    existing = core.find_project_by_name(cleaned_name)
+    if existing is not None:
+        raise _project_exists_error(existing, cleaned_name)
     try:
         cleaned_name = core.validate_project_name(cleaned_name)
     except ValueError as exc:
@@ -158,6 +160,8 @@ def create_project_view(data_dir: Path, *, name: Any,
             project_model.new_project_id(), cleaned_name)
         project["source_lang"] = source
         project["target_lang"] = target
+        summary = _project_view(project, [], core)
+        summary["project_id"] = None
         created = False
     else:
         try:
@@ -166,33 +170,58 @@ def create_project_view(data_dir: Path, *, name: Any,
         except ValueError as exc:
             existing = core.find_project_by_name(cleaned_name)
             if existing is not None:
-                existing_id = str(existing.get("project_id") or "")
-                raise _fail(
-                    "invalid_arguments",
-                    f"已存在同名项目「{existing.get('name') or cleaned_name}」"
-                    f"（项目 ID：{existing_id}），未创建新项目。",
-                    hint=f"现有项目 ID：{existing_id}；用 folith projects show {existing_id} --json 查看。",
-                    next_command=f"folith projects show {existing_id} --json",
-                    exit_code=2,
-                    details={"existing_project_id": existing_id,
-                             "project_id": existing_id},
-                    extra={"existing_project_id": existing_id},
-                ) from exc
+                raise _project_exists_error(existing, cleaned_name) from exc
             raise _fail(
                 "invalid_arguments", str(exc),
                 hint="请检查项目名称与语言方向。",
                 next_command="folith schema projects --json",
                 exit_code=2,
             ) from exc
+        summary = _project_view(project, [], core)
         created = True
-    summary = _project_view(project, [], core)
     return {
         "action": "create",
         "created": created,
-        "preview": bool(preview),
         "dry_run": bool(preview),
         "count": 1,
         "projects": [summary],
         "project": summary,
         **summary,
     }
+
+
+def _languages():
+    from folith import source_languages  # noqa: PLC0415
+
+    return source_languages
+
+
+def _project_language(flag: str, label: str, value: str) -> str:
+    languages = _languages()
+    matched = languages.match(value)
+    if not matched:
+        options = " / ".join(
+            saved for saved, _english, _code in languages.SOURCE_LANGUAGES)
+        raise _fail(
+            "invalid_arguments",
+            f"未知{label}：{value or '（空）'}。可用写法：{options}。",
+            hint=f"{flag} 可用写法：{options}。",
+            next_command="folith schema projects --json",
+            exit_code=2,
+        )
+    return matched
+
+
+def _project_exists_error(existing: Mapping[str, Any],
+                          cleaned_name: str) -> CliCommandError:
+    existing_id = str(existing.get("project_id") or "")
+    return _fail(
+        "project_exists",
+        f"已存在同名项目「{existing.get('name') or cleaned_name}」"
+        f"（项目 ID：{existing_id}），未创建新项目。",
+        hint=f"现有项目 ID：{existing_id}；用 folith projects show {existing_id} --json 查看。",
+        next_command=f"folith projects show {existing_id} --json",
+        exit_code=2,
+        details={"existing_project_id": existing_id, "project_id": existing_id},
+        extra={"existing_project_id": existing_id},
+    )

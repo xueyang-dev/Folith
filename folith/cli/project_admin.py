@@ -10,7 +10,7 @@ from typing import Any, Dict
 
 SUMMARY = (
     "只读列出真实项目 ID、名称与任务归属；show 查看单个项目；"
-    "create 创建项目（支持 --preview/--dry-run 预览）"
+    "create 创建项目（支持 --dry-run 预览）"
 )
 ARGUMENTS = [
     {"name": "ACTION", "type": "string", "required": False,
@@ -23,10 +23,8 @@ ARGUMENTS = [
      "description": "create 必填：原文语言（如 English / 简体中文）"},
     {"name": "--target", "type": "string", "required": False,
      "description": "create 必填：目标语言（如 简体中文 / English）"},
-    {"name": "--preview", "type": "boolean", "required": False,
-     "description": "create：只预览将创建的项目，不写入（--dry-run 为别名）"},
     {"name": "--dry-run", "type": "boolean", "required": False,
-     "description": "create：只预览将创建的项目，不写入（同 --preview）"},
+     "description": "create：只预览将创建的项目，不写入"},
 ]
 
 
@@ -45,14 +43,12 @@ def add_arguments(child: Any) -> None:
     child.add_argument(
         "--target", default=None, help="create 必填：目标语言（如 简体中文 / English）")
     child.add_argument(
-        "--preview", action="store_true", help="create：只预览将创建的项目，不写入")
-    child.add_argument(
-        "--dry-run", action="store_true", help="create：只预览将创建的项目，不写入（同 --preview）")
+        "--dry-run", action="store_true", help="create：只预览将创建的项目，不写入")
 
 
 def render_create(result: Dict[str, Any]) -> str:
     project = result.get("project") or result
-    preview = bool(result.get("preview") or result.get("dry_run"))
+    preview = bool(result.get("dry_run"))
     lines = [
         ("预览（未写入）：" if preview else "已创建项目：")
         + str(project.get("project_id") or ""),
@@ -61,7 +57,7 @@ def render_create(result: Dict[str, Any]) -> str:
         f"{project.get('target_lang') or ''}",
     ]
     if preview:
-        lines.append("未写入任何文件；去掉 --preview/--dry-run 后才会创建项目。")
+        lines.append("未写入任何文件；去掉 --dry-run 后才会创建项目。")
     return "\n".join(lines)
 
 
@@ -75,6 +71,25 @@ def dispatch(ns: Any, json_mode: bool, events: Any = None) -> int:
     )
 
     action = str(getattr(ns, "action", "list") or "list")
+    if action != "create":
+        invalid = [
+            flag for flag, present in (
+                ("--name", getattr(ns, "name", None) is not None),
+                ("--source", getattr(ns, "source", None) is not None),
+                ("--target", getattr(ns, "target", None) is not None),
+                ("--dry-run", bool(getattr(ns, "dry_run", False))),
+            ) if present
+        ]
+        if invalid:
+            if events is not None:
+                events.error_code = "invalid_arguments"
+            return entry._emit_error(
+                "invalid_arguments",
+                f"projects {action} 不接受创建参数：{'、'.join(invalid)}。",
+                json_mode=json_mode, command="projects", exit_code=2,
+                hint=("创建项目请用：folith projects create --name <名称> "
+                      "--source <原文语言> --target <目标语言> [--dry-run] --json"),
+                next_command=entry.schema_command("projects"))
     try:
         data_dir = resolve_data_dir(getattr(ns, "data_dir", None))
     except DataDirUnusableError as exc:
@@ -92,8 +107,7 @@ def dispatch(ns: Any, json_mode: bool, events: Any = None) -> int:
                 name=getattr(ns, "name", None),
                 source_lang=getattr(ns, "source", None),
                 target_lang=getattr(ns, "target", None),
-                preview=bool(getattr(ns, "preview", False)
-                             or getattr(ns, "dry_run", False)),
+                preview=bool(getattr(ns, "dry_run", False)),
             )
         else:
             payload = cli_projects.projects_view(
@@ -120,11 +134,16 @@ def dispatch(ns: Any, json_mode: bool, events: Any = None) -> int:
     except Exception as exc:  # noqa: BLE001 - never leak raw traceback/credentials
         if events is not None:
             events.error_code = "internal_error"
+        if action == "create":
+            hint = "创建项目失败；请检查数据目录是否完整且可写后重试。"
+            next_command = entry.schema_command("projects", data_dir_text)
+        else:
+            hint = "读取失败；请检查任务目录是否完整。"
+            next_command = entry.jobs_command(data_dir_text)
         return entry._emit_error(
             "internal_error", type(exc).__name__, json_mode=json_mode,
             command="projects", exit_code=1,
-            hint="读取失败；请检查任务目录是否完整。",
-            next_command=entry.jobs_command(data_dir_text))
+            hint=hint, next_command=next_command)
     if action == "create":
         if json_mode:
             entry._write_json(result)

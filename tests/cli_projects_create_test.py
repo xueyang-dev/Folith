@@ -1,12 +1,14 @@
 """OC-373 / #1062 C2: `folith projects create` on the command registry."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,7 +76,7 @@ def test_projects_create_works_in_empty_library_and_returns_stable_uuid(tmp_path
     assert payload["command"] == "projects"
     assert payload["action"] == "create"
     assert payload["created"] is True
-    assert payload["preview"] is False and payload["dry_run"] is False
+    assert payload["dry_run"] is False
     assert payload["name"] == "新项目"
     assert payload["source_lang"] == "English"
     assert payload["target_lang"] == "简体中文"
@@ -132,7 +134,7 @@ def test_projects_create_duplicate_name_reports_existing_id_without_writing(tmp_
     error_payload = _json(duplicate)
     assert error_payload["command"] == "projects"
     error = error_payload["error"]
-    assert error["code"] == "invalid_arguments"
+    assert error["code"] == "project_exists"
     assert existing_id in error["message"]
     assert existing_id in error["hint"]
     assert existing_id in error["next_command"]
@@ -152,23 +154,30 @@ def test_projects_create_preview_flags_do_not_write(tmp_path):
     data_dir.mkdir()
     # Empty library preview: no projects directory is created either.
     before = _tree_snapshot(data_dir)
-    for flag in ("--preview", "--dry-run"):
-        preview = _run_cli(
-            [*_create_args("仅预览项目", extra=[flag, "--data-dir", str(data_dir)])],
-            data_dir)
-        assert preview.returncode == 0, (preview.stdout, preview.stderr)
-        payload = _json(preview)
-        assert payload["action"] == "create"
-        assert payload["created"] is False
-        assert payload["preview"] is True and payload["dry_run"] is True
-        assert payload["name"] == "仅预览项目"
-        assert UUID_RE.match(payload["project_id"])
-        assert not (data_dir / "projects").exists()
-        assert _tree_snapshot(data_dir) == before
+    preview = _run_cli(
+        [*_create_args("仅预览项目", extra=["--dry-run", "--data-dir", str(data_dir)])],
+        data_dir)
+    assert preview.returncode == 0, (preview.stdout, preview.stderr)
+    payload = _json(preview)
+    assert payload["action"] == "create"
+    assert payload["created"] is False
+    assert payload["dry_run"] is True
+    assert payload["name"] == "仅预览项目"
+    assert payload["project_id"] is None
+    assert payload["project"]["project_id"] is None
+    assert payload["projects"][0]["project_id"] is None
+    assert not (data_dir / "projects").exists()
+    assert _tree_snapshot(data_dir) == before
+    # --preview was removed; it must not be silently accepted.
+    old_flag = _run_cli(
+        [*_create_args("旧参数项目", extra=["--preview", "--data-dir", str(data_dir)])],
+        data_dir)
+    assert old_flag.returncode == 2
+    assert _tree_snapshot(data_dir) == before
     human = _run_cli(
         ["projects", "create", "--name", "仅预览项目",
          "--source", "English", "--target", "简体中文",
-         "--preview", "--data-dir", str(data_dir)], data_dir)
+         "--dry-run", "--data-dir", str(data_dir)], data_dir)
     assert human.returncode == 0
     assert "预览" in human.stdout and "未写入" in human.stdout
     assert _tree_snapshot(data_dir) == before
@@ -178,19 +187,73 @@ def test_projects_create_rejects_missing_or_invalid_arguments(tmp_path):
     data_dir = tmp_path / "bad-data"
     data_dir.mkdir()
     before = _tree_snapshot(data_dir)
-    cases = (
+    for args in (
         ["projects", "create", "--json"],
         ["projects", "create", "--name", "缺语言", "--json"],
         ["projects", "create", "--name", "缺目标", "--source", "English", "--json"],
         ["projects", "create", "--name", "缺原文", "--target", "简体中文", "--json"],
         ["projects", "create", "--name", "未分类", "--source", "English",
          "--target", "简体中文", "--json"],
-    )
-    for args in cases:
+    ):
         result = _run_cli([*args, "--data-dir", str(data_dir)], data_dir)
         assert result.returncode == 2, (args, result.stdout, result.stderr)
         error = _json(result)["error"]
         assert error["code"] == "invalid_arguments"
+    assert _tree_snapshot(data_dir) == before
+
+
+def test_projects_create_normalizes_languages_and_rejects_unknown_or_same(tmp_path):
+    data_dir = tmp_path / "lang-data"
+    data_dir.mkdir()
+    created = _json(_run_cli(
+        [*_create_args("语言规范化", source="en", target="zh-CN",
+                       extra=["--data-dir", str(data_dir)])], data_dir))
+    assert created["source_lang"] == "English"
+    assert created["target_lang"] == "简体中文"
+    record = json.loads(
+        (data_dir / "projects" / created["project_id"] / "project.json")
+        .read_text(encoding="utf-8"))
+    assert record["source_lang"] == "English"
+    assert record["target_lang"] == "简体中文"
+    before = _tree_snapshot(data_dir)
+    for source, target in (("klingon", "简体中文"), ("English", "???")):
+        result = _run_cli(
+            [*_create_args("坏语言", source=source, target=target,
+                           extra=["--data-dir", str(data_dir)])], data_dir)
+        assert result.returncode == 2
+        error = _json(result)["error"]
+        assert error["code"] == "invalid_arguments"
+        assert "可用写法" in error["message"]
+        assert "English" in error["message"] and "简体中文" in error["message"]
+    same = _run_cli(
+        [*_create_args("同语言", source="en", target="English",
+                       extra=["--data-dir", str(data_dir)])], data_dir)
+    assert same.returncode == 2
+    same_error = _json(same)["error"]
+    assert same_error["code"] == "invalid_arguments"
+    assert "相同" in same_error["message"]
+    assert _tree_snapshot(data_dir) == before
+
+
+def test_project_list_and_show_reject_create_only_arguments(tmp_path):
+    data_dir = tmp_path / "reject-data"
+    data_dir.mkdir()
+    created = _json(_run_cli(
+        [*_create_args("已有项目", extra=["--data-dir", str(data_dir)])], data_dir))
+    before = _tree_snapshot(data_dir)
+    for args in (
+        ["projects", "list", "--name", "X"],
+        ["projects", "list", "--source", "English"],
+        ["projects", "list", "--target", "简体中文"],
+        ["projects", "list", "--dry-run"],
+        ["projects", "show", created["project_id"], "--name", "X"],
+        ["projects", "show", created["project_id"], "--dry-run"],
+    ):
+        result = _run_cli([*args, "--data-dir", str(data_dir), "--json"], data_dir)
+        assert result.returncode == 2, (args, result.stdout, result.stderr)
+        error = _json(result)["error"]
+        assert error["code"] == "invalid_arguments"
+        assert "不接受创建参数" in error["message"]
     assert _tree_snapshot(data_dir) == before
 
 
@@ -202,7 +265,86 @@ def test_projects_schema_documents_create_arguments_and_result():
     assert entry["name"] == "projects"
     names = [arg["name"] for arg in entry["arguments"]]
     for expected in ("ACTION", "PROJECT", "--name", "--source", "--target",
-                     "--preview", "--dry-run", "--json", "--data-dir"):
+                     "--dry-run", "--json", "--data-dir"):
         assert expected in names
+    assert "--preview" not in names
     props = entry["result_schema"]["properties"]
-    assert {"created", "preview", "dry_run"} <= set(props)
+    assert {"created", "dry_run"} <= set(props)
+    assert "preview" not in props
+    assert "null" in props["project_id"]["type"]
+    assert "null" in props["project"]["properties"]["project_id"]["type"]
+
+
+def test_four_processes_creating_same_project_name_create_exactly_one(tmp_path):
+    data_dir = tmp_path / "race-data"
+    data_dir.mkdir()
+    go = tmp_path / "go"
+    ready = [tmp_path / f"ready-{index}" for index in range(4)]
+    worker = r"""
+import json, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import core
+data_dir = Path(sys.argv[2])
+core.OUTPUT_DIR = data_dir
+Path(sys.argv[3]).write_text("ready", encoding="utf-8")
+while not Path(sys.argv[4]).exists():
+    time.sleep(0.002)
+try:
+    project = core.create_project("并发同名项目", source_lang="English",
+                                  target_lang="简体中文")
+    print(json.dumps({"ok": True, "project_id": project["project_id"]}))
+except Exception as exc:
+    print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+"""
+    env = _env(data_dir)
+    env["FOLITH_OUTPUT_DIR"] = str(data_dir)
+    processes = [
+        subprocess.Popen(
+            [sys.executable, "-c", worker, str(ROOT), str(data_dir),
+             str(ready[index]), str(go)],
+            cwd=str(ROOT), env=env, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        for index in range(4)
+    ]
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and not all(item.exists() for item in ready):
+        time.sleep(0.01)
+    assert all(item.exists() for item in ready), "worker processes did not start"
+    go.write_text("go", encoding="utf-8")
+    results = []
+    for process in processes:
+        stdout, stderr = process.communicate(timeout=60)
+        assert process.returncode == 0, (stdout, stderr)
+        results.append(json.loads(stdout.strip().splitlines()[-1]))
+    winners = [item for item in results if item["ok"]]
+    losers = [item for item in results if not item["ok"]]
+    assert len(winners) == 1, results
+    assert len(losers) == 3, results
+    assert all("已存在同名项目" in item["error"] for item in losers)
+    projects = sorted(
+        path for path in (data_dir / "projects").iterdir()
+        if path.is_dir() and path.name != ".locks")
+    assert [path.name for path in projects] == [winners[0]["project_id"]]
+
+
+def test_projects_create_failure_uses_create_specific_hint(tmp_path, monkeypatch,
+                                                           capsys):
+    from folith.application import cli_projects
+    from folith.cli import project_admin
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(cli_projects, "create_project_view", boom)
+    ns = argparse.Namespace(
+        command="projects", action="create", data_dir=str(tmp_path),
+        name="失败项目", source="English", target="简体中文",
+        dry_run=False, json=True)
+    code = project_admin.dispatch(ns, True, None)
+    assert code == 1
+    payload = json.loads(capsys.readouterr().out)
+    error = payload["error"]
+    assert error["code"] == "internal_error"
+    assert "创建项目失败" in error["hint"]
+    assert "读取失败" not in error["hint"]

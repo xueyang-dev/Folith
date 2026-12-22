@@ -13,6 +13,7 @@ from datetime import datetime
 from datetime import timezone
 from folith import job_lock as _job_lock
 from folith import project as _project
+from folith import store_lock as _store_lock
 from folith import translation_memory as _tm_scope
 from folith.engine.locks import _serialized_job_mutation
 from folith.engine.locks import _serialized_project_mutation
@@ -177,13 +178,16 @@ def create_project(name, description="", *, source_lang="", target_lang=""):
     surfaces creating the same name at the same instant) remains a documented,
     pre-existing limitation of the name index, not of the state store.
     """
-    cleaned = validate_project_name(name)
-    project = _project.empty_project(
-        _project.new_project_id(), cleaned,
-        description=str(description or "").strip()[:_c.PROJECT_DESCRIPTION_LIMIT])
-    project["source_lang"] = str(source_lang or "").strip()
-    project["target_lang"] = str(target_lang or "").strip()
-    return _create_project_record(project)
+    lock_path = _store_lock.project_lock_path(
+        _project.projects_root(_c.OUTPUT_DIR), "create")
+    with _store_lock.mutation_lock(lock_path, purpose="项目列表"):
+        cleaned = validate_project_name(name)
+        project = _project.empty_project(
+            _project.new_project_id(), cleaned,
+            description=str(description or "").strip()[:_c.PROJECT_DESCRIPTION_LIMIT])
+        project["source_lang"] = str(source_lang or "").strip()
+        project["target_lang"] = str(target_lang or "").strip()
+        return _create_project_record(project)
 
 
 def load_project(project_id):

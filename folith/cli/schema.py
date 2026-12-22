@@ -1619,7 +1619,7 @@ APPROVAL_RESULT_SCHEMA = {
 }
 
 _PROJECT_ROW_PROPS = {
-    "project_id": _STR,
+    "project_id": _STR_NULL,
     "name": _STR,
     "description": _STR,
     "is_system": _BOOL,
@@ -1668,7 +1668,6 @@ PROJECTS_RESULT_SCHEMA = {
         "command": {"const": "projects", "type": "string"},
         "action": _STR,
         "created": _BOOL,
-        "preview": _BOOL,
         "dry_run": _BOOL,
         "count": _INT,
         "projects": {"type": "array", "items": PROJECT_ROW_SCHEMA},
@@ -2107,6 +2106,11 @@ ERRORS["confirmation_required"] = {
     "exit_code": 3,
     "meaning": "folith bible apply 需要显式 --confirm 才会写入；未带只返回只读预览",
     "next_command": "folith schema bible --json",
+}
+ERRORS["project_exists"] = {
+    "exit_code": 2,
+    "meaning": "同名项目已存在（返回现有项目 ID，不覆盖、不新建）",
+    "next_command": "folith projects list --json",
 }
 
 COMMANDS.update(PROJECT_QUERY_COMMANDS)
