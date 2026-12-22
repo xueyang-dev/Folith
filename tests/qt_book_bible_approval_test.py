@@ -1,4 +1,4 @@
-"""OC-332 / #944: chief-editor approval UI on the three shared surfaces.
+"""OC-332 / #944: chief-editor approval UI on the two shared surfaces.
 
 Offscreen Qt tests drive the real MainWindow and real #1142 write operations:
 the panel is a read-only projection of persisted state, and every decision goes
@@ -200,9 +200,7 @@ def test_feature_off_hides_all_entries_and_never_opens_panel(client):
     window.show_home()
     window.refresh_home()
     app.processEvents()
-    strip = window.home.approval_strip
-    assert strip is not None
-    assert not strip.isVisible()
+    assert not hasattr(window.home, "approval_strip")
     assert not [t for t in _visible_texts(window.home) if APPROVAL_LABEL in t]
     open_job_and_wait(window, job_id)
     banner = window.workbench.approval_banner
@@ -223,7 +221,38 @@ def test_feature_off_hides_all_entries_and_never_opens_panel(client):
     assert window.approval_ui.panel is None
 
 
-def test_three_surfaces_show_pending_and_share_one_panel(client):
+def test_feature_off_ui_writes_no_approval_data(client):
+    window = client["window"]
+    app = client["app"]
+    core = client["core"]
+    job_id = _seed_approval_job(client, enabled=False, name="off-nowrite.docx")
+    before = core.load_job_state(job_id)
+    assert before.get("book_bible_approval") is None
+    pipeline = before.get("pipeline_config") or {}
+    assert "book_bible_approval_enabled" not in pipeline
+    assert "book_bible_approval" not in pipeline
+
+    window.show_home()
+    window.refresh_home()
+    open_job_and_wait(window, job_id)
+    app.processEvents()
+    assert not [t for t in _visible_texts(window) if APPROVAL_LABEL in t]
+
+    settings = preferences.settings()
+    settings.setValue(preferences.WORKSPACE_KEY, "studio")
+    window.show_home()
+    open_job_and_wait(window, job_id)
+    app.processEvents()
+    assert not [t for t in _visible_texts(window) if APPROVAL_LABEL in t]
+
+    after = core.load_job_state(job_id)
+    assert after.get("book_bible_approval") is None
+    after_pipeline = after.get("pipeline_config") or {}
+    assert "book_bible_approval_enabled" not in after_pipeline
+    assert "book_bible_approval" not in after_pipeline
+
+
+def test_two_surfaces_show_pending_and_share_one_panel(client):
     window = client["window"]
     app = client["app"]
     job_id = _seed_approval_job(client, name="shared.docx")
@@ -233,13 +262,15 @@ def test_three_surfaces_show_pending_and_share_one_panel(client):
     window.show_home()
     window.refresh_home()
     app.processEvents()
-    strip = window.home.approval_strip
-    assert strip.isVisible()
-    assert job_id in strip.buttons
-    home_button = strip.buttons[job_id]
-    assert APPROVAL_LABEL in home_button.text()
-    assert "待核实" in home_button.text()
-    home_button.click()
+    assert not hasattr(window.home, "approval_strip")
+    assert not [t for t in _visible_texts(window.home) if APPROVAL_LABEL in t]
+    open_job_and_wait(window, job_id)
+    app.processEvents()
+    banner = window.workbench.approval_banner
+    assert banner.isVisible()
+    assert APPROVAL_LABEL in banner.button.text()
+    assert window.workbench._approval_projection["visible"] is True
+    banner.button.click()
     app.processEvents()
     panel = window.approval_ui.panel
     assert panel is not None and panel.isVisible()
@@ -250,15 +281,6 @@ def test_three_surfaces_show_pending_and_share_one_panel(client):
     for expected in ("称谓规则", "双方", "周衡", "林岚", "范围", "chapter:7",
                      "证据", "待核实", "严格术语"):
         assert expected in texts, f"missing {expected!r} in panel: {texts}"
-
-    open_job_and_wait(window, job_id)
-    banner = window.workbench.approval_banner
-    assert banner.isVisible()
-    assert APPROVAL_LABEL in banner.button.text()
-    assert window.workbench._approval_projection["visible"] is True
-    banner.button.click()
-    app.processEvents()
-    assert window.approval_ui.panel is panel
 
     evidence_button = next(
         button for button in panel.evidence_buttons
@@ -363,37 +385,3 @@ def test_reject_whole_work_order_without_starting_or_freezing(client, monkeypatc
     assert loaded["book_bible_approval"]["approved_rules"] == []
     assert not [t for t in _visible_texts(window.workbench)
                 if APPROVAL_LABEL in t and "工单" not in t]
-
-
-def test_approve_from_task_library_opens_task_and_starts_once(client, monkeypatch):
-    window = client["window"]
-    app = client["app"]
-    core = client["core"]
-    job_id = _seed_approval_job(client, name="from-home.docx")
-    _submit(client, job_id, _proposals(include_needs_verify=False))
-    window.show_home()
-    window.refresh_home()
-    app.processEvents()
-    strip = window.home.approval_strip
-    assert strip.isVisible() and job_id in strip.buttons
-    starts = []
-    monkeypatch.setattr(window, "start_or_resume",
-                        lambda: starts.append("started"))
-    strip.buttons[job_id].click()
-    app.processEvents()
-    panel = window.approval_ui.panel
-    assert panel is not None and panel.isVisible()
-    panel.approve_button.click()
-    app.processEvents()
-    # The approved task is opened and started once through the existing path.
-    assert _pump(app, lambda: len(starts) == 1, timeout=10.0)
-    assert starts == ["started"]
-    assert window._current_job_id == job_id
-    wo = core.load_job_state(job_id)["book_bible_approval"]["work_order"]
-    assert wo["status"] == "approved"
-    assert wo["started_version"] == wo["version"]
-    # Library entry disappears after approval.
-    window.show_home()
-    window.refresh_home()
-    app.processEvents()
-    assert not window.home.approval_strip.isVisible()

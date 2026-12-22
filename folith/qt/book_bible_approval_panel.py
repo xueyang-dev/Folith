@@ -1,7 +1,7 @@
 """Chief-editor Book Bible approval surface (#944 / OC-332).
 
-The panel and its three entries (task library, CAT workbench and Editorial
-Studio) are read-only projections of persisted ``book_bible_approval`` state.
+The panel and its two entries (CAT workbench and Editorial Studio) are
+read-only projections of persisted ``book_bible_approval`` state.
 Writes only go through the typed approval operations (#1142): this module
 never edits task state, never saves and adds no persisted field.  The feature
 is default-off: when the task's existing approval switch is not enabled the
@@ -28,12 +28,10 @@ __all__ = [
     "DEFAULT_ACTOR",
     "BookBibleApprovalPanel",
     "ApprovalBanner",
-    "HomeApprovalStrip",
     "StudioApprovalButton",
     "ApprovalUIController",
     "approval_projection",
     "approval_view",
-    "attach_home",
     "attach_workbench",
     "feature_enabled",
 ]
@@ -409,75 +407,6 @@ class ApprovalBanner(QFrame):
         self.button.setText(text)
         self.button.setToolTip(text)
         self.button.setAccessibleName(text)
-        self.show()
-
-
-class HomeApprovalStrip(QFrame):
-    """Task-library strip listing every task waiting for chief approval."""
-
-    openRequested = Signal(str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("approvalHomeStrip")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self._entries: list[tuple[str, dict[str, Any], str]] = []
-        self.buttons: dict[str, QPushButton] = {}
-        self._rows_layout = QVBoxLayout(self)
-        self._rows_layout.setContentsMargins(12, 8, 12, 8)
-        self._rows_layout.setSpacing(6)
-        self.header = QLabel("")
-        self.header.setObjectName("approvalHomeStripHeader")
-        self._rows_layout.addWidget(self.header)
-        self._body = QVBoxLayout()
-        self._rows_layout.addLayout(self._body)
-        self.hide()
-
-    @property
-    def entries(self) -> list[tuple[str, dict[str, Any], str]]:
-        return list(self._entries)
-
-    def set_entries(self, entries: Sequence[tuple[str, Mapping[str, Any], str]]) -> None:
-        self._entries = [(str(job_id), dict(proj), str(title))
-                         for job_id, proj, title in entries
-                         if isinstance(proj, Mapping) and proj.get("visible")]
-        while self._body.count():
-            item = self._body.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
-        self.buttons = {}
-        if not self._entries:
-            _set_label_text(self.header, "")
-            self.hide()
-            return
-        total = len(self._entries)
-        needs = sum(int(proj.get("needs_verification_count") or 0)
-                    for _job_id, proj, _title in self._entries)
-        header = i18n.tr("待总编审批 · {v0} 个任务", v0=total)
-        if needs:
-            header += i18n.tr(" · {v0} 条待核实", v0=needs)
-        _set_label_text(self.header, header)
-        for job_id, proj, title in self._entries:
-            button = QPushButton()
-            button.setObjectName("approvalHomeEntry")
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            style_module.set_button(button, "secondary", small=True)
-            count = int(proj.get("count") or 0)
-            label = i18n.tr("待总编审批 · {v0}（{v1} 条提议）",
-                            v0=title or job_id, v1=count)
-            needs_here = int(proj.get("needs_verification_count") or 0)
-            if needs_here:
-                label += i18n.tr(" · {v0} 条待核实", v0=needs_here)
-            button.setText(label)
-            button.setToolTip(label)
-            button.setAccessibleName(label)
-            button.clicked.connect(
-                lambda _checked=False, jid=job_id: self.openRequested.emit(jid))
-            self._body.addWidget(button)
-            self.buttons[job_id] = button
         self.show()
 
 
@@ -892,65 +821,19 @@ class BookBibleApprovalPanel(QDialog):
         self.conflicts_label.setText("")
 
 
-def _home_entry_scan(job_id: str, cache: dict[str, tuple[Any, dict[str, Any]]]
-                     ) -> dict[str, Any]:
-    try:
-        signature = _job_repository.state_signature(job_id)
-    except Exception:  # noqa: BLE001
-        signature = None
-    cached = cache.get(job_id)
-    if cached is not None and cached[0] == signature:
-        return cached[1]
-    try:
-        state = _job_repository.load_job_state_view(
-            job_id, include_layout=False) or {}
-    except Exception:  # noqa: BLE001 - unreadable job simply gets no entry
-        state = {}
-    projection = approval_projection(state)
-    if signature is not None:
-        cache[job_id] = (signature, projection)
-    return projection
-
-
 class ApprovalUIController:
-    """Installs the shared approval entry into a window's three surfaces."""
+    """Installs the shared approval entry into a window's two surfaces."""
 
     def __init__(self, window: Any) -> None:
         self.window = window
-        self.home: QWidget | None = None
-        self.home_strip: HomeApprovalStrip | None = None
         self.workbench: QWidget | None = None
         self.banner: ApprovalBanner | None = None
         self.studio_button: StudioApprovalButton | None = None
         self.panel: BookBibleApprovalPanel | None = None
-        self._home_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
         self._workbench_projection = _empty_projection()
         self._start_claims: set[str] = set()
 
     # ---- installation ----------------------------------------------------
-    def install_home(self, home: QWidget) -> QWidget:
-        self.home = home
-        strip = HomeApprovalStrip(home)
-        holder = getattr(home, "list_card", None)
-        parent_widget = holder.parentWidget() if holder is not None else None
-        parent_layout = parent_widget.layout() if parent_widget is not None else None
-        if parent_layout is not None and holder is not None:
-            index = parent_layout.indexOf(holder)
-            parent_layout.insertWidget(index if index >= 0 else 0, strip)
-        elif home.layout() is not None:
-            home.layout().addWidget(strip)
-        strip.openRequested.connect(self.open_panel)
-        home.approval_strip = strip
-        self.home_strip = strip
-        original_set_rows = home.set_rows
-
-        def set_rows(rows):
-            original_set_rows(rows)
-            self.refresh_home(rows)
-
-        home.set_rows = set_rows
-        return home
-
     def install_workbench(self, bench: QWidget) -> QWidget:
         self.workbench = bench
         banner = ApprovalBanner(bench)
@@ -998,25 +881,6 @@ class ApprovalUIController:
         return self.studio_button
 
     # ---- read-only surface projections ----------------------------------
-    def refresh_home(self, rows: Sequence[Any]) -> None:
-        if self.home_strip is None:
-            return
-        entries: list[tuple[str, dict[str, Any], str]] = []
-        seen: set[str] = set()
-        for row in rows or ():
-            job_id = str(getattr(row, "job_id", "") or "")
-            if not job_id:
-                continue
-            seen.add(job_id)
-            projection = _home_entry_scan(job_id, self._home_cache)
-            if projection.get("visible"):
-                title = str(getattr(row, "title", "") or
-                            getattr(row, "filename", "") or job_id)
-                entries.append((job_id, projection, title))
-        for stale in [key for key in self._home_cache if key not in seen]:
-            self._home_cache.pop(stale, None)
-        self.home_strip.set_entries(entries)
-
     def sync_workbench(self, bench: QWidget, state: Any) -> dict[str, Any]:
         job_id = str(getattr(bench, "job_id", "") or "")
         projection = approval_projection(state) if job_id else _empty_projection()
@@ -1083,7 +947,6 @@ class ApprovalUIController:
         return panel
 
     def _on_decided(self, job_id: str, result: Any) -> None:
-        self._home_cache.pop(job_id, None)
         window = self.window
         try:
             if (str(getattr(window, "_current_job_id", "") or "") == job_id
@@ -1091,10 +954,6 @@ class ApprovalUIController:
                 refresh = getattr(window, "refresh_workbench", None)
                 if callable(refresh):
                     refresh(force=True)
-            else:
-                refresh_home = getattr(window, "refresh_home", None)
-                if callable(refresh_home):
-                    refresh_home()
         except Exception:  # noqa: BLE001 - refresh must not break the decision
             pass
 
@@ -1152,17 +1011,6 @@ class ApprovalUIController:
                 starter()
 
         opener(job_id, after_open=start_opened)
-
-
-def attach_home(window: Any, home: QWidget) -> QWidget:
-    """Install the shared approval controller on a window's HomeView."""
-    controller = getattr(window, "_approval_ui", None)
-    if controller is None:
-        controller = ApprovalUIController(window)
-        window._approval_ui = controller
-        window.approval_ui = controller
-    controller.install_home(home)
-    return home
 
 
 def attach_workbench(window: Any, bench: QWidget) -> QWidget:

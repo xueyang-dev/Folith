@@ -308,7 +308,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         if not icon.isNull():
             self.setWindowIcon(icon)
 
-        self.home = _approval_ui.attach_home(self, HomeView(self))
+        self.home = HomeView(self)
         # #518/CX-16: wire only after HomeView exists (it owns the pill).
         update_check.attach(self, self.runner)
         self.workbench = _approval_ui.attach_workbench(self, WorkbenchView(self))
