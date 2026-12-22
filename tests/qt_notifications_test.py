@@ -5,6 +5,7 @@ from folith.qt.selftest import open_job_and_wait
 
 import json
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -53,6 +54,10 @@ def test_task_error_is_nonmodal_persistent_and_readable(window, app, monkeypatch
     assert rows[-1]['status'] == 'failed'
     main.workbench.open_activity()
     panel = main.workbench.activity_panel
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and panel.list.count() == 0:
+        app.processEvents()
+        time.sleep(0.005)
     assert 'Full traceback' in panel.list.item(panel.list.count() - 1).toolTip()
     assert not main.findChildren(QStatusBar)
 
