@@ -1402,6 +1402,7 @@
   "已解除锁定，可以继续修改术语。": "Unlocked; you can keep editing the terms.",
   "已计划排除原文 {v0} 段；开始翻译时生效，可在翻译范围中撤下。": "Planned exclusion of {v0} source paragraphs; takes effect when translation starts and can be removed in Translation scope.",
   "已记录为仅本任务采用": "Recorded as used for this task only",
+  "已记录产物": "Recorded output",
   "已记录冲突": "Recorded conflict",
   "已记录的决定": "Recorded decision",
   "已记录的术语审校问题": "Recorded terminology review issues",

@@ -1319,3 +1319,59 @@ def test_studio_panorama_save_updates_review_facts_without_rebuilding_list(clien
     view = panel.view()
     assert view["queue_counts"] == full["queue_counts"]
     assert view["filter_counts"] == full["filter_counts"]
+
+
+def test_studio_inspector_event_basis_hides_internal_names_and_host_paths():
+    from folith import role_events
+    from folith.qt.studios.stage_adapter import _event_basis_text
+
+    host_path = "/" + "Users/alice/private/novel.docx"
+    event = role_events.RoleEvent(
+        event_id="ev-private", job_id="job-x", operation="translation_generation",
+        role="translator", stage="translate", batch=2, section_id="ch2",
+        status="failed", handoff_from="translator", handoff_to="reviewer",
+        reason="cannot read " + host_path,
+        artifacts=({"kind": "journal_record", "ref": "journal:1",
+                    "path": host_path},),
+    )
+    text = _event_basis_text(event)
+    for internal in ("translation_generation", "translator", "reviewer",
+                     "journal_record", "journal:1"):
+        assert internal not in text
+    assert "/" + "Users/alice" not in text and "alice" not in text
+    assert "novel.docx" in text or "已记录产物" in text
+    assert "章节 ch2" in text and "批次 2" in text
+    assert "已记录产物" in text
+
+
+def test_studio_inspector_role_event_reason_and_sample_hide_host_paths(client, monkeypatch):
+    from folith import role_events
+
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(client, translation_core_review_required=True)
+    host_path = "/" + "Users/alice/private/novel.docx"
+    event = role_events.RoleEvent(
+        event_id="ev-private-sample", job_id=b.job_id, attempt=1,
+        operation="translation_generation", role="translator", stage="translate",
+        batch=2, section_id="ch2", status="failed",
+        handoff_from="translator", handoff_to="reviewer",
+        reason="cannot read " + host_path,
+        artifacts=({"kind": "journal_record", "ref": "journal:1",
+                    "path": host_path},),
+    )
+    b._models["role_events"] = (event,)
+    b.studio._refresh_panorama()
+    client["app"].processEvents()
+    stage, inspector = b.studio.stage, b.studio.inspector
+    stage.select_seat("translate-0")
+    client["app"].processEvents()
+    shown = "\n".join((
+        inspector.title.fullText(), inspector.scope.text(),
+        inspector.src_heading.text(), inspector.src_body.text(),
+        inspector.tgt_heading.text(), inspector.tgt_body.text(),
+        inspector.event_heading.text(), inspector.event_body.text(),
+    ))
+    assert "/" + "Users/alice" not in shown and "alice" not in shown
+    assert "translation_generation" not in shown
+    assert "translator" not in shown and "reviewer" not in shown
+    assert "已记录产物" in shown

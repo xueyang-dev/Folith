@@ -1404,6 +1404,7 @@
   "已解除锁定，可以继续修改术语。": "Déverrouillé ; vous pouvez continuer à modifier les termes.",
   "已计划排除原文 {v0} 段；开始翻译时生效，可在翻译范围中撤下。": "Exclusion prévue de {v0} paragraphes source ; applicable au démarrage et annulable dans le périmètre de traduction.",
   "已记录为仅本任务采用": "Enregistré comme utilisé uniquement pour cette tâche",
+  "已记录产物": "Résultat enregistré",
   "已记录冲突": "Conflit enregistré",
   "已记录的决定": "Décision enregistrée",
   "已记录的术语审校问题": "Problèmes de révision terminologique enregistrés",

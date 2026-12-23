@@ -204,13 +204,43 @@ _EVENT_STATUS_LABELS = {
 }
 
 
+#: Internal operation ids from the role-event stream -> user-facing copy.
+_EVENT_OPERATION_LABELS = {
+    "translation": "翻译", "translation_generation": "翻译",
+    "translation_batch": "翻译", "translation_retry": "翻译",
+    "context_build": "翻译", "state_commit": "翻译",
+    "state_commit_done": "翻译", "generation": "翻译",
+    "generation_started": "翻译", "generation_done": "翻译",
+    "repair": "修复", "repair_overlay": "修复",
+    "translation_repair": "修复", "quality_repair": "修复",
+    "shadow_repair": "修复",
+    "review": "审校", "translation_review": "审校",
+    "translation_semantic_review": "审校", "translation_qa": "审校",
+    "translation_deterministic_qa": "审校", "final_review": "审校",
+    "semantic_review": "审校", "semantic_review_done": "审校",
+    "semantic_review_skipped": "审校",
+    "semantic_review_skipped_low_risk": "审校",
+    "deterministic_qa": "审校", "deterministic_qa_done": "审校",
+    "suggested_shadow_review": "审校", "translation_review_complete": "审校",
+    "delivery": "交付", "delivery_snapshot": "交付", "freeze": "交付",
+}
+_EVENT_ROLE_LABELS = {
+    "translator": "译员", "reviewer": "审校", "repairer": "修复",
+    "deliverer": "交付专员", "human": "人工",
+}
+
+
 def _event_basis_text(event) -> str:
     if event is None:
         return ""
+    from folith.engine.redaction import redact_error_text  # noqa: PLC0415
+
     parts = []
     operation = _event_field(event, "operation")
     if operation:
-        parts.append(str(operation))
+        label = _EVENT_OPERATION_LABELS.get(str(operation).strip())
+        if label:
+            parts.append(i18n.tr(label))
     status = str(_event_field(event, "status") or "").strip().lower()
     if status:
         parts.append(i18n.tr(_EVENT_STATUS_LABELS.get(status, status)))
@@ -219,18 +249,22 @@ def _event_basis_text(event) -> str:
         parts.append(scope)
     reason = _event_field(event, "reason")
     if reason:
-        parts.append(str(reason))
+        # Never surface a raw host path / account name from an error reason.
+        parts.append(redact_error_text(str(reason)))
     artifacts = _event_field(event, "artifacts") or ()
-    for artifact in artifacts:
-        if isinstance(artifact, dict):
-            ref = artifact.get("path") or artifact.get("ref") or artifact.get("kind")
-            if ref:
-                parts.append(str(ref))
-                break
+    if any(isinstance(artifact, dict) for artifact in artifacts):
+        parts.append(i18n.tr("已记录产物"))
     handoff_from = _event_field(event, "handoff_from")
     handoff_to = _event_field(event, "handoff_to")
-    if handoff_from or handoff_to:
-        parts.append(i18n.tr("交接 {a} → {b}", a=handoff_from or "—", b=handoff_to or "—"))
+    source_label = _EVENT_ROLE_LABELS.get(str(handoff_from or "").strip(), "")
+    target_label = _EVENT_ROLE_LABELS.get(str(handoff_to or "").strip(), "")
+    if source_label and target_label:
+        parts.append(i18n.tr("交接 {a} → {b}", a=i18n.tr(source_label),
+                             b=i18n.tr(target_label)))
+    elif source_label:
+        parts.append(i18n.tr("交接 {a} → {b}", a=i18n.tr(source_label), b="—"))
+    elif target_label:
+        parts.append(i18n.tr("交接 {a} → {b}", a="—", b=i18n.tr(target_label)))
     return " · ".join(parts)
 
 
@@ -268,6 +302,9 @@ def _with_role_event(state: SeatState, event, bench) -> SeatState:
     row = (bench._rows_by_index.get(segment_index)
            if isinstance(segment_index, int) else None)
     reason = _review_event_reason(bench, event, segment_index)
+    if reason:
+        from folith.engine.redaction import redact_error_text  # noqa: PLC0415
+        reason = redact_error_text(str(reason))
     updates = {
         "role_event": event_dict,
         "event_basis": basis,
