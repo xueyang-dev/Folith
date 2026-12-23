@@ -4,7 +4,7 @@
 --------
 
 * **和 Streamlit 的「新建翻译任务」向导对齐**（app.py，四步向导的 01–03 步）。
-  翻译模式、请求调度档、交付方案与产物清单都来自
+  翻译模式、批次大小档、交付方案与产物清单都来自
   :mod:`folith.application.task_setup`，和 Web 端是同一份真源；这里只负责把它
   排成桌面端的形态，不再抄第二份常量。
 * **面板是"决定"，不是"显示"**。它写回任务的那一步必须走共享命令
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import adapter
+from .batch_size_control import BatchSizeControl, hint_text as batch_hint_text
 from . import components
 from . import i18n
 from . import icons
@@ -134,7 +135,7 @@ def _add_copy_column(row: QHBoxLayout, title: str, hint="") -> None:
     ``QWidgetItem`` 包装器，Qt 删掉条目后它仍在 Shiboken 表里（SIGSEGV 种子）。
 
     ``hint`` 既可以是一句话，也可以是一个 **QLabel** —— 后者用于说明会随控件
-    取值变化的行（如「请求调度」的批次说明），调用方要能在后面接着改它的文案。
+    取值变化的行，调用方要能在后面接着改它的文案。
     """
     column = QVBoxLayout()
     row.addLayout(column, 1)
@@ -815,13 +816,10 @@ class TaskSetupPanel(QWidget):
             i18n.tr('并发请求数'), self.concurrency_box,
             i18n.tr('同时请求的批次数；提高并发可能加速，也可能影响上下文衔接。重视连续性可选 1。')))
 
-        self.batch_seg = style_module.SegmentedControl([])
+        self.batch_seg = BatchSizeControl()
         self.batch_seg.changed.connect(lambda _v: self._sync_batch_hint())
-        self.batch_hint = QLabel("")
-        self.batch_hint.setObjectName("hint")
-        self.batch_hint.setWordWrap(True)
-        advanced.addWidget(_setting_row(
-            i18n.tr('请求调度'), self.batch_seg, self.batch_hint))
+        self.batch_hint = self.batch_seg.hint
+        advanced.addWidget(self.batch_seg)
 
         # 折叠体默认收起由 DisclosureSection 自己负责（构造时已 _sync(False)）。
         return card
@@ -1055,6 +1053,8 @@ class TaskSetupPanel(QWidget):
         value = str(self.source_box.currentData() or "")
         if hasattr(self, "style_rules_note"):
             self._sync_style_rules_note()
+        if hasattr(self, "batch_hint"):
+            self._sync_batch_hint()
         # 左栏的元信息跟着说"原文：…"（自动识别时不说）。
         if hasattr(self, "overview"):
             self.overview.set_document(self.overview._job_id, self.overview._filename,
@@ -1577,6 +1577,7 @@ class TaskSetupPanel(QWidget):
         if flag == self._local_cost:
             return
         self._local_cost = flag
+        self._sync_batch_hint()
         if self._size:
             self._apply_mode_estimates()
         self._sync_mode_summary()
@@ -1682,15 +1683,13 @@ class TaskSetupPanel(QWidget):
         }.get(key)
 
     def _sync_batch_hint(self) -> None:
-        profile = str(self.batch_seg.value() or "保守")
-        hint = ""
-        for item in self._choices.get("batch_profiles") or []:
-            if str(item.get("key")) == profile:
-                hint = str(item.get("hint") or "")
-                break
-        self.batch_hint.setText(
-            i18n.tr('{hint}。大文档建议先用「均衡」跑一章确认质量。',
-                    hint=i18n.tr(hint)) if hint else "")
+        """「适合多大上下文的模型」：跟着批次大小、原文语言和是否本机模型变。"""
+        from folith import source_languages as _source_languages
+
+        self.batch_hint.setText(batch_hint_text(
+            self.batch_seg.chars(),
+            _source_languages.ocr_code(str(self.source_box.currentData() or "")) or "",
+            is_local=self._local_cost))
 
     def _is_local_ocr(self) -> bool:
         """提取来源是不是本机 OCR（决定 `识别精度` 有没有意义、要不要警示语言）。"""

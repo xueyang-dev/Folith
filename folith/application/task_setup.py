@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, Mapping, Tuple
 
+from folith.application import batch_size as _batch_size
+
 __all__ = [
     "BATCH_PROFILES",
     "BATCH_PROFILE_LABELS",
@@ -140,10 +142,14 @@ BATCH_PROFILE_LABELS: Dict[str, str] = {
 
 
 def batch_params(config: Mapping[str, Any] | None) -> Tuple[int, int]:
-    """Map a batch profile name to ``(batch_size, max_batch_chars)``."""
-    profile = BATCH_PROFILES.get(str((config or {}).get("batch_profile") or "保守"),
-                                 BATCH_PROFILES["保守"])
-    return profile["batch_size"], profile["max_batch_chars"]
+    """Map a batch profile to ``(batch_size, max_batch_chars)``.
+
+    The value is a preset name or a custom size (``custom:<chars>``, see
+    :mod:`folith.application.batch_size`); anything else reads as 保守.
+    """
+    profile = str((config or {}).get("batch_profile") or "保守")
+    return (_batch_size.params_for(profile, BATCH_PROFILES)
+            or _batch_size.params_for("保守", BATCH_PROFILES))
 
 
 # ---------------------------------------------------------------------------
