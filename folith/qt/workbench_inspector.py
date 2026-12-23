@@ -40,18 +40,38 @@ class SegmentStatus(components.StatusLabel):
     def _show(self) -> None:
         parts = self._full.split(" · ")
         placeholder = i18n.tr('尚未选择段落')
-        self.short.setText(parts[1] if len(parts) > 1 else "")
-        self.short.setToolTip(parts[0] if len(parts) > 1 else "")
+        short_text = parts[1] if len(parts) > 1 else ""
+        if self.short.text() != short_text:
+            self.short.setText(short_text)
+        tooltip = parts[0] if len(parts) > 1 else ""
+        if self.short.toolTip() != tooltip:
+            self.short.setToolTip(tooltip)
         extra = " · ".join(parts[2:]) if len(parts) > 1 else self._full
         if extra == placeholder:
             extra = ""
-        self.label.setText(extra)
+        if self.label.text() != extra:
+            self.label.setText(extra)
         self._more = bool(extra)
-        super().setVisible(self._wanted and self._more)
+        shown = self._wanted and self._more
+        if self.isHidden() == shown:
+            super().setVisible(shown)
 
     def set_status(self, text: str, tone: str = "idle", detail: str = "") -> None:
         self._full = text
-        super().set_status(text, tone, detail)
+        tone = tone if tone in theme_module.STATUS_TONES else "idle"
+        self._tone = tone
+        if self.dot._token != theme_module.STATUS_TONES[tone]:
+            self.dot._token = theme_module.STATUS_TONES[tone]
+            self.dot.update()
+        if self.label.property("tone") != tone:
+            self.label.setProperty("tone", tone)
+            style_module.repolish(self.label)
+        if self.detail is not None:
+            if self.detail.text() != detail:
+                self.detail.setText(detail)
+            detail_shown = bool(detail)
+            if self.detail.isHidden() == detail_shown:
+                self.detail.setVisible(detail_shown)
         self._show()
 
     def setText(self, text: str) -> None:  # noqa: N802 - Qt 命名
@@ -62,9 +82,12 @@ class SegmentStatus(components.StatusLabel):
         return self._full
 
     def setVisible(self, visible: bool) -> None:  # noqa: N802 - Qt 命名
-        self._wanted = bool(visible)
-        self.short.setVisible(self._wanted)
-        super().setVisible(self._wanted and self._more)
+        wanted = bool(visible)
+        if self._wanted == wanted:
+            return
+        self._wanted = wanted
+        self.short.setVisible(wanted)
+        super().setVisible(wanted and self._more)
 
 
 class _FocusFrame(QObject):

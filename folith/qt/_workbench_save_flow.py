@@ -228,7 +228,7 @@ class _WorkbenchSaveFlowMixin:
                         queued_job == job_id and queued_index == index
                         for queued_job, queued_index, _ in self._edit_queue)
                     if latest_for_segment:
-                        self.workbench.settle_saved(index)
+                        self.workbench.settle_saved(index, sync_footer=False)
                     if isinstance(new_state, dict) and new_state:
                         self.workbench.apply_saved_edit(index, new_state)
                     if latest_for_segment:

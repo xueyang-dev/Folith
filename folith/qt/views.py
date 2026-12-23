@@ -721,7 +721,7 @@ class WorkbenchView(QWidget):
         grid_layout.addWidget(self._build_term_focus_bar())
         grid_layout.addWidget(self.drafts_banner)
         grid_layout.addWidget(self.segment_list, 1)
-        self.word_bar = workbench_footer.build(self)
+        self.word_bar = _save_projection.build_footer(self)
         grid_layout.addWidget(self.word_bar)
         translation_split.addWidget(self.grid_card)
         translation_split.addWidget(self.right_panel)
@@ -4506,9 +4506,6 @@ class WorkbenchView(QWidget):
             return False
         self._dirty = False
         self._autosave.stop()
-        marker = i18n.tr(" · 已保存草稿")
-        self.segment_status.setText(
-            self.segment_status.text().split(marker)[0] + marker)
         return True
 
     def draft_text(self) -> str:
@@ -4555,28 +4552,15 @@ class WorkbenchView(QWidget):
     def _mark_delivery_stale(self, *, clear_blocking: bool = True) -> None:
         _save_projection.mark_delivery_stale(self, clear_blocking=clear_blocking)
 
-    def settle_saved(self, index: int) -> None:
+    def settle_saved(self, index: int, *, sync_footer: bool = True) -> None:
         """The background save for ``index`` finished or failed: disk is the truth again."""
         self._pending_saved.pop(index, None)
-        if self._current_index == index:
+        if sync_footer and self._current_index == index:
             self._sync_inline_footer()
 
     def confirm_saved(self, index: int) -> None:
         """Acknowledge persistence in the row, without changing editor text."""
-        position = self._pos_by_index.get(index)
-        if position is not None:
-            self._segment_model.notify_rows([position])
-
-        def tint(value):
-            self.row_delegate.saved[index] = value
-            self.segment_list.viewport().update()
-
-        def finished():
-            self.row_delegate.saved.pop(index, None)
-            self.segment_list.viewport().update()
-
-        self._motion.animate(f"saved:{index}", 1.0, 0.0, tint, kind="save", finished=finished)
-        _save_projection.mark_saved(self, index)
+        _save_projection.confirm_saved(self, index)
 
     def _with_pending_save(self, row: adapter.SegmentRow) -> adapter.SegmentRow:
         text = self._pending_saved.get(row.index)
