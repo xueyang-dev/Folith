@@ -21,6 +21,7 @@ import sys
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from folith.cli.project_query_schema import PROJECT_QUERY_COMMAND_NAMES
+from folith.cli import registry
 from folith.cli.schema import (
     COMMANDS, ERRORS, EVENT_TYPES, SCHEMA_VERSION, command_entries,
 )
@@ -52,7 +53,6 @@ def is_cli_invocation(argv: Optional[Sequence[str]]) -> bool:
 def _cli_version() -> str:
     try:
         from folith.desktop.paths import app_version  # noqa: PLC0415
-
         return str(app_version() or "").strip()
     except Exception:  # noqa: BLE001 - help must still work without package metadata
         return ""
@@ -310,6 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--tail", type=int, default=50,
                                help="只显示最后 N 行（默认 50）")
+        registry.add_arguments(name, child)
     return parser
 
 
@@ -1607,9 +1608,11 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         return _handle_schema(ns, json_mode, emitter)
     if command == "bench":
         return _dispatch_bench(ns, json_mode, emitter)
-    if command == "init":
-        from folith.cli import init_command  # noqa: PLC0415
-        return init_command.dispatch(ns, json_mode, emitter)
+    if command in registry.REGISTERED_COMMANDS:
+        action = str(getattr(ns, "action", "") or "")
+        if not (command in PROJECT_QUERY_COMMAND_NAMES
+                and action not in ("import", "export")):
+            return registry.dispatch(command, ns, json_mode, emitter)
     from folith.application import (  # noqa: PLC0415
         DataDirUnusableError,
         JobNotFoundError,

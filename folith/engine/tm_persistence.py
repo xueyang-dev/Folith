@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import errno
 import uuid
+from collections.abc import Mapping
 
 from folith import translation_memory as _tm_scope
 from folith.engine._link import core as _c
@@ -137,3 +138,90 @@ def save_tm(tm, project_id=None):
             _discard_staging(tmp)
         if isinstance(tm, _c._TranslationMemory):
             tm.baseline = {key: dict(value) for key, value in tm.items()}
+
+def _write_merged_mapping(path, merged):
+    """Atomically persist an already-merged TM mapping (caller holds lock)."""
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with _c._persistence_profiler.phase("tm_json_serialization") as sink:
+            encoded = _c._storage_json.dumps(merged)
+            sink.serialized(len(encoded))
+        with _c._persistence_profiler.phase("tm_file_write") as sink:
+            _c._write_tm_bytes(tmp, encoded)
+            sink.written(len(encoded))
+        with _c._persistence_profiler.phase("tm_atomic_replace"):
+            _c._atomic_file.replace_file(tmp, path)
+    finally:
+        _discard_staging(tmp)
+
+
+def save_tm_add_only(entries, project_id=None):
+    """Append-only TM write: re-read on disk under ``.write.lock``.
+
+    Existing entries are never overwritten.  ``entries`` may be a mapping or
+    an iterable of ``(key, record)`` pairs.  A candidate whose key already
+    exists on disk is reported as ``skipped`` when the stored target matches
+    the incoming target, or ``conflict`` when it differs; only keys absent
+    from the locked disk snapshot are written (within one atomic replace).
+    Unlike ``save_tm``, this never merges a caller-supplied baseline over the
+    disk, so a concurrent writer that committed a reviewed/user-confirmed
+    translation keeps it.
+
+    Returns ``{"written", "added", "changed", "skipped", "conflicts",
+    "entries"}`` where ``entries`` carries each key's outcome and local /
+    incoming target for reporting.
+    """
+    if isinstance(entries, Mapping):
+        items = list(entries.items())
+    else:
+        items = list(entries or [])
+    p = _c.tm_path(project_id)
+    with _c._persistence_profiler.phase("tm_prepare"):
+        _c._ensure_tm_dir(p)
+    with _c._job_lock.exclusive(p.with_suffix(".write.lock")):
+        existing = None
+        try:
+            existing = _read_existing(p)
+        except TmContentCorrupt:
+            _backup_corrupt(p)
+            existing = None
+        merged = dict(existing or {})
+        report = []
+        written = skipped = conflicts = 0
+        for key, record in items:
+            key_text = str(key or "")
+            if not key_text or not isinstance(record, Mapping):
+                continue
+            incoming = str(record.get("target") or "").strip()
+            source = _c.tm_unscope_key(key_text)[1]
+            if key_text in merged:
+                current = merged.get(key_text)
+                local = str(current.get("target") or "").strip() \
+                    if isinstance(current, Mapping) else ""
+                if local == incoming:
+                    skipped += 1
+                    action = "skipped"
+                else:
+                    conflicts += 1
+                    action = "conflict"
+                report.append({
+                    "key": key_text, "source": source, "action": action,
+                    "local": local, "incoming": incoming,
+                })
+                continue
+            merged[key_text] = dict(record)
+            written += 1
+            report.append({
+                "key": key_text, "source": source, "action": "written",
+                "local": "", "incoming": incoming,
+            })
+        if written:
+            _write_merged_mapping(p, merged)
+    return {
+        "written": written,
+        "added": written,
+        "changed": bool(written),
+        "skipped": skipped,
+        "conflicts": conflicts,
+        "entries": report,
+    }

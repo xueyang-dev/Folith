@@ -591,6 +591,108 @@ def _tmx_header_fields(header):
     return sorted(fields)
 
 
+def classify_tmx_unit(tu, *, existing_keys=(), expected_target=""):
+    """Pure per-unit TMX decision shared by ``import_tmx`` and previews.
+
+    Reads one ``<tu>`` and returns the classification without mutating any
+    store.  ``existing_keys`` only answers membership (a mapping or set); the
+    caller owns adding an accepted unit to its preview/import map.
+
+    ``outcome`` is ``added`` / ``conflict`` / ``rejected`` / ``skipped``;
+    ``count_key`` matches the existing migration-report count vocabulary,
+    ``legacy_skipped`` reproduces the legacy ``import_tmx`` skip counter, and
+    the language-pair counters let previews build the same language_pair block
+    without reimplementing the rules.
+    """
+    texts, languages, unsupported = [], [], False
+    for tuv in tu:
+        if _local_name(tuv.tag) != "tuv":
+            continue
+        seg = next((node for node in tuv
+                    if _local_name(node.tag) == "seg"), None)
+        text = _tmx_seg_text(seg) if seg is not None else ""
+        if text is None:
+            unsupported = True
+            break
+        if text.strip():
+            texts.append(text.strip())
+            languages.append(_xml_lang(tuv))
+        if len(texts) >= 2:
+            break
+
+    decision = {
+        "outcome": "",
+        "reason": "",
+        "count_key": "",
+        "legacy_skipped": False,
+        "source": texts[0] if texts else "",
+        "target": texts[-1] if len(texts) >= 2 else "",
+        "declared_target": "",
+        "declared_targets": [],
+        "verdict": "",
+        "language": "",
+        "key": "",
+        "same_units": 0,
+        "mismatch_units": 0,
+        "unverified_units": 0,
+        "undeclared_units": 0,
+    }
+    if unsupported:
+        decision.update(outcome="rejected", reason="unsupported_inline",
+                        count_key="skipped_unsupported_inline",
+                        legacy_skipped=True)
+        return decision
+    if len(texts) < 2:
+        decision.update(outcome="rejected", reason="missing_pair",
+                        count_key="skipped_missing_pair")
+        return decision
+
+    src, tgt = texts[0], texts[-1]
+    expected = str(expected_target or "").strip()
+    declared_target = str(languages[-1] or "").strip()
+    decision.update(source=src, target=tgt, declared_target=declared_target)
+    if expected:
+        if not declared_target:
+            decision["undeclared_units"] = 1
+        else:
+            decision["declared_targets"] = [declared_target]
+            verdict = migration_report.language_compatibility(
+                declared_target, expected)
+            decision["verdict"] = verdict
+            if verdict == "different":
+                decision.update(
+                    outcome="rejected", reason="language_mismatch",
+                    count_key="skipped_language_mismatch",
+                    legacy_skipped=True, mismatch_units=1)
+                return decision
+            if verdict == "unknown":
+                decision["unverified_units"] = 1
+            else:
+                decision["same_units"] = 1
+    elif declared_target:
+        decision["declared_targets"] = [declared_target]
+
+    if not _c._tm_eligible(src, tgt):
+        decision.update(outcome="rejected", reason="ineligible",
+                        count_key="skipped_ineligible")
+        return decision
+    language = expected or declared_target
+    key = _c.tm_scope_key(language, src)
+    if not key:
+        decision.update(outcome="rejected", reason="language_unknown",
+                        count_key="skipped_language_unknown")
+        return decision
+    decision["language"] = language
+    decision["key"] = key
+    if key in existing_keys:
+        decision.update(outcome="conflict", reason="conflict",
+                        count_key="skipped_conflict",
+                        legacy_skipped=True)
+        return decision
+    decision.update(outcome="added", reason="imported", count_key="imported")
+    return decision
+
+
 def import_tmx(file_stream, project_id=None, target_lang=None, *,
                report=False, report_dir=None):
     """导入 TMX 翻译记忆（Trados / memoQ 等导出的标准格式）。
@@ -653,68 +755,24 @@ def import_tmx(file_stream, project_id=None, target_lang=None, *,
         if _local_name(tu.tag) != "tu":
             continue
         counts["total"] += 1
-        texts, languages, unsupported = [], [], False
-        for tuv in tu:
-            if _local_name(tuv.tag) != "tuv":
-                continue
-            seg = next((node for node in tuv
-                        if _local_name(node.tag) == "seg"), None)
-            text = _tmx_seg_text(seg) if seg is not None else ""
-            if text is None:
-                unsupported = True
-                break
-            if text.strip():
-                texts.append(text.strip())
-                languages.append(_xml_lang(tuv))
-            if len(texts) >= 2:
-                break
-        if unsupported:
+        decision = classify_tmx_unit(
+            tu, existing_keys=existing, expected_target=expected)
+        counts[decision["count_key"]] += 1
+        if decision["legacy_skipped"]:
             skipped += 1
-            counts["skipped_unsupported_inline"] += 1
+        declared_targets.extend(decision["declared_targets"])
+        same_units += decision["same_units"]
+        mismatch_units += decision["mismatch_units"]
+        unverified_units += decision["unverified_units"]
+        undeclared_units += decision["undeclared_units"]
+        if decision["outcome"] != "added":
             continue
-        if len(texts) < 2:
-            counts["skipped_missing_pair"] += 1
-            continue
-        src, tgt = texts[0], texts[-1]
-        declared_target = str(languages[-1] or "").strip()
-        if expected:
-            if not declared_target:
-                undeclared_units += 1
-            else:
-                declared_targets.append(declared_target)
-                verdict = migration_report.language_compatibility(
-                    declared_target, expected)
-                if verdict == "different":
-                    counts["skipped_language_mismatch"] += 1
-                    mismatch_units += 1
-                    # M3: the legacy counter must not hide a rejection.
-                    skipped += 1
-                    continue
-                if verdict == "unknown":
-                    # Unprovable tag: behave like the pre-#150 code (import
-                    # under the caller's target language) and warn in the report.
-                    unverified_units += 1
-                else:
-                    same_units += 1
-        elif declared_target:
-            declared_targets.append(declared_target)
-        if not _c._tm_eligible(src, tgt):
-            counts["skipped_ineligible"] += 1
-            continue
-        language = expected or declared_target
-        key = _c.tm_scope_key(language, src)
-        if not key:
-            counts["skipped_language_unknown"] += 1
-            continue
-        if key in existing:
-            skipped += 1
-            counts["skipped_conflict"] += 1
-            continue
+        tgt = decision["target"]
+        language, key = decision["language"], decision["key"]
         record = _c.tm_record(tgt, language)
         record["source"] = "tmx_import"
         existing[key] = record
         added += 1
-        counts["imported"] += 1
         if requested:  # 元数据盘点只服务于报告；不请求报告时不额外遍历 TU。
             loss = _tmx_metadata_loss(tu)
             if loss:
