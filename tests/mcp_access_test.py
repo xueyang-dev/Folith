@@ -300,30 +300,27 @@ def test_guarded_tool_call_runs_and_sanitizes_the_handler(data_dir):
     assert "data_dir" not in clean and "next_command" not in clean
 
 
-def _assert_tool_source_guarded(source: str) -> None:
-    imports = set()
+def _tool_module_owns_no_exit(path: Path) -> None:
+    source = path.read_text(encoding="utf-8")
     tree = ast.parse(source)
+    imported = set()
+    called = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            imports.update(alias.name for alias in node.names)
+            imported.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
-            imports.add(module)
-            imports.update(alias.name for alias in node.names)
-            if module == "folith.mcp":
-                imports.update(alias.name for alias in node.names)
-    uses_gateway = "guarded_tool_call" in source
-    uses_pair = (any(item.endswith(".access") or item == "access" for item in imports)
-                 and any(item.endswith(".sanitize") or item == "sanitize"
-                         for item in imports)
-                 and any(name in source for name in
-                         ("authorize_", "sanitize_output", "sanitize_error")))
-    assert uses_gateway or uses_pair, (
-        "new MCP tool modules must call guarded_tool_call "
-        "or use both folith.mcp.access and folith.mcp.sanitize")
+            imported.add(module)
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            called.add(node.func.id)
+    assert not any(item.endswith("access") or item.endswith("sanitize")
+                   for item in imported), path.name
+    assert "print" not in called, path.name
+    assert "guarded_tool_call" not in called, path.name
 
 
-def test_new_tool_modules_cannot_bypass_access_or_sanitize():
+def test_tool_modules_are_pure_and_service_registry_owns_the_guard():
     mcp_dir = ROOT / "folith" / "mcp"
     infrastructure = {
         "access.py", "sanitize.py", "__init__.py", "__main__.py",
@@ -332,15 +329,16 @@ def test_new_tool_modules_cannot_bypass_access_or_sanitize():
     for path in sorted(mcp_dir.glob("*.py")):
         if path.name in infrastructure:
             continue
-        _assert_tool_source_guarded(path.read_text(encoding="utf-8"))
-    # The static rule itself refuses a tool that reads data on its own.
-    with pytest.raises(AssertionError):
-        _assert_tool_source_guarded(
-            "def list_tasks():\n    return {'segments': ['raw']}\n")
-    _assert_tool_source_guarded(
-        "from folith.mcp import access, sanitize\n"
-        "def run(handler):\n"
-        "    return sanitize.sanitize_output('.', handler(access.authorize_tool('.')))\n")
+        _tool_module_owns_no_exit(path)
+    server_source = (mcp_dir / "server.py").read_text(encoding="utf-8")
+    assert "access.guarded_tool_call(" in server_source
+    assert "tools_read.READ_TOOLS" in server_source
+    from folith.mcp import tools_read
+
+    assert [tool.name for tool in tools_read.READ_TOOLS] == [
+        "list_projects", "list_tasks", "get_task_status",
+        "get_segments", "get_findings",
+    ]
 
 
 def test_removed_aliases_are_absent():

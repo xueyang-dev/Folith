@@ -1,8 +1,4 @@
-"""Folith MCP stdio protocol core.
-
-Only the protocol layer lives here for now; later slices add tools, access
-policy, call logging, and CLI registration.
-"""
+"""Folith MCP stdio server: protocol core and registered read tools."""
 from .protocol import PROTOCOL_VERSION
 from .server import MCPServer, main, serve, serve_stdio
 

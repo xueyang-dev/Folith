@@ -1,11 +1,12 @@
-"""MCP protocol constants, envelopes, and the mock tool definition.
+"""MCP protocol constants, envelopes, and tool-definition facade.
 
 The module is deliberately standard-library only: it must import in a process
 without Qt, without the product core, and without the optional official SDK.
+Tool definitions live in :mod:`folith.mcp.tools_read` and are re-exported
+through :func:`tool_definitions` so protocol and server share one registry.
 """
 from __future__ import annotations
 
-from copy import deepcopy
 from typing import Any, Dict, Mapping, Tuple
 
 PROTOCOL_VERSION = "2026-07-28"
@@ -41,31 +42,6 @@ MISSING_ENVELOPE_MESSAGE = (
     f"{META_PROTOCOL_VERSION!r} and {META_CLIENT_CAPABILITIES!r} envelope keys"
 )
 
-ECHO_TOOL: Dict[str, Any] = {
-    "name": "echo",
-    "title": "Echo",
-    "description": (
-        "Fake echo tool used by the MCP protocol core. Prints a diagnostic "
-        "line and returns the supplied message."
-    ),
-    "inputSchema": {
-        "type": "object",
-        "properties": {
-            "message": {
-                "type": "string",
-                "description": "Text to echo back.",
-            },
-            "text": {
-                "type": "string",
-                "description": "Alias for message.",
-            },
-        },
-        "additionalProperties": False,
-    },
-}
-TOOLS: Tuple[Dict[str, Any], ...] = (ECHO_TOOL,)
-
-
 class ProtocolError(Exception):
     """A JSON-RPC error that should be written as a wire error response."""
 
@@ -99,7 +75,9 @@ def server_meta() -> Dict[str, Any]:
 
 def tool_definitions() -> list[Dict[str, Any]]:
     """Return tool definitions in the fixed, deterministic list order."""
-    return [deepcopy(tool) for tool in TOOLS]
+    from .tools_read import tool_definitions as _tool_definitions
+
+    return _tool_definitions()
 
 
 def has_modern_envelope(params: Any) -> bool:

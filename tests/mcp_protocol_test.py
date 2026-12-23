@@ -23,7 +23,7 @@ MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
 
 
-def _env() -> dict[str, str]:
+def _env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = dict(os.environ)
     env.update({
         "PYTHONPATH": str(ROOT),
@@ -32,10 +32,13 @@ def _env() -> dict[str, str]:
         "FOLITH_SKIP_ONBOARDING": "1",
         "CI": "1",
     })
+    if extra:
+        env.update(extra)
     return env
 
 
-def _run_raw(text: str, *, timeout: float = 10.0) -> tuple[int, list[dict], str, str]:
+def _run_raw(text: str, *, timeout: float = 10.0,
+             env_extra: dict[str, str] | None = None) -> tuple[int, list[dict], str, str]:
     proc = subprocess.run(
         [sys.executable, "-m", "folith.mcp"],
         input=text,
@@ -43,7 +46,7 @@ def _run_raw(text: str, *, timeout: float = 10.0) -> tuple[int, list[dict], str,
         text=True,
         encoding="utf-8",
         cwd=str(ROOT),
-        env=_env(),
+        env=_env(env_extra),
         timeout=timeout,
     )
     lines = [line for line in proc.stdout.splitlines() if line.strip()]
@@ -51,9 +54,34 @@ def _run_raw(text: str, *, timeout: float = 10.0) -> tuple[int, list[dict], str,
     return proc.returncode, payloads, proc.stdout, proc.stderr
 
 
-def _run_messages(messages: list[dict]) -> tuple[int, list[dict], str, str]:
+def _run_messages(messages: list[dict],
+                  env_extra: dict[str, str] | None = None) -> tuple[int, list[dict], str, str]:
     text = "".join(json.dumps(msg, ensure_ascii=False) + "\n" for msg in messages)
-    return _run_raw(text)
+    return _run_raw(text, env_extra=env_extra)
+
+
+def _seed_project_dir(tmp_path: Path, name: str = "协议测试项目") -> tuple[Path, str]:
+    from folith import project as project_model
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    project = project_model.save_project(
+        data_dir,
+        project_model.empty_project(project_model.new_project_id(), name),
+    )
+    (data_dir / "mcp_access.json").write_text(json.dumps({
+        "enabled": True,
+        "project_ids": [project["project_id"]],
+        "allow_suggestions": False,
+        "export_dir": "",
+    }), encoding="utf-8")
+    return data_dir, str(project["project_id"])
+
+
+TOOL_NAMES = [
+    "list_projects", "list_tasks", "get_task_status",
+    "get_segments", "get_findings",
+]
 
 
 def _meta(version: str = MODERN) -> dict:
@@ -78,15 +106,17 @@ def _by_id(responses: list[dict]) -> dict:
     return {item.get("id"): item for item in responses}
 
 
-def test_modern_discover_list_call_and_utf8_over_stdio():
+def test_modern_discover_list_call_and_utf8_over_stdio(tmp_path):
+    data_dir, _project_id = _seed_project_dir(tmp_path, "你好，世界 🌏")
     messages = [
         _modern_request(1, "server/discover"),
         _modern_request(2, "tools/list"),
         _modern_request(3, "tools/list"),
         _modern_request(4, "tools/call", params={
-            "name": "echo", "arguments": {"message": "你好，世界 🌏"}}),
+            "name": "list_projects", "arguments": {}}),
     ]
-    rc, responses, raw_out, raw_err = _run_messages(messages)
+    rc, responses, raw_out, raw_err = _run_messages(
+        messages, env_extra={"FOLITH_OUTPUT_DIR": str(data_dir)})
     assert rc == 0
     assert len(responses) == 4
     by_id = _by_id(responses)
@@ -104,22 +134,22 @@ def test_modern_discover_list_call_and_utf8_over_stdio():
     assert first["resultType"] == "complete"
     assert first["ttlMs"] >= 0
     assert first["cacheScope"] == "private"
-    assert [tool["name"] for tool in first["tools"]] == ["echo"]
+    assert [tool["name"] for tool in first["tools"]] == TOOL_NAMES
     assert first["tools"] == second["tools"]
     assert first["ttlMs"] == second["ttlMs"]
     assert first["cacheScope"] == second["cacheScope"]
     schema = first["tools"][0]["inputSchema"]
     assert schema["type"] == "object"
-    assert schema["properties"]["message"]["type"] == "string"
+    assert schema["properties"] == {}
 
     called = by_id[4]["result"]
     assert called["resultType"] == "complete"
     assert called["isError"] is False
-    assert called["content"] == [{"type": "text", "text": "你好，世界 🌏"}]
+    payload = json.loads(called["content"][0]["text"])
+    assert payload["count"] == 1
+    assert payload["projects"][0]["name"] == "你好，世界 🌏"
     assert "你好，世界 🌏" in raw_out  # UTF-8, not ASCII-escaped
-    assert "[folith.mcp] echo tool called" in raw_err
-    assert "你好，世界 🌏" not in raw_err
-    assert "[folith.mcp] echo tool called" not in raw_out
+    assert raw_err == ""
     # Every stdout line is a JSON-RPC protocol message; nothing else leaked.
     for line in raw_out.splitlines():
         parsed = json.loads(line)
@@ -127,7 +157,8 @@ def test_modern_discover_list_call_and_utf8_over_stdio():
         assert "result" in parsed or "error" in parsed
 
 
-def test_legacy_handshake_ping_list_call_and_notifications():
+def test_legacy_handshake_ping_list_call_and_notifications(tmp_path):
+    data_dir, _project_id = _seed_project_dir(tmp_path, "旧协议项目")
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": LEGACY, "capabilities": {},
@@ -136,12 +167,13 @@ def test_legacy_handshake_ping_list_call_and_notifications():
         {"jsonrpc": "2.0", "id": 2, "method": "ping"},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-         "params": {"name": "echo", "arguments": {"text": "legacy-ok"}}},
+         "params": {"name": "list_projects", "arguments": {}}},
         {"jsonrpc": "2.0", "method": "notifications/cancelled",
          "params": {"requestId": 999, "reason": "completed request"}},
         {"jsonrpc": "2.0", "id": 5, "method": "ping"},
     ]
-    rc, responses, _, raw_err = _run_messages(messages)
+    rc, responses, _, raw_err = _run_messages(
+        messages, env_extra={"FOLITH_OUTPUT_DIR": str(data_dir)})
     assert rc == 0
     assert [item.get("id") for item in responses] == [1, 2, 3, 4, 5]
     by_id = _by_id(responses)
@@ -154,14 +186,15 @@ def test_legacy_handshake_ping_list_call_and_notifications():
     assert by_id[2]["result"] == {}
     listed = by_id[3]["result"]
     assert "resultType" not in listed
-    assert [tool["name"] for tool in listed["tools"]] == ["echo"]
+    assert [tool["name"] for tool in listed["tools"]] == TOOL_NAMES
     called = by_id[4]["result"]
     assert "resultType" not in called
-    assert called["content"] == [{"type": "text", "text": "legacy-ok"}]
+    payload = json.loads(called["content"][0]["text"])
+    assert payload["count"] == 1
+    assert payload["projects"][0]["name"] == "旧协议项目"
     assert called["isError"] is False
     assert by_id[5]["result"] == {}
-    assert "[folith.mcp] echo tool called" in raw_err
-    assert "legacy-ok" not in raw_err
+    assert raw_err == ""
 
 
 def test_legacy_old_and_unknown_initialize_versions_negotiate():
@@ -199,9 +232,9 @@ def test_error_codes_for_bad_json_unknown_method_bad_params_and_version():
         json.dumps(_modern_request(6, "tools/call", params={
             "name": "missing_tool", "arguments": {}})),
         json.dumps(_modern_request(7, "tools/call", params={
-            "name": "echo", "arguments": []})),
+            "name": "list_projects", "arguments": []})),
         json.dumps(_modern_request(8, "tools/call", params={
-            "name": "echo", "arguments": {"message": 42}})),
+            "name": "echo", "arguments": {}})),
         json.dumps(_modern_request(9, "unknown/method")),
         json.dumps(_modern_request(10, "ping")),
     ]
@@ -317,7 +350,7 @@ def test_lone_surrogate_id_and_argument_reply_and_continue():
     surrogate = "\ud800"
     request = _modern_request(
         surrogate, "tools/call",
-        params={"name": "echo", "arguments": {"message": surrogate}})
+        params={"name": "list_projects", "arguments": {}})
     # ensure_ascii=True on the wire gives the JSON escape sequence \ud800,
     # which json.loads decodes into a lone surrogate Python string.
     wire = json.dumps(request, ensure_ascii=True)
@@ -326,11 +359,12 @@ def test_lone_surrogate_id_and_argument_reply_and_continue():
     assert rc == 0
     assert len(responses) == 2
     assert responses[0]["id"] == surrogate
-    assert responses[0]["result"]["content"][0]["text"] == surrogate
+    assert responses[0]["result"]["isError"] is True
+    assert json.loads(responses[0]["result"]["content"][0]["text"])["ok"] is False
     assert responses[1]["id"] == 2
     assert "\\ud800" in raw_out
     assert surrogate not in raw_err
-    assert "[folith.mcp] echo tool called" in raw_err
+    assert raw_err == ""
 
 
 def test_oversized_line_returns_parse_error_without_unbounded_memory():
@@ -373,7 +407,8 @@ def test_real_stdio_redirects_fd1_and_fd0_away_from_protocol_stream():
     )
     request = _modern_request(
         1, "tools/call",
-        params={"name": "echo", "arguments": {"message": "SECRET-PAYLOAD"}})
+        params={"name": "list_projects", "arguments": {
+            "payload": "SECRET-PAYLOAD"}})
     proc = subprocess.run(
         [sys.executable, "-c", code],
         input=json.dumps(request, ensure_ascii=False) + "\n",
@@ -429,7 +464,8 @@ def test_broken_pipe_write_exits_zero_quietly():
     assert stderr == b""
 
 
-def test_large_reply_on_nonblocking_stdout_socket_is_complete():
+def test_large_reply_on_nonblocking_stdout_socket_is_complete(tmp_path):
+    data_dir, _project_id = _seed_project_dir(tmp_path, "x" * 5_000_000)
     parent_sock, child_sock = socket.socketpair()
     child_sock.setblocking(False)
     proc = subprocess.Popen(
@@ -438,7 +474,7 @@ def test_large_reply_on_nonblocking_stdout_socket_is_complete():
         stdout=child_sock,
         stderr=subprocess.PIPE,
         cwd=str(ROOT),
-        env=_env(),
+        env=_env({"FOLITH_OUTPUT_DIR": str(data_dir)}),
     )
     child_sock.close()
     chunks: list[bytes] = []
@@ -458,7 +494,7 @@ def test_large_reply_on_nonblocking_stdout_socket_is_complete():
     big = "x" * 5_000_000
     line = (json.dumps(_modern_request(
         1, "tools/call",
-        params={"name": "echo", "arguments": {"message": big}}),
+        params={"name": "list_projects", "arguments": {}}),
         ensure_ascii=False) + "\n").encode("utf-8")
     try:
         try:
@@ -484,7 +520,8 @@ def test_large_reply_on_nonblocking_stdout_socket_is_complete():
     assert output.endswith(b"\n")
     response = json.loads(output.decode("utf-8"))
     assert response["id"] == 1
-    assert response["result"]["content"][0]["text"] == big
+    payload = json.loads(response["result"]["content"][0]["text"])
+    assert payload["projects"][0]["name"] == big
     assert b"Traceback" not in stderr
     assert b"BrokenPipe" not in stderr
     assert b"xxxx" not in stderr
@@ -532,7 +569,7 @@ def test_rejected_modern_envelope_does_not_lock_connection_into_modern():
     by_id = _by_id(responses)
     assert by_id[1]["error"]["code"] == -32022
     assert by_id[2]["result"]["protocolVersion"] == LEGACY
-    assert [tool["name"] for tool in by_id[3]["result"]["tools"]] == ["echo"]
+    assert [tool["name"] for tool in by_id[3]["result"]["tools"]] == TOOL_NAMES
 
     # Invalid (incomplete) envelope must also leave the mode undecided.
     incomplete = {
@@ -590,42 +627,43 @@ def test_server_loop_never_opens_or_listens_on_a_socket(monkeypatch):
     sys.version_info < (3, 11),
     reason="official MCP Python SDK 2.x requires Python 3.11+",
 )
-def test_official_sdk_client_connects_lists_calls_and_exits():
+def test_official_sdk_client_connects_lists_calls_and_exits(tmp_path):
     try:
         import anyio
         from mcp import Client, StdioServerParameters
     except ImportError:
         pytest.skip("official MCP SDK not installed (pinned test dependency: mcp==2.4.0)")
 
+    data_dir, _project_id = _seed_project_dir(tmp_path, "SDK 项目")
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "folith.mcp"],
         cwd=str(ROOT),
-        env={"PYTHONPATH": str(ROOT)},
+        env=_env({"FOLITH_OUTPUT_DIR": str(data_dir)}),
     )
 
     async def exercise() -> None:
         async with Client(params) as client:
             assert client.protocol_version == MODERN
             listed = await client.list_tools()
-            assert [tool.name for tool in listed.tools] == ["echo"]
-            result = await client.call_tool("echo", {"message": "hello from sdk"})
+            assert [tool.name for tool in listed.tools] == TOOL_NAMES
+            result = await client.call_tool("list_projects", {})
             assert not result.is_error
             text = "".join(
                 part.text for part in result.content
                 if getattr(part, "type", None) == "text"
             )
-            assert text == "hello from sdk"
+            assert json.loads(text)["projects"][0]["name"] == "SDK 项目"
         async with Client(params, mode="legacy") as client:
             assert client.protocol_version == LEGACY
             listed = await client.list_tools()
-            assert [tool.name for tool in listed.tools] == ["echo"]
-            result = await client.call_tool("echo", {"text": "legacy from sdk"})
+            assert [tool.name for tool in listed.tools] == TOOL_NAMES
+            result = await client.call_tool("list_projects", {})
             assert not result.is_error
             text = "".join(
                 part.text for part in result.content
                 if getattr(part, "type", None) == "text"
             )
-            assert text == "legacy from sdk"
+            assert json.loads(text)["projects"][0]["name"] == "SDK 项目"
 
     anyio.run(exercise)

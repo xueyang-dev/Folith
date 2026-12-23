@@ -2,8 +2,9 @@
 
 Both 2026-07-28 (per-request ``_meta`` envelope, no handshake) and the
 handshake era (2025-11-25 and earlier) are served over newline-delimited
-JSON-RPC on stdin/stdout.  The one tool is a fake ``echo`` used by protocol
-tests until the later read-tool slices are wired in.
+JSON-RPC on stdin/stdout.  The service registration point below wraps every
+registered tool call in ``access.guarded_tool_call``; tool handlers themselves
+never write to the protocol stream or stderr.
 """
 from __future__ import annotations
 
@@ -11,9 +12,11 @@ import json
 import io
 import os
 import sys
+from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional, Union
 
 from . import protocol as p
+from . import tools_read
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_LINE_BYTES = MAX_MESSAGE_BYTES
@@ -25,6 +28,17 @@ class _LineTooLong:
 
 
 LINE_TOO_LONG = _LineTooLong()
+
+
+class _ToolErrorResult(Exception):
+    """An already-formatted tool error that must travel as ``isError``."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.text = str(text)
+
+
+_TOOL_REGISTRY = {tool.name: tool for tool in tools_read.READ_TOOLS}
 
 
 def _valid_request_id(value: Any) -> bool:
@@ -44,10 +58,11 @@ def _stderr_write(stream: Any, text: str) -> None:
 class MCPServer:
     """Stateful stdio connection: one era is chosen by the opening request."""
 
-    def __init__(self) -> None:
+    def __init__(self, data_dir: Union[str, Path, None] = None) -> None:
         self.mode: Optional[str] = None  # "modern" | "legacy"
         self.legacy_version: Optional[str] = None
         self.legacy_initialized = False
+        self.data_dir = str(data_dir) if data_dir is not None else None
 
     # ------------------------------------------------------------------
     # Wire handling
@@ -178,7 +193,7 @@ class MCPServer:
             "protocolVersion": negotiated,
             "capabilities": {"tools": {}},
             "serverInfo": p.server_info(),
-            "instructions": "Folith MCP stdio protocol core (fake echo tool).",
+            "instructions": "Folith MCP stdio read tools.",
         }
 
     def _legacy_request(self, method: str, params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -201,7 +216,7 @@ class MCPServer:
                 "supportedVersions": list(p.MODERN_PROTOCOL_VERSIONS),
                 "capabilities": {"tools": {}},
                 "_meta": p.server_meta(),
-                "instructions": "Folith MCP stdio protocol core (fake echo tool).",
+                "instructions": "Folith MCP stdio read tools.",
                 "ttlMs": p.DISCOVER_TTL_MS,
                 "cacheScope": p.CACHE_SCOPE,
             }
@@ -248,28 +263,21 @@ class MCPServer:
         name = params.get("name")
         if not isinstance(name, str) or not name.strip():
             raise p.ProtocolError(p.INVALID_PARAMS, "Invalid params: missing tool name")
-        if name != "echo":
+        if name not in _TOOL_REGISTRY:
             raise p.ProtocolError(p.INVALID_PARAMS, f"Unknown tool: {name}")
         arguments = params.get("arguments")
         if arguments is None:
             arguments = {}
         if not isinstance(arguments, Mapping):
             raise p.ProtocolError(p.INVALID_PARAMS, "Invalid params: arguments must be an object")
-        unknown = sorted(set(arguments) - {"message", "text"})
-        if unknown:
-            raise p.ProtocolError(
-                p.INVALID_PARAMS,
-                "Invalid params: unexpected argument(s): " + ", ".join(unknown),
-            )
-        for key in ("message", "text"):
-            if key in arguments and not isinstance(arguments[key], str):
-                raise p.ProtocolError(
-                    p.INVALID_PARAMS, f"Invalid params: argument {key} must be a string")
         try:
             text = self._execute_tool(name, arguments)
             is_error = False
+        except _ToolErrorResult as exc:
+            text = exc.text
+            is_error = True
         except Exception as exc:  # tool execution errors travel as isError results
-            text = f"Error executing tool {name}: {exc}"
+            text = f"Error executing tool {name}: {type(exc).__name__}"
             is_error = True
         result: Dict[str, Any] = {
             "content": [{"type": "text", "text": text}],
@@ -280,16 +288,64 @@ class MCPServer:
             result["_meta"] = p.server_meta()
         return result
 
+    def _data_directory(self) -> Path:
+        if self.data_dir:
+            return Path(self.data_dir).expanduser()
+        for env_name in ("FOLITH_OUTPUT_DIR", "FOLIOTHREAD_OUTPUT_DIR",
+                         "FOLITH_DESKTOP_DATA_DIR"):
+            raw = os.environ.get(env_name, "").strip()
+            if raw:
+                return Path(raw).expanduser()
+        try:
+            import core  # noqa: PLC0415
+
+            return Path(core.OUTPUT_DIR).expanduser()
+        except Exception:  # noqa: BLE001 - no data directory means closed access
+            return Path("outputs").expanduser()
+
     @staticmethod
-    def _execute_tool(name: str, arguments: Mapping[str, Any]) -> str:
-        # Deliberate stdout print: the server entry redirects sys.stdout to
-        # stderr, so a noisy tool can never corrupt the protocol stream.
-        value = arguments.get("message", arguments.get("text", ""))
-        value = str(value) if value is not None else ""
-        # Never log argument content (source/target/parameters) to stderr;
-        # this fake echo remains only to exercise the protocol core.
-        print("[folith.mcp] echo tool called", flush=True)
-        return value if value else "ok"
+    def _tool_target(tool: tools_read.ReadTool,
+                     arguments: Mapping[str, Any]) -> tuple[Optional[str], Optional[str]]:
+        if tool.access_kind == "task":
+            raw = arguments.get("task_id")
+            if not isinstance(raw, str) or not raw.strip():
+                raw = arguments.get("job_id")
+            if isinstance(raw, str) and raw.strip():
+                return None, raw.strip()
+            return None, None
+        if tool.access_kind == "project_optional":
+            raw = arguments.get("project_id")
+            if not isinstance(raw, str) or not raw.strip():
+                raw = arguments.get("project")
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip(), None
+        return None, None
+
+    def _execute_tool(self, name: str, arguments: Mapping[str, Any]) -> str:
+        from . import access  # noqa: PLC0415
+
+        tool = _TOOL_REGISTRY[name]
+        project_id, task_id = self._tool_target(tool, arguments)
+        base = self._data_directory()
+
+        def handler(grant: Any) -> Dict[str, Any]:
+            allowed: tuple[str, ...] = ()
+            if tool.needs_visible_projects:
+                if grant.project_id:
+                    allowed = (str(grant.project_id),)
+                else:
+                    allowed = tuple(access.visible_project_ids(base))
+            return tool.handler(base, dict(arguments), allowed,
+                                str(grant.project_id or ""))
+
+        outcome = access.guarded_tool_call(
+            base, handler, project_id=project_id, task_id=task_id)
+        if outcome.get("ok"):
+            return json.dumps(outcome.get("result"), ensure_ascii=False,
+                              separators=(",", ":"))
+        error_payload = {"ok": False, "error": outcome.get("error")}
+        raise _ToolErrorResult(json.dumps(
+            error_payload, ensure_ascii=False, separators=(",", ":")))
 
 
 # ----------------------------------------------------------------------
@@ -446,14 +502,15 @@ def _iter_lines(instream: Any, *, limit: int = MAX_MESSAGE_BYTES) -> Iterable[Un
         yield raw_line
 
 
-def serve(instream: Any = None, outstream: Any = None, errstream: Any = None) -> int:
+def serve(instream: Any = None, outstream: Any = None, errstream: Any = None,
+          data_dir: Union[str, Path, None] = None) -> int:
     """Run the MCP stdio loop until input closes; returns the exit status."""
     input_stream = sys.stdin if instream is None else instream
     error_stream = sys.stderr if errstream is None else errstream
     real_stdout = sys.stdout if outstream is None else outstream
     saved_stdout = sys.stdout
     sys.stdout = error_stream
-    server = MCPServer()
+    server = MCPServer(data_dir=data_dir)
     try:
         try:
             for raw_line in _iter_lines(input_stream):
@@ -475,7 +532,8 @@ def serve(instream: Any = None, outstream: Any = None, errstream: Any = None) ->
 serve_stdio = serve
 
 
-def _serve_real_stdio(errstream: Any = None) -> int:
+def _serve_real_stdio(errstream: Any = None,
+                      data_dir: Union[str, Path, None] = None) -> int:
     """Run with fd 1/0 redirected for child-process isolation (#485 rework 2)."""
     saved_in = os.dup(0)
     saved_out = os.dup(1)
@@ -501,12 +559,14 @@ def _serve_real_stdio(errstream: Any = None) -> int:
     input_stream = os.fdopen(saved_in, "rb")
     output_stream = os.fdopen(saved_out, "wb", buffering=0)
     return serve(instream=input_stream, outstream=output_stream,
-                 errstream=sys.stderr if errstream is None else errstream)
+                 errstream=sys.stderr if errstream is None else errstream,
+                 data_dir=data_dir)
 
 
 def main(argv: Optional[Iterable[str]] = None, *,
          instream: Any = None, outstream: Any = None,
-         errstream: Any = None) -> int:
+         errstream: Any = None,
+         data_dir: Union[str, Path, None] = None) -> int:
     """Entry point for ``python -m folith.mcp [serve]``."""
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "serve":
@@ -518,5 +578,6 @@ def main(argv: Optional[Iterable[str]] = None, *,
         _stderr_write(sys.stderr, "usage: python -m folith.mcp [serve]")
         return 2
     if instream is None and outstream is None:
-        return _serve_real_stdio(errstream)
-    return serve(instream=instream, outstream=outstream, errstream=errstream)
+        return _serve_real_stdio(errstream, data_dir=data_dir)
+    return serve(instream=instream, outstream=outstream, errstream=errstream,
+                 data_dir=data_dir)
