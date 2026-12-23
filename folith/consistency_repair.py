@@ -303,7 +303,7 @@ def _rewrite_target(target: str, wrong_forms: Sequence[str],
             in_title = _title_enclosed(target, start, end)
             if usage == _terminology.USAGE_PLAIN and in_title:
                 continue
-            if any(a <= start and end <= b for a, b, _form in spans):
+            if any(a <= start and end <= b for a, b, _form, _title in spans):
                 continue
             spans.append((start, end, form, in_title))
     if not spans:
