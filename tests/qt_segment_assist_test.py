@@ -595,7 +595,7 @@ def test_the_save_note_button_hides_when_there_is_nothing_to_save():
     box.close()
 
 
-@pytest.mark.parametrize("lang", ["zh-CN", "en", "ar"])
+@pytest.mark.parametrize("lang", ["zh-CN", "en", "de", "es", "fr", "ru", "ar"])
 def test_placeholders_fit_at_1280_in_every_language(lang):
     """#765 / CX-92 blocker 3: no placeholder may be elided at 1280 px."""
     from PySide6.QtWidgets import QApplication
@@ -631,6 +631,16 @@ def test_placeholders_fit_at_1280_in_every_language(lang):
         view.close()
     finally:
         i18n.set_language(previous)
+
+
+def test_placeholders_fit_with_a_font_twice_as_wide(monkeypatch):
+    """Windows 和 Linux 的字体更宽：搜索框跟着字长变宽，提问框的提示写得短。"""
+    from PySide6.QtGui import QFontMetrics
+
+    real = QFontMetrics.horizontalAdvance
+    monkeypatch.setattr(QFontMetrics, "horizontalAdvance",
+                        lambda self, *args: real(self, *args) * 2)
+    test_placeholders_fit_at_1280_in_every_language("en")
 
 
 # --- B-135 / #764: row status, header alignment, offscreen hint, W-80 a11y --
