@@ -879,12 +879,69 @@ def _search_form(form: str, text: str,
     return text[start:end]
 
 
+def _alias_has_uncovered_occurrence(
+        entry: Mapping[str, Any], alias: str, text: str,
+        matcher: Optional['CompiledGlossary'],
+        entries: Optional[Iterable[Mapping[str, Any]]]) -> bool:
+    """Whether *alias* still occurs outside a longer entry's source span.
+
+    ``Miss Bennet`` may carry the standalone alias ``Bennet``.  When the
+    glossary also has ``Mr. Bennet`` / ``Mrs. Bennet``, every occurrence of
+    the shorter alias inside those longer, more specific entries belongs to
+    them, not to ``Miss Bennet``.  A standalone ``Bennet`` remains covered by
+    the alias (unless another longer entry fully contains that occurrence).
+    """
+    alias = str(alias or "").strip()
+    if not alias or not text:
+        return False
+    alias_spans = _form_spans(alias, text, matcher)
+    if not alias_spans:
+        return False
+    alias_cf = alias.casefold()
+    covers: List[Tuple[int, int]] = []
+    if entries:
+        for other in entries:
+            if other is entry or not isinstance(other, Mapping):
+                continue
+            if str(other.get("status") or "").lower() == "rejected":
+                continue
+            for form in matching_source_forms(other):
+                form_cf = form.casefold()
+                if (len(form) <= len(alias) or alias_cf not in form_cf):
+                    continue
+                covers.extend(_form_spans(form, text, matcher))
+    elif matcher is not None:
+        known_terms = set(getattr(matcher, "plain", ()) or ())
+        known_terms.update((getattr(matcher, "patterns", None) or {}).keys())
+        for form in known_terms:
+            form_cf = str(form).casefold()
+            if len(form) <= len(alias) or alias_cf not in form_cf:
+                continue
+            covers.extend(_form_spans(form, text, matcher))
+    if not covers:
+        return True
+    return any(not any(cs <= start and end <= ce for cs, ce in covers)
+               for start, end in alias_spans)
+
+
 def entry_matches(entry: Mapping[str, Any], text: str,
-                  matcher: Optional['CompiledGlossary'] = None) -> bool:
+                  matcher: Optional['CompiledGlossary'] = None,
+                  *, entries: Optional[Iterable[Mapping[str, Any]]] = None
+                  ) -> bool:
     if not text:
         return False
-    return any(_match_form(source, text, matcher)
-               for source in source_forms(entry))
+    source = str(entry.get("source") or "").strip()
+    if source and _match_form(source, text, matcher):
+        return True
+    aliases = [str(alias or "").strip()
+               for alias in entry.get("source_aliases") or []
+               if str(alias or "").strip() and str(alias).strip() != source]
+    if not aliases:
+        return False
+    if entries is None and matcher is None:
+        return any(_match_form(alias, text, matcher) for alias in aliases)
+    return any(_alias_has_uncovered_occurrence(
+        entry, alias, text, matcher, entries) for alias in aliases)
 
 
 # ---------------- 作品名级术语（书名号译法）与大小写变体匹配 ----------------
@@ -945,7 +1002,9 @@ def _title_case_form_hit(form: str, text: str,
 
 
 def entry_source_hit(entry: Mapping[str, Any], text: str,
-                     matcher: Optional['CompiledGlossary'] = None) -> bool:
+                     matcher: Optional['CompiledGlossary'] = None,
+                     *, entries: Optional[Iterable[Mapping[str, Any]]] = None
+                     ) -> bool:
     """术语原文是否命中文本；作品名级词条接受标题大小写变体，排除普通小写。
 
     本书自身书名/副标题核心概念（#863）按概念词处理，大小写/单复数/冠词
@@ -953,10 +1012,13 @@ def entry_source_hit(entry: Mapping[str, Any], text: str,
     """
     if not text:
         return False
+    if entries is not None and not (
+            is_work_title_entry(entry) and not is_core_concept_entry(entry)):
+        return entry_matches(entry, text, matcher, entries=entries)
     if is_work_title_entry(entry) and not is_core_concept_entry(entry):
         return any(_title_case_form_hit(form, text, matcher)
                    for form in matching_source_forms(entry))
-    return entry_matches(entry, text, matcher)
+    return entry_matches(entry, text, matcher, entries=entries)
 
 
 def preferred_owner_index(
@@ -2656,9 +2718,58 @@ def select_glossary_for_segments(
         for term in source_forms(e):
             explicit_owners.setdefault(term.casefold(), set()).add(index)
     hit_indexes: set = set()
+    primary_form_sets: List[set] = []
+    alias_form_sets: List[Dict[str, set]] = []
+    for entry in normalized:
+        primary_form_sets.append({
+            form.casefold()
+            for form in morphological_source_forms(str(entry.get("source") or ""))
+        })
+        aliases: Dict[str, set] = {}
+        source_key = str(entry.get("source") or "").strip().casefold()
+        for alias in entry.get("source_aliases") or []:
+            text = str(alias or "").strip()
+            if not text or text.casefold() == source_key:
+                continue
+            aliases[text.casefold()] = {
+                form.casefold() for form in morphological_source_forms(text)
+            }
+        alias_form_sets.append(aliases)
+
+    def _owner_hit(local_index: int, hits, owner: int,
+                   owner_terms: List[str]) -> bool:
+        if any(term.casefold() in primary_form_sets[owner]
+               for term in owner_terms):
+            return True
+        aliases = alias_form_sets[owner]
+        if not aliases:
+            return False
+        text = str(segments[local_index] or "")
+        hit_set = list(hits)
+        for term in owner_terms:
+            term_cf = term.casefold()
+            if not any(term_cf in forms for forms in aliases.values()):
+                continue
+            spans = _form_spans(term, text, None)
+            if not spans:
+                return True
+            covers: List[Tuple[int, int]] = []
+            for other in hit_set:
+                other_cf = other.casefold()
+                if other_cf == term_cf or len(other) <= len(term) \
+                        or term_cf not in other_cf:
+                    continue
+                covers.extend(_form_spans(other, text, None))
+            if not covers or any(
+                    not any(cs <= start and end <= ce for cs, ce in covers)
+                    for start, end in spans):
+                return True
+        return False
+
     concept = _concept_input(concept_decisions, state)
     entry_segments: Dict[int, List[int]] = {}
     for local_index, hits in enumerate(matched_terms):
+        terms_by_owner: Dict[int, List[str]] = {}
         for term in hits:
             # 最长/精确优先：若命中的词形正是某些条目的显式源词/别名，则只归属
             # 这些条目；仅当没有任何条目显式拥有它时，才按受控词形变体归属。
@@ -2666,11 +2777,15 @@ def select_glossary_for_segments(
             owners = sorted(explicit) if explicit is not None \
                 else term_owners.get(term, ())
             for owner in owners:
-                hit_indexes.add(owner)
-                if concept is not None:
-                    bucket = entry_segments.setdefault(owner, [])
-                    if not bucket or bucket[-1] != local_index:
-                        bucket.append(local_index)
+                terms_by_owner.setdefault(owner, []).append(term)
+        for owner, owner_terms in terms_by_owner.items():
+            if not _owner_hit(local_index, hits, owner, owner_terms):
+                continue
+            hit_indexes.add(owner)
+            if concept is not None:
+                bucket = entry_segments.setdefault(owner, [])
+                if not bucket or bucket[-1] != local_index:
+                    bucket.append(local_index)
     for index, e in enumerate(normalized):
         if e["status"] == "rejected" or index not in hit_indexes:
             continue
@@ -2905,21 +3020,68 @@ def glossary_changes_since(state: Dict[str, Any], old_hash: str) -> Optional[Lis
 
 
 def glossary_changes_affect_segments(state: Dict[str, Any], changes, indexes) -> bool:
-    """Unknown historic inputs remain conservatively stale."""
+    """Whether any of *changes* still affects the given segment indexes.
+
+    Alias matches covered by a more specific current entry do not count, and a
+    segment whose translation already satisfies a pure preferred-name rename is
+    not invalidated.  Unknown history stays conservative.
+    """
     if changes is None:
         return True
     pairs = state.get('pairs') or []
     paras = state.get('paras') or []
     if not indexes or any(i < 0 or i >= max(len(pairs), len(paras)) for i in indexes):
         return True
+    current = models.normalize_glossary(
+        (state.get('glossary_frozen') or {}).get('entries')
+        or state.get('glossary') or [])
+    context_entries = list(current)
+    seen_entries = {models._canonical_entry_json(entry)
+                    for entry in context_entries}
+    for entry in changes or ():
+        if not isinstance(entry, Mapping):
+            continue
+        canonical = models._canonical_entry_json(entry)
+        if canonical not in seen_entries:
+            seen_entries.add(canonical)
+            context_entries.append(entry)
+    matcher = compiled_glossary(context_entries)
+    cur_by_id = {str(entry.get('id') or ''): entry for entry in current}
+    cur_by_source = {entry['source'].casefold(): entry for entry in current}
+    change_list = [entry for entry in changes or ()
+                   if isinstance(entry, Mapping)]
     for i in indexes:
         source = str((pairs[i].get('source') if i < len(pairs) else '')
                      or (paras[i] if i < len(paras) else '') or '')
-        if any(i in (entry.get('occurrences') or []) or entry_matches(entry, source)
-               for entry in changes):
+        target = str(pairs[i].get('target') or '') if i < len(pairs) else ''
+        for entry in change_list:
+            if not entry_source_hit(entry, source, matcher,
+                                    entries=context_entries):
+                continue
+            old_entry = entry
+            new_entry = cur_by_id.get(str(entry.get('id') or '')) \
+                or cur_by_source.get(entry['source'].casefold())
+            if new_entry is not None and new_entry is not entry \
+                    and _semantic_entry_key(new_entry) != _semantic_entry_key(entry):
+                if _target_conforms_to_rename(old_entry, new_entry, target):
+                    continue
+                return True
+            # The entry from *changes* may already be the current/new side.
+            if new_entry is not None and _semantic_entry_key(new_entry) == \
+                    _semantic_entry_key(entry):
+                old_candidates = [
+                    other for other in change_list
+                    if other is not entry
+                    and _semantic_entry_key(other) != _semantic_entry_key(entry)
+                    and (str(other.get('id') or '') == str(entry.get('id') or '')
+                         or (str(other.get('source') or '').casefold()
+                             == str(entry.get('source') or '').casefold()))
+                ]
+                if old_candidates and any(_target_conforms_to_rename(
+                        old, entry, target) for old in old_candidates):
+                    continue
             return True
     return False
-
 
 def _semantic_entry_key(e: models.GlossaryEntry) -> str:
     """术语决策的语义键：source/target/preferred/behavior/status + 排序后的 forbidden。"""
@@ -2931,37 +3093,224 @@ def _semantic_entry_key(e: models.GlossaryEntry) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
-def stale_segments_for_glossary(state: Dict[str, Any]) -> List[int]:
-    """返回受冻结术语表变更影响的 segment indexes（纯函数，不修改状态）。
+def _entry_preferred_target(entry: Any) -> str:
+    if not isinstance(entry, Mapping):
+        return ""
+    return str(entry.get("preferred") or entry.get("target") or "").strip()
 
-    规则：
-    - pair 记录了 glossary_hash_used 时：按注入 entry 的语义变化精确判定；
-    - 无记录（旧任务 / 快速模式）时：保守扫描“当前冻结中新增或收紧的
-      锁定/保留约束”是否命中本段原文；
-    - 语义未变化的术语不使段落失效（不做整本失效）。
+
+def _target_conforms_to_rename(old_entry: Any, new_entry: Any,
+                               target: str) -> bool:
+    """True only when *target* is already compliant with a pure rename.
+
+    Missing, ambiguous, non-translate and non-preferred changes stay stale.
+    Old spellings covered by a longer new preferred spelling do not count as
+    remnants (``卡`` inside ``卡夫卡``); the reverse (``卡夫卡`` with new
+    ``卡``) still leaves an uncovered old span and stays stale.
     """
+    if not isinstance(old_entry, Mapping) or not isinstance(new_entry, Mapping):
+        return False
+    if str(old_entry.get("behavior") or "translate") != "translate" \
+            or str(new_entry.get("behavior") or "translate") != "translate":
+        return False
+    old_pref = _entry_preferred_target(old_entry)
+    new_pref = _entry_preferred_target(new_entry)
+    if not old_pref or not new_pref or old_pref.casefold() == new_pref.casefold():
+        return False
+    text = str(target or "")
+    if not text.strip():
+        return False
+    new_spans = _form_spans(new_pref, text, None)
+    if not new_spans:
+        return False
+    old_spans = _form_spans(old_pref, text, None)
+    if any(not any(ns <= start and end <= ne for ns, ne in new_spans)
+           for start, end in old_spans):
+        return False
+    forbidden: List[str] = []
+    for owner in (old_entry, new_entry):
+        for value in owner.get("forbidden") or []:
+            text_form = str(value or "").strip()
+            if text_form and text_form.casefold() != new_pref.casefold() \
+                    and text_form not in forbidden:
+                forbidden.append(text_form)
+    for form in forbidden:
+        for start, end in _form_spans(form, text, None):
+            if not any(ns <= start and end <= ne for ns, ne in new_spans):
+                return False
+    return True
+
+
+def target_satisfies_entry(entry: Any, target: str) -> bool:
+    """Conservative check that *target* uses this entry's current preferred form."""
+    if not isinstance(entry, Mapping):
+        return False
+    if str(entry.get("behavior") or "translate") != "translate":
+        return False
+    preferred = _entry_preferred_target(entry)
+    text = str(target or "")
+    if not preferred or not text.strip():
+        return False
+    preferred_spans = _form_spans(preferred, text, None)
+    if not preferred_spans:
+        return False
+    for value in entry.get("forbidden") or []:
+        form = str(value or "").strip()
+        if not form or form.casefold() == preferred.casefold():
+            continue
+        for start, end in _form_spans(form, text, None):
+            if not any(ns <= start and end <= ne
+                       for ns, ne in preferred_spans):
+                return False
+    return True
+
+
+def _current_counterpart(old_entry: Mapping[str, Any], *, current: Sequence[Any],
+                         cur_by_id: Mapping[str, Any],
+                         cur_by_source: Mapping[str, Any]
+                         ) -> Optional[Mapping[str, Any]]:
+    ce = cur_by_id.get(str(old_entry.get("id") or ""))
+    if ce is not None:
+        return ce
+    ce = cur_by_source.get(old_entry["source"].casefold())
+    if ce is not None:
+        return ce
+    old_forms = {form.casefold() for form in source_forms(old_entry)}
+    return next((entry for entry in current
+                 if old_forms & {form.casefold()
+                                 for form in source_forms(entry)}), None)
+
+
+def _pair_glossary_stale_details(
+        i: int, p: Mapping[str, Any], *, current: Sequence[Any],
+        cur_by_id: Mapping[str, Any], cur_by_source: Mapping[str, Any],
+        cur_matcher: CompiledGlossary,
+        previous: Optional[Sequence[Any]],
+        previous_by_source: Mapping[str, Any],
+        previous_matcher: Optional[CompiledGlossary],
+        legacy_changed: Sequence[Tuple[Any, Any]],
+        ver_by_hash: Mapping[Any, Sequence[Any]],
+        ver_matchers: Mapping[Any, CompiledGlossary],
+        version_source_maps: Mapping[Any, Mapping[str, Any]]
+        ) -> List[Dict[str, Any]]:
+    used_hash = p.get("glossary_hash_used")
+    used = ver_by_hash.get(used_hash) if used_hash else previous
+    used_by_source = (version_source_maps.get(used_hash, {})
+                      if used_hash else previous_by_source)
+    used_matcher = (ver_matchers.get(used_hash) if used_hash
+                    else previous_matcher)
+    src = str(p.get("source") or "")
+    target = str(p.get("target") or "")
+    pair_details: List[Dict[str, Any]] = []
+    seen_keys: set = set()
+    saw_source_candidate = False
+
+    def add_candidate(old_entry: Optional[Mapping[str, Any]],
+                      new_entry: Optional[Mapping[str, Any]]) -> None:
+        nonlocal saw_source_candidate
+        if not isinstance(new_entry, Mapping):
+            return
+        if old_entry is not None and \
+                _semantic_entry_key(old_entry) == _semantic_entry_key(new_entry):
+            return
+        saw_source_candidate = True
+        if old_entry is not None and _target_conforms_to_rename(
+                old_entry, new_entry, target):
+            return
+        old_pref = _entry_preferred_target(old_entry)
+        new_pref = _entry_preferred_target(new_entry)
+        entry_id = str(new_entry.get("id") or
+                       (old_entry.get("id") if old_entry else "") or "")
+        source = str(new_entry.get("source") or
+                     (old_entry.get("source") if old_entry else "") or "").strip()
+        key = (entry_id, source, new_pref, old_pref)
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        pair_details.append({
+            "index": i,
+            "entry_id": entry_id,
+            "source": source,
+            "preferred_target": new_pref,
+            "previous_target": old_pref,
+        })
+
+    if not used_hash and used is not None:
+        for old_entry, new_entry in legacy_changed:
+            if (entry_source_hit(old_entry, src, previous_matcher,
+                                 entries=previous)
+                    or entry_source_hit(new_entry, src, cur_matcher,
+                                        entries=current)):
+                add_candidate(old_entry, new_entry)
+    if used is not None:
+        used_id_map = {e["id"]: e for e in used}
+        pair_ids = set(p.get("glossary_entry_ids") or [])
+        for uid in pair_ids:
+            ue = used_id_map.get(uid)
+            if ue is None:
+                continue
+            if used_matcher is None or not entry_source_hit(
+                    ue, src, used_matcher, entries=used):
+                continue
+            ce = _current_counterpart(ue, current=current,
+                                      cur_by_id=cur_by_id,
+                                      cur_by_source=cur_by_source)
+            if ce is None:
+                continue
+            if _semantic_entry_key(ue) != _semantic_entry_key(ce):
+                add_candidate(ue, ce)
+        if not pair_ids:
+            for old_entry in used:
+                if not entry_source_hit(old_entry, src, used_matcher,
+                                        entries=used):
+                    continue
+                ce = _current_counterpart(old_entry, current=current,
+                                          cur_by_id=cur_by_id,
+                                          cur_by_source=cur_by_source)
+                if ce is not None and \
+                        _semantic_entry_key(old_entry) != _semantic_entry_key(ce):
+                    add_candidate(old_entry, ce)
+    if not pair_details and not saw_source_candidate:
+        for key, ce in cur_by_source.items():
+            old = used_by_source.get(key)
+            old_enforced = bool(old and (old["behavior"] == "preserve"
+                                         or old["status"] == "locked"))
+            new_enforced = ce["behavior"] == "preserve" \
+                or ce["status"] == "locked"
+            if new_enforced and not old_enforced \
+                    and entry_source_hit(ce, src, cur_matcher,
+                                         entries=current):
+                add_candidate(old, ce)
+    if not pair_details and not saw_source_candidate and not used_hash \
+            and p.get("stale_due_to_glossary"):
+        pair_details.append({
+            "index": i, "entry_id": "", "source": "",
+            "preferred_target": "", "previous_target": "",
+        })
+    return pair_details
+
+
+def glossary_stale_details(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Affected segments with the changed entry that still blocks them."""
     pairs = state.get("pairs") or []
     frozen = state.get("glossary_frozen") or {}
     versions = [v for v in (state.get("glossary_versions") or [])
                 if isinstance(v, dict)]
     current = models.normalize_glossary(frozen.get("entries") or [])
     cur_by_source = {e["source"].casefold(): e for e in current}
+    cur_by_id = {str(e.get("id") or ""): e for e in current}
     ver_by_hash = {
         v.get("glossary_hash"): models.normalize_glossary(v.get("entries") or [])
         for v in versions
     }
-    # Legacy pairs lack the version used at translation time.  When updating an
-    # existing frozen glossary, compare against the immediately preceding
-    # version instead of treating every unchanged locked entry as newly added.
     previous = models.normalize_glossary(versions[-2].get('entries') or []) \
         if len(versions) >= 2 else None
     previous_by_source = {e['source'].casefold(): e for e in previous or []}
+    previous_matcher = compiled_glossary(previous) if previous is not None else None
     legacy_changed = [(old, cur_by_source[key])
                       for key, old in previous_by_source.items()
                       if key in cur_by_source and
                       _semantic_entry_key(old) != _semantic_entry_key(cur_by_source[key])]
-    # Phase 8：这里的形状是「每个 pair 重扫整张当前术语表」，是全局最坏的一处扫描
-    # （pairs × G）。每张版本表各自一份已编译视图，键是内容修订号，不会串用。
     cur_matcher = compiled_glossary(current)
     ver_matchers = {
         digest: compiled_glossary(entries)
@@ -2969,56 +3318,21 @@ def stale_segments_for_glossary(state: Dict[str, Any]) -> List[int]:
     }
     version_source_maps = {digest: {e['source'].casefold(): e for e in entries}
                            for digest, entries in ver_by_hash.items()}
-    stale: List[int] = []
-    for i, p in enumerate(pairs):
-        used_hash = p.get("glossary_hash_used")
-        used = ver_by_hash.get(used_hash) if used_hash else previous
-        used_by_source = version_source_maps.get(used_hash, {}) if used_hash else previous_by_source
-        used_matcher = ver_matchers.get(used_hash) if used_hash else None
-        src = p.get("source") or ""
-        affected = bool(not used_hash and p.get('stale_due_to_glossary'))
-        if not used_hash and used is not None and not affected:
-            # A changed preference matters for existing translations even when
-            # old jobs did not record individual injected entry IDs.
-            for old_entry, new_entry in legacy_changed:
-                if entry_matches(old_entry, src) or entry_matches(new_entry, src):
-                    affected = True
-                    break
-        if used is not None:
-            used_id_map = {e["id"]: e for e in used}
-            for uid in set(p.get("glossary_entry_ids") or []):
-                ue = used_id_map.get(uid)
-                if ue is None:
-                    continue
-                if used_matcher is None or \
-                        not entry_matches(ue, src, used_matcher):
-                    continue  # 注入是批次级的；只有本段实际出现该术语才算依赖
-                ce = cur_by_source.get(ue["source"].casefold())
-                if ce is None:
-                    ce = next((entry for entry in current
-                               if ue['source'].casefold() in
-                               {form.casefold() for form in source_forms(entry)}), None)
-                if ce is None:
-                    continue  # 约束被移除：不算失效
-                if _semantic_entry_key(ue) != _semantic_entry_key(ce):
-                    affected = True
-                    break
-        if not affected:
-            # 新增或收紧的约束命中本段原文 -> 失效
-            for key, ce in cur_by_source.items():
-                old = used_by_source.get(key)
-                old_enforced = bool(old and (old["behavior"] == "preserve"
-                                             or old["status"] == "locked"))
-                new_enforced = ce["behavior"] == "preserve" \
-                    or ce["status"] == "locked"
-                if new_enforced and not old_enforced \
-                        and entry_matches(ce, src, cur_matcher):
-                    affected = True
-                    break
-        if affected:
-            stale.append(i)
-    return stale
+    details: List[Dict[str, Any]] = []
+    for i, pair in enumerate(pairs):
+        details.extend(_pair_glossary_stale_details(
+            i, pair, current=current, cur_by_id=cur_by_id,
+            cur_by_source=cur_by_source, cur_matcher=cur_matcher,
+            previous=previous, previous_by_source=previous_by_source,
+            previous_matcher=previous_matcher, legacy_changed=legacy_changed,
+            ver_by_hash=ver_by_hash, ver_matchers=ver_matchers,
+            version_source_maps=version_source_maps))
+    return details
 
+
+def stale_segments_for_glossary(state: Dict[str, Any]) -> List[int]:
+    """返回受冻结术语表变更影响、且译文仍需复核的 segment indexes。"""
+    return sorted({int(item["index"]) for item in glossary_stale_details(state)})
 
 # ---------------- 术语 QA（entry_id / segment_id 级）----------------
 
@@ -3133,6 +3447,8 @@ def check_glossary_compliance(
         if not _scope_applies(e, segment_id, section_profile):
             continue
         if e["behavior"] == "preserve":
+            if not entry_source_hit(e, src, matcher, entries=normalized):
+                continue
             forms = source_forms(e)
             matched_forms = [form for form in forms if matcher.matches(form, src)]
             if not matched_forms:
@@ -3172,7 +3488,8 @@ def check_glossary_compliance(
                     preferred = decision.get("preferred_target")
             # 作品名级词条（书名号译名）按大小写精确匹配，避免把同形普通词
             # 当成作品名报违规（见 is_work_title_entry）。
-            source_hit = entry_source_hit(e, src, matcher)
+            source_hit = entry_source_hit(e, src, matcher,
+                                          entries=normalized)
             if source_hit and preferred \
                     and not preferred_present(e, preferred, src, tgt,
                                               matcher, preferred_owners):
@@ -3325,7 +3642,7 @@ def detect_glossary_conflicts(
             if not isinstance(p, Mapping):
                 continue
             src, tgt = str(p.get("source") or ""), str(p.get("target") or "")
-            if not entry_source_hit(e, src, matcher):
+            if not entry_source_hit(e, src, matcher, entries=normalized):
                 continue
             if not tgt.strip():
                 continue
@@ -3431,7 +3748,7 @@ def terminology_consistency_summary(
             if not isinstance(p, Mapping):
                 continue
             src, tgt = str(p.get("source") or ""), str(p.get("target") or "")
-            if not entry_source_hit(e, src, matcher):
+            if not entry_source_hit(e, src, matcher, entries=normalized):
                 continue
             if not _entry_scope_allows(e, int(i), sections):
                 continue

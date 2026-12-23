@@ -1709,8 +1709,13 @@ class ReviewPanel(QWidget):
         else:
             self._reset_confirm_arm()
         self._advance_hint = self._next_item_id()
+        finding_ids = [str(item.get("finding_id") or "")]
+        if item.get("term_card"):
+            grouped = [str(fid) for fid in item.get("finding_ids") or [] if fid]
+            if grouped:
+                finding_ids = grouped
         self.resolveRequested.emit(
-            [str(item.get("finding_id") or "")], action, self.note_edit.text().strip())
+            finding_ids, action, self.note_edit.text().strip())
 
     def _emit_apply(self) -> None:
         self._reset_confirm_arm()

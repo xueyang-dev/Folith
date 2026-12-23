@@ -176,7 +176,8 @@ def _entry_usage(entry: Mapping[str, Any], entries: Sequence[Mapping[str, Any]])
 
 
 def _source_hit(entry: Mapping[str, Any], source: str, usage: str,
-                matcher: Optional[_terminology.CompiledGlossary] = None) -> bool:
+                matcher: Optional[_terminology.CompiledGlossary] = None,
+                entries: Optional[Sequence[Mapping[str, Any]]] = None) -> bool:
     if not source:
         return False
     if usage == _terminology.USAGE_WORK_TITLE:
@@ -185,7 +186,8 @@ def _source_hit(entry: Mapping[str, Any], source: str, usage: str,
     if usage == _terminology.USAGE_PLAIN:
         return any(_terminology.term_matches(form, source, usage=usage)
                    for form in _terminology.source_forms(entry))
-    return _terminology.entry_source_hit(entry, source, matcher)
+    return _terminology.entry_source_hit(entry, source, matcher,
+                                         entries=entries)
 
 
 def _decision_for(entry: Mapping[str, Any], state: Mapping[str, Any],
@@ -465,7 +467,7 @@ def _glossary_suggestion(entry: Mapping[str, Any], state: Mapping[str, Any],
         section_id = _section_for(profile, index)
         if not _scope_applies(entry, index, section_id):
             continue
-        if not _source_hit(entry, source, usage, matcher):
+        if not _source_hit(entry, source, usage, matcher, entries=entries):
             continue
         approved = approved_document
         exception = _decision_exception(decision, index, section_id)
