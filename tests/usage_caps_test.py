@@ -313,3 +313,51 @@ def test_a_run_pauses_at_the_cap_and_resumes_without_redoing_work(
     finally:
         host_harness._stop_gateway(server, thread)
         core._workflow_errors.reset(job_id)
+
+def test_reserved_request_finishes_after_cap_latch_and_unsent_slot_refunds(task):
+    from folith import model_roles, workflow_errors
+
+    usage_caps.set_caps(JOB, max_calls=5)
+    sent = []
+    latched = [False]
+
+    def fake(*args, **kwargs):
+        if not latched[0]:
+            latched[0] = True
+            with pytest.raises(usage_caps.UsageCapReachedError):
+                workflow_errors.raise_if_fatal(usage_caps.cap_error("cap"), JOB)
+        workflow_errors.check(JOB)  # active reservation bypasses the cap latch
+        sent.append(1)
+        return "ok"
+
+    tracked = usage.tracked_call(fake, {}, role="translation")
+    role_call = model_roles.make_role_call(
+        tracked, {"provider": "P", "model": "m"}, job_id=JOB)
+    core._RUNTIME_CTX.job_id = JOB
+    assert role_call("p", "k", "m", "s", "u") == "ok"
+    assert len(sent) == 1
+    assert usage_caps.status(JOB)["calls"] == 1
+
+    with pytest.raises(usage_caps.UsageCapReachedError):
+        role_call("p", "k", "m", "s", "u")
+    assert len(sent) == 1 and usage_caps.status(JOB)["calls"] == 1
+
+    workflow_errors.reset(JOB)
+    (core.job_dir(JOB) / usage_caps.COUNTER_FILE).unlink(missing_ok=True)
+    usage_caps.set_caps(JOB, max_calls=1)
+
+    def unsent(*args, **kwargs):
+        raise RuntimeError("blocked before dispatch")
+
+    blocked = usage.tracked_call(unsent, {}, role="translation")
+    with pytest.raises(RuntimeError):
+        blocked("p", "k", "m", "s", "u")
+    refunded = usage_caps.status(JOB)
+    assert refunded["calls"] == 0 and refunded["tokens"] == 0
+
+    def ok(*args, **kwargs):
+        return "ok"
+
+    assert usage.tracked_call(ok, {}, role="translation")(
+        "p", "k", "m", "s", "u") == "ok"
+    assert usage_caps.status(JOB)["calls"] == 1
