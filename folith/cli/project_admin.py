@@ -69,6 +69,7 @@ def dispatch(ns: Any, json_mode: bool, events: Any = None) -> int:
         DataDirUnusableError,
         resolve_data_dir,
     )
+    from folith.store_lock import StoreLockTimeout  # noqa: PLC0415
 
     action = str(getattr(ns, "action", "list") or "list")
     if action != "create":
@@ -131,6 +132,13 @@ def dispatch(ns: Any, json_mode: bool, events: Any = None) -> int:
                               exc.code, "projects", ns, data_dir_text)),
             details=getattr(exc, "details", None),
             extra=getattr(exc, "extra", None))
+    except StoreLockTimeout as exc:
+        if events is not None:
+            events.error_code = "lock_timeout"
+        return entry._emit_error(
+            "lock_timeout", str(exc), json_mode=json_mode, command="projects",
+            hint="项目列表正被另一个 Folith 进程占用；请稍后重试。",
+            next_command=entry.schema_command("projects", data_dir_text))
     except Exception as exc:  # noqa: BLE001 - never leak raw traceback/credentials
         if events is not None:
             events.error_code = "internal_error"

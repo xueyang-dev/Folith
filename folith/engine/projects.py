@@ -173,10 +173,10 @@ def create_project(name, description="", *, source_lang="", target_lang=""):
     ID 是现场生成的 UUIDv4，**不由名称派生**：改名不换 ID，同名不同项目也不会
     互相覆盖。名称仍要求唯一（人工入口用名称检索）。
 
-    The record itself is written under the new project's own transaction lock in
-    :func:`_create_project_record`; a cross-process *name* uniqueness race (two
-    surfaces creating the same name at the same instant) remains a documented,
-    pre-existing limitation of the name index, not of the state store.
+    创建过程持有固定名字的跨进程锁（``projects/.locks/create.project.lock``），
+    锁内重新校验名称唯一性后再写入新项目记录；并发创建同名项目时只有一个会
+    成功，其余得到同名 ``ValueError``。记录本身仍在新项目自己的事务锁内写入
+    （:func:`_create_project_record`）。
     """
     lock_path = _store_lock.project_lock_path(
         _project.projects_root(_c.OUTPUT_DIR), "create")

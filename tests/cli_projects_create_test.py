@@ -29,10 +29,15 @@ def _env(data_dir: Path) -> dict[str, str]:
     return env
 
 
-def _run_cli(args: list[str], data_dir: Path) -> subprocess.CompletedProcess[str]:
+def _run_cli(args: list[str], data_dir: Path,
+             extra_env: dict[str, str] | None = None
+             ) -> subprocess.CompletedProcess[str]:
+    env = _env(data_dir)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [sys.executable, "-m", "folith.cli", *args],
-        cwd=str(ROOT), env=_env(data_dir), capture_output=True, text=True,
+        cwd=str(ROOT), env=env, capture_output=True, text=True,
         encoding="utf-8", check=False)
 
 
@@ -348,3 +353,48 @@ def test_projects_create_failure_uses_create_specific_hint(tmp_path, monkeypatch
     assert error["code"] == "internal_error"
     assert "创建项目失败" in error["hint"]
     assert "读取失败" not in error["hint"]
+
+
+def test_projects_create_lock_timeout_is_retriable_lock_timeout(tmp_path):
+    import threading
+
+    from folith import project as project_model
+    from folith import store_lock
+
+    data_dir = tmp_path / "locked-data"
+    data_dir.mkdir()
+    lock_path = store_lock.project_lock_path(
+        project_model.projects_root(data_dir.resolve()), "create")
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold_lock():
+        with store_lock.mutation_lock(lock_path, timeout=5.0):
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    assert held.wait(5)
+    try:
+        result = _run_cli(
+            [*_create_args("等锁项目", extra=["--data-dir", str(data_dir)])],
+            data_dir,
+            extra_env={
+                "FOLIOTHREAD_STATE_LOCK_TIMEOUT": "0.05",
+                "FOLITH_OUTPUT_DIR": str(data_dir),
+            })
+    finally:
+        release.set()
+        holder.join(10)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    payload = _json(result)
+    error = payload["error"]
+    assert payload["command"] == "projects"
+    assert error["code"] == "lock_timeout"
+    assert "稍后" in error["hint"]
+    assert "检查数据目录" not in error["hint"]
+    projects_root = data_dir / "projects"
+    assert not projects_root.exists() or not [
+        path for path in projects_root.iterdir()
+        if path.is_dir() and path.name != ".locks"]
