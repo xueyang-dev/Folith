@@ -178,13 +178,19 @@ def sync_inline_footer(view) -> bool:
         text = i18n.tr('● 未保存')
     else:
         text = ""
-    view.inline_editor.state_label.setText(text)
-    view.inline_editor.state_label.setProperty("error", "true" if stale else "false")
-    style_module.repolish(view.inline_editor.state_label)
-    view.discard_draft_button.setVisible(has_draft)
+    state_label = view.inline_editor.state_label
+    if state_label.text() != text:
+        state_label.setText(text)
+    error_value = "true" if stale else "false"
+    if state_label.property("error") != error_value:
+        state_label.setProperty("error", error_value)
+        style_module.repolish(state_label)
+    discard = view.discard_draft_button
+    if discard.isHidden() == bool(has_draft):
+        discard.setVisible(has_draft)
     was = view.inline_editor.footer.isVisibleTo(view.inline_editor)
-    view.inline_editor.set_footer_visible(visible)
     if was != visible:
+        view.inline_editor.set_footer_visible(visible)
         view._place_inline_editor()
     _save_timing.record_active("projection.sync_inline_footer", started)
     return was != visible
@@ -199,10 +205,16 @@ def mark_saved(view, index: int) -> None:
         sync_inline_footer(view)
 
     def clear() -> None:
-        if getattr(view, "_saved_ack", None) == (view.job_id, int(index)):
-            view._saved_ack = None
-            if view._current_index == int(index):
-                sync_inline_footer(view)
+        if getattr(view, "_saved_ack", None) != (view.job_id, int(index)):
+            return
+        window = view.window()
+        if _worker_busy(window):
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(100, view, clear)
+            return
+        view._saved_ack = None
+        if view._current_index == int(index):
+            sync_inline_footer(view)
 
     from PySide6.QtCore import QTimer
     QTimer.singleShot(1500, view, clear)
@@ -294,9 +306,180 @@ def apply_saved_edit(view, index: int, state: dict) -> None:
             view._sync_drafts_banner()
             view._sync_selection_count()
             if view._current_index == index and not view.has_unsaved_editor_text():
-                view._render_segment_detail()
+                render_saved_detail(view, index, state)
     view._mark_delivery_stale(clear_blocking=False)
     _save_timing.record_active("projection.apply_saved_edit", started)
+
+
+def _set_label_text(label, text: str) -> None:
+    if label is not None and label.text() != text:
+        label.setText(text)
+
+
+def fact_terms_text(view, pair_now: dict) -> str:
+    """The translated-term summary shown in the inspector facts row."""
+    # `core.translation_terms_for_pair` returns [(source, target, kind), …],
+    # not dicts; accepting both keeps old synthetic states readable.
+    terms = (adapter.core.translation_terms_for_pair(view._state, pair_now)
+             if pair_now.get("glossary_entry_ids") else [])
+    labels = []
+    for item in terms[:6]:
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            labels.append(f"{item[0]} → {item[1]}")
+        elif isinstance(item, dict):
+            labels.append(str(item.get("target") or item.get("source") or ""))
+        else:
+            labels.append(str(item))
+    return "、".join(label for label in labels if label) or "—"
+
+
+def segment_status_info(view, row, position: int):
+    """Shared status-line text/tone and source label for full and saved detail."""
+    from folith.qt import views as _views
+
+    readonly = adapter.segment_is_readonly(view._state, row.index)
+    status_text = (i18n.tr("正在保存…") if row.index in view._pending_saved
+                   else row.status)
+    parts = [f"{position + 1}/{len(view._rows)}" if position >= 0 else "—",
+             status_text]
+    if readonly:
+        parts.append(i18n.tr("已锁定（只读）"))
+    if row.human_edited and row.status != i18n.tr("人工修改"):
+        parts.append(i18n.tr("人工修改"))
+    if row.has_draft:
+        parts.append(i18n.tr("⚠ 草稿基于旧译文，提交会覆盖较新的文本")
+                     if row.stale_draft else i18n.tr("有未提交草稿"))
+    pairs_now = (view._state or {}).get("pairs") or []
+    pair_now = pairs_now[row.index] if 0 <= row.index < len(pairs_now) else {}
+    source_label, source_note = _views.translation_source_label(
+        pair_now, human_edited=row.human_edited)
+    error = (getattr(view, "_save_errors", {}) or {}).get(row.index)
+    if error:
+        return (" · ".join(parts) + " · " + i18n.tr('保存失败：{v0}', v0=error),
+                "error", source_label, pair_now)
+    text = " · ".join(parts)
+    if source_note:
+        text += " · " + source_note
+    elif bool(pair_now.get("from_tm")) and not row.human_edited:
+        text += " · " + i18n.tr('来自翻译记忆')
+    return text, _views._segment_status_tone(row), source_label, pair_now
+
+
+def render_saved_detail(view, index: int, state: dict | None = None) -> None:
+    """Incremental detail update after one saved edit.
+
+    Refresh everything derived from the saved row's target, human_edited,
+    excluded/readonly state or status.  Source-only panels (terms, context, TM)
+    wait for the projection refresh.
+    """
+    row = view._rows_by_index.get(index)
+    if row is None:
+        return
+    from . import segment_lock_ui
+    position = view._pos_by_index.get(index, -1)
+    readonly = adapter.segment_is_readonly(view._state, row.index)
+    segment_lock_ui.sync_action(view, row)
+    editable = not row.excluded and not readonly
+    view.target_edit.setReadOnly(readonly)
+    view.submit_button.setEnabled(editable)
+    view.copy_source_button.setEnabled(editable)
+    view.review_button.setEnabled(not row.excluded)
+    view.retranslate_button.setEnabled(editable)
+    view.assist_retranslate.setEnabled(editable)
+    view._sync_exclude_action(enabled=editable, excluded=bool(row.excluded))
+    view._sync_structure_menu(row)
+    view.restore_button.setVisible(bool(row.human_edited) and not row.excluded)
+    status_text, tone, source_label, pair_now = segment_status_info(
+        view, row, position)
+    if view.segment_status.text() != status_text or view.segment_status.tone() != tone:
+        view.segment_status.set_status(status_text, tone)
+    _set_label_text(view.fact_state, row.status)
+    _set_label_text(view.fact_review,
+                    i18n.tr("已审校") if row.reviewed else i18n.tr("未审校"))
+    _set_label_text(view.fact_source, source_label)
+    record = view._excluded_by_index.get(row.index) or {}
+    reason = str(record.get("reason") or "")
+    excluded_text = (i18n.tr('已排除（{v0}）', v0=reason) if reason
+                     else (i18n.tr("已排除") if row.excluded else i18n.tr("未排除")))
+    _set_label_text(view.fact_excluded, excluded_text)
+    _set_label_text(view.fact_terms, fact_terms_text(view, pair_now))
+    analyzing = view._analyzing_index == row.index
+    can_analyze = bool(str(row.target or "").strip()) and not row.excluded
+    view.analyze_button.setEnabled(can_analyze and not analyzing)
+    view.analyze_button.setText(i18n.tr('点评中…') if analyzing else i18n.tr('点评'))
+    status_state = state if isinstance(state, dict) and state else view._state
+    all_findings = view._findings_by_segment.get(row.index, [])
+    open_count = sum(1 for item in all_findings if not item.get("resolved"))
+    resolved_count = len(all_findings) - open_count
+    queue = segment_review_items(view, row.index)
+    decisions = adapter.segment_decisions(
+        status_state, row.index, findings=all_findings,
+        source_quality_blocked=bool(view._source_flags_by_segment.get(row.index)))
+    view.attention_list.set_items(queue, decisions, resolved_count)
+    attention = len(queue) + len(decisions)
+    view.attention_label.setText(
+        i18n.tr('需要注意 · {v0}', v0=attention) if attention
+        else i18n.tr('需要注意'))
+    view.attention_label.setVisible(bool(attention))
+    view.attention_list.setVisible(bool(attention))
+    try:
+        candidates = adapter.segment_candidates(view.job_id, row.index, status_state)
+    except Exception:  # noqa: BLE001 - candidates are optional hints
+        candidates = []
+    view.candidate_box.set_candidates(candidates)
+    view._sync_operation_panel()
+    view._decorate_current_row()
+
+
+def _saved_row_rect(view, index: int):
+    position = view._pos_by_index.get(index)
+    if position is None:
+        return None
+    table = view.segment_list
+    model = table.model()
+    if position < 0 or position >= model.rowCount() or model.columnCount() <= 0:
+        return None
+    left = table.visualRect(model.index(position, 0))
+    right = table.visualRect(model.index(position, model.columnCount() - 1))
+    rect = left.united(right) if left.isValid() and right.isValid() else left
+    return rect if rect.isValid() else None
+
+
+def _worker_busy(window) -> bool:
+    """True while a background save or projection may still hold the GIL."""
+    if window is None:
+        return False
+    if (getattr(window, "_save_projection_in_flight", False)
+            or getattr(window, "_save_projection_pending", None) is not None):
+        return True
+    pending = getattr(window, "edits_pending", None)
+    return bool(pending()) if callable(pending) else False
+
+
+def confirm_saved(view, index: int) -> None:
+    """Acknowledge persistence in the row, repainting only that row."""
+    from PySide6.QtCore import QTimer
+
+    saved = view.row_delegate.saved
+
+    def update_row() -> None:
+        rect = _saved_row_rect(view, index)
+        if rect is not None:
+            view.segment_list.viewport().update(rect)
+
+    def finished() -> None:
+        if saved.get(index) != 1.0:
+            return
+        if _worker_busy(view.window()):
+            QTimer.singleShot(40, view, finished)
+            return
+        saved.pop(index, None)
+        update_row()
+
+    saved[index] = 1.0
+    update_row()
+    QTimer.singleShot(400, view, finished)
+    mark_saved(view, index)
 
 
 def mark_delivery_stale(view, *, clear_blocking: bool = True) -> None:

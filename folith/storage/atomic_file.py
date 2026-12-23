@@ -234,6 +234,14 @@ def read_shared_bytes(path) -> bytes:
     return _retry_windows_read(path, read)
 
 
+def read_shared_bytes_or_none(path):
+    """``read_shared_bytes``, with a file that is really absent as ``None``."""
+    try:
+        return read_shared_bytes(path)
+    except FileNotFoundError:
+        return None
+
+
 def stat_shared(path):
     """Keep a replacement gap from being reported as a missing task."""
     return _retry_windows_read(path, Path(path).stat)

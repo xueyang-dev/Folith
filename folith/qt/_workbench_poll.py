@@ -25,6 +25,9 @@ from ._workbench_review_render import review_facts_live
 
 
 class _WorkbenchPollMixin:
+    #: Let the save completion repaint finish before worker projections start.
+    SAVE_PROJECTION_DELAY_MS = 80
+
     # ================= workbench =================
     def _poll(self) -> None:
         if self._opening_job_id:
@@ -258,10 +261,11 @@ class _WorkbenchPollMixin:
         self._save_projection_pending = (
             self._save_projection_token, job_id, dict(state), timing_seq)
         _save_timing.mark_waiting(timing_seq)
-        # Start the background projection after the current save callback has
-        # returned: the worker's CPU work must not compete for the GIL while
-        # the GUI is finishing its post-save refresh.
-        self._later(0, self._kick_save_projection)
+        # Start the background projection after the post-save UI has painted.
+        # Its Python work competes for the GIL with every Python paintEvent;
+        # starting it in the same event-loop turn stretched a 10 ms repaint to
+        # 50+ ms locally and to more than a second on Windows (#1009/OC-396).
+        self._later(self.SAVE_PROJECTION_DELAY_MS, self._kick_save_projection)
 
     def _kick_save_projection(self) -> None:
         if self._save_projection_in_flight or not self._save_projection_pending:
