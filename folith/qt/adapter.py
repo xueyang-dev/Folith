@@ -1451,6 +1451,7 @@ def task_setup_view(config: EngineConfig, job_id: str,
         # #759: the panel needs to know a task is brand new so a remembered
         # delivery selection can seed it (a started task keeps its saved config).
         "pending": pending,
+        "book_bible_approval_enabled": _task_setup.approval_switch_enabled(state),
         "is_pdf": filename.lower().endswith(".pdf"),
         "is_docx": core.original_format_docx_applicable(filename),
         "target_lang": str(_pick(state, "target_lang", config.target_lang)),
@@ -1524,6 +1525,7 @@ def apply_task_setup(config: EngineConfig, job_id: str, setup: dict, *,
         "delivery_config": delivery,
         # 空串 = 自动识别（不给视觉模型语言提示）。
         "source_lang": str(setup.get("source_lang") or ""),
+        "book_bible_approval_enabled": _task_setup.approval_switch_enabled(setup),
     }
     if setup.get("is_pdf"):
         ocr = dict(setup.get("ocr") or {})

@@ -29,7 +29,7 @@ from folith.application.settings import (
     SettingsSources,
     resolve_effective_settings,
 )
-from folith.application.task_setup import PANEL_STATE_KEYS
+from folith.application.task_setup import PANEL_STATE_KEYS, apply_approval_switch
 
 
 class ApplicationError(RuntimeError):
@@ -302,13 +302,15 @@ def apply_task_setup(
         # decision win is right for resume and exactly wrong for preparation.)
         contract = JobConfig.from_settings(resolve_effective_settings(
             as_settings_sources(values).with_state({})))
+        explicit = dict(as_settings_sources(values).explicit or {})
+        if "book_bible_approval_enabled" in explicit:
+            apply_approval_switch(state, explicit["book_bible_approval_enabled"])
         if persist_delivery:
             state["delivery_config"] = dict(contract.delivery_config)
         if persist_strategy:
             _apply_task_defaults(state, contract, include_delivery=persist_delivery)
             # The panel's own round-trip keys: the resolver reads some of them back,
             # the rest only let the panel reopen with the user's choices intact.
-            explicit = dict(as_settings_sources(values).explicit or {})
             if "ocr_backend" in explicit:
                 state.pop("ocr_backend_requested", None)
                 state.pop("ocr_fallback_notice", None)
