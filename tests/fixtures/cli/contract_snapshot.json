@@ -16939,7 +16939,7 @@
       "usage_cap_reached": {
         "exit_code": 3,
         "meaning": "本任务用量已达上限并暂停；调高上限后可续译，已完成译文不重做",
-        "next_command": "folith resume <job> --json"
+        "next_command": "folith resume JOB --json"
       }
     },
     "schema_version": 1

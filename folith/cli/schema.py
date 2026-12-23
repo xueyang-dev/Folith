@@ -2124,7 +2124,7 @@ ERRORS.update({
     "usage_cap_reached": {
         "exit_code": 3,
         "meaning": "本任务用量已达上限并暂停；调高上限后可续译，已完成译文不重做",
-        "next_command": "folith resume <job> --json",
+        "next_command": "folith resume JOB --json",
     },
     "job_busy": {"exit_code": 1, "meaning": "任务正由 GUI 或另一进程运行",
                  "next_command": "folith jobs --json"},
