@@ -1609,8 +1609,9 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
     if command == "bench":
         return _dispatch_bench(ns, json_mode, emitter)
     if command in registry.REGISTERED_COMMANDS:
+        action = str(getattr(ns, "action", "") or "")
         if not (command in PROJECT_QUERY_COMMAND_NAMES
-                and str(getattr(ns, "action", "") or "") != "import"):
+                and action not in ("import", "export")):
             return registry.dispatch(command, ns, json_mode, emitter)
     from folith.application import (  # noqa: PLC0415
         DataDirUnusableError,

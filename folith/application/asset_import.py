@@ -333,6 +333,7 @@ def _tbx_entries_with_locations(data: bytes, expected: str) -> dict:
     root, lines = _parse_xml_with_lines(data, "termEntry")
     accepted: list[int] = []
     aliases: list[list[str]] = []
+    metadata: list[dict] = []
     rejected: list[dict] = []
     ordinal = 0
     for term_entry in root.iter():
@@ -362,7 +363,63 @@ def _tbx_entries_with_locations(data: bytes, expected: str) -> dict:
                 continue
         accepted.append(line)
         aliases.append(_tbx_source_aliases(term_entry, pairs[0][0], source))
-    return {"accepted": accepted, "aliases": aliases, "rejected": rejected}
+        metadata.append(_tbx_entry_metadata(term_entry))
+    return {"accepted": accepted, "aliases": aliases,
+            "metadata": metadata, "rejected": rejected}
+
+
+def _tbx_entry_metadata(term_entry: Any) -> dict:
+    """Read fields the C3 preview normally drops from TBX (for round-trips)."""
+    extras: dict = {}
+    forbidden: list[str] = []
+    for node in term_entry.iter():
+        name = _glossary._local_name(node.tag)
+        if name == "termGrp":
+            terms = [
+                "".join(child.itertext()).strip()
+                for child in node.iter()
+                if _glossary._local_name(child.tag) == "term"
+                and "".join(child.itertext()).strip()
+            ]
+            status = ""
+            for child in node.iter():
+                if _glossary._local_name(child.tag) != "termNote":
+                    continue
+                if str(child.get("type") or "").strip().casefold() == "termstatus":
+                    status = "".join(child.itertext()).strip().casefold()
+            if status in {"prohibited", "forbidden"}:
+                forbidden.extend(terms)
+        elif name == "termNote":
+            note_type = str(node.get("type") or "").strip().casefold()
+            value = "".join(node.itertext()).strip()
+            if not value:
+                continue
+            if note_type == "folith:behavior":
+                lowered = value.casefold()
+                if lowered in _models.BEHAVIORS:
+                    extras["behavior"] = lowered
+            elif note_type == "termstatus":
+                raw = value.casefold()
+                if raw in _models.STATUSES:
+                    extras["status"] = raw
+                elif raw in {"approved", "confirmed", "已锁定", "已批准"}:
+                    extras["status"] = "locked"
+                elif raw in {"unapproved", "pending", "待确认", "未批准"}:
+                    extras["status"] = "provisional"
+        elif name == "descrip":
+            kind = str(node.get("type") or "").strip()
+            value = "".join(node.itertext()).strip()
+            if not value:
+                continue
+            if kind == "subjectField":
+                extras["domain"] = value
+            elif kind == "folith:scope":
+                extras["scope"] = value
+            elif kind == "definition":
+                extras["note"] = value
+    if forbidden:
+        extras["forbidden"] = list(dict.fromkeys(forbidden))
+    return extras
 
 
 def _parse_error_line(exc: Exception) -> int:
@@ -480,11 +537,14 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
             parse_ok = True
         accepted_lines = scanned.get("accepted") or []
         accepted_aliases = scanned.get("aliases") or []
+        accepted_metadata = scanned.get("metadata") or []
         for index, entry in enumerate(entries):
             line = accepted_lines[index] if index < len(accepted_lines) else 1
             loc = {"line": line, "row": line}
             if index < len(accepted_aliases):
                 loc["aliases"] = accepted_aliases[index]
+            if index < len(accepted_metadata):
+                loc["tbx_metadata"] = accepted_metadata[index]
             entry_locations.append((loc, index))
         for row in scanned.get("rejected") or []:
             rejected.append(_detail(
@@ -507,6 +567,9 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
     normalized_records: list[tuple[dict, dict]] = []
     for loc, index in entry_locations:
         raw_entry = dict(entries[index])
+        tbx_metadata = loc.get("tbx_metadata")
+        if isinstance(tbx_metadata, Mapping):
+            raw_entry.update(dict(tbx_metadata))
         _enrich_glossary_entry(
             raw_entry,
             loc.get("values") if isinstance(loc, Mapping) else None,

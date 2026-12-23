@@ -43,6 +43,9 @@ def import_from_path(project_id: str, path: str, *, kind: str = "") -> Dict[str,
 
 
 def export_markdown_path(project_id: str, path: str) -> str:
+    target = Path(path)
+    if target.exists():
+        raise FileExistsError(f"目标文件已存在，未覆盖：{target.name}。请另选保存位置。")
     text = project_style.export_markdown(load(project_id))
-    Path(path).write_text(text, encoding="utf-8")
+    target.write_text(text, encoding="utf-8")
     return text

@@ -1,9 +1,9 @@
-"""``folith glossary|tm|style import`` routing and human output (#1062 C3).
+"""``folith glossary|tm|style import|export`` routing and human output (#1062 C3/C4).
 
-The three existing project-query commands gain an ``import`` action.  The
-module only orchestrates the CLI contract; every write goes through
-:mod:`folith.application.asset_import`, which owns the atomic project/TM/style
-transactions.  It never imports ``core`` or Qt.
+The three existing project-query commands gain ``import`` and ``export``
+actions.  The module only orchestrates the CLI contract; writes go through
+:mod:`folith.application.asset_import` and exports through
+:mod:`folith.application.asset_export`.  It never imports ``core`` or Qt.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ DEFAULT_ACTIONS = {"glossary": "list", "tm": "search", "style": "show"}
 
 
 def add_import_arguments(command: str, child: argparse.ArgumentParser) -> None:
-    """Add import-only arguments while the shared query parser is built."""
+    """Add import/export arguments while the shared query parser is built."""
     child.add_argument("file", metavar="FILE", nargs="?", default=None,
                        help="import：要导入的文件路径")
     child.add_argument("--file", dest="import_file", default=None,
@@ -28,6 +28,11 @@ def add_import_arguments(command: str, child: argparse.ArgumentParser) -> None:
                            action="store_true",
                            help="style import：项目已有内容时明确选择整份替换"
                                 "（替换前先保存旧内容备份）")
+    child.add_argument("--output", "-o", dest="output", default=None,
+                       help="export：输出文件路径（也可作为位置参数 FILE）")
+    child.add_argument("--format", dest="format", default=None,
+                       help="export：glossary 为 xlsx/tbx，tm 为 tmx，"
+                            "style 为 markdown/md（省略按输出后缀）")
 
 
 def _render_preview(command: str, result: Dict[str, Any]) -> list[str]:
@@ -96,6 +101,25 @@ def render_import(command: str, result: Dict[str, Any]) -> str:
     if result.get("dry_run"):
         return "\n".join(_render_preview(command, result))
     return "\n".join(_render_applied(command, result))
+
+
+def render_export(command: str, result: Dict[str, Any]) -> str:
+    lines = [
+        f"导出完成：{result.get('kind') or command} · "
+        f"{result.get('format') or ''}",
+        f"项目：{result.get('project_id') or '未分类（全局）'}"
+        + (f" · {result.get('project_name')}"
+           if result.get("project_name") else ""),
+        f"文件：{result.get('path') or result.get('output') or ''}"
+        f"（{result.get('bytes', 0)} 字节）",
+        f"条目：{result.get('count', 0)}",
+    ]
+    unsupported = result.get("unsupported_fields") or []
+    if unsupported:
+        lines.append("存不下的字段：" + "、".join(str(item) for item in unsupported))
+    for warning in result.get("warnings") or []:
+        lines.append(str(warning))
+    return "\n".join(lines)
 
 
 def _resolve_project(core: Any, ref: Any) -> Optional[Dict[str, Any]]:
@@ -220,6 +244,106 @@ def _dispatch_import(command: str, ns: Any, json_mode: bool,
     return 0
 
 
+def _dispatch_export(command: str, ns: Any, json_mode: bool,
+                     data_dir: Any, events: Optional[Any] = None) -> int:
+    from folith.application import asset_export  # noqa: PLC0415
+    from folith.application.cli_run import CliCommandError  # noqa: PLC0415
+    from folith.application.inspection import _core, pin_data_dir  # noqa: PLC0415
+    from folith.cli import entry  # noqa: PLC0415
+
+    def fail(code: str, message: str, *, hint: str = "",
+             next_command: str = "", exit_code: Optional[int] = None,
+             details: Optional[Dict[str, Any]] = None) -> int:
+        if events is not None:
+            events.error_code = code
+        return entry._emit_error(
+            code, message, json_mode=json_mode, command=command,
+            exit_code=exit_code,
+            hint=hint or "用 folith schema " + command + " --json 查看导出用法。",
+            next_command=next_command or entry.schema_command(command),
+            details=details)
+
+    positional = getattr(ns, "file", None)
+    flagged = getattr(ns, "output", None)
+    if positional and flagged and str(positional) != str(flagged):
+        return fail(
+            "invalid_arguments", "同时给出了两个不同的输出文件路径。",
+            hint="只提供位置参数 FILE 或 --output 其中一个。")
+    output = str(flagged if flagged is not None else (positional or "")).strip()
+    if not output:
+        return fail(
+            "invalid_arguments", f"{command} export 需要指定输出文件路径。",
+            hint=f"用法：folith {command} export --project <项目 ID> "
+                 f"--output <文件> --format "
+                 + ("xlsx" if command == "glossary" else
+                    "tmx" if command == "tm" else "markdown")
+                 + " --json")
+    project_ref = getattr(ns, "project", None)
+    if command in ("glossary", "style") and not str(project_ref or "").strip():
+        return fail(
+            "invalid_arguments", f"{command} export 必须通过 --project 指定项目 ID。",
+            hint="用 folith projects list --json 查找真实项目 ID。",
+            next_command="folith projects list --json")
+    pin_data_dir(data_dir)
+    try:
+        core = _core()
+        project_record = _resolve_project(core, project_ref)
+    except Exception as exc:  # noqa: BLE001 - read failure must not leak traceback
+        return fail("internal_error", type(exc).__name__, exit_code=1,
+                    hint="请检查数据目录后重试。")
+    if str(project_ref or "").strip() and project_record is None:
+        return fail(
+            "project_not_found", f"项目不存在：{project_ref}",
+            hint="项目 ID 写错或项目已被删除；用 folith projects list --json 查看真实 ID。",
+            next_command="folith projects list --json", exit_code=2)
+    if command in ("glossary", "style") and project_record is not None \
+            and project_record.get("is_system"):
+        label = "术语" if command == "glossary" else "风格指南"
+        return fail(
+            "invalid_arguments",
+            f"「{project_record.get('name') or '未分类'}」不保存{label}；"
+            "请先选择具体项目。",
+            hint="用 folith projects list --json 查看项目。")
+    resolved_project_id = (str(project_record.get("project_id") or "")
+                           if project_record is not None else None)
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            payload = asset_export.export_asset(
+                command, project_id=resolved_project_id, output=output,
+                format=str(getattr(ns, "format", None) or ""),
+                data_dir=data_dir)
+    except CliCommandError as exc:
+        return fail(exc.code, str(exc), hint=exc.hint,
+                    next_command=exc.next_command, exit_code=exc.exit_code,
+                    details=getattr(exc, "details", None))
+    except FileNotFoundError as exc:
+        return fail("invalid_source", str(exc),
+                    hint="检查输出目录是否存在后重试。")
+    except ValueError as exc:
+        return fail("invalid_arguments", str(exc))
+    except OSError as exc:
+        return fail("export_not_ready", f"无法写入导出文件：{exc}",
+                    hint="检查输出目录与权限后另选路径重试。")
+    except Exception as exc:  # noqa: BLE001 - never leak a raw traceback
+        return fail("internal_error", type(exc).__name__, exit_code=1,
+                    hint="导出失败；请检查数据目录后重试。")
+    result = {
+        "schema_version": entry.SCHEMA_VERSION,
+        "command": command,
+        "action": "export",
+        "data_dir": str(data_dir),
+        **payload,
+    }
+    if project_record is not None:
+        result.setdefault("project_name", str(project_record.get("name") or ""))
+        result.setdefault("is_system", bool(project_record.get("is_system")))
+    if json_mode:
+        entry._write_json(result)
+    else:
+        entry._write_text(render_export(command, result))
+    return 0
+
+
 def dispatch(ns: Any, json_mode: bool, events: Optional[Any] = None) -> int:
     from folith.cli import entry  # noqa: PLC0415
     from folith.application import cli_project_queries  # noqa: PLC0415
@@ -241,6 +365,8 @@ def dispatch(ns: Any, json_mode: bool, events: Optional[Any] = None) -> int:
             next_command=entry.schema_command(command))
     if action == "import":
         return _dispatch_import(command, ns, json_mode, data_dir, events)
+    if action == "export":
+        return _dispatch_export(command, ns, json_mode, data_dir, events)
     # Non-import actions stay on the legacy query path in entry; this fallback
     # keeps direct registry.dispatch callers working as well.
     from folith.application.cli_run import CliCommandError  # noqa: PLC0415

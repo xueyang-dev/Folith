@@ -94,6 +94,8 @@ _IMPORT_RESULT_PROPS = {
     "asset": _STR,
     "format": _STR,
     "path": _STR,
+    "output": _STR,
+    "output_path": _STR,
     "name": _STR,
     "bytes": _INT,
     "sha256": _STR,
@@ -120,15 +122,25 @@ _IMPORT_RESULT_PROPS = {
     "replace_requested": _BOOL,
     "recorded_conflicts": _INT,
     "store": {"type": "object"},
+    "exported": _BOOL,
+    "unsupported_fields": {"type": "array", "items": _STR},
+    "omitted_fields": {"type": "array", "items": _STR},
 }
 
 _IMPORT_ARGS = [
     {"name": "FILE", "type": "string", "required": False,
-     "description": "import：要导入的文件路径（也可用 --file）"},
+     "description": "import 输入文件路径（也可用 --file）或 export 输出文件路径"},
     {"name": "--file", "type": "string", "required": False,
      "description": "import：要导入的文件路径（位置参数 FILE 的别名）"},
     {"name": "--apply", "type": "boolean", "required": False,
      "description": "import：真正写入；省略时只预览，不修改任何文件"},
+]
+
+_EXPORT_ARGS = [
+    {"name": "--output", "type": "string", "required": False,
+     "description": "export：输出文件路径（也接受位置参数 FILE；已存在则拒绝覆盖）"},
+    {"name": "--format", "type": "string", "required": False,
+     "description": "export：glossary 为 xlsx / tbx，tm 为 tmx，style 为 markdown / md（省略按输出后缀）"},
 ]
 
 GLOSSARY_LIST_RESULT_SCHEMA = {
@@ -271,7 +283,7 @@ STYLE_SHOW_RESULT_SCHEMA = {
 
 _PROJECT_FILTER_ARGS: List[Dict[str, Any]] = [
     {"name": "--project", "type": "string", "required": False,
-     "description": "项目 ID（也接受项目名称）；glossary/style import 必填，tm import 省略表示全局记忆"},
+     "description": "项目 ID（也接受项目名称）；glossary/style import/export 必填，tm import/export 省略表示全局记忆"},
     {"name": "--query", "type": "string", "required": False,
      "description": "关键词过滤"},
     {"name": "--source-lang", "type": "string", "required": False,
@@ -286,38 +298,41 @@ PROJECT_QUERY_COMMAND_NAMES = ("glossary", "tm", "style")
 
 PROJECT_QUERY_COMMANDS: Dict[str, Dict[str, Any]] = {
     "glossary": {
-        "summary": "只读列出项目的术语库（可按关键词、语言方向过滤），返回批准与锁定状态",
+        "summary": "列出项目的术语库（可按关键词、语言方向过滤）；支持 import 预览/写入与 export 导出 XLSX/TBX",
         "arguments": [
             {"name": "ACTION", "type": "string", "required": False,
-             "description": "可选动作：list（默认）或 import（默认预览，--apply 写入）"},
+             "description": "可选动作：list（默认）、import（默认预览，--apply 写入）或 export（导出 xlsx/tbx）"},
             *_PROJECT_FILTER_ARGS,
             *_IMPORT_ARGS,
+            *_EXPORT_ARGS,
             *_COMMON_ARGS,
         ],
         "result_schema": GLOSSARY_LIST_RESULT_SCHEMA,
     },
     "tm": {
-        "summary": "只读检索项目翻译记忆（与桌面语料检索同一引擎），返回来源与匹配位置",
+        "summary": "检索项目翻译记忆（与桌面语料检索同一引擎）；支持 import 预览/写入与 export 导出 TMX",
         "arguments": [
             {"name": "ACTION", "type": "string", "required": False,
-             "description": "可选动作：search（默认）或 import（默认预览，--apply 写入）"},
+             "description": "可选动作：search（默认）、import（默认预览，--apply 写入）或 export（导出 tmx）"},
             *_PROJECT_FILTER_ARGS,
             {"name": "--direction", "type": "string", "required": False,
              "description": "检索原文/译文/两者：source / target / both（默认 source）"},
             {"name": "--sort", "type": "string", "required": False,
              "description": "排序方式：relevance / time（默认 relevance）"},
             *_IMPORT_ARGS,
+            *_EXPORT_ARGS,
             *_COMMON_ARGS,
         ],
         "result_schema": TM_SEARCH_RESULT_SCHEMA,
     },
     "style": {
-        "summary": "只读读取项目风格指南与已确认风格规则",
+        "summary": "读取项目风格指南与已确认风格规则；支持 import 预览/写入与 export 导出 Markdown",
         "arguments": [
             {"name": "ACTION", "type": "string", "required": False,
-             "description": "可选动作：show（默认）或 import（默认预览，--apply 写入）"},
+             "description": "可选动作：show（默认）、import（默认预览，--apply 写入）或 export（导出 markdown）"},
             *_PROJECT_FILTER_ARGS,
             *_IMPORT_ARGS,
+            *_EXPORT_ARGS,
             {"name": "--replace", "type": "boolean", "required": False,
              "description": "style import：项目已有内容时明确选择整份替换（先备份旧内容）"},
             *_COMMON_ARGS,

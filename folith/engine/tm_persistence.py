@@ -225,7 +225,3 @@ def save_tm_add_only(entries, project_id=None):
         "conflicts": conflicts,
         "entries": report,
     }
-
-
-# Unexported-friendly alias for callers that prefer the explicit verb form.
-add_tm_entries = save_tm_add_only

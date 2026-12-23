@@ -13932,13 +13932,13 @@
       {
         "arguments": [
           {
-            "description": "可选动作：list（默认）或 import（默认预览，--apply 写入）",
+            "description": "可选动作：list（默认）、import（默认预览，--apply 写入）或 export（导出 xlsx/tbx）",
             "name": "ACTION",
             "required": false,
             "type": "string"
           },
           {
-            "description": "项目 ID（也接受项目名称）；glossary/style import 必填，tm import 省略表示全局记忆",
+            "description": "项目 ID（也接受项目名称）；glossary/style import/export 必填，tm import/export 省略表示全局记忆",
             "name": "--project",
             "required": false,
             "type": "string"
@@ -13968,7 +13968,7 @@
             "type": "integer"
           },
           {
-            "description": "import：要导入的文件路径（也可用 --file）",
+            "description": "import 输入文件路径（也可用 --file）或 export 输出文件路径",
             "name": "FILE",
             "required": false,
             "type": "string"
@@ -13984,6 +13984,18 @@
             "name": "--apply",
             "required": false,
             "type": "boolean"
+          },
+          {
+            "description": "export：输出文件路径（也接受位置参数 FILE；已存在则拒绝覆盖）",
+            "name": "--output",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "export：glossary 为 xlsx / tbx，tm 为 tmx，style 为 markdown / md（省略按输出后缀）",
+            "name": "--format",
+            "required": false,
+            "type": "string"
           },
           {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
@@ -14212,6 +14224,9 @@
             "error": {
               "type": "string"
             },
+            "exported": {
+              "type": "boolean"
+            },
             "format": {
               "type": "string"
             },
@@ -14244,6 +14259,18 @@
             },
             "ok": {
               "type": "boolean"
+            },
+            "omitted_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "output": {
+              "type": "string"
+            },
+            "output_path": {
+              "type": "string"
             },
             "path": {
               "type": "string"
@@ -14434,6 +14461,12 @@
             "truncated": {
               "type": "boolean"
             },
+            "unsupported_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "warnings": {
               "items": {
                 "type": [
@@ -14456,18 +14489,18 @@
           ],
           "type": "object"
         },
-        "summary": "只读列出项目的术语库（可按关键词、语言方向过滤），返回批准与锁定状态"
+        "summary": "列出项目的术语库（可按关键词、语言方向过滤）；支持 import 预览/写入与 export 导出 XLSX/TBX"
       },
       {
         "arguments": [
           {
-            "description": "可选动作：search（默认）或 import（默认预览，--apply 写入）",
+            "description": "可选动作：search（默认）、import（默认预览，--apply 写入）或 export（导出 tmx）",
             "name": "ACTION",
             "required": false,
             "type": "string"
           },
           {
-            "description": "项目 ID（也接受项目名称）；glossary/style import 必填，tm import 省略表示全局记忆",
+            "description": "项目 ID（也接受项目名称）；glossary/style import/export 必填，tm import/export 省略表示全局记忆",
             "name": "--project",
             "required": false,
             "type": "string"
@@ -14509,7 +14542,7 @@
             "type": "string"
           },
           {
-            "description": "import：要导入的文件路径（也可用 --file）",
+            "description": "import 输入文件路径（也可用 --file）或 export 输出文件路径",
             "name": "FILE",
             "required": false,
             "type": "string"
@@ -14525,6 +14558,18 @@
             "name": "--apply",
             "required": false,
             "type": "boolean"
+          },
+          {
+            "description": "export：输出文件路径（也接受位置参数 FILE；已存在则拒绝覆盖）",
+            "name": "--output",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "export：glossary 为 xlsx / tbx，tm 为 tmx，style 为 markdown / md（省略按输出后缀）",
+            "name": "--format",
+            "required": false,
+            "type": "string"
           },
           {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
@@ -14616,6 +14661,9 @@
             },
             "error": {
               "type": "string"
+            },
+            "exported": {
+              "type": "boolean"
             },
             "format": {
               "type": "string"
@@ -14721,6 +14769,18 @@
             },
             "ok": {
               "type": "boolean"
+            },
+            "omitted_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "output": {
+              "type": "string"
+            },
+            "output_path": {
+              "type": "string"
             },
             "path": {
               "type": "string"
@@ -14884,6 +14944,12 @@
             "truncated": {
               "type": "boolean"
             },
+            "unsupported_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "warnings": {
               "items": {
                 "type": [
@@ -14906,18 +14972,18 @@
           ],
           "type": "object"
         },
-        "summary": "只读检索项目翻译记忆（与桌面语料检索同一引擎），返回来源与匹配位置"
+        "summary": "检索项目翻译记忆（与桌面语料检索同一引擎）；支持 import 预览/写入与 export 导出 TMX"
       },
       {
         "arguments": [
           {
-            "description": "可选动作：show（默认）或 import（默认预览，--apply 写入）",
+            "description": "可选动作：show（默认）、import（默认预览，--apply 写入）或 export（导出 markdown）",
             "name": "ACTION",
             "required": false,
             "type": "string"
           },
           {
-            "description": "项目 ID（也接受项目名称）；glossary/style import 必填，tm import 省略表示全局记忆",
+            "description": "项目 ID（也接受项目名称）；glossary/style import/export 必填，tm import/export 省略表示全局记忆",
             "name": "--project",
             "required": false,
             "type": "string"
@@ -14947,7 +15013,7 @@
             "type": "integer"
           },
           {
-            "description": "import：要导入的文件路径（也可用 --file）",
+            "description": "import 输入文件路径（也可用 --file）或 export 输出文件路径",
             "name": "FILE",
             "required": false,
             "type": "string"
@@ -14963,6 +15029,18 @@
             "name": "--apply",
             "required": false,
             "type": "boolean"
+          },
+          {
+            "description": "export：输出文件路径（也接受位置参数 FILE；已存在则拒绝覆盖）",
+            "name": "--output",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "export：glossary 为 xlsx / tbx，tm 为 tmx，style 为 markdown / md（省略按输出后缀）",
+            "name": "--format",
+            "required": false,
+            "type": "string"
           },
           {
             "description": "style import：项目已有内容时明确选择整份替换（先备份旧内容）",
@@ -15078,6 +15156,9 @@
             "error": {
               "type": "string"
             },
+            "exported": {
+              "type": "boolean"
+            },
             "format": {
               "type": "string"
             },
@@ -15152,6 +15233,18 @@
             },
             "ok": {
               "type": "boolean"
+            },
+            "omitted_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "output": {
+              "type": "string"
+            },
+            "output_path": {
+              "type": "string"
             },
             "path": {
               "type": "string"
@@ -15274,6 +15367,12 @@
             "truncated": {
               "type": "boolean"
             },
+            "unsupported_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "warnings": {
               "items": {
                 "type": [
@@ -15296,7 +15395,7 @@
           ],
           "type": "object"
         },
-        "summary": "只读读取项目风格指南与已确认风格规则"
+        "summary": "读取项目风格指南与已确认风格规则；支持 import 预览/写入与 export 导出 Markdown"
       },
       {
         "arguments": [

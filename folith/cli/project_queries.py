@@ -11,11 +11,11 @@ _ACTIONS = {"glossary": "list", "tm": "search", "style": "show"}
 def add_arguments(command: str, child: Any) -> None:
     action = _ACTIONS.get(command, "")
     child.add_argument(
-        "action", metavar="ACTION", nargs="?", choices=(action, "import"),
-        default=action, help=f"可选动作：{action}（默认）或 import")
+        "action", metavar="ACTION", nargs="?", choices=(action, "import", "export"),
+        default=action, help=f"可选动作：{action}（默认）、import 或 export")
     child.add_argument("--project", required=False,
-                       help="项目 ID（也接受项目名称；glossary/style import 必填，"
-                            "tm import 可省略表示全局记忆）")
+                       help="项目 ID（也接受项目名称；glossary/style import/export 必填，"
+                            "tm import/export 可省略表示全局记忆）")
     child.add_argument("--query", "--keyword", "-q", dest="query", default=None,
                        help="关键词过滤")
     child.add_argument("--source-lang", "--source", dest="source_lang",

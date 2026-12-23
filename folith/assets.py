@@ -72,6 +72,9 @@ def build_tbx(glossary: List[models.GlossaryEntry],
         langset_src = ET.SubElement(term_entry, "langSet", {"xml:lang": src_lang})
         tig_src = ET.SubElement(langset_src, "tig")
         ET.SubElement(tig_src, "term").text = e["source"]
+        for alias in e.get("source_aliases") or []:
+            if alias and alias != e["source"]:
+                ET.SubElement(tig_src, "term").text = str(alias)
         # 目标术语（首选 + 禁止）
         langset_tgt = ET.SubElement(term_entry, "langSet", {"xml:lang": tgt_lang})
         if e["behavior"] == "preserve":
