@@ -57,6 +57,7 @@ RESULT_ERROR = "error"
 CALL_LOG_UNAVAILABLE_CODE = "call_log_unavailable"
 CALL_LOG_UNAVAILABLE_MESSAGE = "访问记录不可写，已拒绝执行写入或导出操作。"
 CALL_LOG_STDERR_MESSAGE = "[folith.mcp] 访问记录不可写；本次调用未记录。\n"
+CALL_LOG_WARNING_MESSAGE = "已执行，但这次没有记录。"
 
 _MAX_CLIENT_NAME = 80
 _MAX_CLIENT_VERSION = 40
@@ -66,12 +67,8 @@ _MAX_RESULT_CODE = 48
 
 _SAFE_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
-_MUTATING_NAMES = frozenset({
-    "export_review_copy", "submit_suggestions",
-})
-_MUTATING_PREFIXES = (
-    "export_", "submit_", "apply_", "import_", "create_", "delete_",
-    "remove_", "update_", "set_", "add_", "rename_", "archive_",
+_READ_TOOL_PREFIXES = (
+    "list_", "get_", "read_", "lookup_", "search_",
 )
 
 
@@ -88,7 +85,10 @@ def _now_iso() -> str:
 
 def _resolve_data_dir(data_dir: str | os.PathLike[str] | None = None) -> Path:
     if data_dir is not None:
-        return Path(data_dir).expanduser()
+        raw = str(data_dir).strip()
+        if not raw:
+            raise CallLogWriteError(CALL_LOG_UNAVAILABLE_MESSAGE)
+        return Path(raw).expanduser()
     env = (os.environ.get("FOLITH_OUTPUT_DIR")
            or os.environ.get("FOLIOTHREAD_OUTPUT_DIR") or "").strip()
     if env:
@@ -96,9 +96,17 @@ def _resolve_data_dir(data_dir: str | os.PathLike[str] | None = None) -> Path:
     try:
         import core  # noqa: PLC0415
 
-        return Path(core.OUTPUT_DIR)
-    except Exception:  # noqa: BLE001 - same default the core uses
-        return Path("outputs")
+        raw_output = getattr(core, "OUTPUT_DIR", None)
+        if raw_output is None or not str(raw_output).strip():
+            raise ValueError("missing output dir")
+        path = Path(raw_output).expanduser()
+        if not path.is_absolute():
+            raise ValueError("relative output dir")
+        return path
+    except CallLogWriteError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - never write into cwd/outputs
+        raise CallLogWriteError(CALL_LOG_UNAVAILABLE_MESSAGE) from exc
 
 
 def call_log_path(data_dir: str | os.PathLike[str] | None = None) -> Path:
@@ -130,9 +138,33 @@ def _safe_code(value: Any) -> str:
 
 
 def is_mutating_tool(tool: Any) -> bool:
-    """Whether a tool name belongs to the write/export refusal class."""
+    """Whether a tool name belongs to the write/export refusal class.
+
+    Only explicit read prefixes are treated as safe reads; every unknown or
+    future name is write-like by default.
+    """
     name = str(tool or "").strip().lower()
-    return name in _MUTATING_NAMES or name.startswith(_MUTATING_PREFIXES)
+    return not name.startswith(_READ_TOOL_PREFIXES)
+
+
+def _known_log_secrets(base: Path, *, task_id: Any,
+                       extra_secrets: Any = ()) -> set[str]:
+    try:
+        return set(sanitize.collect_secrets(
+            base, task_id=task_id, extra_secrets=extra_secrets))
+    except Exception:  # noqa: BLE001 - missing secrets only means no match
+        return set()
+
+
+def _safe_identifier(value: Any, known_secrets: set[str]) -> str:
+    token = _safe_token(value, max_len=_MAX_ID)
+    if not token:
+        return ""
+    raw = str(value or "").strip()
+    for secret in known_secrets:
+        if secret and (secret in raw or secret in token):
+            return ""
+    return token
 
 
 def _clean_meta_text(base: Path, value: Any, *,
@@ -248,7 +280,8 @@ def record_call(data_dir: str | os.PathLike[str] | None = None, *,
                 client: Any = None, client_name: Any = None,
                 client_version: Any = None, timestamp: Any = "",
                 max_bytes: int | None = None,
-                timeout: float | None = None) -> dict[str, Any]:
+                timeout: float | None = None,
+                extra_secrets: Any = ()) -> dict[str, Any]:
     """Append one metadata-only call record; returns the record written.
 
     Raises :class:`CallLogWriteError` (fixed message) when the log cannot be
@@ -256,6 +289,8 @@ def record_call(data_dir: str | os.PathLike[str] | None = None, *,
     """
     base = _resolve_data_dir(data_dir)
     task_key = _safe_token(task_id, max_len=_MAX_ID)
+    known_secrets = _known_log_secrets(
+        base, task_id=task_key, extra_secrets=extra_secrets)
     name_raw, version_raw = _client_parts(
         client, client_name=client_name, client_version=client_version)
     record = {
@@ -267,8 +302,8 @@ def record_call(data_dir: str | os.PathLike[str] | None = None, *,
         "client_version": _clean_meta_text(
             base, version_raw, task_id=task_key, max_len=_MAX_CLIENT_VERSION),
         "tool": _safe_token(tool, max_len=_MAX_TOOL),
-        "project_id": _safe_token(project_id, max_len=_MAX_ID),
-        "task_id": task_key,
+        "project_id": _safe_identifier(project_id, known_secrets),
+        "task_id": _safe_identifier(task_id, known_secrets),
         "count": _normalize_count(count),
         "result_code": _safe_code(result_code),
     }
@@ -503,11 +538,16 @@ def logged_guarded_tool_call(
             count=rows, project_id=record_project, task_id=record_task,
             client=client, client_name=client_name,
             client_version=client_version, timestamp=timestamp,
-            max_bytes=max_bytes, timeout=timeout)
+            max_bytes=max_bytes, timeout=timeout,
+            extra_secrets=extra_secrets)
     except Exception:  # noqa: BLE001 - any append failure follows log policy
         _report_log_failure(errstream)
-        if write_tool:
-            return _call_log_error()
+        # The handler has already run.  For a successful call return the real
+        # result plus a fixed warning; never lie that a write was refused (an
+        # Agent would retry and duplicate the write).  Only the pre-flight
+        # check above may return the refusal error.
+        if result.get("ok") is True:
+            return {**result, "warning": CALL_LOG_WARNING_MESSAGE}
     return result
 
 
@@ -524,6 +564,7 @@ __all__ = [
     "CALL_LOG_STDERR_MESSAGE",
     "CALL_LOG_UNAVAILABLE_CODE",
     "CALL_LOG_UNAVAILABLE_MESSAGE",
+    "CALL_LOG_WARNING_MESSAGE",
     "CALL_LOG_VERSION",
     "MAX_CALL_LOG_BYTES",
     "RESULT_DENIED",

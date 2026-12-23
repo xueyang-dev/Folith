@@ -322,6 +322,194 @@ def test_log_write_failure_refuses_writes_but_reads_continue(env, capsys):
     assert (data_dir / call_log.CALL_LOG_FILENAME).is_dir()
 
 
+def test_post_execution_log_failure_keeps_success_and_warns(env, monkeypatch):
+    data_dir = env["data_dir"]
+    job_id = env["job_id"]
+    project_id = env["project"]["project_id"]
+    called: list[str] = []
+    preflight_calls: list[tuple] = []
+    append_calls: list[tuple] = []
+
+    def handler(_grant):
+        called.append("ran")
+        return {
+            "count": 7,
+            "items": [{"source": BODY_SOURCE, "target": BODY_TARGET}],
+        }
+
+    def preflight(*args, **kwargs):
+        preflight_calls.append((args, kwargs))
+
+    def failed_append(*args, **kwargs):
+        append_calls.append((args, kwargs))
+        raise call_log.CallLogWriteError(call_log.CALL_LOG_UNAVAILABLE_MESSAGE)
+
+    monkeypatch.setattr(call_log, "ensure_call_log_writable", preflight)
+    monkeypatch.setattr(call_log, "record_call", failed_append)
+    err = io.StringIO()
+    result = call_log.logged_guarded_tool_call(
+        data_dir, handler, tool="submit_suggestions", task_id=job_id,
+        project_id=project_id, client={"name": "Client", "version": "1"},
+        errstream=err)
+
+    assert called == ["ran"]  # handler ran exactly once
+    assert len(preflight_calls) == 1
+    assert len(append_calls) == 1
+    assert result["ok"] is True
+    assert result["result"]["count"] == 7
+    assert result["result"]["items"] == [
+        {"source": BODY_SOURCE, "target": BODY_TARGET}]
+    assert result["warning"] == call_log.CALL_LOG_WARNING_MESSAGE
+    assert "已执行，但这次没有记录" in result["warning"]
+    assert "call_log_unavailable" not in json.dumps(result, ensure_ascii=False)
+    assert err.getvalue() == call_log.CALL_LOG_STDERR_MESSAGE
+    _assert_private_text_absent(err.getvalue())
+    _assert_private_text_absent(json.dumps(
+        {"warning": result["warning"]}, ensure_ascii=False))
+
+
+def test_post_execution_log_failure_never_disguises_real_error_as_refusal(
+        env, monkeypatch):
+    data_dir = env["data_dir"]
+    job_id = env["job_id"]
+    project_id = env["project"]["project_id"]
+    calls: list[str] = []
+
+    def failing_handler(_grant):
+        calls.append("ran")
+        raise RuntimeError(f"failed with {BODY_SOURCE} {FAKE_SECRET}")
+
+    monkeypatch.setattr(call_log, "ensure_call_log_writable",
+                        lambda *args, **kwargs: None)
+
+    def failed_append(*args, **kwargs):
+        raise call_log.CallLogWriteError(call_log.CALL_LOG_UNAVAILABLE_MESSAGE)
+
+    monkeypatch.setattr(call_log, "record_call", failed_append)
+    err = io.StringIO()
+    result = call_log.logged_guarded_tool_call(
+        data_dir, failing_handler, tool="export_review_copy",
+        task_id=job_id, project_id=project_id, client={"name": "Client"},
+        errstream=err)
+    assert calls == ["ran"]
+    assert result["ok"] is False
+    assert result["error"]["type"] == "RuntimeError"
+    assert result["error"].get("code") != call_log.CALL_LOG_UNAVAILABLE_CODE
+    assert err.getvalue() == call_log.CALL_LOG_STDERR_MESSAGE
+    assert FAKE_SECRET not in json.dumps(result, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("name", [
+    "list_projects", "list_tasks", "get_task_status", "get_segments",
+    "get_findings", "read_status", "lookup_terms", "search_memory",
+    "LIST_PROJECTS",
+])
+def test_only_explicit_read_prefixes_are_read_tools(name):
+    assert call_log.is_mutating_tool(name) is False
+
+
+@pytest.mark.parametrize("name", [
+    "submit_suggestions", "export_review_copy", "apply_consistency_repair",
+    "import_assets", "create_project", "delete_project", "update_rule",
+    "set_flag", "add_term", "remove_term", "rename_project", "archive_project",
+    "unknown_tool", "echo", "do_something", "", "get", "list", "search",
+    "listing_tasks", "searchx", None,
+])
+def test_unknown_and_non_read_names_are_write_tools_by_default(name):
+    assert call_log.is_mutating_tool(name) is True
+
+
+def test_caller_project_and_task_ids_matching_known_secrets_are_blanked(env):
+    data_dir = env["data_dir"]
+    job_id = env["job_id"]
+    project_id = env["project"]["project_id"]
+
+    # Config credential value in project_id and embedded in task_id.
+    call_log.record_call(
+        data_dir, tool="get_segments", project_id=FAKE_SECRET,
+        task_id=f"task-{FAKE_SECRET}",
+        timestamp="2026-12-23T02:00:00+00:00")
+    row = call_log.read_calls(data_dir, limit=1)[0]
+    assert row["project_id"] == ""
+    assert row["task_id"] == ""
+
+    # State credential value is known when the actual task is provided.
+    call_log.record_call(
+        data_dir, tool="get_segments", project_id=f"proj-{PLAIN_SECRET}",
+        task_id=job_id, timestamp="2026-12-23T02:00:01+00:00")
+    row = call_log.read_calls(data_dir, limit=1)[0]
+    assert row["project_id"] == ""
+    assert row["task_id"] == job_id
+
+    # Explicit extra secrets are compared too.
+    extra_secret = "extraCallLogSecret-7788"
+    call_log.record_call(
+        data_dir, tool="get_segments", project_id=extra_secret,
+        task_id=job_id, extra_secrets=[extra_secret],
+        timestamp="2026-12-23T02:00:02+00:00")
+    row = call_log.read_calls(data_dir, limit=1)[0]
+    assert row["project_id"] == ""
+    assert row["task_id"] == job_id
+
+    # Ordinary IDs still round-trip unchanged.
+    call_log.record_call(
+        data_dir, tool="get_segments", project_id=project_id, task_id=job_id,
+        timestamp="2026-12-23T02:00:03+00:00")
+    row = call_log.read_calls(data_dir, limit=1)[0]
+    assert row["project_id"] == project_id
+    assert row["task_id"] == job_id
+
+    # The wrapped boundary blanks caller-supplied fallback IDs on denial too.
+    seen: list[str] = []
+
+    def handler(_grant):
+        seen.append("called")
+        return {"count": 1}
+
+    denied = call_log.logged_guarded_tool_call(
+        data_dir, handler, tool="get_segments",
+        project_id=FAKE_SECRET, task_id=FAKE_SECRET,
+        client={"name": "Client", "version": "1"})
+    assert denied["ok"] is False and seen == []
+    row = call_log.read_calls(data_dir, limit=1)[0]
+    assert row["project_id"] == ""
+    assert row["task_id"] == ""
+
+
+def test_missing_data_dir_raises_instead_of_writing_relative_outputs(monkeypatch):
+    monkeypatch.delenv("FOLITH_OUTPUT_DIR", raising=False)
+    monkeypatch.delenv("FOLIOTHREAD_OUTPUT_DIR", raising=False)
+
+    for bad_output in (None, "", Path("outputs")):
+        monkeypatch.setattr(core, "OUTPUT_DIR", bad_output)
+        with pytest.raises(call_log.CallLogWriteError):
+            call_log._resolve_data_dir()
+        with pytest.raises(call_log.CallLogWriteError):
+            call_log._resolve_data_dir("")
+        with pytest.raises(call_log.CallLogWriteError):
+            call_log.call_log_path()
+        with pytest.raises(call_log.CallLogWriteError):
+            call_log.record_call(None, tool="get_segments")
+        with pytest.raises(call_log.CallLogWriteError):
+            call_log.read_calls(None)
+
+    # Explicit data directories and configured env directories still work.
+    explicit = Path("explicit-data")
+    assert call_log._resolve_data_dir(explicit) == explicit
+    monkeypatch.setenv("FOLITH_OUTPUT_DIR", "configured-data")
+    assert call_log._resolve_data_dir() == Path("configured-data")
+
+
+def test_missing_core_output_dir_raises_call_log_write_error(
+        monkeypatch, tmp_path):
+    monkeypatch.delenv("FOLITH_OUTPUT_DIR", raising=False)
+    monkeypatch.delenv("FOLIOTHREAD_OUTPUT_DIR", raising=False)
+    monkeypatch.setitem(sys.modules, "core", None)
+    with pytest.raises(call_log.CallLogWriteError):
+        call_log._resolve_data_dir()
+    assert call_log._resolve_data_dir(tmp_path) == tmp_path
+
+
 def test_two_processes_append_concurrently_without_corrupt_lines(env):
     data_dir = env["data_dir"]
     script = """
