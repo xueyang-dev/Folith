@@ -11,11 +11,13 @@
 """
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import QMenu, QToolButton, QWidget
 
-from . import components, i18n, icons, platform_ui
+from . import components, delivery_model, i18n, icons, platform_ui
 from . import style as style_module
 from . import theme as theme_module
 from .delivery_model import TECHNICAL_KEY, FileEntry, distinct_titles
@@ -168,13 +170,62 @@ def _name_lines(text: str, font: QFont, width: float, limit: int) -> list[str]:
     return rows
 
 
+def _font(size: str, weight: QFont.Weight) -> QFont:
+    font = QFont(style_module.font_for(style_module.current_theme()))
+    font.setPixelSize(theme_module.FONT_SIZES[size])
+    font.setWeight(weight)
+    return font
+
+
+#: 量过的格子宽度：语言和字体不变就不再量（交付页每秒刷新一次）。
+_WIDTHS: dict[tuple, int] = {}
+
+
+def _fitting_width(name_font: QFont, note_font: QFont, alert_font: QFont) -> int:
+    names, notes = QFontMetricsF(name_font), QFontMetricsF(note_font)
+    alerts = QFontMetricsF(alert_font)
+    titles = [delivery_model.asset_title(name) for name in delivery_model.KNOWN_FILES]
+    widest = max(
+        max(names.horizontalAdvance(word) for title in titles for word in title.split()),
+        # 字体的度量和真正画出来的宽度差一点，说明那一行只有一行，多留 6%。
+        max(notes.horizontalAdvance(delivery_model.asset_summary(name)) / 0.94
+            for name in delivery_model.KNOWN_FILES),
+        max(alerts.horizontalAdvance(text) / 0.94 for text in delivery_model.alert_notes()))
+    margin = 2 * theme_module.SPACE["xs"]
+    width = max(FileTile.MIN_WIDTH, math.ceil(widest) + margin)
+    while any(len(_name_lines(title, name_font, width - margin, FileTile.MAX_NAME_LINES + 1))
+              > FileTile.MAX_NAME_LINES for title in titles):
+        width += 2
+    return width
+
+
+def tile_width() -> int:
+    """一格多宽。按现在的语言和字体量出来：我们自己起的名称三行之内写得全，也不从词中间断开。
+
+    中文和大多数字体下就是 :attr:`FileTile.MIN_WIDTH`；字更宽时格子跟着变宽，由网格减列。
+    """
+    weight = QFont.Weight
+    fonts = (_font("body", weight.DemiBold), _font("label", weight.Normal),
+             _font("label", weight.DemiBold))
+    key = (i18n.language(), *(font.key() for font in fonts))
+    if key not in _WIDTHS:
+        _WIDTHS[key] = _fitting_width(*fonts)
+    return _WIDTHS[key]
+
+
+def tile_inset() -> int:
+    """缩略图离格子边的距离：外面的标题缩进这么多，就和第一张缩略图左对齐。"""
+    return (tile_width() - PAGE.width()) // 2
+
+
 class FileTile(QWidget):
     """一个交付文件：缩略图、名称、大小（交付前是一句说明）。"""
 
-    WIDTH = 118
+    MIN_WIDTH = 118
     TOP, BOTTOM, GAP = theme_module.SPACE["md"], theme_module.SPACE["sm"], theme_module.SPACE["sm"]
     NAME_LINE, NOTE_LINE = 18, 16
-    MAX_NAME_LINES = 2
+    #: 我们自己起的名称最多三行；直接显示文件名时（可能很长）两行就省略。
+    MAX_NAME_LINES, MAX_FILE_NAME_LINES = 3, 2
 
     openRequested = Signal(str)
     revealRequested = Signal(str)
@@ -191,6 +242,7 @@ class FileTile(QWidget):
         self._title = title or distinct_titles([entry.name])[0]
         self._hover = False
         self._name_rows = 1
+        self._width = tile_width()
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.open_button = self.more_button = None
         parts = [self._title, entry.format, entry.size_text]
@@ -227,24 +279,23 @@ class FileTile(QWidget):
 
     # ---- 尺寸 ----
     def name_font(self) -> QFont:
-        font = QFont(style_module.font_for(style_module.current_theme()))
-        font.setPixelSize(theme_module.FONT_SIZES["body"])
-        font.setWeight(QFont.Weight.DemiBold)
-        return font
+        return _font("body", QFont.Weight.DemiBold)
 
     def name_lines(self, limit: int = MAX_NAME_LINES) -> list[str]:
         """名称在格子里排成的那几行；放不下的部分在最后一行省略。"""
+        if self._title == self.entry.name.rsplit("/", 1)[-1]:
+            limit = min(limit, self.MAX_FILE_NAME_LINES)
         return _name_lines(self._title, self.name_font(),
-                           self.WIDTH - 2 * theme_module.SPACE["xs"], limit)
+                           self._width - 2 * theme_module.SPACE["xs"], limit)
 
     def set_name_rows(self, rows: int) -> None:
         """名称留几行：同一个网格里所有格子一样高，大小那一行才对得齐。"""
         self._name_rows = max(1, min(rows, self.MAX_NAME_LINES))
-        self.setFixedSize(self.WIDTH, self.TOP + PAGE.height() + self.GAP
+        self.setFixedSize(self._width, self.TOP + PAGE.height() + self.GAP
                           + self._name_rows * self.NAME_LINE + self.NOTE_LINE + self.BOTTOM)
 
     def page_rect(self) -> QRect:
-        return QRect(QPoint((self.WIDTH - PAGE.width()) // 2, self.TOP), PAGE)
+        return QRect(QPoint((self._width - PAGE.width()) // 2, self.TOP), PAGE)
 
     # ---- 操作 ----
     def _build_actions(self) -> None:
@@ -433,8 +484,6 @@ class TileGrid(QWidget):
 
     MAX_COLUMNS = 5
     GAP_X, GAP_Y = theme_module.SPACE["xs"], theme_module.SPACE["xs"]
-    #: 缩略图离格子边的距离：外面的标题缩进这么多，就和第一张缩略图左对齐。
-    INSET = (FileTile.WIDTH - PAGE.width()) // 2
 
     openRequested = Signal(str)
     revealRequested = Signal(str)
@@ -447,6 +496,7 @@ class TileGrid(QWidget):
         self.tiles: list[FileTile] = []
         self._entries: tuple[FileEntry, ...] | None = None
         self._language = ""
+        self._tile_width = tile_width()
 
     def set_entries(self, entries) -> None:
         """内容没变就不重建（交付页每秒刷新一次）。"""
@@ -454,6 +504,7 @@ class TileGrid(QWidget):
         if entries == self._entries and self._language == i18n.language():
             return
         self._entries, self._language = entries, i18n.language()
+        self._tile_width = tile_width()
         for tile in self.tiles:
             tile.hide()
             tile.setParent(None)
@@ -477,7 +528,7 @@ class TileGrid(QWidget):
         self._arrange()
 
     def columns(self) -> int:
-        fits = (self.width() + self.GAP_X) // (FileTile.WIDTH + self.GAP_X)
+        fits = (self.width() + self.GAP_X) // (self._tile_width + self.GAP_X)
         return max(1, min(self.MAX_COLUMNS, fits))
 
     def _arrange(self) -> None:
@@ -485,9 +536,9 @@ class TileGrid(QWidget):
         height = 0
         for index, tile in enumerate(self.tiles):
             row, column = divmod(index, columns)
-            x = column * (FileTile.WIDTH + self.GAP_X)
+            x = column * (self._tile_width + self.GAP_X)
             if self.isRightToLeft():
-                x = self.width() - x - FileTile.WIDTH
+                x = self.width() - x - self._tile_width
             tile.move(x, row * (tile.height() + self.GAP_Y))
             height = tile.geometry().bottom() + 1
         if self.minimumHeight() != height or self.maximumHeight() != height:

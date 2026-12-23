@@ -23,7 +23,7 @@ from .delivery_model import (  # noqa: F401 - 对外的旧入口：窗口层和�
 )
 from .delivery_selector import DeliverySelector, source_reasons
 from .delivery_summary import DeliverySummaryRow
-from .file_tiles import FileTile, TileGrid
+from .file_tiles import FileTile, TileGrid, tile_inset
 from .flow_layout import FlowRow
 
 #: 格式的颜色家族来自 ``style.FORMAT_TONES``（#759：只留一个来源）。
@@ -144,8 +144,6 @@ class DeliveryWorkspace(QWidget):
 
     #: 五个缩略图排满时，封面 + 间距 + 右栏正好这么宽。
     MAX_WIDTH = 820
-    #: 右栏的文字从这里开始，和第一张缩略图的左边对齐。
-    INSET = TileGrid.INSET
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -158,6 +156,9 @@ class DeliveryWorkspace(QWidget):
         self._gate = True
         self._ready = False
         self._status: tuple[str, str, str] = ("", "idle", "")
+
+        #: 右栏的文字从这里开始，和第一张缩略图的左边对齐。
+        self._inset = tile_inset()
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -189,10 +190,10 @@ class DeliveryWorkspace(QWidget):
 
     # ---- 搭建 ----
     def _text_block(self, *, top: int = 0) -> QVBoxLayout:
-        """右栏里的一段文字内容：两边各缩进 INSET，和缩略图对齐。"""
+        """右栏里的一段文字内容：两边各缩进 ``_inset``，和缩略图对齐。"""
         block = QVBoxLayout()
         self._body.addLayout(block)
-        block.setContentsMargins(self.INSET, top, self.INSET, 0)
+        block.setContentsMargins(self._inset, top, self._inset, 0)
         block.setSpacing(theme_module.SPACE["xs"])
         return block
 
@@ -250,7 +251,7 @@ class DeliveryWorkspace(QWidget):
         pad = theme_module.SPACE["md"] + 2
         line = QHBoxLayout()
         self._body.addLayout(line)
-        line.setContentsMargins(self.INSET - pad, theme_module.SPACE["lg"], self.INSET - pad, 0)
+        line.setContentsMargins(self._inset - pad, theme_module.SPACE["lg"], self._inset - pad, 0)
         line.setSpacing(theme_module.SPACE["sm"])
         #: #526：任何任务都能导出 XLIFF 1.2 交给 CAT 工具，导入就在旁边。
         self.any_xliff = QWidget(self.identity_column)
@@ -281,7 +282,7 @@ class DeliveryWorkspace(QWidget):
         self.bilingual_actions = QWidget(self.identity_column)
         self._body.addWidget(self.bilingual_actions)
         bilingual = FlowRow(self.bilingual_actions, spacing=theme_module.SPACE["xs"], fill=False)
-        bilingual.setContentsMargins(self.INSET - pad, theme_module.SPACE["xs"], self.INSET - pad, 0)
+        bilingual.setContentsMargins(self._inset - pad, theme_module.SPACE["xs"], self._inset - pad, 0)
         self.bilingual_original = self._quiet(
             "file-code", i18n.tr('原样导出双语文件'), i18n.tr('导出导入时的那份双语文件，不写入译文'),
             lambda: self.bilingualExportRequested.emit(False), self.bilingual_actions)
@@ -322,7 +323,7 @@ class DeliveryWorkspace(QWidget):
         self.supplement_body = QWidget(self.identity_column)
         self._body.addWidget(self.supplement_body)
         body = QVBoxLayout(self.supplement_body)
-        body.setContentsMargins(self.INSET, theme_module.SPACE["md"], self.INSET, 0)
+        body.setContentsMargins(self._inset, theme_module.SPACE["md"], self._inset, 0)
         body.setSpacing(theme_module.SPACE["sm"])
         self.delivery_selector = DeliverySelector(DeliverySummaryRow(chevron=False))
         self.delivery_selector.changed.connect(self._sync_supplement_selection)

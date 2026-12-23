@@ -445,7 +445,7 @@ def test_long_and_non_ascii_filenames_elide_but_keep_the_full_name(app, tmp_path
         panel.resize(1040, 900)
         app.processEvents()
         assert len({tile.y() for tile in panel.grid.tiles}) == 1
-        assert {tile.width() for tile in panel.grid.tiles} == {FileTile.WIDTH}
+        assert {tile.width() for tile in panel.grid.tiles} == {FileTile.MIN_WIDTH}
     finally:
         panel.hide()
         panel.deleteLater()

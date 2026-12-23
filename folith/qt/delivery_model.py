@@ -65,6 +65,11 @@ ASSET_GROUPS: dict[str, str] = {
 _EXPORT_REPORTS = {"docx_export_report.json": "DOCX", "epub_export_report.json": "EPUB",
                    "original_layout_report.json": "PDF"}
 
+#: 所有会显示我们自己起的名称的文件：缩略图按它们量一格要多宽。
+KNOWN_FILES: tuple[str, ...] = (
+    *ASSET_GROUPS, *_EXPORT_REPORTS, "delivery_manifest.json", "segment_evidence.jsonl",
+    "excluded_segments.json", "export_report.json")
+
 #: 没有登记的文件按文件名前缀兜底：``translation_*.docx`` 仍属于译文。
 _PREFIX_GROUPS: tuple[tuple[str, str], ...] = (
     ("translation", "translation"),
@@ -95,6 +100,11 @@ def format_label(name: str) -> str:
     if "." not in base or base.startswith("."):
         return "FILE"
     return base.rsplit(".", 1)[-1].upper()[:8] or "FILE"
+
+
+def alert_notes() -> tuple[str, str]:
+    """文件找不到、内容对不上时，大小的位置写这个。"""
+    return i18n.tr('文件缺失'), i18n.tr('未通过校验')
 
 
 def asset_title(name: str) -> str:
@@ -232,9 +242,9 @@ class FileEntry:
     @property
     def size_text(self) -> str:
         if self.missing:
-            return i18n.tr('文件缺失')
+            return alert_notes()[0]
         if self.damaged:
-            return i18n.tr('未通过校验')
+            return alert_notes()[1]
         return asset_summary(self.name) if self.planned else shown_size(self.size)
 
 

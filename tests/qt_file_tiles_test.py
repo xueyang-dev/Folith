@@ -270,9 +270,27 @@ def test_double_click_opens_the_file(app, panel, tmp_path):
     assert opened == ["translation.docx"]
 
 
+def _use_wider_font(monkeypatch, percent: int) -> None:
+    """同样字号、更宽的字体：别的系统（或用户换过的系统字体）就是这样。"""
+    original = style.font_for
+
+    def wider(name):
+        font = QFont(original(name))
+        font.setStretch(percent)
+        return font
+
+    plain, wide = QFont(original("light")), wider("light")
+    assert QFontMetricsF(wide).horizontalAdvance("Dokument") \
+        > 1.05 * QFontMetricsF(plain).horizontalAdvance("Dokument")
+    monkeypatch.setattr(style, "font_for", wider)
+
+
+@pytest.mark.parametrize("stretch", [100, 112, 130])
 @pytest.mark.parametrize("language", [code for code, _label in i18n.LANGUAGES])
-def test_names_and_notes_fit_the_tile_in_every_language(app, language):
+def test_names_and_notes_fit_the_tile_in_every_language(app, monkeypatch, language, stretch):
     i18n.set_language(language)
+    if stretch != 100:
+        _use_wider_font(monkeypatch, stretch)
     names = [*delivery_model.ASSET_GROUPS, "delivery_manifest.json", "segment_evidence.jsonl",
              "docx_export_report.json", "epub_export_report.json",
              "bilingual_epub_export_report.json"]
@@ -280,15 +298,48 @@ def test_names_and_notes_fit_the_tile_in_every_language(app, language):
         group = delivery_model.asset_group(name)[0]
         tile = file_tiles.FileTile(delivery_model.FileEntry(
             name=name, group=group, icon="", format=delivery_model.format_label(name), planned=True))
-        assert not any("…" in line for line in tile.name_lines()), (language, name, tile.name_lines())
+        lines = tile.name_lines()
+        assert not any("…" in line for line in lines), (language, name, lines)
+        if language != "zh-CN":     # 中文可以在任意两个字之间换行，别的语言只在空格处换
+            assert " ".join(lines).split() == tile.title().split(), (language, name, lines)
         font = tile.name_font()
         font.setPixelSize(theme.FONT_SIZES["label"])
         font.setWeight(QFont.Weight.Normal)
         if group != delivery_model.TECHNICAL_KEY:        # 技术附件只在交付后出现，写的是大小
             width = QFontMetricsF(font).horizontalAdvance(tile.caption())
             # 离屏字体比真机窄一点，留出余量。
-            assert width <= 0.94 * (tile.WIDTH - 2 * theme.SPACE["xs"]), (language, name, tile.caption())
+            assert width <= 0.94 * (tile.width() - 2 * theme.SPACE["xs"]), (language, name, tile.caption())
         tile.deleteLater()
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en"])
+def test_a_wider_tile_is_only_for_text_that_needs_it(app, language):
+    i18n.set_language(language)
+    assert file_tiles.tile_width() == file_tiles.FileTile.MIN_WIDTH
+
+
+def test_wide_text_widens_the_grid_and_keeps_the_heading_aligned(app, monkeypatch, tmp_path):
+    """字宽的时候格子变宽、列数减少，标题仍和第一张缩略图对齐，什么都不出格。"""
+    i18n.set_language("ru")
+    _use_wider_font(monkeypatch, 130)
+    assert file_tiles.tile_width() > file_tiles.FileTile.MIN_WIDTH
+    panel = delivery_panel.DeliveryWorkspace()
+    try:
+        panel.resize(1040, 900)
+        panel.set_model(delivery_panel.build_model(
+            _deliver(tmp_path, ["translation.docx", "bilingual.docx", "terms.xlsx"]),
+            resolve=lambda name: tmp_path / name))
+        panel.show()
+        app.processEvents()
+        tiles = panel.grid.tiles
+        assert all(panel.grid.rect().contains(tile.geometry()) for tile in tiles)
+        assert all(tile.width() == file_tiles.tile_width() for tile in tiles)
+        assert not tiles[0].geometry().intersects(tiles[1].geometry())
+        assert tiles[0].mapTo(panel, tiles[0].page_rect().topLeft()).x() == \
+            panel.title_label.mapTo(panel, panel.title_label.rect().topLeft()).x()
+    finally:
+        panel.close()
+        panel.deleteLater()
 
 
 def test_arabic_puts_the_title_on_the_right_and_keeps_sizes_readable(app, panel, tmp_path):
