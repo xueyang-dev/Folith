@@ -1440,13 +1440,13 @@
       {
         "arguments": [
           {
-            "description": "操作：plan（只预览，不发请求、不写文件）",
+            "description": "操作：plan（只预览）/ run（执行）/ resume（续跑）/ retry（只重试失败项）/ status（查看批次）",
             "name": "action",
             "required": true,
             "type": "string"
           },
           {
-            "description": "文件夹或文件路径（可传多个；文件夹会递归列出文件）",
+            "description": "plan/run：文件夹或文件路径（可传多个）；resume/retry/status：批次编号",
             "name": "PATH",
             "required": true,
             "type": "string"
@@ -1458,9 +1458,9 @@
             "type": "string"
           },
           {
-            "description": "批次输出根目录；每个文件各自使用一个子文件夹（预览不会创建目录）",
+            "description": "plan/run 必填：批次输出根目录；每个文件各自使用一个子文件夹（预览不会创建目录）",
             "name": "--output",
-            "required": true,
+            "required": false,
             "type": "string"
           },
           {
@@ -1512,6 +1512,36 @@
             "type": "string"
           },
           {
+            "description": "单本上限：每本书最多调用模型的次数（正整数；到上限暂停，可续跑）",
+            "name": "--max-calls",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "单本上限：每本书最多使用的 token 数（正整数；到上限暂停，可续跑）",
+            "name": "--max-tokens",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "暂不支持按金额设上限（传入会以退出码 2 拒绝）",
+            "name": "--max-usd",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "整批上限：整批累计最多调用模型的次数（正整数；到线后不再开新书）",
+            "name": "--batch-max-calls",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "整批上限：整批累计最多使用的 token 数（正整数；到线后不再开新书）",
+            "name": "--batch-max-tokens",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -1534,15 +1564,84 @@
         "result_schema": {
           "properties": {
             "action": {
-              "const": "plan",
+              "enum": [
+                "plan",
+                "run",
+                "resume",
+                "retry",
+                "status"
+              ],
               "type": "string"
             },
             "base_url": {
               "type": "string"
             },
+            "batch_caps": {
+              "properties": {
+                "max_calls": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "max_calls",
+                "max_tokens"
+              ],
+              "type": "object"
+            },
+            "batch_id": {
+              "type": "string"
+            },
+            "cap_reached": {
+              "properties": {
+                "calls": {
+                  "type": "boolean"
+                },
+                "tokens": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "calls",
+                "tokens"
+              ],
+              "type": "object"
+            },
+            "caps": {
+              "properties": {
+                "max_calls": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "max_calls",
+                "max_tokens"
+              ],
+              "type": "object"
+            },
             "command": {
               "const": "batch",
               "type": "string"
+            },
+            "config": {
+              "type": "object"
             },
             "connection": {
               "type": "string"
@@ -1564,7 +1663,19 @@
                 "duplicate_files": {
                   "type": "integer"
                 },
+                "failed": {
+                  "type": "integer"
+                },
+                "needs_human": {
+                  "type": "integer"
+                },
                 "new": {
+                  "type": "integer"
+                },
+                "pending": {
+                  "type": "integer"
+                },
+                "running": {
                   "type": "integer"
                 },
                 "total": {
@@ -1575,16 +1686,12 @@
                 }
               },
               "required": [
-                "total",
-                "new",
-                "continue",
-                "completed",
-                "bad",
-                "conflict",
-                "unique_jobs",
-                "duplicate_files"
+                "total"
               ],
               "type": "object"
+            },
+            "created_at": {
+              "type": "string"
             },
             "data_dir": {
               "type": [
@@ -1625,6 +1732,9 @@
                 "estimated_tokens"
               ],
               "type": "object"
+            },
+            "exit_code": {
+              "type": "integer"
             },
             "files": {
               "items": {
@@ -1761,11 +1871,182 @@
               },
               "type": "array"
             },
+            "items": {
+              "items": {
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "attempts": {
+                    "type": "integer"
+                  },
+                  "blocking_count": {
+                    "type": "integer"
+                  },
+                  "can_deliver": {
+                    "type": "boolean"
+                  },
+                  "content_sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "deferred_reason": {
+                    "type": "string"
+                  },
+                  "duplicate_of": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "hint": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "export_output_dir": {
+                    "type": "string"
+                  },
+                  "exported_files": {
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "filename": {
+                    "type": "string"
+                  },
+                  "finished_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "job_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "missing_review_segments": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "output_dir": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "output_subdir": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "planned_status": {
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "relative_path": {
+                    "type": "string"
+                  },
+                  "review_hint": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "started_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "running",
+                      "completed",
+                      "failed",
+                      "needs_human"
+                    ],
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "stem": {
+                    "type": "string"
+                  },
+                  "task_status": {
+                    "type": "string"
+                  },
+                  "task_status_label": {
+                    "type": "string"
+                  },
+                  "will_call_model": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path",
+                  "name",
+                  "status",
+                  "status_label",
+                  "action",
+                  "job_id",
+                  "output_dir",
+                  "attempts",
+                  "error",
+                  "missing_review_segments",
+                  "review_hint"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "jobs": {
               "items": {
                 "type": "object"
               },
               "type": "array"
+            },
+            "missing_review_segments": {
+              "type": "integer"
             },
             "model": {
               "type": "string"
@@ -1800,6 +2081,9 @@
             "requests_sent": {
               "type": "integer"
             },
+            "review_hint": {
+              "type": "string"
+            },
             "same_name_groups": {
               "items": {
                 "type": "object"
@@ -1816,28 +2100,49 @@
             "source_lang": {
               "type": "string"
             },
+            "status": {
+              "type": "string"
+            },
+            "status_label": {
+              "type": "string"
+            },
+            "stop_reason": {
+              "type": "string"
+            },
             "style": {
               "type": "string"
             },
             "target_lang": {
               "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            },
+            "used": {
+              "properties": {
+                "calls": {
+                  "type": "integer"
+                },
+                "tokens": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "calls",
+                "tokens"
+              ],
+              "type": "object"
             }
           },
           "required": [
             "schema_version",
             "command",
             "data_dir",
-            "action",
-            "dry_run",
-            "target_lang",
-            "output_root",
-            "files",
-            "counts",
-            "estimated_usage"
+            "action"
           ],
           "type": "object"
         },
-        "summary": "批量预览文件夹或文件列表：新译/续译/已完成/坏文件、预计用量与各自输出目录（不发请求、不写文件）"
+        "summary": "批量预览与执行：plan 预览；run/resume/retry/status 顺序执行、续跑、只重试失败项、查看批次状态；支持单本上限与整批上限；不发并行请求"
       },
       {
         "arguments": [
@@ -16878,6 +17183,16 @@
     ],
     "data_dir": null,
     "errors": {
+      "batch_corrupt": {
+        "exit_code": 2,
+        "meaning": "批次记录无法读取或格式损坏",
+        "next_command": "folith schema batch --json"
+      },
+      "batch_not_found": {
+        "exit_code": 2,
+        "meaning": "批次编号不存在",
+        "next_command": "folith schema batch --json"
+      },
       "command_not_available": {
         "exit_code": 2,
         "meaning": "该子命令在本版本尚未实现",
