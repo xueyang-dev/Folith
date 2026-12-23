@@ -13,6 +13,30 @@ from . import i18n
 from .workers import TaskRunner
 
 
+_CATEGORY_KEYS = {
+    "term": "术语",
+    "concept": "概念",
+    "named_concept": "概念",
+    "person": "人物",
+    "place": "地点",
+    "organization": "机构",
+    "artwork": "作品",
+    "book": "书籍",
+    "article": "文章",
+    "film": "影视",
+    "project": "项目",
+    "entity": "专名",
+    "named_object": "专名",
+    "other_proper_noun": "专名",
+}
+
+
+def _display_category(entry: dict) -> str:
+    raw = str(entry.get("category") or entry.get("kind") or "").strip()
+    key = _CATEGORY_KEYS.get(raw.casefold())
+    return i18n.tr(key) if key else raw
+
+
 def _is_candidate(entry: dict) -> bool:
     return not bool(entry.get("confirmed")) \
         and not book_bible.is_auto_locked_entry(entry)
@@ -31,7 +55,7 @@ def _row_values(entry):
     return [
         str(entry.get("source") or ""),
         target,
-        str(entry.get("category") or entry.get("kind") or ""),
+        _display_category(entry),
         str(int(entry.get("occurrence_count") or 0)),
         status,
         str(entry.get("note") or ""),
@@ -207,12 +231,15 @@ class BookBibleDialog(QDialog):
         item = self._candidate_item()
         if item is None or self._busy:
             return
-        target, ok = QInputDialog.getText(
-            self, i18n.tr("修改候选译名"), i18n.tr("候选译名"),
-            text=item.text(1).strip())
-        if not ok:
+        editor = QInputDialog(self)
+        editor.setWindowTitle(i18n.tr("修改候选译名"))
+        editor.setLabelText(i18n.tr("候选译名"))
+        editor.setTextValue(item.text(1).strip())
+        editor.setOkButtonText(i18n.tr("确定"))
+        editor.setCancelButtonText(i18n.tr("取消"))
+        if editor.exec() != QDialog.DialogCode.Accepted:
             return
-        item.setText(1, str(target or "").strip())
+        item.setText(1, str(editor.textValue() or "").strip())
         self._update_actions()
 
     def _payload(self, item) -> dict:

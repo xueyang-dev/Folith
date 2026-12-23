@@ -363,3 +363,16 @@ def test_model_reviewed_entity_is_not_reported_as_human_confirmed():
     assert [record["source_form"]
             for record in book_bible.confirmed_entity_records(state)] == ["Bella"]
     assert bible["stats"]["confirmed"] == 1
+
+
+def test_honorifics_are_not_pending_candidates():
+    state = {
+        "paras": ["Mr. Bennet arrived at Longbourn.",
+                  "Mr. Bennet spoke to the housekeeper.",
+                  "Mr. Bennet left before dinner."],
+        "pairs": [],
+    }
+    bible = book_bible.build_book_bible(state)
+    sources = {entry["source"] for entry in bible["candidates"]}
+    assert "Mr" not in sources
+    assert all(entry["source"] != "Mr" for entry in bible["entries"])

@@ -1577,6 +1577,10 @@ _PROPER_STOPWORDS = frozenset({
     "book", "section", "sections", "figure", "table", "page", "pages",
     "appendix", "note", "notes", "copyright", "isbn", "press", "edition",
     "rights", "reserved", "title", "contents", "prologue", "epilogue",
+    # Common honorifics are not standalone glossary candidates; names such as
+    # "Mr. Bennet" must not surface a second empty-target "Mr" row.
+    "mr", "mrs", "ms", "miss", "dr", "prof", "sir", "madam", "lady", "lord",
+    "rev", "hon", "capt", "col", "gen", "lt", "sgt", "st",
 })
 
 
