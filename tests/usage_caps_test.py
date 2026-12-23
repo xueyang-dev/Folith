@@ -387,3 +387,39 @@ def test_counter_read_survives_a_windows_replacement_collision(tmp_path, monkeyp
     monkeypatch.setattr(atomic_file, "shared_text_reader", reader)
     assert usage_caps.status("job")["calls"] == 1
     assert len(attempts) == 2
+
+
+def test_reserve_still_counts_when_the_counter_is_briefly_missing(
+        tmp_path, monkeypatch):
+    counter = tmp_path / usage_caps.COUNTER_FILE
+    counter.write_text('{"max_calls": 2, "calls": 0, "tokens": 0}', encoding="utf-8")
+    monkeypatch.setattr(usage_caps, "_path", lambda _job_id: counter)
+    monkeypatch.setattr(usage_caps, "_CAPPED_FILES", {str(counter)})
+    real = usage_caps.atomic_file.stat_shared
+    misses = []
+
+    def vanishing(path):
+        if not misses:
+            misses.append(path)
+            raise FileNotFoundError(path)
+        return real(path)
+
+    monkeypatch.setattr(usage_caps.atomic_file, "stat_shared", vanishing)
+    assert usage_caps.reserve("job") is not None
+    assert usage_caps.status("job")["calls"] == 1
+    assert usage_caps.reserve("job") is not None
+    misses.clear()
+    with pytest.raises(usage_caps.UsageCapReachedError):
+        usage_caps.reserve("job")
+
+
+def test_reserve_returns_at_once_for_a_task_never_capped(tmp_path, monkeypatch):
+    monkeypatch.setattr(usage_caps, "_path",
+                        lambda _job_id: tmp_path / usage_caps.COUNTER_FILE)
+
+    def no_lock(_job_id):
+        raise AssertionError("an uncapped task must not take the counter lock")
+
+    monkeypatch.setattr(usage_caps, "_locked", no_lock)
+    assert usage_caps.reserve("job") is None
+    assert list(tmp_path.iterdir()) == []

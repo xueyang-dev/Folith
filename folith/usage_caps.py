@@ -39,6 +39,8 @@ _CAP_MESSAGE = (
 )
 _ACTIVE_RESERVATIONS: contextvars.ContextVar = contextvars.ContextVar(
     "folith_usage_reservations", default=())
+# Counter files of tasks this process knows to be capped.
+_CAPPED_FILES: set = set()
 
 
 class UsageCapReachedError(WorkflowStopped):
@@ -103,7 +105,7 @@ def mark_dispatched() -> None:
 
 def refund(job_id: str, estimate: int) -> None:
     """Return a granted slot whose request provably never left this process."""
-    if not job_id or not _path(job_id).exists():
+    if not job_id or not _has_counter(job_id):
         return
     try:
         with _locked(job_id):
@@ -120,6 +122,35 @@ def refund(job_id: str, estimate: int) -> None:
 def _path(job_id: str):
     import core
     return core.job_dir(job_id) / COUNTER_FILE
+
+
+def _has_counter(job_id: str) -> bool:
+    """Whether the task has a counter file, without trusting one absent glance.
+
+    A replacement on Windows can hide the file for a moment.  For a task known
+    to be capped the answer is confirmed under the lock, where no writer is
+    mid-replacement, and a lost file is rebuilt from the task state.
+    """
+    path = _path(job_id)
+    try:
+        atomic_file.stat_shared(path)
+        return True
+    except FileNotFoundError:
+        if str(path) not in _CAPPED_FILES:
+            return False  # never capped: no lock, no state read, no wait
+    import core
+
+    with _locked(job_id):
+        if _read(job_id) is not None:
+            return True
+        state = core.load_job_state(job_id) or {}
+        saved = state.get("usage_caps")
+        if not isinstance(saved, dict):
+            _CAPPED_FILES.discard(str(path))
+            return False
+        _write(job_id, _counter(state, {}, _limit(saved.get("max_calls")),
+                                _limit(saved.get("max_tokens"))))
+    return True
 
 
 def _locked(job_id: str):
@@ -210,6 +241,7 @@ def set_caps(job_id: str, *, max_calls: Any = None, max_tokens: Any = None) -> b
             previous = {}  # setting a cap again is how a damaged file is repaired
         # "No cap" is written too, so an older copy in the state cannot revive it.
         _write(job_id, _counter(state, previous, max_calls, max_tokens))
+        _CAPPED_FILES.add(str(_path(job_id)))
     workflow_errors.reset(job_id)
     return _mutate_state(job_id, lambda current: _store(current, max_calls, max_tokens))
 
@@ -231,10 +263,12 @@ def align(job_id: Optional[str], state: Optional[Dict[str, Any]] = None) -> None
 
     if not job_id:
         return
-    exists = _path(job_id).exists()
     if state is None:
         state = core.load_job_state(job_id) or {}
     saved = state.get("usage_caps")
+    if isinstance(saved, dict):
+        _CAPPED_FILES.add(str(_path(job_id)))
+    exists = _has_counter(job_id)
     if not exists:
         if not isinstance(saved, dict):
             return
@@ -244,6 +278,8 @@ def align(job_id: Optional[str], state: Optional[Dict[str, Any]] = None) -> None
                                         _limit(saved.get("max_tokens"))))
         return
     data = _read(job_id) or {}
+    if _capped_by(data):
+        _CAPPED_FILES.add(str(_path(job_id)))
     wanted: Dict[str, Any] = {}
     _store(wanted, data.get("max_calls"), data.get("max_tokens"))
     if wanted.get("usage_caps") != saved:
@@ -292,7 +328,7 @@ def reserve(job_id: Optional[str], *, prompt_chars: int = 0) -> Optional[int]:
 
     ``None`` means the task has no cap.
     """
-    if not job_id or not _path(job_id).exists():
+    if not job_id or not _has_counter(job_id):
         return None
     with _locked(job_id):
         data = _read(job_id)
