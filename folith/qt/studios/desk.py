@@ -546,6 +546,10 @@ class StudioDesk(QWidget):
                 button.present(i18n.tr("未启用"))
             elif role == "deliver" and blocking and not snapshot.get("current"):
                 button.present(i18n.tr("{count} 项阻断", count=blocking), tone="error")
+            elif (role == "deliver" and not snapshot.get("current")
+                  and int((review.get("progress") or {}).get("failed") or 0)):
+                failed = int((review.get("progress") or {}).get("failed") or 0)
+                button.present(i18n.tr("{v0} 段未完成", v0=failed), tone="error")
             elif role == "deliver" and snapshot.get("diverged"):
                 button.present(i18n.tr("当前稿已变更"), tone="attention")
             else:

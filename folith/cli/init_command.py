@@ -10,6 +10,28 @@ from __future__ import annotations
 import argparse
 from typing import Any, Dict, Optional
 
+COMMAND = {
+    "summary": "初始化数据目录（默认目录或 --data-dir）；已存在时保留已有连接和任务，不覆盖文件",
+    "arguments": [
+        {"name": "--json", "type": "boolean", "required": False,
+         "description": "输出单个 JSON 对象（stdout）；日志走 stderr"},
+        {"name": "--data-dir", "type": "string", "required": False,
+         "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）"},
+        {"name": "--events", "type": "string", "required": False,
+         "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象"},
+    ],
+    "result_schema": {
+        "type": "object",
+        "required": ["schema_version", "command", "data_dir", "created"],
+        "properties": {
+            "schema_version": {"type": "integer", "const": 1},
+            "command": {"type": "string", "const": "init"},
+            "data_dir": {"type": ["string", "null"]},
+            "created": {"type": "boolean"},
+        },
+    },
+}
+
 _REPAIR_HINT = (
     "若路径被同名文件占用、上级路径不是目录或权限不足，请移除冲突文件或修复权限后重试。"
     "CLI 不会悄悄改用其他目录。"

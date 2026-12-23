@@ -2,7 +2,7 @@
 from folith.terminology import entry_matches, source_forms, term_matches
 
 
-def term_impact(source, preferred, pairs):
+def term_impact(source, preferred, pairs, *, entries=None):
     """Project current usage without changing any translations.
 
     Counts are per segment, as in the workbench term navigation. Empty targets
@@ -12,7 +12,8 @@ def term_impact(source, preferred, pairs):
     correct = inconsistent = untranslated = 0
     entry = source if isinstance(source, dict) else {'source': source}
     for index, pair in enumerate(pairs):
-        if pair.get("excluded") or not entry_matches(entry, str(pair.get("source") or "")):
+        if pair.get("excluded") or not entry_matches(
+                entry, str(pair.get("source") or ""), entries=entries):
             continue
         target = str(pair.get("target") or "")
         if not target.strip():
@@ -47,7 +48,8 @@ def term_rows(state, *, count_occurrences=True):
     for entry in entries:
         source = str(entry.get("source") or "")
         target = str(entry.get("preferred") or entry.get("target") or "")
-        occurrences = [i for i, text in enumerate(paragraphs) if entry_matches(entry, text)] \
+        occurrences = [i for i, text in enumerate(paragraphs)
+                       if entry_matches(entry, text, entries=entries)] \
             if source and count_occurrences else []
         matched = sum(term_matches(target, str(pairs[i].get("target") or ""))
                       for i in occurrences if i < len(pairs)) if target else 0

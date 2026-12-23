@@ -420,7 +420,18 @@ def _business_fields(job_id: str, state: Mapping[str, Any],
         "failed": status == "failed",
         "human_required": bool(human),
     }
+    unreviewed: Dict[str, Any] = {}
+    if business.get("review_required"):
+        from folith.workspace_view import project_workspace_state  # noqa: PLC0415
+
+        missing = project_workspace_state(state)["missing_review_segments"]
+        unreviewed["missing_review_segments"] = missing
+        if missing:
+            unreviewed["review_hint"] = (
+                f"还有 {missing} 段未审校；下一步是审校（在桌面端打开 gui:{job_id}/review），"
+                "续跑完成不代表已全部审完。")
     return {
+        **unreviewed,
         "translated": bool(business.get("translated")),
         "reviewed": bool(business.get("reviewed")),
         "deliverable": bool(business.get("deliverable")),
@@ -487,7 +498,7 @@ def _next_action(job_id: str, status: str, delivery: Mapping[str, Any],
     return f"gui:{job_id}/workbench"
 
 
-def _usage_payload(ledger: Any) -> Dict[str, Any]:
+def _usage_payload(ledger: Any, *, job_id: Optional[str] = None) -> Dict[str, Any]:
     """Split provider-reported usage from character estimates; unknown is null."""
     from folith import task_usage  # noqa: PLC0415
 
@@ -553,7 +564,7 @@ def _usage_payload(ledger: Any) -> Dict[str, Any]:
             "completion_tokens": None,
             "total_tokens": None,
         }
-    return {
+    payload = {
         "available": bool(view.get("available")),
         "calls": calls,
         "failures": int(view.get("failures") or 0),
@@ -562,6 +573,70 @@ def _usage_payload(ledger: Any) -> Dict[str, Any]:
         "estimated": estimated,
         "roles": list(view.get("roles") or []),
         "models": list(view.get("models") or []),
+    }
+    payload["caps"] = _usage_caps_payload(job_id, ledger, payload)
+    return payload
+
+
+def _usage_caps_payload(job_id: Optional[str], ledger: Any,
+                        usage: Mapping[str, Any]) -> Dict[str, Any]:
+    """Task usage limits, counted usage, the 80% reminder and whether it is hit.
+
+    The ``used`` counts are the gate's counter (a task without a counter has no
+    cap); its split between provider-reported and estimated tokens follows
+    :func:`_usage_payload`: missing values are ``None``, never 0.
+    """
+    reported = usage.get("reported") if isinstance(usage.get("reported"), Mapping) else {}
+    estimated = usage.get("estimated") if isinstance(usage.get("estimated"), Mapping) else {}
+    ledger_dict = ledger if isinstance(ledger, Mapping) else {}
+    used_calls = int(usage.get("calls") or 0)
+    used_tokens = int(ledger_dict.get("total_tokens") or 0) if ledger_dict else 0
+    max_calls: Optional[int] = None
+    max_tokens: Optional[int] = None
+    configured = warning = warned = exceeded = corrupt = False
+    if job_id:
+        from folith import usage_caps  # noqa: PLC0415
+
+        try:
+            data = usage_caps.status(job_id)
+        except usage_caps.UsageCapReachedError:
+            data = None
+            corrupt = configured = warning = exceeded = True
+        if data is not None:
+            configured = True
+            max_calls = data.get("max_calls")
+            max_tokens = data.get("max_tokens")
+            used_calls = int(data.get("calls") or 0)
+            used_tokens = int(data.get("tokens") or 0)
+            fractions = []
+            if max_calls:
+                fractions.append(used_calls / float(max_calls))
+            if max_tokens:
+                fractions.append(used_tokens / float(max_tokens))
+            fraction = max(fractions or [0.0])
+            warning = fraction >= usage_caps.WARN_AT
+            warned = bool(data.get("warned"))
+            exceeded = fraction >= 1.0
+    return {
+        "configured": bool(configured),
+        "max_calls": max_calls,
+        "max_tokens": max_tokens,
+        "used": {
+            "calls": used_calls,
+            "tokens": used_tokens,
+            "reported": {
+                "calls": int(reported.get("calls") or 0),
+                "tokens": reported.get("total_tokens"),
+            },
+            "estimated": {
+                "calls": int(estimated.get("calls") or 0),
+                "tokens": estimated.get("total_tokens"),
+            },
+        },
+        "warning": bool(warning),
+        "warned": bool(warned),
+        "exceeded": bool(exceeded),
+        "corrupt": bool(corrupt),
     }
 
 
@@ -800,7 +875,7 @@ def _lightweight_status_payload(job_id: str, resolved: Path, summary: Any,
             job_id, str(runtime.status or summary.status), delivery),
         "error": runtime.error or summary.error,
         "last_model_error": _last_model_error(runtime),
-        "usage": _usage_payload({}),
+        "usage": _usage_payload({}, job_id=job_id),
         "runtime": _runtime_payload(runtime),
         "delivery": delivery,
         "summary": _summary_payload(summary),
@@ -840,7 +915,7 @@ def _full_job_status_view(job_id: str, resolved: Path, summary: Any) -> Dict[str
             "next_action": f"gui:{job_id}/workbench",
             "error": summary.error,
             "last_model_error": None,
-            "usage": _usage_payload({}),
+            "usage": _usage_payload({}, job_id=job_id),
             "runtime": _degraded_runtime_payload(),
             "delivery": _degraded_delivery(summary),
             "summary": _summary_payload(summary),
@@ -865,7 +940,7 @@ def _full_job_status_view(job_id: str, resolved: Path, summary: Any) -> Dict[str
                                     state=state),
         "error": runtime.error or summary.error,
         "last_model_error": _last_model_error(runtime),
-        "usage": _usage_payload(state.get("llm_usage")),
+        "usage": _usage_payload(state.get("llm_usage"), job_id=job_id),
         "runtime": _runtime_payload(runtime),
         "delivery": delivery["delivery"],
         "summary": _summary_payload(summary),
@@ -938,7 +1013,7 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
             "blockers": [],
             "available_actions": list(summary.available_actions),
             "effective_settings": _effective_settings({}),
-            "usage": _usage_payload({}),
+            "usage": _usage_payload({}, job_id=job_id),
             "error": summary.error,
             "last_model_error": None,
             "active_connection": None,
@@ -967,7 +1042,7 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "delivery": delivery_payload,
         "available_actions": list(runtime.available_actions),
         "effective_settings": _effective_settings(state),
-        "usage": _usage_payload(state.get("llm_usage")),
+        "usage": _usage_payload(state.get("llm_usage"), job_id=job_id),
         "error": runtime.error or summary.error,
         "last_model_error": _last_model_error(runtime),
         "active_connection": _active_connection(runtime),
@@ -994,5 +1069,5 @@ def job_usage_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         raise JobNotFoundError(f"任务 {job_id} 不存在。")
     state = _load_state(job_id, resolved)
     ledger = state.get("llm_usage") if isinstance(state, Mapping) else {}
-    payload = {"job_id": job_id, **_usage_payload(ledger)}
+    payload = {"job_id": job_id, **_usage_payload(ledger, job_id=job_id)}
     return _scrub(payload, _secrets_for(state or {}, _provider_profile()))

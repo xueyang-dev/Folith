@@ -262,6 +262,7 @@ class SectionBatchPipeline:
         #: 章节长度不齐时，轮转分派会让一个 lane 压着大半工作量、其它 lane
         #: 早早收工（2026-12-12：10/7/5/4/3/2 批、并发 4 → lane 负载 13/9/5/4）。
         self._group_cursor = 0
+        self._cap_error: Optional[BaseException] = None
 
     # -- public -----------------------------------------------------------
     @property
@@ -291,18 +292,32 @@ class SectionBatchPipeline:
             self._active_lanes = len(threads)
         for thread in threads:
             thread.start()
+        cap_error: Optional[BaseException] = None
         try:
             for bi in range(start, stop):
-                bundle = self._await_bundle(bi)
+                try:
+                    bundle = self._await_bundle(bi)
+                except BaseException as exc:
+                    from folith import usage_caps
+                    if not usage_caps.is_cap_stop(exc):
+                        raise
+                    cap_error = exc
+                    break
                 self._commit(bundle)
                 with self._cond:
                     self._next_commit = bi + 1
                     self._in_flight -= 1
                     self._cond.notify_all()
+                if isinstance(bundle, dict) and bundle.get("usage_cap_stop"):
+                    from folith import usage_caps
+                    if cap_error is None:
+                        cap_error = usage_caps.cap_error(bundle.get("usage_cap_message"))
         finally:
             self.cancel()
             for thread in threads:
                 thread.join()
+        if cap_error is not None:
+            raise cap_error
         return self.stats()
 
     def stats(self) -> Dict[str, Any]:
@@ -369,7 +384,15 @@ class SectionBatchPipeline:
                         self._record_error(bi, exc)
                         return
                     staged.append((bi, pairs))
+                    from folith import usage_caps
                     with self._cond:
+                        if isinstance(bundle, dict) and bundle.get("usage_cap_stop"):
+                            if self._cap_error is None:
+                                self._cap_error = usage_caps.cap_error(
+                                    bundle.get("usage_cap_message"))
+                            self._pending[bi] = bundle
+                            self._cond.notify_all()
+                            return
                         self._pending[bi] = bundle
                         self._cond.notify_all()
         finally:
@@ -393,7 +416,10 @@ class SectionBatchPipeline:
                 self._cond.wait(_POLL_SECONDS)
 
     def _record_error(self, bi: int, exc: BaseException) -> None:
+        from folith import usage_caps
         with self._cond:
+            if usage_caps.is_cap_stop(exc) and self._cap_error is None:
+                self._cap_error = exc
             self._errors.setdefault(bi, exc)
             self._in_flight = max(0, self._in_flight - 1)
             self._cond.notify_all()
@@ -412,12 +438,22 @@ class SectionBatchPipeline:
                 if self._cancelled.is_set():
                     raise RuntimeError(self._cancel_message)
                 if self._active_lanes == 0:
+                    if self._cap_error is not None:
+                        raise self._cap_error
                     # 所有 lane 都已结束却没有产出这一批：不再等待一个永远
                     # 不会到来的 bundle（例如上下文装配抛出的非预期异常）。
                     raise RuntimeError(
                         f"批次调度中止：第 {bi + 1} 批没有产出（lane 已全部退出）")
-                if self._cancel_check is not None and self._cancel_check():
-                    self._cancelled.set()
-                    self._cond.notify_all()
-                    raise RuntimeError(self._cancel_message)
+                if self._cancel_check is not None:
+                    from folith import usage_caps
+                    try:
+                        cancelled = self._cancel_check()
+                    except Exception as exc:
+                        if not usage_caps.is_cap_stop(exc):
+                            raise
+                        cancelled = False
+                    if cancelled:
+                        self._cancelled.set()
+                        self._cond.notify_all()
+                        raise RuntimeError(self._cancel_message)
                 self._cond.wait(_POLL_SECONDS)

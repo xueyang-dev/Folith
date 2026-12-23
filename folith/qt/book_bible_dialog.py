@@ -3,14 +3,60 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
-    QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
+    QInputDialog, QLabel, QMessageBox, QPushButton, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout,
 )
 
 from folith import book_bible
 
 from . import i18n
 from .workers import TaskRunner
+
+
+_CATEGORY_KEYS = {
+    "term": "术语",
+    "concept": "概念",
+    "named_concept": "概念",
+    "person": "人物",
+    "place": "地点",
+    "organization": "机构",
+    "artwork": "作品",
+    "book": "书籍",
+    "article": "文章",
+    "film": "影视",
+    "project": "项目",
+    "entity": "专名",
+    "named_object": "专名",
+    "other_proper_noun": "专名",
+}
+
+
+def _display_category(entry: dict) -> str:
+    raw = str(entry.get("category") or entry.get("kind") or "").strip()
+    key = _CATEGORY_KEYS.get(raw.casefold())
+    return i18n.tr(key) if key else raw
+
+
+#: Notes the engine writes itself; anything else is the user's or the model's text.
+_ENGINE_NOTES = frozenset((
+    "待核实：候选译名尚未经人工确认",
+    "待核实：尚无依据译名",
+    "译名待核实：核心概念（书名/副标题），未编造译名；请人工填写译名后锁定。",
+    "译名待核实：来自章节摘要，未编造译名；请人工填写译名后锁定。",
+    "译名待核实：来自全文专名扫描，未编造译名；请人工填写译名后锁定。",
+))
+_VERIFY_SUFFIX = "；待核实"
+
+
+def _display_note(entry: dict) -> str:
+    note = str(entry.get("note") or "")
+    if note in _ENGINE_NOTES:
+        return i18n.tr(note)
+    if note.endswith(_VERIFY_SUFFIX):
+        head = note[:-len(_VERIFY_SUFFIX)]
+        return f"{_display_note({'note': head})} · {i18n.tr('待核实')}"
+    return note
 
 
 def _is_candidate(entry: dict) -> bool:
@@ -31,11 +77,18 @@ def _row_values(entry):
     return [
         str(entry.get("source") or ""),
         target,
-        str(entry.get("category") or entry.get("kind") or ""),
+        _display_category(entry),
         str(int(entry.get("occurrence_count") or 0)),
         status,
-        str(entry.get("note") or ""),
+        _display_note(entry),
     ]
+
+
+def _fit_columns(tree: QTreeWidget, count: int) -> None:
+    """Size the first *count* columns to their header and cell text."""
+    for column in range(count):
+        tree.header().setSectionResizeMode(
+            column, QHeaderView.ResizeMode.ResizeToContents)
 
 
 class BookBibleDialog(QDialog):
@@ -71,6 +124,7 @@ class BookBibleDialog(QDialog):
         self.tree.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tree.header().setStretchLastSection(True)
+        _fit_columns(self.tree, 5)
         self.tree.itemDoubleClicked.connect(self._begin_edit)
         self.tree.currentItemChanged.connect(self._update_actions)
         self.status_label = QLabel("")
@@ -82,6 +136,7 @@ class BookBibleDialog(QDialog):
             i18n.tr("人物关系"), i18n.tr("原文依据"),
         ])
         self.relations_tree.setRootIsDecorated(False)
+        _fit_columns(self.relations_tree, 1)
 
         self.edit_btn = QPushButton(i18n.tr("修改译名…"))
         self.edit_btn.clicked.connect(self._edit_selected_target)
@@ -135,6 +190,7 @@ class BookBibleDialog(QDialog):
         for entry in rows:
             item = QTreeWidgetItem(_row_values(entry))
             item.setData(0, Qt.ItemDataRole.UserRole, dict(entry))
+            item.setToolTip(5, _display_note(entry))
             if _is_candidate(entry):
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
                 item.setToolTip(
@@ -207,12 +263,15 @@ class BookBibleDialog(QDialog):
         item = self._candidate_item()
         if item is None or self._busy:
             return
-        target, ok = QInputDialog.getText(
-            self, i18n.tr("修改候选译名"), i18n.tr("候选译名"),
-            text=item.text(1).strip())
-        if not ok:
+        editor = QInputDialog(self)
+        editor.setWindowTitle(i18n.tr("修改候选译名"))
+        editor.setLabelText(i18n.tr("候选译名"))
+        editor.setTextValue(item.text(1).strip())
+        editor.setOkButtonText(i18n.tr("确定"))
+        editor.setCancelButtonText(i18n.tr("取消"))
+        if editor.exec() != QDialog.DialogCode.Accepted:
             return
-        item.setText(1, str(target or "").strip())
+        item.setText(1, str(editor.textValue() or "").strip())
         self._update_actions()
 
     def _payload(self, item) -> dict:

@@ -29,6 +29,8 @@ OUT_DIR = ROOT / "build" / "qt-windows"
 DIST_DIR = ROOT / "dist" / "qt-windows"
 BUNDLE = DIST_DIR / "Folith"
 EXE = BUNDLE / "Folith.exe"
+CONSOLE_EXE = BUNDLE / "bin" / "folith.exe"
+CONSOLE_RUNTIME = BUNDLE / "_internal" / "folith.exe"
 FORBIDDEN_NAMES = (
     "provider_config.json", "credentials.json", "secrets.toml", ".env",
     "id_rsa", "id_ed25519", ".netrc", ".pypirc",
@@ -155,7 +157,48 @@ def _check_bundle(record: dict) -> tuple[dict, list[str]]:
     facts["bundle"] = str(BUNDLE)
     facts["exe"] = str(exe)
     facts["exe_bytes"] = exe.stat().st_size
+    # #1096: the terminal command is a console-subsystem launcher in bin\ plus
+    # the real console runtime inside the shared _internal folder.  The root
+    # Folith.exe must stay a windowed (GUI subsystem = 2) executable.
+    def _pe_subsystem(path: Path) -> int:
+        try:
+            with path.open("rb") as handle:
+                head = handle.read(0x200)
+            if head[:2] != b"MZ":
+                return 0
+            offset = int.from_bytes(head[0x3C:0x40], "little")
+            with path.open("rb") as handle:
+                handle.seek(offset + 24 + 68)
+                return int.from_bytes(handle.read(2), "little")
+        except OSError:
+            return 0
+    facts["pe_subsystem"] = _pe_subsystem(exe)
+    facts["console_exe"] = str(CONSOLE_EXE)
+    facts["console_exe_present"] = CONSOLE_EXE.is_file()
+    facts["console_runtime"] = str(CONSOLE_RUNTIME)
+    facts["console_runtime_present"] = CONSOLE_RUNTIME.is_file()
+    facts["console_exe_bytes"] = CONSOLE_EXE.stat().st_size if CONSOLE_EXE.is_file() else 0
+    facts["console_runtime_bytes"] = CONSOLE_RUNTIME.stat().st_size if CONSOLE_RUNTIME.is_file() else 0
+    facts["console_exe_subsystem"] = _pe_subsystem(CONSOLE_EXE) if CONSOLE_EXE.is_file() else 0
+    facts["console_runtime_subsystem"] = _pe_subsystem(CONSOLE_RUNTIME) if CONSOLE_RUNTIME.is_file() else 0
     facts["files"] = sum(1 for path in BUNDLE.rglob("*") if path.is_file())
+    if facts["pe_subsystem"] != 2:
+        problems.append(f"Folith.exe must stay a GUI-subsystem program (PE subsystem 2), got {facts['pe_subsystem']}")
+    if not facts["console_exe_present"]:
+        problems.append("missing console launcher: bin\\folith.exe")
+    elif facts["console_exe_subsystem"] != 3:
+        problems.append(f"bin\\folith.exe must be a console-subsystem program (PE subsystem 3), got {facts['console_exe_subsystem']}")
+    if not facts["console_runtime_present"]:
+        problems.append("missing shared console runtime: _internal\\folith.exe")
+    elif facts["console_runtime_subsystem"] != 3:
+        problems.append(f"_internal\\folith.exe must be a console-subsystem program (PE subsystem 3), got {facts['console_runtime_subsystem']}")
+    if facts["console_exe_present"]:
+        probe = subprocess.run([str(CONSOLE_EXE), "--version"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=120, check=False)
+        facts["console_version_exit"] = probe.returncode
+        facts["console_version"] = probe.stdout.strip()
+        if probe.returncode != 0 or not probe.stdout.strip().startswith("folith "):
+            problems.append(f"bin\\folith.exe --version failed: exit {probe.returncode}, stdout={probe.stdout[-200:]!r}, stderr={probe.stderr[-200:]!r}")
     facts["version_info"] = _version_info(exe)
     facts["has_icon"] = _has_icon(exe)
 
@@ -245,6 +288,10 @@ def _check_zip(path: Path, version: str) -> tuple[dict, list[str]]:
         problems.append("portable ZIP does not contain Folith/Folith.exe")
     if not any(name.startswith("Folith/_internal/PySide6/") for name in names):
         problems.append("portable ZIP is missing the bundled PySide6 runtime")
+    if "Folith/bin/folith.exe" not in names:
+        problems.append("portable ZIP does not contain the console launcher Folith/bin/folith.exe")
+    if "Folith/_internal/folith.exe" not in names:
+        problems.append("portable ZIP does not contain the shared console runtime Folith/_internal/folith.exe")
     for name in names:
         lower = name.lower()
         if Path(lower).name in FORBIDDEN_NAMES:

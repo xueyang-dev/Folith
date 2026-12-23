@@ -92,6 +92,7 @@ from folith import context as _context
 from folith import delivery as _delivery
 from folith import knowledge as _knowledge
 from folith import repair as _repair
+from folith import repair_stage as _repair_stage
 from folith import privacy_mode as _privacy_mode
 from folith import translation_evidence as _translation_evidence
 from folith import checkpoint as _checkpoint
@@ -130,6 +131,7 @@ from folith import review_export as _review_export
 from folith import translation_cache as _translation_cache
 from folith import knowledge_cache as _knowledge_cache_module
 from folith import usage as _usage
+from folith import usage_caps as _usage_caps
 from folith import llm_transport as _llm_transport
 from folith import request_control as _request_control
 from folith import workflow_errors as _workflow_errors
@@ -4711,7 +4713,8 @@ def repair_batch(sources, targets, findings, glossary_text, style_rules, target_
             return [_numerals.normalize_digits(clean_xml_chars(item).strip(), target_lang)
                     for item in arr]
         except Exception as e:
-            if _privacy_mode.is_privacy_blocked_error(e) or "任务已请求取消" in str(e):
+            if _privacy_mode.is_privacy_blocked_error(e) or "任务已请求取消" in str(e) \
+                    or getattr(e, "reason", None) == "usage_cap_reached":
                 raise
             if is_rate_limited(e):
                 controller.note_rate_limited()
@@ -5101,7 +5104,7 @@ def annotate_batch(pairs_slice, target_lang, provider, api_key, model):
             with trace.span("model_wait", operation="provider_gate", job_id=_runtime_job_id()):
                 controller.acquire(cancel_check)
             _annotation_fail_stop_check()
-            res = call_llm(provider, api_key, model, sys_prompt, user_prompt,
+            res = _usage.capped(call_llm)(provider, api_key, model, sys_prompt, user_prompt,
                            temperature=ANNOTATION_TEMPERATURE,
                            base_url=getattr(_LLM_CTX, "annotation_base_url", None))
             controller.note_success()
@@ -7074,12 +7077,6 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             _mark("translation_deterministic_qa")
 
             # 3) 确定性问题自动修复（一轮）
-            fixable = [
-                f for f in findings
-                if f["severity"] in ("blocking", "actionable")
-                and f.get("segment_index") not in blocked_local_indexes
-                and f.get("segment_index") not in empty_target_local_indexes
-            ]
             reviewable_local_indexes = [
                 index for index in range(len(batch_pairs))
                 if index not in blocked_local_indexes
@@ -7088,143 +7085,36 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                       for index in reviewable_local_indexes]
             findings.extend(_project_style.check_state_batch(
                 batch_sources, batch_targets, state))
-            repair_overlays_to_record = []
-            review_evidence_to_record = []
-            if fixable and len(fixable) <= 8:
-                if on_caption:
-                    on_caption(f"批次 {bi + 1} 发现 {len(fixable)} 个确定性问题，正在自动修复...")
-                try:
-                    repair_local_indexes = [
-                        index for index in range(len(batch_pairs))
-                        if index not in blocked_local_indexes
-                    ]
-                    repair_local_position = {
-                        local_index: position
-                        for position, local_index in enumerate(repair_local_indexes)
-                    }
-                    repair_findings = [
-                        {**finding,
-                         "segment_index": repair_local_position[finding["segment_index"]]}
-                        for finding in fixable
-                    ]
-                    repaired = repair_batch(
-                        [batch_sources[index] for index in repair_local_indexes],
-                        [batch_targets[index] for index in repair_local_indexes],
-                        repair_findings, glossary_text,
-                                            style_rules, target_lang,
-                                            translator_config["provider"],
-                                            translator_config["api_key"],
-                                            translator_config["model"],
-                                            call_llm_fn=translator_call,
-                                            context_packet=context_packet,
-                                            ctx_prev=ctx_prev, ctx_next=ctx_next,
-                                            legacy_policy=legacy_policy)
-                    if repaired and len(repaired) == len(repair_local_indexes):
-                        formal_targets = list(batch_targets)
-                        shadow_targets, repair_decisions = _repair.apply_repair_candidates(
-                            formal_targets, repaired, repair_local_indexes,
-                            batch_pairs, findings=fixable, sources=batch_sources,
-                            is_incomplete=is_incomplete_translation,
-                            target_lang=target_lang, glossary_entries=glossary,
-                            normalise=lambda value, source: _segmentation.target_line_text(
-                                source, clean_xml_chars(value), preserve_lines=preserve_lines))
-                        overlay = _repair.create_overlay(
-                            formal_targets, shadow_targets, fixable, "deterministic",
-                            sources=batch_sources,
-                            finding_segment_ids=[offset + f["segment_index"] for f in fixable],
-                            repair_decisions=repair_decisions)
-                        shadow_findings = check_translation_batch(
-                            batch_sources, shadow_targets, glossary, target_lang,
-                            section_profile=section_profile,
-                            document_profile=document_profile,
-                            source_links=_source_links, concept_decisions=state.get("concept_decisions"))
-                        shadow_findings.extend(_project_style.check_state_batch(
-                            batch_sources, shadow_targets, state))
-                        shadow_findings = _globalize_batch_findings(shadow_findings, offset)
-                        shadow_findings = [
-                            finding for finding in shadow_findings
-                            if (isinstance(finding.get("segment_index"), int)
-                                and finding["segment_index"] - offset
-                                not in blocked_local_indexes)
-                        ]
-                        blind_findings, blind_failed, blind_trace = [], False, None
-                        if enable_review and not any(
-                                f["severity"] in ("blocking", "actionable")
-                                for f in shadow_findings):
-                            with _critical_path.phase("repair_shadow_state_copy") as _copy_sink:
-                                # #656: bind the live lists; the evidence index
-                                # views them read-only and freezes its own length,
-                                # so no copy (and no lock) is needed.
-                                current_pairs = pairs
-                                current_findings_all = findings_all
-                                _copy_sink.traversed(2)
-                            shadow_index = _translation_evidence_index(
-                                paras, current_pairs, batch_pairs, glossary, document_profile,
-                                document_synopsis, section_digests, current_findings_all,
-                                blind=True,
-                                candidate_targets={offset + j: shadow_targets[j]
-                                                   for j in reviewable_local_indexes},
-                                blocked_source_indexes=blocked_source_indexes,
-                                findings_index=_evidence_findings_index)
-                            reviewable_pairs = [batch_pairs[j]
-                                                for j in reviewable_local_indexes]
-                            reviewable_targets = [shadow_targets[j]
-                                                  for j in reviewable_local_indexes]
-                            shadow_packet = _translation_evidence.build_runtime_review_packet(
-                                state, reviewable_pairs, reviewable_segment_ids,
-                                glossary,
-                                deterministic_checks=shadow_findings,
-                                review_context=review_context,
-                                candidate_targets={offset + j: shadow_targets[j]
-                                                   for j in reviewable_local_indexes},
-                                blind=True,
-                            )
-                            blind_findings, blind_failed, blind_trace = \
-                                _translation_evidence.review_translation_batch_with_evidence(
-                                    [batch_sources[j] for j in reviewable_local_indexes],
-                                    reviewable_targets, glossary_text, style_rules,
-                                    target_lang, reviewer_config["provider"],
-                                    reviewer_config["api_key"], reviewer_config["model"],
-                                    shadow_index, call_llm=reviewer_call, blind=True,
-                                    segment_ids=reviewable_segment_ids,
-                                    review_identity={
-                                        "input_hash": overlay["input_hash"],
-                                        "candidate_hash": overlay["candidate_hash"],
-                                    }, translation_core_packet=shadow_packet)
-                            if blind_trace:
-                                review_evidence_to_record.append({
-                                    "batch": bi, "phase": "shadow_repair", **blind_trace})
-                        overlay = _repair.evaluate_overlay(
-                            overlay, shadow_findings, blind_findings, blind_failed,
-                            review_identity=(blind_trace or {}).get("review_identity"))
-                        repair_overlays_to_record.append({
-                            "batch": bi, "offset": offset, **overlay,
-                            "blind_trace": blind_trace,
-                        })
-                        promoted = _repair.promoted_targets(overlay)
-                        for j, p in enumerate(batch_pairs):
-                            if not p["from_tm"]:
-                                p["target"] = promoted[j]
-                                _line_break.mark_if_mismatch(
-                                    p, batch_sources[j], p["target"])
-                    batch_targets = [p["target"] for p in batch_pairs]
-                    findings = [
-                        finding for finding in check_translation_batch(
-                            batch_sources, batch_targets, glossary, target_lang,
-                            section_profile=section_profile,
-                            document_profile=document_profile,
-                            source_links=_source_links, concept_decisions=state.get("concept_decisions"))
-                        if finding.get("segment_index") not in blocked_local_indexes
-                    ]
-                    findings.extend(_project_style.check_state_batch(batch_sources, batch_targets, state))
-                except Exception as exc:
-                    if _privacy_mode.is_privacy_blocked_error(exc):
-                        raise
-                    repair_overlays_to_record.append({
-                        "batch": bi, "offset": offset, "source": "deterministic",
-                        "status": "rejected", "rejection": "repair_error",
-                        "error": str(exc)[:240],
-                    })
+            repair = _repair_stage.run_deterministic_repair(
+                bi=bi, offset=offset, batch_pairs=batch_pairs,
+                batch_sources=batch_sources, batch_targets=batch_targets,
+                findings=findings, blocked_local_indexes=blocked_local_indexes,
+                empty_target_local_indexes=empty_target_local_indexes,
+                reviewable_local_indexes=reviewable_local_indexes,
+                reviewable_segment_ids=reviewable_segment_ids,
+                glossary=glossary, glossary_text=glossary_text,
+                style_rules=style_rules, target_lang=target_lang,
+                translator_config=translator_config,
+                translator_call=translator_call,
+                context_packet=context_packet, ctx_prev=ctx_prev, ctx_next=ctx_next,
+                legacy_policy=legacy_policy, preserve_lines=preserve_lines,
+                is_incomplete_translation=is_incomplete_translation,
+                state=state, committed_pairs=pairs, paras=paras,
+                document_profile=document_profile,
+                document_synopsis=document_synopsis,
+                section_digests=section_digests, findings_all=findings_all,
+                enable_review=enable_review, reviewer_config=reviewer_config,
+                reviewer_call=reviewer_call, review_context=review_context,
+                section_profile=section_profile, source_links=_source_links,
+                blocked_source_indexes=blocked_source_indexes,
+                evidence_findings_index=_evidence_findings_index,
+                on_caption=on_caption)
+            findings = repair["findings"]
+            fixable = repair["fixable"]
+            batch_targets = repair["batch_targets"]
+            repair_overlays_to_record = repair["repair_overlays"]
+            review_evidence_to_record = repair["review_evidence"]
+            usage_cap_stop = repair["cap_stop"]
             safe_append_event({
                 "batch": bi, "offset": offset, "phase": "deterministic_qa_done",
             })
@@ -7266,7 +7156,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 run_review, review_skip_reason = \
                     _review_gate.should_run_independent_review(review_signals)
                 review_skipped = not run_review
-            if run_review and enable_review and not review_skipped:
+            if usage_cap_stop is None and run_review and enable_review and not review_skipped:
                 _translation_runtime("translation_review", f"正在审校第 {bi + 1} 批译文")
                 if formal_segment_ids:
                     with _critical_path.phase("review_input_state_copy") as _copy_sink:
@@ -7296,18 +7186,25 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             review_findings, offset),
                         review_context=review_context,
                     )
-                    rfindings, failed, review_trace = \
-                        _translation_evidence.review_translation_batch_with_evidence(
-                            reviewable_sources, reviewable_targets, glossary_text,
-                            style_rules, target_lang, reviewer_config["provider"],
-                            reviewer_config["api_key"], reviewer_config["model"],
-                            evidence_index, call_llm=reviewer_call,
-                            segment_ids=formal_segment_ids,
-                            translation_core_packet=formal_packet)
+                    try:
+                        rfindings, failed, review_trace = \
+                            _translation_evidence.review_translation_batch_with_evidence(
+                                reviewable_sources, reviewable_targets, glossary_text,
+                                style_rules, target_lang, reviewer_config["provider"],
+                                reviewer_config["api_key"], reviewer_config["model"],
+                                evidence_index, call_llm=reviewer_call,
+                                segment_ids=formal_segment_ids,
+                                translation_core_packet=formal_packet)
+                    except Exception as review_error:
+                        if not _usage_caps.is_cap_stop(review_error):
+                            raise
+                        usage_cap_stop = review_error
+                        rfindings, failed, review_trace = [], False, None
                     review_event_id = (
                         f"translation-review-{job_id}-{bi}-formal-"
                         f"{len(state.get('review_evidence') or []) + len(review_evidence_to_record)}")
-                    review_trace["review_event_id"] = review_event_id
+                    if review_trace is not None:
+                        review_trace["review_event_id"] = review_event_id
                     if failed:
                         review_failed = True
                         for pair in batch_pairs:
@@ -7315,7 +7212,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                     and pair.get("target_provenance")
                                     != "source_review_required"):
                                 pair["review_status"] = "review_failed"
-                    else:
+                    elif usage_cap_stop is None:
                         review_succeeded = True
                     global_to_local = {
                         offset + index: index for index in range(len(batch_pairs))
@@ -7329,6 +7226,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         if idx is None:
                             continue
                         record = _review_finding_record(rf, review_event_id)
+                        if usage_cap_stop is not None:
+                            formal_records.append(record)
+                            continue
                         _rejected = _locked_guard.rejected_suggestion_records(
                             record, batch_sources[idx], rf.get("suggested_target"),
                             segment_id, review_event_id, section_profile)
@@ -7374,19 +7274,26 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                                 candidate_targets={segment_id: suggested},
                                                 blind=True,
                                             )
-                                        with _critical_path.phase("reviewer_blind_validation"):
-                                            blind_findings, blind_failed, blind_trace = \
-                                                _translation_evidence.review_translation_batch_with_evidence(
-                                                    [batch_sources[idx]], [suggested], glossary_text,
-                                                    style_rules, target_lang,
-                                                    reviewer_config["provider"],
-                                                    reviewer_config["api_key"],
-                                                    reviewer_config["model"], blind_index,
-                                                    call_llm=reviewer_call, blind=True,
-                                                    segment_ids=[segment_id], review_identity={
-                                                        "input_hash": overlay["input_hash"],
-                                                        "candidate_hash": overlay["candidate_hash"],
-                                                    }, translation_core_packet=suggested_packet)
+                                        try:
+                                            with _critical_path.phase("reviewer_blind_validation"):
+                                                blind_findings, blind_failed, blind_trace = \
+                                                    _translation_evidence.review_translation_batch_with_evidence(
+                                                        [batch_sources[idx]], [suggested], glossary_text,
+                                                        style_rules, target_lang,
+                                                        reviewer_config["provider"],
+                                                        reviewer_config["api_key"],
+                                                        reviewer_config["model"], blind_index,
+                                                        call_llm=reviewer_call, blind=True,
+                                                        segment_ids=[segment_id], review_identity={
+                                                            "input_hash": overlay["input_hash"],
+                                                            "candidate_hash": overlay["candidate_hash"],
+                                                        }, translation_core_packet=suggested_packet)
+                                        except Exception as blind_error:
+                                            if not _usage_caps.is_cap_stop(blind_error):
+                                                raise
+                                            usage_cap_stop = blind_error
+                                            formal_records.append(record)
+                                            break
                                         _critical_path.count("reviewer_calls_blind")
                                     overlay = _repair.evaluate_overlay(
                                         overlay, recheck, blind_findings, blind_failed,
@@ -7500,6 +7407,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 "glossary_text": glossary_text,
                 "evidence_index": evidence_index,
                 "formal_packet": formal_packet,
+                "usage_cap_stop": usage_cap_stop is not None,
+                "usage_cap_message": str(usage_cap_stop or ""),
             }
         finally:
             with commit_lock:
@@ -7693,6 +7602,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         review_succeeded = bundle["review_succeeded"]
         review_skipped = bool(bundle.get("review_skipped"))
         review_skip_reason = str(bundle.get("review_skip_reason") or "")
+        usage_cap_stop = bool(bundle.get("usage_cap_stop"))
         rfindings = bundle["rfindings"]
         review_failed = bundle["review_failed"]
         review_trace = bundle["review_trace"]
@@ -7759,7 +7669,14 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 state.setdefault("review_evidence", []).extend(bundle["review_evidence"])
             _log_sink.traversed(len(state.get("context_packet_log") or []))
 
-        if enable_review and review_skipped:
+        if enable_review and usage_cap_stop:
+            for rec in formal_records:
+                findings_all.append(rec)
+            safe_append_event({
+                "batch": bi, "offset": offset,
+                "phase": "semantic_review_skipped_usage_cap",
+            })
+        elif enable_review and review_skipped:
             # Skipped by deterministic gating: record explicit provenance and
             # count it separately from both "reviewed" and "not reviewed".
             stats["batches_skipped_low_risk"] = \
@@ -7893,6 +7810,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 accepted_count=len(accepted_for_knowledge),
                 force_every_batch=force_knowledge_feedback,
             )
+        if usage_cap_stop:
+            knowledge_due, knowledge_reason = False, "usage_cap_reached"
         if knowledge_due:
             _policy = state["knowledge_feedback_policy"]
             _policy["observed_batches"].append(bi)
@@ -7945,7 +7864,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             cpu_s=time.thread_time() - _knowledge_started_cpu)
 
         # 6) 审校通过的段落 -> 翻译记忆
-        if enable_review:
+        if enable_review and not usage_cap_stop:
             with _critical_path.phase("commit_tm_eligibility") as _tm_sink:
                 # #656: "which findings touch this segment" is now an O(1) index
                 # lookup (``commit_index.FindingsBySegment``) instead of a scan
@@ -8199,11 +8118,29 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             staged_pairs = {}
             gen_timings = {}
             next_commit = start_batch
+            cap_stop_box = [None]
 
             def _drain_one_commit(target_bi):
                 bundle = staged_batches.pop(target_bi)
+                if not bundle.get("_review_submitted"):
+                    if bundle.get("usage_cap_stop") or cap_stop_box[0] is not None:
+                        bundle["usage_cap_stop"] = True
+                    _commit_batch_with_timing(bundle)
+                    staged_pairs.pop(target_bi, None)
+                    return
                 idle_wait_start = time.perf_counter()
-                rev_res = scheduler.wait_for_batch(target_bi)
+                try:
+                    rev_res = scheduler.wait_for_batch(target_bi)
+                except Exception as review_error:
+                    if not _usage_caps.is_cap_stop(review_error):
+                        raise
+                    if cap_stop_box[0] is None:
+                        cap_stop_box[0] = review_error
+                    bundle["usage_cap_stop"] = True
+                    bundle["usage_cap_message"] = str(review_error)
+                    _commit_batch_with_timing(bundle)
+                    staged_pairs.pop(target_bi, None)
+                    return
                 idle_wait = time.perf_counter() - idle_wait_start
                 if idle_wait > 0.0001:
                     scheduler.record_translator_idle(idle_wait)
@@ -8265,8 +8202,17 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
 
             try:
                 for bi in range(start_batch, len(batches)):
-                    _runtime_pause_checkpoint(job_id)
-                    if _runtime_cancel_requested(job_id):
+                    if cap_stop_box[0] is not None:
+                        break
+                    try:
+                        _runtime_pause_checkpoint(job_id)
+                        cancelled = _runtime_cancel_requested(job_id)
+                    except Exception as checkpoint_error:
+                        if not _usage_caps.is_cap_stop(checkpoint_error):
+                            raise
+                        cap_stop_box[0] = checkpoint_error
+                        break
+                    if cancelled:
                         scheduler.cancel()
                         raise RuntimeError("任务已请求取消")
 
@@ -8274,6 +8220,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         while next_commit < bi:
                             _drain_one_commit(next_commit)
                             next_commit += 1
+                            if cap_stop_box[0] is not None:
+                                break
+                        if cap_stop_box[0] is not None:
+                            break
 
                     effective_pairs = list(pairs)
                     for prev_bi in sorted(staged_pairs.keys()):
@@ -8281,14 +8231,25 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             effective_pairs.extend(staged_pairs[prev_bi])
 
                     gen_start = time.perf_counter()
-                    bundle = _prepare_batch(
-                        bi, run_review=False, effective_pairs=effective_pairs
-                    )
+                    try:
+                        bundle = _prepare_batch(
+                            bi, run_review=False, effective_pairs=effective_pairs
+                        )
+                    except Exception as prepare_error:
+                        if not _usage_caps.is_cap_stop(prepare_error):
+                            raise
+                        cap_stop_box[0] = prepare_error
+                        break
                     gen_end = time.perf_counter()
                     gen_timings[bi] = (gen_start, gen_end)
 
                     staged_batches[bi] = bundle
                     staged_pairs[bi] = [dict(p) for p in bundle["batch_pairs"]]
+                    if bundle.get("usage_cap_stop"):
+                        if cap_stop_box[0] is None:
+                            cap_stop_box[0] = _usage_caps.cap_error(
+                                bundle.get("usage_cap_message"))
+                        break
 
                     # Drain ready prior batches (< bi) or when backpressure requires it
                     while next_commit < bi and (
@@ -8297,6 +8258,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     ):
                         _drain_one_commit(next_commit)
                         next_commit += 1
+                        if cap_stop_box[0] is not None:
+                            break
+                    if cap_stop_box[0] is not None:
+                        break
 
                     snapshot = _review_scheduler.BatchReviewSnapshot.create(
                         batch_index=bi,
@@ -8337,13 +8302,16 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             s, reviewer_call, reviewer_config, job_id, enable_review
                         ),
                     )
+                    bundle["_review_submitted"] = True
 
-                while next_commit < len(batches):
-                    if _runtime_cancel_requested(job_id):
+                while next_commit in staged_batches:
+                    if cap_stop_box[0] is None and _runtime_cancel_requested(job_id):
                         scheduler.cancel()
                         raise RuntimeError("任务已请求取消")
                     _drain_one_commit(next_commit)
                     next_commit += 1
+                if cap_stop_box[0] is not None:
+                    raise cap_stop_box[0]
             finally:
                 scheduler.shutdown(wait=False)
                 overlap_stats = scheduler.stats_snapshot()
@@ -8360,6 +8328,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     raise RuntimeError("任务已请求取消")
                 bundle = _prepare_batch(bi)
                 _commit_batch_with_timing(bundle)
+                if bundle.get("usage_cap_stop"):
+                    raise _usage_caps.cap_error(bundle.get("usage_cap_message"))
         else:
             # #647：分节调度（判定与 plan 上面已经算好，登记也已在
             # journal_baseline 之前落盘，崩溃回放才能接着用分节调度）。
@@ -8376,25 +8346,14 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 )
                 state["batch_plan"]["scheduling"].update(pipeline.run())
             else:
-                window = min(len(batches) - start_batch, effective_concurrency * 2)
-                futures = {}
-                with ThreadPoolExecutor(max_workers=effective_concurrency, thread_name_prefix="ft-trans") as executor:
-                    for bi in range(start_batch, start_batch + window):
-                        futures[bi] = _submit_batch(executor, bi)
-
-                    for bi in range(start_batch, len(batches)):
-                        _runtime_pause_checkpoint(job_id)
-                        if _runtime_cancel_requested(job_id):
-                            for f in futures.values():
-                                f.cancel()
-                            raise RuntimeError("任务已请求取消")
-                        next_bi = bi + window
-                        if next_bi < len(batches):
-                            futures[next_bi] = _submit_batch(executor, next_bi)
-
-                        bundle = futures[bi].result()
-                        _commit_batch_with_timing(bundle)
-                        del futures[bi]
+                from folith import cap_drain as _cap_drain
+                _cap_drain.run_pool_batches(
+                    start_batch=start_batch, total_batches=len(batches),
+                    concurrency=effective_concurrency,
+                    submit=lambda executor, bi: _submit_batch(executor, bi),
+                    commit=_commit_batch_with_timing,
+                    pause_check=lambda: _runtime_pause_checkpoint(job_id),
+                    cancel_check=lambda: _runtime_cancel_requested(job_id))
         # Every submitted extraction is merged before the stage ends, so the
         # final batch is observed and nothing is left pending.
         if _knowledge_pending:

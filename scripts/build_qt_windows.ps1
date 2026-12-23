@@ -32,6 +32,10 @@ $OutDir = Join-Path $Root "build\qt-windows"
 $DistDir = Join-Path $Root "dist\qt-windows"
 $InstallerDir = Join-Path $Root "dist\installer"
 $BundleDir = Join-Path $DistDir "Folith"
+$ConsoleSpec = Join-Path $Root "packaging\folith-console.spec"
+$ConsoleDist = Join-Path $Root "dist\qt-windows-console"
+$ConsoleWork = Join-Path $OutDir "console-work"
+$LauncherSource = Join-Path $Root "packaging\folith-launcher.cs"
 $BuildInfo = Join-Path $OutDir "desktop_build_info.json"
 $Icon = Join-Path $OutDir "Folith.ico"
 $Payload = Join-Path $OutDir "tesseract"
@@ -70,7 +74,7 @@ if (-not $Version) { throw "Could not read the project version from pyproject.to
 Write-Host "=== Folith $Version (Windows x64) ==="
 
 if ($Clean) {
-    foreach ($path in @($DistDir, (Join-Path $OutDir "work"), (Join-Path $OutDir "pyinstaller-cache"))) {
+    foreach ($path in @($DistDir, $ConsoleDist, (Join-Path $OutDir "work"), $ConsoleWork, (Join-Path $OutDir "pyinstaller-cache"))) {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
     }
 }
@@ -117,6 +121,41 @@ try {
 
 $Exe = Join-Path $BundleDir "Folith.exe"
 if (-not (Test-Path -LiteralPath $Exe)) { throw "the frozen executable is missing: $Exe" }
+
+Write-Host "=== console runtime + bin\folith.exe launcher (#1096) ==="
+# Build the real console-subsystem Python runtime with a flat contents layout
+# (contents_directory="."), then place only its EXE in the GUI bundle's shared
+# _internal folder.  From there it finds the existing python311.dll, stdlib
+# extensions and resources without duplicating them.  A tiny compiled C#
+# forwarder in bin\ provides the PATH-visible name (Windows file names are
+# case-insensitive, so bin\folith.exe cannot share the root with Folith.exe).
+if (-not (Test-Path -LiteralPath $ConsoleSpec)) { throw "missing console spec: $ConsoleSpec" }
+if (-not (Test-Path -LiteralPath $LauncherSource)) { throw "missing launcher source: $LauncherSource" }
+if (Test-Path -LiteralPath $ConsoleDist) { Remove-Item -LiteralPath $ConsoleDist -Recurse -Force }
+$ConsoleCallerPath = $env:PATH
+try {
+    $env:PATH = $BuildPath
+    & $Python -m PyInstaller --clean --noconfirm `
+        --distpath $ConsoleDist --workpath $ConsoleWork `
+        $ConsoleSpec
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller console build failed" }
+} finally {
+    $env:PATH = $ConsoleCallerPath
+}
+$ConsoleBuilt = Join-Path $ConsoleDist "folith-console\folith.exe"
+if (-not (Test-Path -LiteralPath $ConsoleBuilt)) { throw "the frozen console runtime is missing: $ConsoleBuilt" }
+$ConsoleRuntime = Join-Path $BundleDir "_internal\folith.exe"
+Copy-Item -LiteralPath $ConsoleBuilt -Destination $ConsoleRuntime -Force
+$BinDir = Join-Path $BundleDir "bin"
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+$Csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if (-not (Test-Path -LiteralPath $Csc)) {
+    throw "csc.exe from .NET Framework 4.x was not found; it is needed to compile packaging\folith-launcher.cs into bin\folith.exe"
+}
+$ConsoleLauncher = Join-Path $BinDir "folith.exe"
+& $Csc /nologo /optimize+ /platform:x64 /target:exe "/out:$ConsoleLauncher" $LauncherSource
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ConsoleLauncher)) { throw "compiling bin\folith.exe failed" }
+
 # Exercise QtCore and the actual windows plugin before producing distributables.
 $SmokeResult = Join-Path $OutDir "frozen-smoke.json"
 if (Test-Path -LiteralPath $SmokeResult) { Remove-Item -LiteralPath $SmokeResult -Force }
@@ -143,11 +182,20 @@ if (-not $Smoke.ok -or $Smoke.platform -ne "windows") {
 # The uninstaller removes exactly these entries (never the whole folder), so a
 # new top-level file would be left behind after uninstalling.
 $TopLevel = @(Get-ChildItem -LiteralPath $BundleDir -Force | ForEach-Object { $_.Name })
-$Expected = @("Folith.exe", "_internal")
+$Expected = @("Folith.exe", "_internal", "bin")
 if ($TopLevel.Count -ne $Expected.Count -or
         @($TopLevel | Where-Object { $Expected -notcontains $_ }).Count -ne 0) {
     throw "unexpected bundle top level ($($TopLevel -join ', ')); update the NSIS uninstall section"
 }
+if (-not (Test-Path -LiteralPath $ConsoleRuntime)) { throw "missing shared console runtime: $ConsoleRuntime" }
+if (-not (Test-Path -LiteralPath $ConsoleLauncher)) { throw "missing console launcher: $ConsoleLauncher" }
+# Prove the shipped console launcher finds its shared runtime and prints a
+# version, then leave no process behind (the command is short-lived).
+$ConsoleVersion = (& $ConsoleLauncher --version 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or -not $ConsoleVersion.StartsWith("folith ")) {
+    throw "bin\folith.exe --version failed (exit $LASTEXITCODE): $ConsoleVersion"
+}
+Write-Host "console command: $ConsoleVersion"
 
 Write-Host "=== portable ZIP ==="
 $Zip = Join-Path $InstallerDir "Folith-Qt-$Version-windows-x64.zip"
@@ -209,6 +257,9 @@ $Summary = [ordered]@{
     installer = if ($PortableOnly -or -not (Test-Path -LiteralPath $Installer)) { $null } else { $Installer }
     blocker_directory = $BundleDir
     exe = $Exe
+    console_exe = $ConsoleLauncher
+    console_runtime = $ConsoleRuntime
+    console_version_output = $ConsoleVersion
     ocr_bundled = (-not $NoOcr)
     build_info = $BuildInfo
 }

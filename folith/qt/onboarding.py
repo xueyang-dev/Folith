@@ -417,6 +417,28 @@ class WhatsNewDialog(QDialog):
 
 
 # =============================================================================
+def dismiss_obsolete_tip(marks, studio=None) -> bool:
+    """Close stale tips and report whether offering a new tip may proceed.
+
+    The Living Studio panorama and hidden anchors invalidate an earlier tip.
+    Kept here so ``MainWindow._offer_tips`` stays small and fake marks in tests
+    without the newer CoachMarks methods keep working.
+    """
+    if studio is not None and studio.in_panorama():
+        clear = getattr(marks, "clear_for_context", None)
+        if callable(clear):
+            clear(studio)
+        elif marks.showing():
+            marks.close()
+        return False
+    clear = getattr(marks, "clear_for_context", None)
+    if callable(clear):
+        clear()
+    elif callable(getattr(marks, "dismiss_if_detached", None)):
+        marks.dismiss_if_detached()
+    return not marks.showing()
+
+
 class CoachMarks:
     """情境提示：每个只出现一次，同一时刻最多一个，「不再显示提示」全部关闭。"""
 
@@ -425,6 +447,8 @@ class CoachMarks:
         self.parent = parent
         self._popover: components.Popover | None = None
         self._current = ""
+        self._anchor = None
+        self._tip_label = None
 
     # ---- 状态 ----
     def seen(self) -> set[str]:
@@ -441,6 +465,33 @@ class CoachMarks:
 
     def showing(self) -> str:
         return self._current if self._popover is not None and self._popover.isVisible() else ""
+
+    def anchor_detached(self) -> bool:
+        """Whether the control a visible tip points at has gone away/hidden."""
+        anchor = self._anchor
+        if anchor is None:
+            return True
+        try:
+            return not anchor.isVisible()
+        except RuntimeError:
+            return True
+
+    def dismiss_if_detached(self) -> bool:
+        """Close a tip whose anchor disappeared (e.g. prepare left for the studio)."""
+        if self.showing() and self.anchor_detached():
+            self.close()
+            return True
+        return False
+
+    def clear_for_context(self, studio=None) -> bool:
+        """Close an obsolete tip when the anchor vanished or the studio panorama is active."""
+        if not self.showing():
+            return False
+        if self.anchor_detached() or (
+                studio is not None and studio.in_panorama()):
+            self.close()
+            return True
+        return False
 
     def disable_all(self) -> None:
         self.settings.setValue(TIPS_OFF_KEY, "true")
@@ -492,10 +543,27 @@ class CoachMarks:
         row.addWidget(off)
         row.addStretch(1)
         row.addWidget(got)
-        popover = components.Popover(i18n.tr(title), body, self.parent, size=QSize(320, 150))
+        # Long languages need a wider card than the default, not cut text.
+        frame = 20 + 2 * theme_module.SPACE["md"]  # shadow plus card margins
+        heading = QLabel(i18n.tr(title), self.parent)
+        heading.setObjectName("sectionTitle")
+        heading.ensurePolished()
+        close_width = 32 + 2 * theme_module.SPACE["sm"]
+        buttons = (off.sizeHint().width() + got.sizeHint().width()
+                   + 2 * theme_module.SPACE["sm"])
+        tip_width = max(360, buttons + frame,
+                        heading.sizeHint().width() + close_width + frame)
+        heading.deleteLater()
+        label.setFixedWidth(tip_width - frame)
+        # Fit the whole wrapped tip: the old fixed 320x150 clipped line two.
+        tip_height = max(160, int(body.sizeHint().height()) + 88)
+        popover = components.Popover(i18n.tr(title), body, self.parent,
+                                     size=QSize(tip_width, tip_height))
         got.clicked.connect(popover.close)
         off.clicked.connect(self.disable_all)
         self._popover = popover
+        self._anchor = anchor
+        self._tip_label = label
         return popover.open_at(anchor)
 
     def close(self) -> None:

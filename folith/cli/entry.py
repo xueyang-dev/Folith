@@ -21,6 +21,7 @@ import sys
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from folith.cli.project_query_schema import PROJECT_QUERY_COMMAND_NAMES
+from folith.cli import registry
 from folith.cli.schema import (
     COMMANDS, ERRORS, EVENT_TYPES, SCHEMA_VERSION, command_entries,
 )
@@ -52,7 +53,6 @@ def is_cli_invocation(argv: Optional[Sequence[str]]) -> bool:
 def _cli_version() -> str:
     try:
         from folith.desktop.paths import app_version  # noqa: PLC0415
-
         return str(app_version() or "").strip()
     except Exception:  # noqa: BLE001 - help must still work without package metadata
         return ""
@@ -132,6 +132,12 @@ def build_parser() -> argparse.ArgumentParser:
                                help="显式另建任务：保留旧任务，按当前请求配置运行")
             child.add_argument("--detach", action="store_true",
                                help="后台运行：先返回可查任务 ID，关闭终端后任务继续")
+            child.add_argument("--max-calls", dest="max_calls", default=None,
+                               help="本任务最多调用模型的次数（正整数；到上限暂停，退出码 3）")
+            child.add_argument("--max-tokens", dest="max_tokens", default=None,
+                               help="本任务最多使用的 token 数（正整数；到上限暂停，退出码 3）")
+            child.add_argument("--max-usd", dest="max_usd", default=None,
+                               help="暂不支持按金额设上限（传入会以退出码 2 拒绝）")
         elif name == "connections":
             child.add_argument("action", metavar="ACTION", nargs="?",
                                choices=("add", "test"), default=None,
@@ -151,12 +157,6 @@ def build_parser() -> argparse.ArgumentParser:
                                help="API 地址（自定义中转站 / Local Gateway 必填）")
             child.add_argument("--may-forward", dest="may_forward", action="store_true",
                                help="将本机网关连接标记为可能转发到云端（隐私模式会拦截）")
-        elif name == "projects":
-            child.add_argument("action", metavar="ACTION", nargs="?",
-                               choices=("list", "show"), default="list",
-                               help="可选操作：list 列出项目（默认），show 查看单个项目")
-            child.add_argument("project", metavar="PROJECT", nargs="?", default=None,
-                               help="项目 ID（show 必填）")
         elif name == "resume":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--connection", default=None,
@@ -168,6 +168,12 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--vision-connection", "--ocr-connection",
                                dest="vision_connection", default=None,
                                help="覆盖视觉/OCR 角色的已保存连接（名称或 ID）")
+            child.add_argument("--max-calls", dest="max_calls", default=None,
+                               help="调高或设置本任务最多调用模型的次数（正整数）")
+            child.add_argument("--max-tokens", dest="max_tokens", default=None,
+                               help="调高或设置本任务最多使用的 token 数（正整数）")
+            child.add_argument("--max-usd", dest="max_usd", default=None,
+                               help="暂不支持按金额设上限（传入会以退出码 2 拒绝）")
         elif name == "export":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             source_group = child.add_mutually_exclusive_group(required=True)
@@ -296,6 +302,12 @@ def build_parser() -> argparse.ArgumentParser:
         elif name == "retry":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
+            child.add_argument("--max-calls", dest="max_calls", default=None,
+                               help="调高或设置本任务最多调用模型的次数（正整数）")
+            child.add_argument("--max-tokens", dest="max_tokens", default=None,
+                               help="调高或设置本任务最多使用的 token 数（正整数）")
+            child.add_argument("--max-usd", dest="max_usd", default=None,
+                               help="暂不支持按金额设上限（传入会以退出码 2 拒绝）")
         elif name == "watch":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--until", choices=("done", "human", "any"), default="any",
@@ -310,6 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--tail", type=int, default=50,
                                help="只显示最后 N 行（默认 50）")
+        registry.add_arguments(name, child)
     return parser
 
 
@@ -515,6 +528,9 @@ _HINTS = {
         "folith bible apply 需要显式 --confirm 才会写入任务；未带 --confirm 只输出只读预览。"),
     "connection_missing": (
         "先用 folith connections --json 查看已保存连接，或按帮助保存连接后重试。"),
+    "usage_cap_reached": (
+        "用 folith resume <任务ID> --max-calls N 或 --max-tokens N 调高上限后继续；"
+        "已有译文不会重做。调高上限会增加费用，AI Agent 应先征得用户同意。"),
 }
 
 
@@ -536,6 +552,9 @@ def _default_next_command(code: str, command: str, ns: argparse.Namespace,
         return (doctor_command(data_dir) if data_dir
                 else format_cli("doctor", "--json"))
     if job_id:
+        if code == "usage_cap_reached":
+            return resume_command(job_id, data_dir,
+                                  connection=getattr(ns, "connection", None))
         if code == "job_not_found":
             return jobs_command(data_dir)
         if code == "lock_timeout" and command == "export":
@@ -630,6 +649,9 @@ def _event_usage(usage: Any) -> Optional[Dict[str, Any]]:
                 str(name): item for name, item in block.items()
                 if isinstance(item, (int, float)) or item is None
             }
+    caps = usage.get("caps")
+    if isinstance(caps, dict):
+        cleaned["caps"] = _event_clean(caps)
     return cleaned
 
 
@@ -647,6 +669,7 @@ class _JsonlEvents:
         self._usage: Optional[str] = None
         self._waiting: Optional[tuple[str, str]] = None
         self._warning = False
+        self._cap_warning: Optional[tuple[bool, bool]] = None
         self._model_error = ""
 
     def _write(self, payload: Dict[str, Any]) -> None:
@@ -710,8 +733,22 @@ class _JsonlEvents:
                 flat = {key: usage[key] for key in
                         ("available", "calls", "failures", "latency_seconds")
                         if key in usage}
+                if isinstance(usage.get("caps"), dict):
+                    flat["caps"] = usage["caps"]
                 self._write({"type": "usage", "job_id": self.job_id,
                              "usage": usage, **flat})
+        caps = usage.get("caps") if isinstance(usage, dict) else None
+        if isinstance(caps, dict) and (caps.get("warning") or caps.get("exceeded")):
+            cap_marker = (bool(caps.get("warning")), bool(caps.get("exceeded")))
+            if cap_marker != self._cap_warning:
+                self._cap_warning = cap_marker
+                exceeded = bool(caps.get("exceeded"))
+                self._write({
+                    "type": "warning", "job_id": self.job_id,
+                    "code": "usage_cap_reached" if exceeded else "usage_cap_warning",
+                    "message": ("本任务用量已到上限" if exceeded
+                                else "本任务用量已达上限的 80%"),
+                })
         model_error = _event_text(payload.get("last_model_error"))
         if model_error and model_error != self._model_error:
             self._write({"type": "warning", "job_id": self.job_id,
@@ -985,6 +1022,8 @@ def _render_status(result: Dict[str, Any]) -> str:
         lines.append(scope_line)
     if result.get("last_model_error"):
         lines.append(f"最近一次模型请求失败：{result['last_model_error']}")
+    if result.get("review_hint"):
+        lines.append(result["review_hint"])
     return "\n".join(lines)
 
 
@@ -1009,6 +1048,27 @@ def _render_usage_payload(payload: Dict[str, Any]) -> str:
         f"输出 {value_or_unknown(estimated.get('completion_tokens'))}；"
         f"合计 {value_or_unknown(estimated.get('total_tokens'))}",
     ]
+    caps = payload.get("caps") or {}
+    if isinstance(caps, dict) and caps.get("configured"):
+        used = caps.get("used") or {}
+        max_calls = caps.get("max_calls")
+        max_tokens = caps.get("max_tokens")
+        reported_used = used.get("reported") or {}
+        estimated_used = used.get("estimated") or {}
+        lines.extend([
+            "用量上限：",
+            f"  调用：已用 {used.get('calls', 0)} / "
+            f"上限 {max_calls if max_calls is not None else '不限'}；"
+            f"token：已用 {used.get('tokens', 0)} / "
+            f"上限 {max_tokens if max_tokens is not None else '不限'}",
+            f"  已用拆分：上报 调用 {reported_used.get('calls', 0)} / "
+            f"token {value_or_unknown(reported_used.get('tokens'))}；"
+            f"估算 调用 {estimated_used.get('calls', 0)} / "
+            f"token {value_or_unknown(estimated_used.get('tokens'))}",
+            f"  提醒（80%）：{'是' if caps.get('warning') else '否'}；"
+            f"已提醒：{'是' if caps.get('warned') else '否'}；"
+            f"超出：{'是' if caps.get('exceeded') else '否'}",
+        ])
     return "\n".join(lines)
 
 
@@ -1607,9 +1667,11 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         return _handle_schema(ns, json_mode, emitter)
     if command == "bench":
         return _dispatch_bench(ns, json_mode, emitter)
-    if command == "init":
-        from folith.cli import init_command  # noqa: PLC0415
-        return init_command.dispatch(ns, json_mode, emitter)
+    if command in registry.REGISTERED_COMMANDS:
+        action = str(getattr(ns, "action", "") or "")
+        if not (command in PROJECT_QUERY_COMMAND_NAMES
+                and action not in ("import", "export")):
+            return registry.dispatch(command, ns, json_mode, emitter)
     from folith.application import (  # noqa: PLC0415
         DataDirUnusableError,
         JobNotFoundError,
@@ -1630,7 +1692,6 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
     from folith.application import (  # noqa: PLC0415
         cli_background,
         cli_approval,
-        cli_projects,
         cli_propose,
         cli_query,
         cli_review,
@@ -1718,15 +1779,6 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "command": "jobs",
                     "data_dir": data_dir_text,
                     **listed,
-                }
-            elif command == "projects":
-                result = {
-                    "schema_version": SCHEMA_VERSION,
-                    "command": "projects",
-                    "data_dir": data_dir_text,
-                    **cli_projects.projects_view(
-                        str(getattr(ns, "action", "list") or "list"),
-                        getattr(ns, "project", None), data_dir),
                 }
             elif command == "connections":
                 action = getattr(ns, "action", None)
@@ -1822,6 +1874,9 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         pages=getattr(ns, "pages", None),
                         reuse_existing=bool(getattr(ns, "reuse_existing", False)),
                         new_task=bool(getattr(ns, "new_task", False)),
+                        max_calls=getattr(ns, "max_calls", None),
+                        max_tokens=getattr(ns, "max_tokens", None),
+                        max_usd=getattr(ns, "max_usd", None),
                         on_started=_on_started)
                 else:
                     run_payload = run_job(
@@ -1838,6 +1893,9 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         pages=getattr(ns, "pages", None),
                         reuse_existing=bool(getattr(ns, "reuse_existing", False)),
                         new_task=bool(getattr(ns, "new_task", False)),
+                        max_calls=getattr(ns, "max_calls", None),
+                        max_tokens=getattr(ns, "max_tokens", None),
+                        max_usd=getattr(ns, "max_usd", None),
                         on_started=_on_started, **_progress_kw)
                 result = {
                     "schema_version": SCHEMA_VERSION,
@@ -1855,6 +1913,9 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                                  reviewer_connection=getattr(ns, "reviewer_connection", None),
                                  auxiliary_connection=getattr(ns, "auxiliary_connection", None),
                                  vision_connection=getattr(ns, "vision_connection", None),
+                                 max_calls=getattr(ns, "max_calls", None),
+                                 max_tokens=getattr(ns, "max_tokens", None),
+                                 max_usd=getattr(ns, "max_usd", None),
                                  on_started=_on_started, **_progress_kw),
                 }
             elif command == "export":
@@ -2004,6 +2065,9 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     **cli_background.retry_job_command(
                         ns.job, data_dir,
                         connection=getattr(ns, "connection", None),
+                        max_calls=getattr(ns, "max_calls", None),
+                        max_tokens=getattr(ns, "max_tokens", None),
+                        max_usd=getattr(ns, "max_usd", None),
                         on_started=_on_started, **_progress_kw),
                 }
             elif command == "logs":

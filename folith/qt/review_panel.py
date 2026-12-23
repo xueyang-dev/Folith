@@ -1662,10 +1662,33 @@ class ReviewPanel(QWidget):
         except Exception:  # noqa: BLE001 - accessibility must never break the dialog
             return
 
-    def _arm_confirm(self, item_id: str) -> None:
+    @staticmethod
+    def _term_not_using_target_total(item: dict) -> int:
+        if not item.get("term_card"):
+            return 0
+        explicit = item.get("term_not_using_target_total")
+        if isinstance(explicit, int) and not isinstance(explicit, bool):
+            return max(0, explicit)
+        rows = list(item.get("term_segments") or [])
+        term_target = str(item.get("term_target") or "").strip()
+        count = sum(1 for row in rows
+                    if isinstance(row, dict) and term_target
+                    and (not str(row.get("target") or "").strip()
+                         or not row.get("uses_frozen")))
+        total = int(item.get("term_segment_total") or 0)
+        if rows and count == len(rows) and total > len(rows):
+            return total
+        return count
+
+    def _arm_confirm(self, item_id: str, item: dict | None = None) -> None:
         """First invocation of 「确认已解决」: show the consequence, wait for a second."""
-        prompt = i18n.tr(
-            '再点一次「确认已解决」：只记录人工判断，不修改译文；4 秒内有效。')
+        pending = self._term_not_using_target_total(item or {})
+        if pending > 0:
+            prompt = i18n.tr(
+                '还有 {v0} 段没有使用新译名，确认后不会修改译文', v0=pending)
+        else:
+            prompt = i18n.tr(
+                '再点一次「确认已解决」：只记录人工判断，不修改译文；4 秒内有效。')
         self._confirm_armed_id = item_id
         self._confirm_hint_before = self.hint.text()
         self.confirm_button.setText(i18n.tr('再次确认已解决'))
@@ -1703,14 +1726,19 @@ class ReviewPanel(QWidget):
             if not item_id:
                 return
             if self._confirm_armed_id != item_id:
-                self._arm_confirm(item_id)
+                self._arm_confirm(item_id, item)
                 return
             self._reset_confirm_arm()
         else:
             self._reset_confirm_arm()
         self._advance_hint = self._next_item_id()
+        finding_ids = [str(item.get("finding_id") or "")]
+        if item.get("term_card"):
+            grouped = [str(fid) for fid in item.get("finding_ids") or [] if fid]
+            if grouped:
+                finding_ids = grouped
         self.resolveRequested.emit(
-            [str(item.get("finding_id") or "")], action, self.note_edit.text().strip())
+            finding_ids, action, self.note_edit.text().strip())
 
     def _emit_apply(self) -> None:
         self._reset_confirm_arm()

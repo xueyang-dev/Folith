@@ -1838,6 +1838,8 @@ def review_translation_batch_with_evidence(
         except Exception as exc:
             if privacy_mode.is_privacy_blocked_error(exc):
                 raise
+            if getattr(exc, "reason", None) == "usage_cap_reached":
+                raise
             return fail(str(exc))
         if isinstance(payload, list):
             invalid_segments: List[Any] = []

@@ -658,39 +658,50 @@ class OnlineOCRBackend(OCRBackend):
         body = self._request_body(system_prompt, user_content)
         client = self._get_client()
         started = time.perf_counter()
-        with privacy_mode.model_request_job(self._trace_job_id or self._privacy_job_id):
-            response = request_control.call_cancellable(
-                lambda: client.chat.completions.create(**body), self._cancel_check)
-        elapsed = time.perf_counter() - started
-        choices = getattr(response, "choices", None) or []
-        if not choices:
-            raise OnlineOCRRequestError("empty_choices", "线上 OCR 服务未返回任何候选结果。",
-                                        retryable=True)
-        choice = choices[0]
-        message = getattr(choice, "message", None)
-        content = getattr(message, "content", None) or ""
-        usage = getattr(response, "usage", None)
-        usage_dict = None
-        if usage is not None:
+        from folith import usage_caps
+        job_id = self._trace_job_id or self._privacy_job_id
+        reserved = usage_caps.reserve(
+            job_id, prompt_chars=len(system_prompt) + len(str(user_prompt or "")))
+        with usage_caps.reservation(job_id, reserved) as held:
             try:
-                usage_dict = usage.model_dump()
-            except AttributeError:
-                usage_dict = dict(usage) if isinstance(usage, dict) else None
-        if isinstance(usage_dict, dict) and not usage_dict.get("prompt_tokens_details"):
-            # DeepSeek's OpenAI-compatible usage reports cache hits as a top-level
-            # field that ``model_dump`` may omit; normalize it so cached input
-            # tokens are not silently lost from the trace and ledger (#231).
-            cache_hit = getattr(usage, "prompt_cache_hit_tokens", None)
-            if cache_hit is not None:
-                usage_dict["prompt_tokens_details"] = {"cached_tokens": cache_hit}
-        return {
-            "text": content,
-            "finish_reason": getattr(choice, "finish_reason", None),
-            "request_id": getattr(response, "id", None),
-            "model": getattr(response, "model", None) or self.config.model,
-            "usage": usage_dict,
-            "seconds": elapsed,
-        }
+                with privacy_mode.model_request_job(job_id):
+                    response = request_control.call_cancellable(
+                        lambda: client.chat.completions.create(**body), self._cancel_check)
+                elapsed = time.perf_counter() - started
+                choices = getattr(response, "choices", None) or []
+                if not choices:
+                    raise OnlineOCRRequestError("empty_choices", "线上 OCR 服务未返回任何候选结果。",
+                                                retryable=True)
+                choice = choices[0]
+                message = getattr(choice, "message", None)
+                content = getattr(message, "content", None) or ""
+                usage = getattr(response, "usage", None)
+                usage_dict = None
+                if usage is not None:
+                    try:
+                        usage_dict = usage.model_dump()
+                    except AttributeError:
+                        usage_dict = dict(usage) if isinstance(usage, dict) else None
+                if isinstance(usage_dict, dict) and not usage_dict.get("prompt_tokens_details"):
+                    # DeepSeek's OpenAI-compatible usage reports cache hits as a top-level
+                    # field that ``model_dump`` may omit; normalize it so cached input
+                    # tokens are not silently lost from the trace and ledger (#231).
+                    cache_hit = getattr(usage, "prompt_cache_hit_tokens", None)
+                    if cache_hit is not None:
+                        usage_dict["prompt_tokens_details"] = {"cached_tokens": cache_hit}
+                usage_caps.settle(job_id, reserved, (usage_dict or {}).get("total_tokens"))
+                held.mark_settled()
+                return {
+                    "text": content,
+                    "finish_reason": getattr(choice, "finish_reason", None),
+                    "request_id": getattr(response, "id", None),
+                    "model": getattr(response, "model", None) or self.config.model,
+                    "usage": usage_dict,
+                    "seconds": elapsed,
+                }
+            except BaseException:
+                held.refund_if_unsent()
+                raise
 
     def _usage_record(self, usage: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         """Actual reported usage; ``amount`` stays unknown unless reported."""
@@ -877,7 +888,8 @@ class OnlineOCRBackend(OCRBackend):
                               if user_prompt is not None else self._attempt(png_bytes, system_prompt))
                 except BaseException as exc:  # noqa: BLE001 - classified below
                     from folith import privacy_mode
-                    if privacy_mode.is_privacy_blocked_error(exc) is not None:
+                    if privacy_mode.is_privacy_blocked_error(exc) is not None \
+                            or getattr(exc, "reason", "") == "usage_cap_reached":
                         raise
                     self._ensure_cancelled()  # a cancel is not a failed attempt to retry
                     # CX-06 §3: a rejected reply can echo the credential it was

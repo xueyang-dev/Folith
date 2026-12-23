@@ -431,7 +431,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     schema_payload = _json_stdout(root_schema_result)
     assert schema_payload["data_dir"] is None
     names = [entry["name"] for entry in schema_payload["commands"]]
-    assert names == ["init", "jobs", "show", "status", "usage", "schema",
+    assert names == ["init", "batch", "jobs", "show", "status", "usage", "schema",
                      "run", "resume", "export", "snapshots", "bench", "connections",
                      "projects", "wait", "doctor", "segments", "findings",
                      "consistency", "names", "validate", "propose", "candidates",

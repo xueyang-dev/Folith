@@ -704,6 +704,8 @@ def cleanup_source_paragraphs(
     fingerprint: changing the OCR language must not resume another language's
     cleanup results.
     """
+    from folith import usage_caps
+    call_llm = usage_caps.capped(call_llm)
     raw_items = paragraphs or ()
     original = [_normalise_text(item) for item in raw_items]
     if not original:

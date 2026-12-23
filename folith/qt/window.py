@@ -4260,8 +4260,10 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         """情境提示：按眼前的情况挑**一个**（同一时刻最多一个），返回显示的那个。"""
         if self.stack.currentWidget() is not self.workbench or not self.isVisible():
             return ""
+        from . import onboarding
         bench, marks = self.workbench, self.coach_marks()
-        if marks.showing():
+        if not onboarding.dismiss_obsolete_tip(
+                marks, getattr(bench, "studio", None)):
             return ""
         candidates = []
         if getattr(bench, "_showing_setup", False):

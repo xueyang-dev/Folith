@@ -29,7 +29,8 @@ from folith.application.settings import (
     SettingsSources,
     resolve_effective_settings,
 )
-from folith.application.task_setup import PANEL_STATE_KEYS
+from folith.application.task_setup import PANEL_STATE_KEYS, apply_approval_switch
+from folith import book_bible_proposal_producer as _proposal_producer
 
 
 class ApplicationError(RuntimeError):
@@ -302,13 +303,15 @@ def apply_task_setup(
         # decision win is right for resume and exactly wrong for preparation.)
         contract = JobConfig.from_settings(resolve_effective_settings(
             as_settings_sources(values).with_state({})))
+        explicit = dict(as_settings_sources(values).explicit or {})
+        if "book_bible_approval_enabled" in explicit:
+            apply_approval_switch(state, explicit["book_bible_approval_enabled"])
         if persist_delivery:
             state["delivery_config"] = dict(contract.delivery_config)
         if persist_strategy:
             _apply_task_defaults(state, contract, include_delivery=persist_delivery)
             # The panel's own round-trip keys: the resolver reads some of them back,
             # the rest only let the panel reopen with the user's choices intact.
-            explicit = dict(as_settings_sources(values).explicit or {})
             if "ocr_backend" in explicit:
                 state.pop("ocr_backend_requested", None)
                 state.pop("ocr_fallback_notice", None)
@@ -475,6 +478,10 @@ def _start_job_impl(
                     "源文件尚未保存完成（或为空），无法开始翻译；请稍后重试，"
                     "或重新导入这份文档。")
         core.save_job_state(job_id, state)
+        # This command is only reached by the user's own Start / Continue
+        # (desktop and CLI); engine relaunches go to the core directly.
+        if _proposal_producer.enabled(state):
+            _proposal_producer.resubmit_rejected(job_id)
         kwargs = contract.to_pipeline_kwargs()
         from folith.model_connections import auxiliary_pipeline_kwargs
         from folith.role_resolution import auxiliary_kwargs_from_explicit

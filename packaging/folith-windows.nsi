@@ -26,6 +26,7 @@ Unicode true
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "LogicLib.nsh"
 
 !ifndef APP_VERSION
   !error "pass -DAPP_VERSION=<version> (scripts\build_qt_windows.ps1 reads it from pyproject.toml)"
@@ -139,6 +140,21 @@ Section "Folith" SecMain
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
+  ; #1096: register the terminal command without touching the long PATH string
+  ; in NSIS.  Our own console program reads HKCU\Environment\Path raw, adds
+  ; only "$INSTDIR\bin", writes it back with the original registry type and
+  ; reads it again to verify.  It records ownership for upgrades/uninstall.
+  nsExec::ExecToStack '"$INSTDIR\bin\folith.exe" terminal-path install --entry "$INSTDIR\bin"'
+  Pop $0 ; exit code
+  Pop $1 ; captured output (ASCII JSON)
+  ${If} $0 != "0"
+    DetailPrint "Folith terminal command PATH install failed ($0): $1"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Folith 命令文件已复制，但把它加入当前用户 PATH 失败（代码 $0）。$\r$\nFolith could not add its terminal command to the current user PATH (code $0)." /SD IDOK
+    SetErrorLevel 4
+  ${Else}
+    DetailPrint "Folith terminal command PATH verified: $INSTDIR\bin"
+  ${EndIf}
+
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME_CN}.lnk" "$INSTDIR\${APP_EXE}" "" \
     "$INSTDIR\${APP_EXE}" 0
@@ -162,6 +178,19 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  ; #1096: remove only the PATH entry this installer added.  The program reads
+  ; the ownership marker, preserves every other entry and %variables%, writes
+  ; back the same registry type and verifies the entry is gone.  Do this while
+  ; bin\folith.exe is still present, before deleting the files below.
+  nsExec::ExecToStack '"$INSTDIR\bin\folith.exe" terminal-path uninstall --entry "$INSTDIR\bin"'
+  Pop $0
+  Pop $1
+  ${If} $0 != "0"
+    DetailPrint "Folith terminal command PATH uninstall failed ($0): $1"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "卸载时移除 Folith 终端命令 PATH 项失败（代码 $0）。$\r$\nFolith could not remove its terminal command from the user PATH while uninstalling (code $0)." /SD IDOK
+  ${Else}
+    DetailPrint "Folith terminal command PATH entry removed and verified."
+  ${EndIf}
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME_CN}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
@@ -170,10 +199,14 @@ Section "Uninstall"
 
   ; Remove only what the installer put here.  The install folder is user
   ; chosen and may also hold other files (or a data folder someone pointed
-  ; Folith at), so never delete it recursively.  The PyInstaller bundle has
-  ; exactly these two top-level entries; build_qt_windows.ps1 enforces that.
+  ; Folith at), so never delete it recursively.  The bundle has exactly these
+  ; top-level entries: Folith.exe, _internal (which also holds the shared
+  ; console runtime _internal\folith.exe) and bin (which holds the launcher
+  ; bin\folith.exe).  build_qt_windows.ps1 enforces that.
   Delete "$INSTDIR\${APP_EXE}"
   RMDir /r "$INSTDIR\_internal"
+  Delete "$INSTDIR\bin\folith.exe"
+  RMDir "$INSTDIR\bin"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd

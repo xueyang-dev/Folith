@@ -12,6 +12,8 @@ from folith.cli.project_query_schema import (
     PROJECT_QUERY_COMMANDS,
     PROJECT_QUERY_ERRORS,
 )
+from folith.cli.registry import command_schemas
+from folith.cli import project_admin as _project_admin
 
 SCHEMA_VERSION = 1
 
@@ -37,11 +39,47 @@ PROGRESS_SCHEMA = {
     },
 }
 
+USAGE_CAPS_SCHEMA = {
+    "type": "object",
+    "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+    "required": [
+        "configured", "max_calls", "max_tokens", "used", "warning",
+        "warned", "exceeded", "corrupt",
+    ],
+    "properties": {
+        "configured": _BOOL,
+        "max_calls": _INT_NULL,
+        "max_tokens": _INT_NULL,
+        "used": {
+            "type": "object",
+            "required": ["calls", "tokens", "reported", "estimated"],
+            "properties": {
+                "calls": _INT,
+                "tokens": _INT,
+                "reported": {
+                    "type": "object",
+                    "required": ["calls", "tokens"],
+                    "properties": {"calls": _INT, "tokens": _INT_NULL},
+                },
+                "estimated": {
+                    "type": "object",
+                    "required": ["calls", "tokens"],
+                    "properties": {"calls": _INT, "tokens": _INT_NULL},
+                },
+            },
+        },
+        "warning": _BOOL,
+        "warned": _BOOL,
+        "exceeded": _BOOL,
+        "corrupt": _BOOL,
+    },
+}
+
 USAGE_SCHEMA = {
     "type": "object",
     "required": [
         "available", "calls", "failures", "latency_seconds",
-        "reported", "estimated", "roles", "models",
+        "reported", "estimated", "roles", "models", "caps",
     ],
     "properties": {
         "available": _BOOL,
@@ -75,6 +113,7 @@ USAGE_SCHEMA = {
         },
         "roles": {"type": "array", "items": {"type": "object"}},
         "models": {"type": "array", "items": {"type": "object"}},
+        "caps": USAGE_CAPS_SCHEMA,
     },
 }
 
@@ -246,6 +285,8 @@ _STATUS_OBJECT_SCHEMAS = {
 _STATUS_BUSINESS_PROPS = {
     **{name: _BOOL for name in _STATUS_BOOLEAN_FIELDS},
     "review_status": _STR,
+    "missing_review_segments": _INT,
+    "review_hint": _STR,
     **{name: schema for name, schema in _STATUS_OBJECT_SCHEMAS.items()},
 }
 
@@ -269,6 +310,15 @@ _COMMON_ARGS: List[Dict[str, Any]] = [
      "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）"},
     {"name": "--events", "type": "string", "required": False,
      "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象"},
+]
+
+_USAGE_CAP_ARGS: List[Dict[str, Any]] = [
+    {"name": "--max-calls", "type": "integer", "required": False,
+     "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）"},
+    {"name": "--max-tokens", "type": "integer", "required": False,
+     "description": "本任务最多使用的 token 数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）"},
+    {"name": "--max-usd", "type": "string", "required": False,
+     "description": "暂不支持按金额设上限：传入即以退出码 2 拒绝，不会收下却不生效"},
 ]
 
 _COMMON_RESULT_PROPS = {
@@ -563,7 +613,8 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA,
              "resolution": _RESOLUTION_SCHEMA,
              "worker_alive": _BOOL, "detached": _BOOL, "pid": _INT_NULL}
-    for name in ("page_range", "source_total_pages", "omitted_page_ranges",
+    for name in ("missing_review_segments", "review_hint", "page_range",
+                 "source_total_pages", "omitted_page_ranges",
                  "partial_page_range", "page_scope"):
         props[name] = STATUS_RESULT_SCHEMA["properties"][name]
     return {"type": "object",
@@ -1617,7 +1668,7 @@ APPROVAL_RESULT_SCHEMA = {
 }
 
 _PROJECT_ROW_PROPS = {
-    "project_id": _STR,
+    "project_id": _STR_NULL,
     "name": _STR,
     "description": _STR,
     "is_system": _BOOL,
@@ -1665,6 +1716,8 @@ PROJECTS_RESULT_SCHEMA = {
         **_COMMON_RESULT_PROPS,
         "command": {"const": "projects", "type": "string"},
         "action": _STR,
+        "created": _BOOL,
+        "dry_run": _BOOL,
         "count": _INT,
         "projects": {"type": "array", "items": PROJECT_ROW_SCHEMA},
         "project": PROJECT_ROW_SCHEMA,
@@ -1672,22 +1725,8 @@ PROJECTS_RESULT_SCHEMA = {
     },
 }
 
-INIT_RESULT_SCHEMA = {
-    "type": "object",
-    "required": ["schema_version", "command", "data_dir", "created"],
-    "properties": {
-        **_COMMON_RESULT_PROPS,
-        "command": {"type": "string", "const": "init"},
-        "created": _BOOL,
-    },
-}
-
 COMMANDS: Dict[str, Dict[str, Any]] = {
-    "init": {
-        "summary": "初始化数据目录（默认目录或 --data-dir）；已存在时保留已有连接和任务，不覆盖文件",
-        "arguments": [*_COMMON_ARGS],
-        "result_schema": INIT_RESULT_SCHEMA,
-    },
+    **command_schemas(),
     "jobs": {
         "summary": "列出任务（状态/项目/文件名或任务 ID 搜索、稳定排序、数量限制），找回任务 ID",
         "arguments": [
@@ -1774,6 +1813,7 @@ COMMANDS.update({
              "description": "显式另建任务：保留旧任务及其人工译文、锁定、快照与项目归属，按当前请求配置运行"},
             {"name": "--detach", "type": "boolean", "required": False,
              "description": "后台运行：先返回可查任务 ID，关闭终端后任务继续；可用 wait/pause/resume/cancel 控制"},
+            *_USAGE_CAP_ARGS,
             *_COMMON_ARGS,
         ],
         "result_schema": RUN_RESULT_SCHEMA,
@@ -1790,6 +1830,7 @@ COMMANDS.update({
              "description": "覆盖辅助角色的已保存连接（名称或 ID）；恢复任务同样核对"},
             {"name": "--vision-connection", "type": "string", "required": False,
              "description": "覆盖视觉/OCR 角色的已保存连接（名称或 ID；--ocr-connection 为别名）；恢复任务同样核对"},
+            *_USAGE_CAP_ARGS,
             *_COMMON_ARGS,
         ],
         "result_schema": RESUME_RESULT_SCHEMA,
@@ -1862,14 +1903,8 @@ COMMANDS.update({
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
     },
     "projects": {
-        "summary": "只读列出真实项目 ID、名称与任务归属；或 projects show PROJECT 查看单个项目",
-        "arguments": [
-            {"name": "ACTION", "type": "string", "required": False,
-             "description": "list（默认）或 show"},
-            {"name": "PROJECT", "type": "string", "required": False,
-             "description": "项目 ID（show 必填）"},
-            *_COMMON_ARGS,
-        ],
+        "summary": _project_admin.SUMMARY,
+        "arguments": [*_project_admin.ARGUMENTS, *_COMMON_ARGS],
         "result_schema": PROJECTS_RESULT_SCHEMA,
     },
     "wait": {
@@ -1992,6 +2027,7 @@ COMMANDS.update({
         "arguments": [
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
             {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
+            *_USAGE_CAP_ARGS,
             *_COMMON_ARGS,
         ],
         "result_schema": RETRY_RESULT_SCHEMA,
@@ -2088,6 +2124,12 @@ ERRORS.update({
                         "next_command": "folith doctor --json"},
     "needs_human": {"exit_code": 3, "meaning": "需要人工决定或确认",
                     "next_command": ""},
+    "usage_cap_reached": {
+        "exit_code": 3,
+        "meaning": "本任务用量已达上限并暂停；调高上限后可续译，已完成译文不重做；"
+                   "调高上限会增加费用，AI Agent 应先征得用户同意",
+        "next_command": "folith resume JOB --json",
+    },
     "job_busy": {"exit_code": 1, "meaning": "任务正由 GUI 或另一进程运行",
                  "next_command": "folith jobs --json"},
     "lock_timeout": {"exit_code": 1, "meaning": "任务锁被占用，可重试",
@@ -2122,6 +2164,11 @@ ERRORS["confirmation_required"] = {
     "exit_code": 3,
     "meaning": "folith bible apply 需要显式 --confirm 才会写入；未带只返回只读预览",
     "next_command": "folith schema bible --json",
+}
+ERRORS["project_exists"] = {
+    "exit_code": 2,
+    "meaning": "同名项目已存在（返回现有项目 ID，不覆盖、不新建）",
+    "next_command": "folith projects list --json",
 }
 
 COMMANDS.update(PROJECT_QUERY_COMMANDS)

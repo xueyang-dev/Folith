@@ -137,7 +137,8 @@ def _hint_value(seat, fallback: str = "") -> str:
     if seat is None:
         return fallback
     text = str(seat.hint_text or "").strip()
-    return text or fallback
+    # The projection is Qt-free and speaks source strings; translate here.
+    return i18n.tr(text) if text else fallback
 
 
 def _needs_chief(seat) -> bool:
@@ -155,6 +156,7 @@ def _seat_hint(seat) -> tuple[str, str]:
     text = str(seat.hint_text or "").strip()
     if not text:
         return "", ""
+    text = i18n.tr(text)
     count = seat.hint_count
     if seat.hint_kind in ("terms_conflict", "terms_pending") and count not in (None, 0):
         return text, f"{text} · {count}"
@@ -204,13 +206,43 @@ _EVENT_STATUS_LABELS = {
 }
 
 
+#: Internal operation ids from the role-event stream -> user-facing copy.
+_EVENT_OPERATION_LABELS = {
+    "translation": "翻译", "translation_generation": "翻译",
+    "translation_batch": "翻译", "translation_retry": "翻译",
+    "context_build": "翻译", "state_commit": "翻译",
+    "state_commit_done": "翻译", "generation": "翻译",
+    "generation_started": "翻译", "generation_done": "翻译",
+    "repair": "修复", "repair_overlay": "修复",
+    "translation_repair": "修复", "quality_repair": "修复",
+    "shadow_repair": "修复",
+    "review": "审校", "translation_review": "审校",
+    "translation_semantic_review": "审校", "translation_qa": "审校",
+    "translation_deterministic_qa": "审校", "final_review": "审校",
+    "semantic_review": "审校", "semantic_review_done": "审校",
+    "semantic_review_skipped": "审校",
+    "semantic_review_skipped_low_risk": "审校",
+    "deterministic_qa": "审校", "deterministic_qa_done": "审校",
+    "suggested_shadow_review": "审校", "translation_review_complete": "审校",
+    "delivery": "交付", "delivery_snapshot": "交付", "freeze": "交付",
+}
+_EVENT_ROLE_LABELS = {
+    "translator": "译员", "reviewer": "审校", "repairer": "修复",
+    "deliverer": "交付专员", "human": "人工",
+}
+
+
 def _event_basis_text(event) -> str:
     if event is None:
         return ""
+    from folith.engine.redaction import redact_error_text  # noqa: PLC0415
+
     parts = []
     operation = _event_field(event, "operation")
     if operation:
-        parts.append(str(operation))
+        label = _EVENT_OPERATION_LABELS.get(str(operation).strip())
+        if label:
+            parts.append(i18n.tr(label))
     status = str(_event_field(event, "status") or "").strip().lower()
     if status:
         parts.append(i18n.tr(_EVENT_STATUS_LABELS.get(status, status)))
@@ -219,18 +251,22 @@ def _event_basis_text(event) -> str:
         parts.append(scope)
     reason = _event_field(event, "reason")
     if reason:
-        parts.append(str(reason))
+        # Never surface a raw host path / account name from an error reason.
+        parts.append(redact_error_text(str(reason)))
     artifacts = _event_field(event, "artifacts") or ()
-    for artifact in artifacts:
-        if isinstance(artifact, dict):
-            ref = artifact.get("path") or artifact.get("ref") or artifact.get("kind")
-            if ref:
-                parts.append(str(ref))
-                break
+    if any(isinstance(artifact, dict) for artifact in artifacts):
+        parts.append(i18n.tr("已记录产物"))
     handoff_from = _event_field(event, "handoff_from")
     handoff_to = _event_field(event, "handoff_to")
-    if handoff_from or handoff_to:
-        parts.append(i18n.tr("交接 {a} → {b}", a=handoff_from or "—", b=handoff_to or "—"))
+    source_label = _EVENT_ROLE_LABELS.get(str(handoff_from or "").strip(), "")
+    target_label = _EVENT_ROLE_LABELS.get(str(handoff_to or "").strip(), "")
+    if source_label and target_label:
+        parts.append(i18n.tr("交接 {a} → {b}", a=i18n.tr(source_label),
+                             b=i18n.tr(target_label)))
+    elif source_label:
+        parts.append(i18n.tr("交接 {a} → {b}", a=i18n.tr(source_label), b="—"))
+    elif target_label:
+        parts.append(i18n.tr("交接 {a} → {b}", a="—", b=i18n.tr(target_label)))
     return " · ".join(parts)
 
 
@@ -268,6 +304,9 @@ def _with_role_event(state: SeatState, event, bench) -> SeatState:
     row = (bench._rows_by_index.get(segment_index)
            if isinstance(segment_index, int) else None)
     reason = _review_event_reason(bench, event, segment_index)
+    if reason:
+        from folith.engine.redaction import redact_error_text  # noqa: PLC0415
+        reason = redact_error_text(str(reason))
     updates = {
         "role_event": event_dict,
         "event_basis": basis,
@@ -347,11 +386,6 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         # review is off.  Unknown readiness never invents headcount.
         cap = snapshot.review_overlap_max_in_flight or 1
         rev_count = max(1, min(4, int(cap)))
-    stage_progress = (bench._last_runtime or {}).get("stage_progress") or {}
-    unit = str(stage_progress.get("unit") or "")
-    stage_completed = int(stage_progress.get("completed") or 0) if unit == "批次" else 0
-    stage_total = int(stage_progress.get("total") or 0) if unit == "批次" else 0
-
     # Separate true translation coverage (%) from 5-bucket chapter health bar!
     translated_rows = 0 if loading else len(chapters_model.translated)
     percent = round(100 * translated_rows / total_rows) if total_rows else 0
@@ -519,12 +553,9 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             progress_text = i18n.tr("处理批次 #{b}", b=batch_no)
             chapter_range = str(getattr(snap_seat, "chapter_range", "") or "") if snap_seat else ""
             chapter_bit = f" · {chapter_range}" if chapter_range else ""
-            scope = (
-                i18n.tr("在途批次 #{b} · 已完成 {c}/{t} 批次",
-                        b=batch_no, c=stage_completed, t=stage_total)
-                if stage_total > 0
-                else i18n.tr("在途批次 #{b} · 全书已译 {done}/{total} 段",
-                             b=batch_no, done=translated_rows, total=total_rows)
+            scope = i18n.tr(
+                "在途批次 #{b} · 全书已译 {done}/{total} 段",
+                b=batch_no, done=translated_rows, total=total_rows,
             ) + chapter_bit
             start = (snap_seat.segment_range[0] + 1) if snap_seat and snap_seat.segment_range else None
             end = (snap_seat.segment_range[1] + 1) if snap_seat and snap_seat.segment_range else None
@@ -690,14 +721,25 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
     deliver_needs_chief = (not loading) and (
         deliver_blocked or _needs_chief(deliver_seat)) and not delivered
     deliver_hint = _hint_value(deliver_seat)
-    deliver_pill = (
-        i18n.tr("交付 · {count} 项阻断", count=blocking) if deliver_blocked
-        else i18n.tr("交付 · 已送达") if delivered
-        else i18n.tr("交付 · 当前稿已变更") if deliver_diverged
-        else i18n.tr("交付 · 可生成") if can_freeze
-        else i18n.tr("交付 · {v0}", v0=deliver_hint) if deliver_needs_chief and deliver_hint
-        else i18n.tr("交付")
-    )
+    review_failed = int((review.get("progress") or {}).get("failed") or 0)
+    if deliver_blocked and blocking:
+        deliver_block_reason = i18n.tr("{count} 项阻断", count=blocking)
+        deliver_pill = i18n.tr("交付 · {count} 项阻断", count=blocking)
+    elif deliver_blocked and review_failed:
+        deliver_block_reason = i18n.tr("{v0} 段未完成", v0=review_failed)
+        deliver_pill = i18n.tr("交付 · {v0}", v0=deliver_block_reason)
+    elif deliver_blocked and must:
+        deliver_block_reason = i18n.tr("{count} 待核", count=must)
+        deliver_pill = i18n.tr("交付 · {v0}", v0=deliver_block_reason)
+    else:
+        deliver_block_reason = ""
+        deliver_pill = (
+            i18n.tr("交付 · 已送达") if delivered
+            else i18n.tr("交付 · 当前稿已变更") if deliver_diverged
+            else i18n.tr("交付 · 可生成") if can_freeze
+            else i18n.tr("交付 · {v0}", v0=deliver_hint) if deliver_needs_chief and deliver_hint
+            else i18n.tr("交付")
+        )
     deliver_tone = (
         "active" if packing else "error" if deliver_blocked
         else "done" if delivered
@@ -706,7 +748,8 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         else "idle"
     )
     deliver_progress_text = (
-        i18n.tr("工作中") if packing else i18n.tr("有阻断项") if deliver_blocked
+        i18n.tr("工作中") if packing else
+        (deliver_block_reason or i18n.tr("有阻断项")) if deliver_blocked
         else i18n.tr("已递交至总编桌") if delivered
         else i18n.tr("当前稿已变更") if deliver_diverged
         else deliver_hint if deliver_needs_chief and deliver_hint
@@ -797,12 +840,17 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
     else:
         review_status = review_step.get("hint") or i18n.tr("待机")
         review_tone = "attention" if review_step.get("state") == stage.ATTENTION else "idle"
-    delivery_status = i18n.tr("{count} 项阻断", count=blocking) if deliver_blocked else deliver_progress_text
+    delivery_status = (
+        i18n.tr("{count} 项阻断", count=blocking) if deliver_blocked and blocking
+        else deliver_block_reason if deliver_blocked and deliver_block_reason
+        else deliver_progress_text
+    )
     overview = {
         "translate": (zone_labels["translate"], "—" if loading else
                       i18n.tr("{v0}/{v1} 段", v0=translated_rows, v1=total_rows),
                       "done" if all_translated else "active", None if loading else percent),
-        "review": (zone_labels["review"], "—" if loading else review_status, review_tone),
+        "review": (zone_labels["review"], "—" if loading else review_status, review_tone, None,
+                   i18n.tr("审校工区（{n} 路并行审校）", n=rev_count) if rev_count > 1 else ""),
         "deliver": (i18n.tr("交付"), "—" if loading else delivery_status, deliver_tone),
     }
     review_disabled_note = ""

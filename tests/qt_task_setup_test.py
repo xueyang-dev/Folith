@@ -1121,6 +1121,32 @@ def test_a_project_created_in_the_setup_rides_the_payload(data_env, qt_app):
     assert core.load_job_state(job_id)["project_id"] == project["project_id"]
 
 
+@pytest.mark.parametrize("code", ["es", "fr", "ru", "ar", "de"])
+def test_builtin_unclassified_follows_ui_language_without_translating_user_projects(
+        data_env, qt_app, code):
+    """系统工作区「未分类」跟界面语言走，用户起的项目名保持原文。"""
+    from folith.qt import i18n
+    from folith.qt.setup_panel import TaskSetupPanel
+
+    previous = i18n.language()
+    panel = TaskSetupPanel()
+    try:
+        i18n.set_language(code)
+        panel.set_projects([
+            {"project_id": "sys", "name": "未分类", "is_system": True},
+            {"project_id": "user", "name": "标准", "is_system": False},
+        ])
+        box = panel.project_box
+        assert box.itemText(0) == i18n.tr("未分类")
+        assert box.itemText(0) != "未分类"
+        assert box.itemText(box.findData("sys")) == i18n.tr("未分类")
+        assert box.itemText(box.findData("user")) == "标准"
+    finally:
+        panel.deleteLater()
+        QApplication.processEvents()
+        i18n.set_language(previous)
+
+
 def test_creating_a_project_from_the_setup_guards_and_selects(
         tmp_path, monkeypatch, qt_app):
     """window 端：自动化运行不弹框；人工运行时建完并选中。"""
