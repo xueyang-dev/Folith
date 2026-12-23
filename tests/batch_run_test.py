@@ -1031,6 +1031,54 @@ def test_batch_resume_exports_cancelled_book_completed_elsewhere(tmp_path):
         assert _request_count(log_path) == before
 
 
+def test_batch_resume_holds_a_cancelled_book_that_still_has_a_blocker(tmp_path):
+    data_dir = tmp_path / "data"
+    books = tmp_path / "books"
+    book = books / "done.txt"
+    _write(book, "Cancelled then completed elsewhere sentence.\n")
+    output_root = tmp_path / "out"
+    with _gateway(tmp_path) as (url, log_path):
+        _write_provider(data_dir, url)
+        finished = _run_cli([
+            "run", str(book), "--target", "English", "--preset", "fast",
+            "--connection", "stub", "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert finished.returncode == 0, (finished.stdout, finished.stderr)
+        job_id = _json(finished)["job_id"]
+        plan = _run_cli([
+            "batch", "plan", str(books), "--target", "English",
+            "--preset", "fast", "--connection", "stub",
+            "--output", str(output_root), "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert plan.returncode == 0, (plan.stdout, plan.stderr)
+        entry = _json(plan)["files"][0]
+        item = _pending_item_from_plan(entry, data_dir)
+        item["action"] = "new"
+        item["planned_status"] = "new"
+        item["status"] = "needs_human"
+        item["status_label"] = "需人工处理"
+        item["attempts"] = 1
+        item["error"] = {
+            "code": "cancelled", "message": "任务已取消。", "hint": "",
+        }
+        batch_id = "batch-20261223-000000-cancelled-completed"
+        _seed_batch_record(data_dir, batch_id, [item], output_root)
+        state = _read_state(data_dir, job_id)
+        state["findings"] = [{"type": "number", "severity": "blocking",
+                              "segment_index": 0, "message": "number lost"}]
+        core.OUTPUT_DIR = data_dir
+        core.save_job_state(job_id, state)
+        before = _request_count(log_path)
+        resumed = _run_cli([
+            "batch", "resume", batch_id, "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        after = _json(resumed)["items"][0]
+        assert after["status"] == "needs_human", (resumed.stdout, resumed.stderr)
+        assert after["blocking_count"] == 1
+        assert not after["exported_files"]
+        assert _request_count(log_path) == before
+
+
 def test_batch_retry_replans_repaired_bad_and_resume_replans_conflict(tmp_path):
     data_dir = tmp_path / "data"
     books = tmp_path / "books"

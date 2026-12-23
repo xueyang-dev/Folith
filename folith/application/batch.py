@@ -1431,8 +1431,8 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
         if not (job_exists
                 and _job_runtime_status(job_id_text, data_dir) == "completed"):
             return finish("continue")
-        return _export_and_complete(
-            record, item, data_dir, job_id_text, finish)
+        # Finished elsewhere: the ordinary path below also checks for blockers.
+        item["error"] = None
     use_retry_command = (
         job_exists and mode == "retry"
         and _job_runtime_status(job_id_text, data_dir) == "failed")
