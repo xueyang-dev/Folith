@@ -24,7 +24,14 @@ from typing import Any, Dict, Iterable, Mapping, Tuple
 
 from folith.application import batch_size as _batch_size
 
+#: Per-task top-level switch for "approve names and settings before starting".
+#: Never write this into ``pipeline_config`` before the task starts; the
+#: approval feature reads it from the task state and the producer copies it
+#: into the saved runtime config when the pipeline actually begins.
+APPROVAL_SWITCH_KEY = "book_bible_approval_enabled"
+
 __all__ = [
+    "APPROVAL_SWITCH_KEY",
     "BATCH_PROFILES",
     "BATCH_PROFILE_LABELS",
     "CLIENT_DELIVERY_DEFAULT_KEYS",
@@ -44,6 +51,8 @@ __all__ = [
     "STRATEGY_PRESET_SUMMARIES",
     "STRATEGY_PRESETS",
     "PANEL_STATE_KEYS",
+    "apply_approval_switch",
+    "approval_switch_enabled",
     "batch_params",
     "default_delivery_config",
     "delivery_config_for_outputs",
@@ -436,6 +445,28 @@ PANEL_STATE_KEYS: Tuple[str, ...] = (
     # 原文语言（「准备」页选择或由智能画像识别）：读扫描页时交给视觉模型。
     "source_lang",
 )
+
+
+def approval_switch_enabled(state: Mapping[str, Any] | None) -> bool:
+    """Whether this task asked to approve names and settings before starting."""
+    if not isinstance(state, Mapping):
+        return False
+    value = state.get(APPROVAL_SWITCH_KEY, False)
+    if isinstance(value, str):
+        return value.strip().casefold() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def apply_approval_switch(state: dict, enabled: Any) -> None:
+    """Store the task-level switch only when on; off stays absent like today."""
+    if isinstance(enabled, str):
+        on = enabled.strip().casefold() in {"1", "true", "yes", "on"}
+    else:
+        on = bool(enabled)
+    if on:
+        state[APPROVAL_SWITCH_KEY] = True
+    else:
+        state.pop(APPROVAL_SWITCH_KEY, None)
 
 
 def strategy_preset_for(strategy: Mapping[str, Any]) -> str:

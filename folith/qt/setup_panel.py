@@ -187,6 +187,26 @@ class ToggleRow(QWidget):
         super().mouseReleaseEvent(event)
 
 
+class SwitchRow(components.FormRow):
+    """A form row with a switch and a wrapping hint; the whole row toggles it."""
+
+    def __init__(self, title: str, hint: str, box: QCheckBox,
+                 parent: QWidget | None = None) -> None:
+        box.setText("")
+        box.setAccessibleName(title)
+        box.setCursor(Qt.CursorShape.PointingHandCursor)
+        super().__init__(title, box, hint=hint, parent=parent)
+        self._box = box
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self.rect().contains(event.position().toPoint())):
+            self._box.toggle()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class ElidedLabel(QLabel):
     """单行文案：宽度不够时**省略**，而不是把字切掉。
 
@@ -519,6 +539,13 @@ class TaskSetupPanel(QWidget):
         group.add_row(self.source_section)
         self.doc_section = self._build_document_section()
         group.add_row(self.doc_section)
+        self.approval_box = components.Switch()
+        self.approval_row = SwitchRow(
+            i18n.tr('开工前先审批全书设定集'),
+            i18n.tr('只对这个任务生效。抽完术语后先停下，等你批准全书设定集再开始翻译。'),
+            self.approval_box)
+        self.approval_box.stateChanged.connect(self._on_approval_changed)
+        group.add_row(self.approval_row)
         self.options_group = group
         return group
 
@@ -1326,6 +1353,9 @@ class TaskSetupPanel(QWidget):
             self._source_user_set = bool(saved_source)
             self.source_hint.setVisible(False)
             self._set_combo_data(self.project_box, self._view.get("project_id"))
+            if "approval" not in self._dirty:
+                self.approval_box.setChecked(bool(
+                    self._view.get("book_bible_approval_enabled")))
             count = int(self._view.get("glossary_count") or 0)
             name = str(self._view.get("glossary_name") or "")
             if count and name:
@@ -1431,6 +1461,12 @@ class TaskSetupPanel(QWidget):
         if self._loading:
             return
         self._dirty.add("project")
+
+    def _on_approval_changed(self, *_args) -> None:
+        """The task-only approval switch is a preparation edit; loading is not."""
+        if self._loading:
+            return
+        self._dirty.add("approval")
 
     def _on_strategy_preset(self, key: str) -> None:
         """选一个翻译模式 = 把该模式的模板套上去。
@@ -1805,6 +1841,7 @@ class TaskSetupPanel(QWidget):
             "target_lang": self.target_box.currentText().strip(),
             "source_lang": str(self.source_box.currentData() or ""),
             "project_id": self.project_box.currentData(),
+            "book_bible_approval_enabled": self.approval_box.isChecked(),
             "strategy_preset": str(self.mode_selector.value() or ""),
             "strategy": {
                 "auto_term": self.auto_term_box.isChecked(),
