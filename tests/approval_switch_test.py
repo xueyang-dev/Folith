@@ -473,13 +473,14 @@ def test_approval_hint_is_never_clipped(data_env, qt_app, _restore_i18n, code):
     from PySide6.QtTest import QTest
 
     from folith.qt import i18n, style
+    from folith.qt.layout_direction import set_layout_direction
     from folith.qt.setup_panel import TaskSetupPanel
 
     i18n.set_language(code)
     i18n._catalog.cache_clear()
     direction = qt_app.layoutDirection()
-    qt_app.setLayoutDirection(
-        Qt.RightToLeft if code == "ar" else Qt.LeftToRight)
+    set_layout_direction(
+        qt_app, Qt.RightToLeft if code == "ar" else Qt.LeftToRight)
     style.apply_theme(qt_app, "light")
     job_id = _new_task(data_env)
     panel = TaskSetupPanel()
@@ -497,7 +498,7 @@ def test_approval_hint_is_never_clipped(data_env, qt_app, _restore_i18n, code):
             assert hint.height() >= hint.heightForWidth(hint.width()), width
     finally:
         panel.close()
-        qt_app.setLayoutDirection(direction)
+        set_layout_direction(qt_app, direction)
 
 
 def _order(job_id):
