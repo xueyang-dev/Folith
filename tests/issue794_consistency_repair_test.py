@@ -370,3 +370,42 @@ def test_unknown_wrong_form_is_a_manual_suggestion_without_guessed_text(outputs)
     assert item["changes"] == [], "没有已知错误词形时不得凭空猜测替换文本"
     assert item["manual_indexes"] == [2]
     assert 1 not in item["manual_indexes"], "原文没有该术语的段落不进批量"
+
+
+def _repeated_job(outputs, targets, *, forbidden=("莉齐", "小莉齐")):
+    pairs = [{"source": f"Lizzy laughed and Lizzy ran, {index}.", "target": target}
+             for index, target in enumerate(targets)]
+    state = core.new_job_state("lizzy.docx")
+    state.update(p2_done=True, pairs=pairs, paras=[p["source"] for p in pairs],
+                 target_lang="简体中文",
+                 glossary=[_entry("Lizzy", "丽萃", entry_id="term-lizzy", forbidden=forbidden)])
+    return _save("repair-794-repeated", state)
+
+
+def test_one_segment_may_repeat_and_mix_wrong_forms(outputs):
+    """A paragraph usually names a person more than once; every hit is rewritten once."""
+    from folith import consistency_report
+
+    job_id = _repeated_job(outputs, [
+        "莉齐笑了，莉齐跑开了。",
+        "小莉齐笑了，莉齐跑开了，小莉齐又回来了。",
+        "莉齐笑了。",
+    ])
+    state = core.load_job_state(job_id)
+    report = consistency_report.build_report(state, job_id=job_id)
+    assert report["summary"]["repairable_conflicts"] == 1
+
+    preview = core.consistency_repair_suggestions(state)[0]
+    assert [row["after"] for row in preview["changes"]] == [
+        "丽萃笑了，丽萃跑开了。", "丽萃笑了，丽萃跑开了，丽萃又回来了。", "丽萃笑了。"]
+    result = core.apply_consistency_repair(job_id, preview, selected=[0, 1])
+    assert result["changed"] == 2
+    assert [pair["target"] for pair in core.load_job_state(job_id)["pairs"]] == [
+        "丽萃笑了，丽萃跑开了。", "丽萃笑了，丽萃跑开了，丽萃又回来了。", "莉齐笑了。"]
+
+
+def test_manual_terminology_replacement_rewrites_every_hit_in_a_segment(outputs):
+    job_id = _repeated_job(outputs, ["莉齐笑了，莉齐跑开了。"], forbidden=())
+    preview = core.preview_terminology_replacement(
+        core.load_job_state(job_id), "term-lizzy", "莉齐")
+    assert [row["after"] for row in preview["changes"]] == ["丽萃笑了，丽萃跑开了。"]

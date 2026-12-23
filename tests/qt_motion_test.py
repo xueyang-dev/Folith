@@ -512,8 +512,8 @@ def test_reveal_removes_its_effect_when_finished(app, monkeypatch):
     controller = motion.Motion(owner)
     controller.reveal("page", owner, kind="body")
     assert owner.graphicsEffect() is not None
-    QTest.qWait(motion.DURATION["body"] + 150)
-    assert owner.graphicsEffect() is None
+    # A frame advances at most 34 ms, so slow frames make the transition last longer.
+    assert _wait_for(lambda: owner.graphicsEffect() is None, 5000)
 
 
 def test_page_slot_is_filled_by_its_page_and_reports_its_minimum(app):
