@@ -334,7 +334,8 @@ def test_tool_modules_are_pure_and_service_registry_owns_the_guard():
     assert "call_log.logged_guarded_tool_call(" in server_source
     assert "tools_read.READ_TOOLS" in server_source
     assert "tools_export.EXPORT_TOOLS" in server_source
-    from folith.mcp import tools_export, tools_read
+    assert "tools_suggest.SUGGEST_TOOLS" in server_source
+    from folith.mcp import tools_export, tools_read, tools_suggest
 
     assert [tool.name for tool in tools_read.READ_TOOLS] == [
         "list_projects", "list_tasks", "get_task_status",
@@ -343,6 +344,9 @@ def test_tool_modules_are_pure_and_service_registry_owns_the_guard():
     ]
     assert [tool.name for tool in tools_export.EXPORT_TOOLS] == [
         "export_review_copy",
+    ]
+    assert [tool.name for tool in tools_suggest.SUGGEST_TOOLS] == [
+        "submit_suggestions",
     ]
 
 
@@ -467,3 +471,42 @@ def test_memory_privacy_false_cannot_override_saved_enabled(data_dir):
         with pytest.raises(access.AccessDenied) as denied:
             access.authorize_task(data_dir, job_id)
         assert denied.value.code == access.ERROR_PRIVACY
+
+
+def test_save_access_rejects_export_dir_overlapping_data_dir(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    project = _project(data_dir)
+    valid_dir = tmp_path / "exports"
+    valid_dir.mkdir()
+    saved = access.save_access(data_dir, access.AccessConfig(
+        enabled=True, project_ids=(project["project_id"],),
+        allow_suggestions=False, export_dir=str(valid_dir)))
+    assert saved.export_dir == str(valid_dir)
+    access_path = data_dir / access.ACCESS_FILENAME
+    before = access_path.read_bytes()
+
+    link = tmp_path / "data-link"
+    link.symlink_to(data_dir, target_is_directory=True)
+    for bad in (data_dir, data_dir / "nested", tmp_path, link):
+        with pytest.raises(access.AccessConfigError) as rejected:
+            access.save_access(data_dir, access.AccessConfig(
+                enabled=True, project_ids=(project["project_id"],),
+                allow_suggestions=False, export_dir=str(bad)))
+        message = str(rejected.value)
+        assert "数据目录" in message
+        assert "上级" in message or "内" in message
+        assert str(tmp_path) not in message
+        assert access_path.read_bytes() == before
+        assert access.load_access(data_dir).export_dir == str(valid_dir)
+
+    # Mapping form goes through the same validation.
+    with pytest.raises(access.AccessConfigError):
+        access.save_access(data_dir, {
+            "enabled": True,
+            "project_ids": [project["project_id"]],
+            "allow_suggestions": False,
+            "export_dir": str(path_dir := data_dir / "inside"),
+        })
+    assert not path_dir.exists()
+    assert access_path.read_bytes() == before

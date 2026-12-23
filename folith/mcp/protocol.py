@@ -77,8 +77,9 @@ def tool_definitions() -> list[Dict[str, Any]]:
     """Return tool definitions in the fixed, deterministic list order."""
     from .tools_export import tool_definitions as _export_definitions  # noqa: PLC0415
     from .tools_read import tool_definitions as _read_definitions  # noqa: PLC0415
+    from .tools_suggest import tool_definitions as _suggest_definitions  # noqa: PLC0415
 
-    return [*_read_definitions(), *_export_definitions()]
+    return [*_read_definitions(), *_export_definitions(), *_suggest_definitions()]
 
 
 def has_modern_envelope(params: Any) -> bool:

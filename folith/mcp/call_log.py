@@ -232,12 +232,14 @@ def _normalize_count(value: Any, default: int = 0) -> int:
 def result_count(value: Any) -> int:
     """Number of result rows for the log, without storing any row content."""
     if isinstance(value, Mapping):
-        explicit = value.get("count")
-        if isinstance(explicit, int) and not isinstance(explicit, bool) and explicit >= 0:
-            return explicit
+        for count_key in ("count", "created_count"):
+            explicit = value.get(count_key)
+            if (isinstance(explicit, int) and not isinstance(explicit, bool)
+                    and explicit >= 0):
+                return explicit
         for key in ("items", "entries", "results", "segments", "findings",
                     "projects", "tasks", "jobs", "terms", "rules", "records",
-                    "lines", "elements", "rows", "files"):
+                    "lines", "elements", "rows", "files", "created"):
             item = value.get(key)
             if isinstance(item, (list, tuple)):
                 return len(item)

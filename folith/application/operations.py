@@ -533,15 +533,26 @@ def submit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
         operation=metadata)
 
 
-def submit_changeset(job_id: str, data_dir: Any, changes_path: str, *,
+def submit_changeset(job_id: str, data_dir: Any, changes_path: Any = None, *,
                      dry_run: bool = False,
-                     source: str = SOURCE_CLI) -> Dict[str, Any]:
-    """Validate and import one CLI changeset as pending candidates."""
+                     source: str = SOURCE_CLI,
+                     content: Any = None,
+                     changes: Any = None) -> Dict[str, Any]:
+    """Validate and import one changeset as pending candidates.
+
+    ``changes_path`` keeps the CLI file-path contract; callers such as the MCP
+    suggestion tool may instead pass direct content via ``content`` (or alias
+    ``changes``): a list of change objects, a JSON array/object string, JSON
+    Lines text, or a single change mapping.
+    """
     authorize_operation(OPERATION_SUBMIT_CANDIDATES, source=source)
     from folith.application import cli_propose as _propose  # noqa: PLC0415
 
+    if content is None and changes is not None:
+        content = changes
     return _propose._propose_changes_impl(
-        job_id, data_dir, changes_path, dry_run=dry_run)
+        job_id, data_dir, changes_path, dry_run=dry_run,
+        source=source, content=content)
 
 
 def apply_consistency_repair(job_id: str, preview: Mapping[str, Any],
@@ -807,6 +818,15 @@ def export_review_copy(job_id: str, data_dir: Any, *, export_dir: Any,
             hint="请在设置中选择导出文件夹。")
     base = Path(base_text).expanduser()
     try:
+        data_real = Path(data_dir).expanduser().resolve()
+        base_real = base.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise fail("导出文件夹不可用：无法解析真实路径。") from exc
+    if (base_real == data_real or base_real.is_relative_to(data_real)
+            or data_real.is_relative_to(base_real)):
+        raise fail("导出文件夹不能是 Folith 数据目录本身、不能位于数据目录内，"
+                   "也不能是数据目录的上级。")
+    try:
         if base.is_symlink():
             raise fail("导出文件夹不可用：不能使用符号链接。")
         if not base.exists():
@@ -830,6 +850,13 @@ def export_review_copy(job_id: str, data_dir: Any, *, export_dir: Any,
         exported = _cli_run._export_job_impl(
             str(job_id), Path(data_dir), working=True, snapshot=None,
             output_dir=str(stage_dir), dry_run=False, formats=None)
+        if os.name != "nt":
+            try:
+                current_umask = os.umask(0)
+                os.umask(current_umask)
+                os.chmod(stage_dir, 0o777 & ~current_umask)
+            except OSError as exc:
+                raise fail("导出文件夹不可用：无法调整导出目录权限。") from exc
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         safe_job = re.sub(r"[^A-Za-z0-9._-]+", "_", str(job_id)).strip("._")
         safe_job = safe_job[:40] or "task"

@@ -45,6 +45,15 @@ _SUGGESTIONS_MESSAGE = "AI Agent 提交修改建议未开启。"
 _EXPORT_MESSAGE = "AI Agent 导出文件夹未设置。"
 
 
+class AccessConfigError(ValueError):
+    """The saved access settings are invalid and were not written."""
+
+    def __init__(self, message: str, *, code: str = "invalid_access_config") -> None:
+        super().__init__(str(message))
+        self.code = str(code)
+        self.message = str(message)
+
+
 class AccessDenied(RuntimeError):
     """A tool call was refused by the central MCP permission gate."""
 
@@ -152,6 +161,28 @@ def load_access(data_dir: str | Path) -> AccessConfig:
     return _parse_config(raw)
 
 
+def export_dir_problem(data_dir: str | Path, export_dir: Any) -> str:
+    """Return a reason when *export_dir* overlaps the Folith data directory.
+
+    Both paths are compared after resolving symlinks and ``..`` components.
+    The export folder must stay completely outside the data directory (it may
+    not be the data directory itself, a descendant, or an ancestor).
+    """
+    text = str(export_dir or "").strip()
+    if not text:
+        return ""
+    try:
+        data_real = Path(data_dir).expanduser().resolve()
+        export_real = Path(text).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return "导出文件夹路径无法解析，请重新选择。"
+    if (export_real == data_real or export_real.is_relative_to(data_real)
+            or data_real.is_relative_to(export_real)):
+        return ("导出文件夹不能是 Folith 数据目录本身、不能位于数据目录内，"
+                "也不能是数据目录的上级。")
+    return ""
+
+
 def save_access(data_dir: str | Path, config: AccessConfig | Mapping[str, Any]) -> AccessConfig:
     """Persist a complete access config atomically (used by settings later)."""
     if isinstance(config, AccessConfig):
@@ -164,6 +195,9 @@ def save_access(data_dir: str | Path, config: AccessConfig | Mapping[str, Any]) 
         )
     else:
         parsed = _parse_config(dict(config or {}))
+    problem = export_dir_problem(data_dir, parsed.export_dir)
+    if problem:
+        raise AccessConfigError(problem, code="invalid_export_dir")
     path = _access_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_credential_json(path, parsed.to_dict())
@@ -462,6 +496,7 @@ def guarded_tool_call(data_dir: str | Path, handler, *,
 __all__ = [
     "ACCESS_FILENAME",
     "AccessConfig",
+    "AccessConfigError",
     "AccessDenied",
     "AccessGrant",
     "ERROR_DISABLED",
@@ -476,6 +511,7 @@ __all__ = [
     "authorize_tool",
     "can_access_project",
     "can_access_task",
+    "export_dir_problem",
     "guarded_tool_call",
     "load_access",
     "save_access",

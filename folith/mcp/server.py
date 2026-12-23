@@ -21,6 +21,7 @@ from . import call_log
 from . import protocol as p
 from . import tools_export
 from . import tools_read
+from . import tools_suggest
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_LINE_BYTES = MAX_MESSAGE_BYTES
@@ -57,7 +58,8 @@ class _PendingResponse:
         self.future = future
 
 
-_ALL_TOOLS = (*tools_read.READ_TOOLS, *tools_export.EXPORT_TOOLS)
+_ALL_TOOLS = (*tools_read.READ_TOOLS, *tools_export.EXPORT_TOOLS,
+              *tools_suggest.SUGGEST_TOOLS)
 _TOOL_REGISTRY = {tool.name: tool for tool in _ALL_TOOLS}
 
 

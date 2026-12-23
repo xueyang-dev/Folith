@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -583,3 +584,50 @@ def test_export_denies_unauthorized_task_without_creating_folder(env):
     assert hidden_job not in rendered
     assert "隐藏项目" not in rendered
     assert list(export_dir.iterdir()) == []
+
+
+def test_export_rejects_folder_overlapping_data_directory(env, tmp_path):
+    data_dir = env["data_dir"]
+    project_id = env["project"]["project_id"]
+    job_id = env["job_id"]
+    before_top = sorted(path.name for path in tmp_path.iterdir())
+    srv = server.MCPServer(data_dir=data_dir)
+    access_path = data_dir / access.ACCESS_FILENAME
+    for bad in (data_dir, data_dir / "nested", tmp_path):
+        access_path.write_text(json.dumps({
+            "enabled": True,
+            "project_ids": [project_id],
+            "allow_suggestions": False,
+            "export_dir": str(bad),
+        }, ensure_ascii=False), encoding="utf-8")
+        is_error, payload, raw = _call(srv, "export_review_copy",
+                                       {"task_id": job_id})
+        assert is_error is True, bad
+        assert payload["error"]["code"] == "export_not_ready"
+        assert "数据目录" in payload["error"]["message"]
+        rendered = json.dumps(raw, ensure_ascii=False)
+        assert str(tmp_path) not in rendered
+    assert sorted(path.name for path in tmp_path.iterdir()) == before_top
+    assert not (data_dir / "nested").exists()
+
+    with pytest.raises(cli_run.CliCommandError) as direct:
+        operations.export_review_copy(
+            job_id, data_dir, export_dir=str(data_dir),
+            source=operations.SOURCE_MCP)
+    assert direct.value.code == "export_not_ready"
+    assert "数据目录" in str(direct.value)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX umask/chmod semantics")
+def test_export_folder_permissions_follow_umask(env):
+    previous = os.umask(0o027)
+    try:
+        is_error, payload, _ = _call(
+            server.MCPServer(data_dir=env["data_dir"]),
+            "export_review_copy", {"task_id": env["job_id"]})
+        assert is_error is False, payload
+        folder = env["export_dir"] / payload["folder"]
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o750
+        assert stat.S_IMODE(folder.stat().st_mode) != 0o700
+    finally:
+        os.umask(previous)
