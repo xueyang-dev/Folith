@@ -90,7 +90,7 @@ QT_HARNESS_PATH = re.compile(
 RISK_PATH = re.compile(
     r"(state|journal|persist|storage|store_lock|job_lock|migrat|recover|resume|"
     r"checkpoint|snapshot|atomic|concurren|schedul|worker|runtime|lock|"
-    r"knowledge_cache|ocr_cache|desktop/|qt/app\.py)",
+    r"knowledge_cache|ocr_cache|desktop/|qt/app\.py|application/batch\.py|usage_caps\.py)",
     re.I,
 )
 RISK_TESTS = (
@@ -115,6 +115,9 @@ RISK_TESTS = (
     # regression found it once in seven runs, so the delete paths only ever got
     # a signal from the job that takes longest to say anything.
     "task_delete", "project_delete",
+    # Batch records, the batch lock and the usage counter are replaced and
+    # locked across processes; both lost counts only ever showed up on Windows.
+    "batch_run_test", "usage_caps_test", "cli_usage_caps_test",
 )
 
 #: 没有映射到具体风险测试的改动跑的固定小冒烟（Windows 上实测合计约 193s，
@@ -364,6 +367,11 @@ def _engine_tests(path: str, sources: dict[str, str]) -> list[str]:
     return sorted(selected)
 
 
+#: Risk tests that reach their module only through a subprocess, so the import
+#: lookup cannot find them.
+RISK_TESTS_FOR_SOURCE = {"folith/application/batch.py": "batch_run_test.py"}
+
+
 def risk_tests_for(files: list[str]) -> list[str]:
     """windows-risk 在 PR 上跑的测试：**只跑与改动相交的风险测试**。
 
@@ -392,6 +400,8 @@ def risk_tests_for(files: list[str]) -> list[str]:
                 candidates |= set(matched_tests(area, sorted(sources)))
         else:
             candidates = set(_tests_referencing(path, sources))
+        if path in RISK_TESTS_FOR_SOURCE:
+            candidates.add(RISK_TESTS_FOR_SOURCE[path])
         extra = windows_extra_tests(path, sources)
         if extra:
             # 模块本身有 Windows 分支（`ui_health.py`、`folith/desktop/*` …）：引用它的
