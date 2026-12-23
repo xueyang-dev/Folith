@@ -331,17 +331,10 @@ class MCPServer:
     def _data_directory(self) -> Path:
         if self.data_dir:
             return Path(self.data_dir).expanduser()
-        for env_name in ("FOLITH_OUTPUT_DIR", "FOLIOTHREAD_OUTPUT_DIR",
-                         "FOLITH_DESKTOP_DATA_DIR"):
-            raw = os.environ.get(env_name, "").strip()
-            if raw:
-                return Path(raw).expanduser()
-        try:
-            import core  # noqa: PLC0415
+        from folith.application.inspection import resolve_data_dir  # noqa: PLC0415
 
-            return Path(core.OUTPUT_DIR).expanduser()
-        except Exception:  # noqa: BLE001 - no data directory means closed access
-            return Path("outputs").expanduser()
+        # Same directory as the CLI; raises instead of guessing another one.
+        return resolve_data_dir(self.data_dir)
 
     @staticmethod
     def _tool_target(tool: Any,
@@ -366,7 +359,13 @@ class MCPServer:
 
         tool = _TOOL_REGISTRY[name]
         project_id, task_id = self._tool_target(tool, arguments)
-        base = self._data_directory()
+        try:
+            base = self._data_directory()
+        except Exception as exc:  # noqa: BLE001 - no data directory, closed access
+            raise _ToolErrorResult(json.dumps(
+                {"ok": False, "error": {"code": access.ERROR_DISABLED,
+                                        "message": access._DISABLED_MESSAGE}},
+                ensure_ascii=False, separators=(",", ":"))) from exc
         client_name, client_version = self.client_info
 
         def handler(grant: Any) -> Dict[str, Any]:

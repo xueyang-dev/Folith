@@ -35,7 +35,7 @@ def env(tmp_path, monkeypatch):
     data_dir.mkdir()
     # Every writing test pins the data directory to this temp dir.
     monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
-    monkeypatch.setenv("FOLIOTHREAD_OUTPUT_DIR", str(data_dir))
+    monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
     monkeypatch.setattr(core, "OUTPUT_DIR", data_dir)
     monkeypatch.setattr(privacy_mode, "_OVERRIDE", None)
     project = project_model.save_project(
@@ -476,37 +476,24 @@ def test_caller_project_and_task_ids_matching_known_secrets_are_blanked(env):
     assert row["task_id"] == ""
 
 
-def test_missing_data_dir_raises_instead_of_writing_relative_outputs(monkeypatch):
-    monkeypatch.delenv("FOLITH_OUTPUT_DIR", raising=False)
-    monkeypatch.delenv("FOLIOTHREAD_OUTPUT_DIR", raising=False)
-
-    for bad_output in (None, "", Path("outputs")):
-        monkeypatch.setattr(core, "OUTPUT_DIR", bad_output)
-        with pytest.raises(call_log.CallLogWriteError):
-            call_log._resolve_data_dir()
-        with pytest.raises(call_log.CallLogWriteError):
-            call_log._resolve_data_dir("")
-        with pytest.raises(call_log.CallLogWriteError):
-            call_log.call_log_path()
-        with pytest.raises(call_log.CallLogWriteError):
-            call_log.record_call(None, tool="get_segments")
-        with pytest.raises(call_log.CallLogWriteError):
-            call_log.read_calls(None)
-
-    # Explicit data directories and configured env directories still work.
-    explicit = Path("explicit-data")
-    assert call_log._resolve_data_dir(explicit) == explicit
-    monkeypatch.setenv("FOLITH_OUTPUT_DIR", "configured-data")
-    assert call_log._resolve_data_dir() == Path("configured-data")
+def _break_data_dir(monkeypatch, tmp_path):
+    missing = str(tmp_path / "missing")
+    monkeypatch.setenv("FOLITH_OUTPUT_DIR", missing)
+    monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", missing)
 
 
-def test_missing_core_output_dir_raises_call_log_write_error(
+def test_missing_data_dir_raises_instead_of_writing_relative_outputs(
         monkeypatch, tmp_path):
-    monkeypatch.delenv("FOLITH_OUTPUT_DIR", raising=False)
-    monkeypatch.delenv("FOLIOTHREAD_OUTPUT_DIR", raising=False)
-    monkeypatch.setitem(sys.modules, "core", None)
-    with pytest.raises(call_log.CallLogWriteError):
-        call_log._resolve_data_dir()
+    monkeypatch.chdir(tmp_path)
+    _break_data_dir(monkeypatch, tmp_path)
+    for call in (call_log._resolve_data_dir, call_log.call_log_path,
+                 lambda: call_log._resolve_data_dir(""),
+                 lambda: call_log.record_call(None, tool="get_segments"),
+                 lambda: call_log.read_calls(None)):
+        with pytest.raises(call_log.CallLogWriteError):
+            call()
+    assert list(tmp_path.iterdir()) == []
+    # An explicit directory still wins over the broken default.
     assert call_log._resolve_data_dir(tmp_path) == tmp_path
 
 
@@ -567,10 +554,9 @@ def test_write_operation_source_constant_is_mcp():
     assert operations.SOURCE_MCP == "mcp"
 
 
-def test_logged_wrapper_catches_bad_data_dir_and_returns_refusal(monkeypatch):
-    monkeypatch.delenv("FOLITH_OUTPUT_DIR", raising=False)
-    monkeypatch.delenv("FOLIOTHREAD_OUTPUT_DIR", raising=False)
-    monkeypatch.setattr(core, "OUTPUT_DIR", Path("outputs"))
+def test_logged_wrapper_catches_bad_data_dir_and_returns_refusal(
+        monkeypatch, tmp_path):
+    _break_data_dir(monkeypatch, tmp_path)
     called = []
     err = io.StringIO()
     for bad_dir in (None, ""):

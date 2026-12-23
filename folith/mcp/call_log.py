@@ -89,23 +89,11 @@ def _resolve_data_dir(data_dir: str | os.PathLike[str] | None = None) -> Path:
         if not raw:
             raise CallLogWriteError(CALL_LOG_UNAVAILABLE_MESSAGE)
         return Path(raw).expanduser()
-    env = (os.environ.get("FOLITH_OUTPUT_DIR")
-           or os.environ.get("FOLIOTHREAD_OUTPUT_DIR") or "").strip()
-    if env:
-        return Path(env).expanduser()
     try:
-        import core  # noqa: PLC0415
+        from folith.application.inspection import resolve_data_dir  # noqa: PLC0415
 
-        raw_output = getattr(core, "OUTPUT_DIR", None)
-        if raw_output is None or not str(raw_output).strip():
-            raise ValueError("missing output dir")
-        path = Path(raw_output).expanduser()
-        if not path.is_absolute():
-            raise ValueError("relative output dir")
-        return path
-    except CallLogWriteError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - never write into cwd/outputs
+        return resolve_data_dir()  # same directory as the CLI, never created
+    except Exception as exc:  # noqa: BLE001 - no usable directory, no log
         raise CallLogWriteError(CALL_LOG_UNAVAILABLE_MESSAGE) from exc
 
 

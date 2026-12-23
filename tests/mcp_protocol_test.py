@@ -118,7 +118,8 @@ def test_modern_discover_list_call_and_utf8_over_stdio(tmp_path):
             "name": "list_projects", "arguments": {}}),
     ]
     rc, responses, raw_out, raw_err = _run_messages(
-        messages, env_extra={"FOLITH_OUTPUT_DIR": str(data_dir)})
+        messages, env_extra={"FOLITH_OUTPUT_DIR": str(data_dir),
+                   "FOLITH_DESKTOP_DATA_DIR": str(data_dir)})
     assert rc == 0
     assert len(responses) == 4
     by_id = _by_id(responses)
@@ -175,7 +176,8 @@ def test_legacy_handshake_ping_list_call_and_notifications(tmp_path):
         {"jsonrpc": "2.0", "id": 5, "method": "ping"},
     ]
     rc, responses, _, raw_err = _run_messages(
-        messages, env_extra={"FOLITH_OUTPUT_DIR": str(data_dir)})
+        messages, env_extra={"FOLITH_OUTPUT_DIR": str(data_dir),
+                   "FOLITH_DESKTOP_DATA_DIR": str(data_dir)})
     assert rc == 0
     assert [item.get("id") for item in responses] == [1, 2, 3, 4, 5]
     by_id = _by_id(responses)
@@ -476,7 +478,8 @@ def test_large_reply_on_nonblocking_stdout_socket_is_complete(tmp_path):
         stdout=child_sock,
         stderr=subprocess.PIPE,
         cwd=str(ROOT),
-        env=_env({"FOLITH_OUTPUT_DIR": str(data_dir)}),
+        env=_env({"FOLITH_OUTPUT_DIR": str(data_dir),
+                   "FOLITH_DESKTOP_DATA_DIR": str(data_dir)}),
     )
     child_sock.close()
     chunks: list[bytes] = []
@@ -641,7 +644,8 @@ def test_official_sdk_client_connects_lists_calls_and_exits(tmp_path):
         command=sys.executable,
         args=["-m", "folith.mcp"],
         cwd=str(ROOT),
-        env=_env({"FOLITH_OUTPUT_DIR": str(data_dir)}),
+        env=_env({"FOLITH_OUTPUT_DIR": str(data_dir),
+                   "FOLITH_DESKTOP_DATA_DIR": str(data_dir)}),
     )
 
     async def exercise() -> None:

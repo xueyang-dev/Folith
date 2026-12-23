@@ -83,8 +83,6 @@ LEGACY_LINE_ALLOWLIST = {
     "folith/engine/source_quality.py": ("FOLIOTHREAD_",),
     "folith/finding_groups.py": ("FOLIOTHREAD_",),
     "folith/llm_transport.py": ("FOLIOTHREAD_",),
-    "folith/mcp/call_log.py": ("FOLIOTHREAD_",),
-    "folith/mcp/server.py": ("FOLIOTHREAD_",),
     "folith/ocr_paddle.py": ("FOLIOTHREAD_",),
     "folith/request_control.py": ("FOLIOTHREAD_",),
     "folith/retrospective.py": ("FOLIOTHREAD_",),
