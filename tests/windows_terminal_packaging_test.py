@@ -31,7 +31,8 @@ def test_console_spec_builds_console_subsystem_flat_runtime_sharing_internal():
 def test_launcher_is_console_forwarder_with_create_no_window_and_exit_propagation():
     source = _text("packaging/folith-launcher.cs")
     for needle in ("CreateProcessW", "CREATE_NO_WINDOW", "GetExitCodeProcess",
-                   "WaitForSingleObject", '"..", "_internal", "folith.exe"', "SetConsoleCtrlHandler"):
+                   "WaitForSingleObject", '"..", "_internal", "folith.exe"', "SetConsoleCtrlHandler",
+                   "GetStdHandle", "SetHandleInformation", "STARTF_USESTDHANDLES"):
         assert needle in source, needle
 
 

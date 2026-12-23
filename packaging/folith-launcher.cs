@@ -19,6 +19,11 @@ internal static class Program
     private const uint CREATE_NO_WINDOW = 0x08000000;
     private const uint INFINITE = 0xFFFFFFFF;
     private const uint WAIT_FAILED = 0xFFFFFFFF;
+    private const int STARTF_USESTDHANDLES = 0x00000100;
+    private const uint HANDLE_FLAG_INHERIT = 0x00000001;
+    private const int STD_INPUT_HANDLE = -10;
+    private const int STD_OUTPUT_HANDLE = -11;
+    private const int STD_ERROR_HANDLE = -12;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct STARTUPINFO
@@ -59,6 +64,12 @@ internal static class Program
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetStdHandle(int nStdHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetHandleInformation(IntPtr hObject, uint dwMask, uint dwFlags);
 
     private static string QuoteArgument(string arg)
     {
@@ -116,6 +127,19 @@ internal static class Program
         try { SetConsoleCtrlHandler(IntPtr.Zero, true); } catch { }
         var si = new STARTUPINFO();
         si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+        // Always pass the caller's standard handles explicitly.  This is what
+        // makes pipes work when the caller used CREATE_NO_WINDOW and the
+        // launcher therefore has no console whose handles could be inherited.
+        IntPtr hIn = GetStdHandle(STD_INPUT_HANDLE);
+        IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        IntPtr hErr = GetStdHandle(STD_ERROR_HANDLE);
+        if (hIn != IntPtr.Zero && hIn != new IntPtr(-1)) SetHandleInformation(hIn, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        if (hOut != IntPtr.Zero && hOut != new IntPtr(-1)) SetHandleInformation(hOut, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        if (hErr != IntPtr.Zero && hErr != new IntPtr(-1)) SetHandleInformation(hErr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = hIn;
+        si.hStdOutput = hOut;
+        si.hStdError = hErr;
         PROCESS_INFORMATION pi;
         var cmd = new StringBuilder(QuoteArgument(target) + " " + JoinArguments(args));
         uint flags = GetConsoleWindow() == IntPtr.Zero ? CREATE_NO_WINDOW : 0u;
