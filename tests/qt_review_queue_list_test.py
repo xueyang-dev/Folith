@@ -219,3 +219,29 @@ def test_the_list_lies_flat_on_the_grey_column(app):
         panel.deleteLater()
         style.set_current_theme(before)
         app.setStyleSheet(sheet)
+
+
+def test_the_focus_ring_appears_only_for_the_keyboard(panel, app):
+    """打开审校页时焦点自动落到清单上：选中的一条是白底淡边，按了方向键才画焦点框。"""
+    panel.show()
+    panel.activateWindow()
+    queue, accent = panel.list, theme.qcolor(theme.tokens(style.current_theme())["accent"]).name()
+
+    def ringed() -> bool:
+        app.processEvents()
+        rect = queue.visualRect(queue.currentIndex())
+        image = queue.viewport().grab(rect).toImage()
+        middle = image.width() // 2
+        return accent in {image.pixelColor(middle, y).name() for y in range(3)}
+
+    queue.setCurrentRow(1)
+    queue.setFocus(Qt.FocusReason.OtherFocusReason)
+    assert queue.hasFocus() and not ringed()
+    QTest.keyClick(queue, Qt.Key.Key_Down)
+    assert ringed()
+    QTest.mouseClick(queue.viewport(), Qt.MouseButton.LeftButton,
+                     pos=queue.visualRect(queue.currentIndex()).center())
+    assert not ringed()
+    queue.clearFocus()
+    queue.setFocus(Qt.FocusReason.TabFocusReason)
+    assert ringed()

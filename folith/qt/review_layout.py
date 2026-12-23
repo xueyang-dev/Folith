@@ -68,7 +68,8 @@ class QueueDelegate(QStyledItemDelegate):
         colour = lambda name: theme_module.qcolor(tokens[name])  # noqa: E731
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        focused = selected and option.widget is not None and option.widget.hasFocus()
+        focused = (selected and option.widget is not None and option.widget.hasFocus()
+                   and getattr(option.widget, "keyboard", True))
         box = QRectF(option.rect).adjusted(.5, .5, -.5, -.5)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)

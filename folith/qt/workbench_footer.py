@@ -1,6 +1,7 @@
 """翻译页底栏：左边是整份进度（点开看分项字数），右边是保存状态。"""
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
 from . import i18n, style as style_module, theme as theme_module, workbench_grid
@@ -26,16 +27,27 @@ def build(bench) -> QWidget:
     bench.word_selection_label = QLabel("")
     bench.word_selection_label.setObjectName("hint")
     bench.word_selection_label.setWordWrap(True)
-    bench.word_pending_label = QLabel()
-    bench.word_pending_label.setObjectName("footerText")
-    bench.save_state_label = QLabel()
-    bench.save_state_label.setObjectName("footerText")
+    bench.word_pending_label = _text()
+    bench.save_state_label = _text()
     row.addWidget(bench.word_total_label)
     row.addWidget(bench.word_pending_label)
     row.addStretch(1)
     row.addWidget(bench.save_state_label)
     sync_save_state(bench)
     return bar
+
+
+def _text() -> QLabel:
+    """不能点的一段文字，和左边能点的那段落在同一条基线上。
+
+    能获得焦点的 ``QLabel`` 由 Qt 换一套排版来画，比普通的高 1–2 px。这里让普通的也走
+    那一套，但不接受焦点。
+    """
+    label = QLabel()
+    label.setObjectName("footerText")
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByKeyboard)
+    label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    return label
 
 
 def sync_save_state(bench) -> None:

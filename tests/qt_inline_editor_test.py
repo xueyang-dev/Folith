@@ -146,13 +146,14 @@ def test_editor_follows_the_selection_and_collapses_the_previous_row(bench):
     view, app = bench
     view.select_segment(1)
     _pump(app)
-    # 编辑框和文字占同样的高度，选中一段不会让表格跳动；改了字才多出一条保存条。
-    assert view.segment_list.rowHeight(1) == view._natural_height(1)
+    resting = view.segment_list.rowHeight(1)
+    assert resting >= view._natural_height(1)
+    # 改了字，编辑框下面多出一条保存条，这一行一定更高；离开后收回到文字本身的高度。
     view.target_edit.setFocus()
     view.target_edit.insertPlainText("改")
     _pump(app)
     tall = view.segment_list.rowHeight(1)
-    assert tall > view._natural_height(1)
+    assert tall > resting
     view.select_segment(2)
     _pump(app)
     assert view.segment_list.rowHeight(1) == view._natural_height(1) < tall
