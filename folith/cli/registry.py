@@ -5,6 +5,9 @@ schema), ``dispatch(ns, json_mode, events)`` and optionally
 ``add_arguments(child)`` for command-specific parser options.  Adding a command
 needs its module plus one entry in :data:`COMMAND_MODULES`; ``entry`` and
 ``schema`` read this table instead of carrying another branch.
+
+A module extending an existing command may provide only ``add_arguments`` and
+``dispatch``; its command metadata stays at the existing schema position.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ COMMAND_MODULES: Dict[str, Any] = {
     "glossary": "folith.cli.asset_commands",
     "tm": "folith.cli.asset_commands",
     "style": "folith.cli.asset_commands",
+    "projects": "folith.cli.project_admin",
 }
 
 

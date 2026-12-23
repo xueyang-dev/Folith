@@ -13,6 +13,7 @@ from folith.cli.project_query_schema import (
     PROJECT_QUERY_ERRORS,
 )
 from folith.cli.registry import command_schemas
+from folith.cli import project_admin as _project_admin
 
 SCHEMA_VERSION = 1
 
@@ -1618,7 +1619,7 @@ APPROVAL_RESULT_SCHEMA = {
 }
 
 _PROJECT_ROW_PROPS = {
-    "project_id": _STR,
+    "project_id": _STR_NULL,
     "name": _STR,
     "description": _STR,
     "is_system": _BOOL,
@@ -1666,6 +1667,8 @@ PROJECTS_RESULT_SCHEMA = {
         **_COMMON_RESULT_PROPS,
         "command": {"const": "projects", "type": "string"},
         "action": _STR,
+        "created": _BOOL,
+        "dry_run": _BOOL,
         "count": _INT,
         "projects": {"type": "array", "items": PROJECT_ROW_SCHEMA},
         "project": PROJECT_ROW_SCHEMA,
@@ -1849,14 +1852,8 @@ COMMANDS.update({
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
     },
     "projects": {
-        "summary": "只读列出真实项目 ID、名称与任务归属；或 projects show PROJECT 查看单个项目",
-        "arguments": [
-            {"name": "ACTION", "type": "string", "required": False,
-             "description": "list（默认）或 show"},
-            {"name": "PROJECT", "type": "string", "required": False,
-             "description": "项目 ID（show 必填）"},
-            *_COMMON_ARGS,
-        ],
+        "summary": _project_admin.SUMMARY,
+        "arguments": [*_project_admin.ARGUMENTS, *_COMMON_ARGS],
         "result_schema": PROJECTS_RESULT_SCHEMA,
     },
     "wait": {
@@ -2109,6 +2106,11 @@ ERRORS["confirmation_required"] = {
     "exit_code": 3,
     "meaning": "folith bible apply 需要显式 --confirm 才会写入；未带只返回只读预览",
     "next_command": "folith schema bible --json",
+}
+ERRORS["project_exists"] = {
+    "exit_code": 2,
+    "meaning": "同名项目已存在（返回现有项目 ID，不覆盖、不新建）",
+    "next_command": "folith projects list --json",
 }
 
 COMMANDS.update(PROJECT_QUERY_COMMANDS)
