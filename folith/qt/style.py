@@ -153,7 +153,6 @@ def build_qss(theme: str) -> str:
     * **状态用小圆角芯片**，不要整块彩色背景。
     """
     t = dict(theme_module.tokens(theme))
-    t.update(theme_module.qa_surface_tokens(theme))
     r = theme_module.RADIUS
     # 侧栏选中项的「玻璃片」：浅色半透明面 + 同色系的亮边，没有投影。
     # 第三轮试用反馈：选中态太抢、投影太重——改成平的半透明面（不再上白下灰的渐变），

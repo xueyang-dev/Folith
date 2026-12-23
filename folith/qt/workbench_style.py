@@ -130,11 +130,11 @@ QLineEdit#askInput, QLineEdit#askInput:hover, QLineEdit#askInput:focus {{
     min-height: {box('sm', pad_y=0) - sp['xs']}px;
 }}
 /* 共用的次要按钮，只是底换成白的：这一栏本身就是灰底，灰按钮放上去看不出边。 */
-QFrame#segmentInspector QPushButton[kind="secondary"] {{ background: {t['bg-surface-raised']}; padding: 0 {sp['sm']}px; min-height: {box('md', pad_y=0)}px; }}
-QFrame#segmentInspector QPushButton[kind="secondary"]:hover {{ border-color: {t['border-strong']}; }}
-QFrame#segmentInspector QPushButton[kind="secondary"]:pressed {{ background: {t['control-fill-active']}; }}
-QFrame#segmentInspector QPushButton[kind="secondary"]:focus {{ border-color: {t['accent']}; }}
-QFrame#segmentInspector QPushButton[kind="secondary"]:disabled {{ background: transparent; border-color: {t['border-faint']}; }}
+QWidget#segmentInspector QPushButton[kind="secondary"] {{ background: {t['bg-surface-raised']}; padding: 0 {sp['sm']}px; min-height: {box('md', pad_y=0)}px; }}
+QWidget#segmentInspector QPushButton[kind="secondary"]:hover {{ border-color: {t['border-strong']}; }}
+QWidget#segmentInspector QPushButton[kind="secondary"]:pressed {{ background: {t['control-fill-active']}; }}
+QWidget#segmentInspector QPushButton[kind="secondary"]:focus {{ border-color: {t['accent']}; }}
+QWidget#segmentInspector QPushButton[kind="secondary"]:disabled {{ background: transparent; border-color: {t['border-faint']}; }}
 /* 文字按钮：分组标题末端的「添加」「采用」，输入框里的「提问」「按要求重译」。 */
 QPushButton#inspectorLink {{
     background: transparent; border: none; border-bottom: 1px solid transparent; border-radius: 0;

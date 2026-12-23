@@ -791,3 +791,56 @@ def test_reimporting_the_document_drops_the_persisted_outline(data_dir):
     assert again.created is False
     assert again.job_id == first.job_id
     assert not anchor.outline_sidecar_path(first.job_id).exists()
+
+
+# ---------------------------------------------------------------- 还没译到
+
+def _half_translated(translated: int, *, segmentation: bool = True):
+    """四段原文，译好前 ``translated`` 段；``segmentation`` 是译前就排好的段落表。"""
+    paragraphs = _paragraphs()
+    state = _state(paragraphs)
+    state["pairs"] = state["pairs"][:translated]
+    state["source_paras"] = list(paragraphs)
+    state["source_cleanup"] = {"output_input_indices": [[i] for i in range(len(paragraphs))]}
+    if segmentation:
+        state["segmentation"] = {
+            "input_paragraph_count": len(paragraphs),
+            "paragraph_ranges": [{"paragraph_index": i, "start": i, "end": i + 1}
+                                 for i in range(len(paragraphs))]}
+    else:
+        state.pop("segmentation", None)
+    outline = _outline(paragraphs, [("第一章", 0, 2), ("第二章", 2, 2)])
+    return outline, state
+
+
+def _mapping(**reasons):
+    return {"nodes": {node: {"state": "unresolved", "reason": reason}
+                      for node, reason in reasons.items()}}
+
+
+def test_only_planned_but_untranslated_nodes_are_pending():
+    outline, state = _half_translated(2)
+    unmatched = _mapping(n0000="no_segment_match", n0001="no_segment_match")
+    assert anchor.pending_nodes(outline, state, unmatched) == {"n0001"}, (
+        "第一章已经有译文，它对不上就是真的对不上")
+
+
+def test_other_failures_and_finished_tasks_are_never_pending():
+    outline, state = _half_translated(2)
+    assert not anchor.pending_nodes(outline, state, _mapping(n0001="all_excluded"))
+    outline, state = _half_translated(4)
+    assert not anchor.pending_nodes(outline, state, _mapping(n0001="no_segment_match"))
+
+
+def test_without_a_plan_nothing_is_promised():
+    """旧任务没有段落表：不知道以后会不会译到，就不说「还没译到」。"""
+    outline, state = _half_translated(2, segmentation=False)
+    assert not anchor.pending_nodes(outline, state, _mapping(n0001="no_segment_match"))
+
+
+def test_asking_what_is_pending_changes_nothing():
+    outline, state = _half_translated(2)
+    mapping = _mapping(n0001="no_segment_match")
+    before = json.dumps([outline, state, mapping], ensure_ascii=False, sort_keys=True)
+    anchor.pending_nodes(outline, state, mapping)
+    assert json.dumps([outline, state, mapping], ensure_ascii=False, sort_keys=True) == before

@@ -310,6 +310,13 @@ class Disclosure(QPushButton):
             self.setAccessibleDescription(text)
             self.update()
 
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        # 空格由 Qt 处理；回车在对话框以外不会按下按钮，这里补上。
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.isAutoRepeat():
+            self.click()
+            return
+        super().keyPressEvent(event)
+
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
         tokens = theme_module.tokens(style_module.current_theme())
         painter = QPainter(self)

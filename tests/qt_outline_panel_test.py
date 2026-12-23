@@ -180,6 +180,35 @@ def test_untranslated_nodes_during_running_are_not_labelled_excluded(job):
     assert "已全部排除" not in item.text(0)
 
 
+def test_a_chapter_the_run_has_not_reached_waits_instead_of_failing(job):
+    """译到一半：后面的章节是「还没译到」；真的对不上原文的，仍然如实说定位失败。"""
+    state = core.load_job_state(job)
+    state["pairs"] = state["pairs"][:4]
+    core.save_job_state(job, state)
+    outline = _outline([("第一章", 1, 0, 4), ("第二章", 1, 4, 4)])
+    lost = {**outline["nodes"][1], "id": "n0002", "title": "对不上的一章",
+            "para_start": len(PARAGRAPHS), "para_count": 1, "paragraphs": ["别的书里的一段。"]}
+    outline["nodes"].append(lost)
+    outline["paragraphs"].append("别的书里的一段。")
+    outline["fingerprint"] = source_outline.outline_fingerprint(outline)
+    bench = _bench(job, outline)
+    bench.set_outline_open(True)
+    panel = bench.outline_panel
+
+    later = panel.item_for("n0001")
+    assert "还没译到" in later.text(0) and "未能定位" not in later.text(0)
+    assert "译到这一章以后" in later.toolTip(0) and "不可跳转" not in later.toolTip(0)
+    assert not panel.navigable("n0001"), "还没有译文，不能跳"
+    panel.activate_node("n0001")
+    assert "还没译到" in _notices(bench) and "不可跳转" not in _notices(bench)
+    assert not bench._task_notice[2], "等着译到，不是出错"
+
+    broken = panel.item_for("n0002")
+    assert "还没译到" not in broken.text(0) and broken.text(0) != "对不上的一章"
+    panel.activate_node("n0002")
+    assert "不可跳转" in _notices(bench) and bench._task_notice[2]
+
+
 def test_three_levels_are_built_lazily_not_at_once(job):
     from folith.qt.outline_panel import OutlinePanel
 

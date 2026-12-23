@@ -37,12 +37,16 @@ class ArrowButton(QToolButton):
     def __init__(self, icon: str, parent=None) -> None:
         super().__init__(parent)
         self._arrow = icon
+        self._point()               # 一开始就是从右到左时，不会再收到方向改变的事件
+
+    def _point(self) -> None:
+        name = self.MIRRORED[self._arrow] if self.isRightToLeft() else self._arrow
+        self.setIcon(icons.icon(name, 16, "library-ink-2"))
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().changeEvent(event)
         if event.type() == event.Type.LayoutDirectionChange:
-            name = self.MIRRORED[self._arrow] if self.isRightToLeft() else self._arrow
-            self.setIcon(icons.icon(name, 16, "library-ink-2"))
+            self._point()
 
 
 def icon_button(icon: str, label: str, tip: str = "") -> QToolButton:
@@ -52,7 +56,8 @@ def icon_button(icon: str, label: str, tip: str = "") -> QToolButton:
     button.setText(label)
     button.setAccessibleName(label)
     button.setToolTip(tip or label)
-    button.setIcon(icons.icon(icon, 16, "library-ink-2"))
+    if not isinstance(button, ArrowButton):
+        button.setIcon(icons.icon(icon, 16, "library-ink-2"))
     button.setIconSize(QSize(16, 16))
     button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
     button.setCursor(Qt.CursorShape.PointingHandCursor)

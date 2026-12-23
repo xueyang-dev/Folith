@@ -136,6 +136,7 @@ class StudioDesk(QWidget):
         collapse.clicked.connect(lambda: self.collapse(True))
         self.expand.clicked.connect(lambda: self.collapse(False))
         self.desk_toggle.toggled.connect(self.toggle_desk)
+        self.header.roomChanged.connect(self._fit)
         self.chapters.clicked.connect(lambda idx: self.jump(idx.row()))
         self.chapters.enteredChapter.connect(self.jump)
         self.combo.activated.connect(self.jump)
@@ -577,7 +578,7 @@ class StudioDesk(QWidget):
         self._refresh_panorama()
 
     def _fit(self) -> None:
-        if self.in_panorama():
+        if not self.enabled or self.in_panorama():
             return
         room = self.header.middle_room()
         seats = [member.sizeHint().width() for member in self.members.values()]

@@ -9,7 +9,7 @@ macOS 的红绿灯由系统画在这一行的左端，:meth:`WorkbenchHeader.set
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QPainter
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QMenu, QPushButton, QSizePolicy,
                                QToolButton, QWidget)
@@ -46,9 +46,12 @@ class HeaderProgress(components.ProgressTrack):
 
 
 def _tool(icon: str, label: str) -> QToolButton:
-    button = ArrowButton(icon) if icon in ArrowButton.MIRRORED else QToolButton()
+    if icon in ArrowButton.MIRRORED:
+        button = ArrowButton(icon)              # 图标自己管：从右到左时反向
+    else:
+        button = QToolButton()
+        button.setIcon(icons.icon(icon, 16, "library-ink-2"))
     button.setObjectName("roundButton")
-    button.setIcon(icons.icon(icon, 16, "library-ink-2"))
     button.setIconSize(QSize(16, 16))
     button.setToolTip(label)
     button.setAccessibleName(label)
@@ -63,6 +66,8 @@ class WorkbenchHeader(QFrame):
     TITLE_WIDTH = 230
     #: 整个工作台的下限：再窄，原文、译文和右侧栏就没法一起用了。
     MIN_WIDTH = 720
+    #: 宽度变了，中段能放多宽要重新算。
+    roomChanged = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -120,7 +125,7 @@ class WorkbenchHeader(QFrame):
                        self.header_more_button, self.header_actions_bar):
             tail.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # 两段都不按内容报宽度，只报下限：余量平分，步骤才在正中。
+        # 两段都不按内容报宽度，只报下限：余量平分，步骤才在正中（例外见 ``_share_room``）。
         for side in (self.lead, self.tail):
             side.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row = QHBoxLayout(self)
@@ -232,11 +237,37 @@ class WorkbenchHeader(QFrame):
         # 边距是物理的左右，从右到左的界面里不镜像；红绿灯也一直在左边。
         self.layout().setContentsMargins(max(side, inset), 0, side, 0)
 
+    def _share_room(self) -> None:
+        """右段放不下、左边又有空位时，步骤往左让一点，好让主按钮把话说完。
+
+        运行状态的文字一直在变，只按它的下限算，步骤才不会跟着进度晃动。
+        """
+        row, margins = self.layout(), self.layout().contentsMargins()
+        room = (self.width() - margins.left() - margins.right() - 2 * row.spacing()
+                - self.middle.sizeHint().width())
+        if room <= 0:
+            return
+        need = self.tail.sizeHint().width()
+        if not self.run_status.isHidden():
+            need -= self.run_status.sizeHint().width() - self.run_status.minimumSizeHint().width()
+        tail = max(room // 2, min(need, room - self.lead.sizeHint().width()))
+        shares = (1, 1) if tail <= room // 2 else (room - tail, tail)
+        if (row.stretch(0), row.stretch(2)) != shares:
+            row.setStretch(0, shares[0])
+            row.setStretch(2, shares[1])
+
+    def event(self, event) -> bool:
+        if event.type() == event.Type.LayoutRequest:
+            self._share_room()
+        return super().event(event)
+
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._share_room()
         super().resizeEvent(event)
         self.progress.setGeometry(0, self.height() - self.progress.height(),
                                   self.width(), self.progress.height())
         self.progress.raise_()
+        self.roomChanged.emit()
 
     def sync_emphasis(self, *, secondary: bool) -> None:
         """一屏一个实心按钮：别处已有主按钮时（待确认的译法），这里都退成灰的。"""
