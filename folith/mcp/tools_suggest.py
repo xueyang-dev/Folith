@@ -34,6 +34,8 @@ _CHANGE_FIELDS = (
 )
 
 
+_HUMAN_AUTHORS = frozenset({"user", "human", "用户", "人工", "译者"})
+
 def _invalid(message: str) -> Exception:
     from folith.application.cli_run import CliCommandError  # noqa: PLC0415
 
@@ -52,6 +54,18 @@ def _task_id(arguments: Mapping[str, Any]) -> str:
     if len(normalized) > 1:
         raise _invalid("task_id 与 job_id 指向不同任务。")
     return next(iter(normalized))
+
+
+def _reject_human_authors(content: Any, data_dir: Path) -> None:
+    """An agent must not sign a suggestion as if a person had written it."""
+    from folith.application import cli_propose  # noqa: PLC0415
+
+    for entry in cli_propose.parse_changes_content(content, data_dir):
+        author = (entry.get("change") or {}).get("author")
+        if isinstance(author, str) and author.strip().casefold() in _HUMAN_AUTHORS:
+            raise _invalid(
+                "author 不能使用保留署名（user、human、用户、人工、译者）；"
+                "请填写 Agent 自己的名称。")
 
 
 def submit_suggestions(data_dir: Path, arguments: Dict[str, Any],
@@ -76,12 +90,15 @@ def submit_suggestions(data_dir: Path, arguments: Dict[str, Any],
         if flat_fields:
             raise _invalid("建议内容不能同时用容器参数和顶层变更字段提供。")
         content = arguments[containers[0]]
+        if content is None:
+            raise _invalid(containers[0] + " 不能为空。")
     elif flat_fields:
         content = {name: arguments[name] for name in flat_fields}
     else:
         raise _invalid("缺少必填参数 suggestions。")
     from folith.application import operations  # noqa: PLC0415
 
+    _reject_human_authors(content, Path(data_dir))
     return operations.submit_changeset(
         job_id, Path(data_dir), dry_run=dry_run,
         source=operations.SOURCE_MCP, content=content)

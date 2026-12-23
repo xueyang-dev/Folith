@@ -422,3 +422,24 @@ def test_suggestions_are_logged_without_content_and_log_failure_refuses(
     assert payload["error"]["message"] == call_log.CALL_LOG_UNAVAILABLE_MESSAGE
     assert (data_dir / job_id / "state.json").read_bytes() == state_before
     assert err.getvalue() == call_log.CALL_LOG_STDERR_MESSAGE
+
+
+@pytest.mark.parametrize("author", ["user", "Human", " 人工 ", "用户", "译者"])
+def test_reserved_human_authors_are_refused_over_mcp(env, author):
+    state_file = env["data_dir"] / env["job_id"] / "state.json"
+    before = state_file.read_bytes()
+    change = _change("uid-0", "X")
+    change["author"] = author
+    is_error, payload, _ = _call(server.MCPServer(data_dir=env["data_dir"]), {
+        "task_id": env["job_id"], "suggestions": [change]})
+    assert is_error is True
+    assert payload["error"]["code"] == "invalid_arguments"
+    assert "保留署名" in payload["error"]["message"]
+    assert state_file.read_bytes() == before
+
+
+def test_null_suggestions_are_reported_without_cli_wording(env):
+    is_error, payload, _ = _call(server.MCPServer(data_dir=env["data_dir"]), {
+        "task_id": env["job_id"], "suggestions": None})
+    assert is_error is True
+    assert payload["error"]["message"] == "suggestions 不能为空。"

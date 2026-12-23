@@ -619,15 +619,16 @@ def test_export_rejects_folder_overlapping_data_directory(env, tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX umask/chmod semantics")
-def test_export_folder_permissions_follow_umask(env):
+def test_export_folder_mode_is_fixed_and_leaves_umask_alone(env, monkeypatch):
     previous = os.umask(0o027)
+    real_umask = os.umask
+    monkeypatch.setattr(os, "umask", lambda mask: pytest.fail("umask is process-wide"))
     try:
         is_error, payload, _ = _call(
             server.MCPServer(data_dir=env["data_dir"]),
             "export_review_copy", {"task_id": env["job_id"]})
         assert is_error is False, payload
         folder = env["export_dir"] / payload["folder"]
-        assert stat.S_IMODE(folder.stat().st_mode) == 0o750
-        assert stat.S_IMODE(folder.stat().st_mode) != 0o700
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o755
     finally:
-        os.umask(previous)
+        real_umask(previous)

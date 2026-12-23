@@ -852,9 +852,8 @@ def export_review_copy(job_id: str, data_dir: Any, *, export_dir: Any,
             output_dir=str(stage_dir), dry_run=False, formats=None)
         if os.name != "nt":
             try:
-                current_umask = os.umask(0)
-                os.umask(current_umask)
-                os.chmod(stage_dir, 0o777 & ~current_umask)
+                # A fixed mode: os.umask is process-wide and MCP runs threads.
+                os.chmod(stage_dir, 0o755)
             except OSError as exc:
                 raise fail("导出文件夹不可用：无法调整导出目录权限。") from exc
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
