@@ -1413,3 +1413,39 @@ def test_studio_translator_progress_uses_full_book_segments_not_batches(client):
     assert "6/12 段" in scope
     assert "1/1 批次" not in scope
     assert stage.overview.pages["translate"].percent == 50
+
+
+def test_studio_right_sidebar_strings_are_translated_in_all_locales():
+    import json
+    import re
+    from folith.qt import i18n
+
+    keys = (
+        "最近角色事件", "最近落盘", "已落盘译文", "最近审校", "问题依据",
+        "最近交付", "交付依据", "章节 {c}", "批次 {b}", "交接 {a} → {b}",
+        "已取消", "已停滞", "已记录产物",
+    )
+    cjk = re.compile(r"[\u4e00-\u9fff]")
+    for code, _label in i18n.available_languages():
+        catalog = json.loads(i18n.catalog_path("qt", code).read_text(encoding="utf-8"))
+        for key in keys:
+            assert key in catalog, (code, key)
+            if code != "zh-CN":
+                assert catalog[key] != key, (code, key)
+                assert not cjk.search(catalog[key]), (code, key, catalog[key])
+    from folith import role_events
+    from folith.qt.studios.stage_adapter import _event_basis_text
+
+    previous = i18n.language()
+    try:
+        i18n.set_language("en")
+        event = role_events.RoleEvent(
+            event_id="ev-en", job_id="job-x", operation="translation_generation",
+            role="translator", stage="translate", batch=2, section_id="ch2",
+            status="completed", handoff_from="translator", handoff_to="reviewer")
+        text = _event_basis_text(event)
+        assert not cjk.search(text)
+        assert "Chapter ch2" in text and "Batch 2" in text
+        assert "Handoff Translator → Reviewer" in text or "Handoff" in text
+    finally:
+        i18n.set_language(previous)
