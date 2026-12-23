@@ -24,7 +24,7 @@ from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QPointF, QRec
                             QSize, Qt, QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QGuiApplication, QImage, QKeySequence, QLinearGradient,
                            QIcon, QPainter, QPainterPath, QPen, QPixmap, QShortcut)
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLayout,
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QSizePolicy, QSplitter, QSplitterHandle,
                                QStackedWidget, QTableWidget, QToolButton, QVBoxLayout, QWidget)
 

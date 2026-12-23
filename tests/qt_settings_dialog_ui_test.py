@@ -26,9 +26,9 @@ os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QPoint  # noqa: E402
-from PySide6.QtWidgets import QLabel, QLineEdit, QVBoxLayout  # noqa: E402
+from PySide6.QtWidgets import QLineEdit  # noqa: E402
 
-from folith.qt import adapter, dialogs, style, theme  # noqa: E402
+from folith.qt import adapter, style, theme  # noqa: E402
 from folith.qt.dialogs import DiagnosticsDialog, EngineDialog  # noqa: E402
 from folith.qt.workers import TaskRunner  # noqa: E402
 
