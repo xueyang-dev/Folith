@@ -72,13 +72,6 @@ _ERROR_KEYS = frozenset({
     "details", "traceback", "stderr", "stdout", "exception",
     "failure_reason", "reason", "log", "logs",
 })
-#: Fields whose strings may be scrubbed with guesses from that same string.
-#: ``text`` is ordinary content unless nested under an error/log field.
-_PATH_KEYS = frozenset({
-    "path", "file_path", "source_path", "log_path", "output_path",
-    "directory", "dir", "root", "base_dir", "cache_dir", "file",
-    "export_dir", "export_path", "runtime_log_path", "technical_log_path",
-})
 _CREDENTIAL_CONTAINERS = frozenset({
     "parameters", "connection_params", "headers", "header",
 })
@@ -440,8 +433,7 @@ def _sanitize_string(value: str, *, body_secrets: tuple[str, ...],
 def _sanitize_value(value: Any, *, body_secrets: tuple[str, ...],
                     error_secrets: tuple[str, ...],
                     patterns: list[re.Pattern[str]], aggressive: bool = False,
-                    local_error: bool = False,
-                    log_context: bool = False) -> Any:
+                    local_error: bool = False) -> Any:
     if isinstance(value, Mapping):
         cleaned: dict[str, Any] = {}
         for raw_key, item in value.items():
@@ -456,35 +448,16 @@ def _sanitize_value(value: Any, *, body_secrets: tuple[str, ...],
             if _is_path_key(key) and _is_absolute_path_value(item):
                 cleaned[safe_key] = PATH_PLACEHOLDER
                 continue
-            child_aggressive = (
-                aggressive or lower in _ERROR_KEYS or lower in _PATH_KEYS)
-            child_local = (local_error or lower in _ERROR_KEYS
-                           or (lower == "text" and log_context))
-            child_log = lower in {"entries", "records", "lines"}
             cleaned[safe_key] = _sanitize_value(
                 item, body_secrets=body_secrets, error_secrets=error_secrets,
-                patterns=patterns, aggressive=child_aggressive,
-                local_error=child_local, log_context=child_log)
+                patterns=patterns, aggressive=aggressive,
+                local_error=local_error)
         return cleaned
     if isinstance(value, (list, tuple)):
-        if log_context:
-            return [
-                _sanitize_value(
-                    item, body_secrets=body_secrets,
-                    error_secrets=error_secrets, patterns=patterns,
-                    aggressive=aggressive, local_error=local_error,
-                    log_context=True)
-                if not isinstance(item, str) else
-                _sanitize_string(
-                    item, body_secrets=body_secrets,
-                    error_secrets=error_secrets, patterns=patterns,
-                    aggressive=aggressive, local_error=True)
-                for item in value
-            ]
         return [_sanitize_value(item, body_secrets=body_secrets,
                                 error_secrets=error_secrets,
                                 patterns=patterns, aggressive=aggressive,
-                                local_error=local_error, log_context=False)
+                                local_error=local_error)
                 for item in value]
     if isinstance(value, str):
         return _sanitize_string(
@@ -513,9 +486,9 @@ def sanitize_output(data_dir: str | Path, value: Any, *,
                     secrets: Iterable[str] | None = None) -> Any:
     """Return a deep copy safe to hand to an Agent.
 
-    Ordinary content is scrubbed only with known secrets; error/log strings may
-    additionally scrub guesses from that same string.  Free text in ``value``
-    is never collected as a secret source.
+    Only known secrets and machine roots are scrubbed, regardless of field
+    names; no guesses are made from free text in the payload.  Tools returning
+    logs must run them through :func:`sanitize_log_lines` first.
     """
     base = Path(data_dir)
     body_secrets, error_secrets = _known_secret_sets(

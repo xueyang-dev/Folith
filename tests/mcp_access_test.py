@@ -440,3 +440,27 @@ def test_privacy_enabled_during_handler_refuses_error_or_result(data_dir):
         assert "late handler error" not in json.dumps(result, ensure_ascii=False)
     finally:
         privacy_mode.set_enabled(False, persist=True)
+
+
+def test_memory_privacy_false_cannot_override_saved_enabled(data_dir):
+    project = _project(data_dir)
+    job_id = _task(data_dir, project["project_id"])
+    _write_access(data_dir, _valid_payload([project["project_id"]]))
+    privacy_path = data_dir / privacy_mode.PRIVACY_CONFIG_FILE
+    privacy_path.write_text(
+        json.dumps({"enabled": True, "disable_id": "saved"}),
+        encoding="utf-8")
+
+    # An in-memory temporary False must not clear the persisted enabled flag.
+    with privacy_mode.privacy_mode_override(False):
+        with pytest.raises(access.AccessDenied) as denied:
+            access.authorize_task(data_dir, job_id)
+        assert denied.value.code == access.ERROR_PRIVACY
+        assert access.visible_project_ids(data_dir) == ()
+
+    # The temporary value may only tighten: True refuses even without a file.
+    privacy_path.unlink()
+    with privacy_mode.privacy_mode_override(True):
+        with pytest.raises(access.AccessDenied) as denied:
+            access.authorize_task(data_dir, job_id)
+        assert denied.value.code == access.ERROR_PRIVACY

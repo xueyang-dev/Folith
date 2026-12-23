@@ -147,7 +147,9 @@ def _echo_payload(seeded, data_dir):
         "connection": CONFIG,
         "ocr": OCR_CONFIG,
         "state": seeded["state"],
-        "logs": LOG_LINES,
+        # Logs use their dedicated boundary; sanitize_output never guesses.
+        "logs": sanitize.sanitize_log_lines(
+            data_dir, LOG_LINES, task_id=seeded["job_id"]),
         "error": {
             "message": (f"boom {OPENAI_SECRET} {AUTH_SECRET} {URL_PASSWORD_RAW} "
                         f"at {data_dir}/job/state.json"),
@@ -264,6 +266,8 @@ def test_paths_and_data_dir_args_are_removed_but_ordinary_text_survives(seeded, 
         "请在 https://example.com/docs/api/v1/users、/api/v1/items、"
         "docs/guide.md 与第 3/4 段，日期 2026/12/22 中查看说明。")
     harmless_target = "Use /v1/messages?x=1 or C:/notes/draft.txt or a/b/c."
+    log_text = sanitize.sanitize_log_lines(
+        data_dir, [f"api_key={LOG_LABEL_SECRET} log"], task_id=job_id)[0]
     payload = {
         "data_dir": str(data_dir),
         "next_command": f"folith status {job_id} --json --data-dir {data_dir}",
@@ -275,7 +279,7 @@ def test_paths_and_data_dir_args_are_removed_but_ordinary_text_survives(seeded, 
             {"source": harmless_source, "target": harmless_target},
             {"source": f"echo {OPENAI_SECRET}", "target": "clean"},
         ],
-        "entries": [{"line": 1, "text": f"api_key={LOG_LABEL_SECRET} log"}],
+        "entries": [{"line": 1, "text": log_text}],
     }
 
     clean = sanitize.sanitize_output(data_dir, payload, task_id=job_id)
@@ -322,9 +326,12 @@ def test_body_is_unchanged_by_free_text_secret_guesses(seeded):
     assert clean["secret"] == "truth" and clean["token"] == "the"
     assert clean["records"][0]["source"] == body_source
     assert clean["records"][0]["target"] == body_target
-    # Guesses stay inside that one error string; they never become global.
-    assert clean["message"] == "basic *** error"
-    assert clean["reason"] == "token: ***"
+    assert clean["records"][0]["reason"] == "token: the"
+    assert clean["records"][0]["text"] == body_target
+    # sanitize_output never guesses from free text, even under keys that look
+    # like error/message/reason fields.
+    assert clean["message"] == "basic grammar error"
+    assert clean["reason"] == "token: the"
     assert _echo_body(clean) == _echo_body(payload)
 
 
@@ -434,3 +441,33 @@ def test_path_fields_and_windows_roots_are_redacted(seeded):
         "source": "see <local-path>",
         "target": "see <local-path>",
     }]
+
+
+def test_findings_message_and_reason_are_not_guessed_in_sanitize_output(seeded):
+    data_dir, job_id = seeded["data_dir"], seeded["job_id"]
+    payload = {
+        "findings": [
+            {"message": "basic grammar error", "reason": "token: the"},
+            {"message": "token: the", "reason": "basic grammar error"},
+        ],
+        "message": "basic grammar error",
+        "reason": "token: the",
+        "text": "basic grammar error",
+    }
+    clean = sanitize.sanitize_output(data_dir, payload, task_id=job_id)
+    assert clean == payload
+
+    # Guesses remain limited to the explicit error/log string cleaners and
+    # never bleed into the rest of a payload.
+    assert sanitize.sanitize_error(
+        data_dir, {"message": "basic grammar error", "reason": "token: the"},
+        task_id=job_id) == {
+            "message": "basic *** error", "reason": "token: ***"}
+    assert sanitize.sanitize_log_lines(
+        data_dir, ["basic grammar error", "token: the"],
+        task_id=job_id) == ["basic *** error", "token: ***"]
+    # Raw log fields are not guessed by sanitize_output; tools returning logs
+    # must route them through sanitize_log_lines.
+    logs_payload = {"logs": ["basic grammar error", "token: the"]}
+    assert sanitize.sanitize_output(
+        data_dir, logs_payload, task_id=job_id) == logs_payload

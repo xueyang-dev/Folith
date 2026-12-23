@@ -212,8 +212,10 @@ def _privacy_enabled(data_dir: Path) -> bool:
         if state is True:
             enabled = True
     override = getattr(privacy_mode, "_OVERRIDE", None)
-    if isinstance(override, bool):
-        return override
+    if override is True:
+        return True
+    # A temporary False can never clear a persisted "enabled"; the in-memory
+    # value may only tighten the check.
     return enabled
 
 
