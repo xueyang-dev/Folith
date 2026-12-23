@@ -1419,6 +1419,408 @@
       {
         "arguments": [
           {
+            "description": "操作：plan（只预览，不发请求、不写文件）",
+            "name": "action",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "文件夹或文件路径（可传多个；文件夹会递归列出文件）",
+            "name": "PATH",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "目标语言（默认简体中文）",
+            "name": "--target",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "批次输出根目录；每个文件各自使用一个子文件夹（预览不会创建目录）",
+            "name": "--output",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "翻译预设：fast / standard / precise（默认 standard）",
+            "name": "--preset",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "原文语言（如 English / 简体中文；省略时逐文件判断）",
+            "name": "--source",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "预设风格：academic / technical / professional / literary / legal / publicity / general",
+            "name": "--style",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "项目 ID",
+            "name": "--project",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖翻译角色的已保存连接（名称或 ID）",
+            "name": "--connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖审校角色的已保存连接（名称或 ID）",
+            "name": "--reviewer-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖辅助角色的已保存连接（名称或 ID）",
+            "name": "--auxiliary-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖视觉/OCR 角色的已保存连接（名称或 ID）",
+            "name": "--vision-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；stdout 仍只有单个最终 JSON 对象）",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "batch",
+        "result_schema": {
+          "properties": {
+            "action": {
+              "const": "plan",
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "command": {
+              "const": "batch",
+              "type": "string"
+            },
+            "connection": {
+              "type": "string"
+            },
+            "counts": {
+              "properties": {
+                "bad": {
+                  "type": "integer"
+                },
+                "completed": {
+                  "type": "integer"
+                },
+                "conflict": {
+                  "type": "integer"
+                },
+                "continue": {
+                  "type": "integer"
+                },
+                "duplicate_files": {
+                  "type": "integer"
+                },
+                "new": {
+                  "type": "integer"
+                },
+                "total": {
+                  "type": "integer"
+                },
+                "unique_jobs": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "total",
+                "new",
+                "continue",
+                "completed",
+                "bad",
+                "conflict",
+                "unique_jobs",
+                "duplicate_files"
+              ],
+              "type": "object"
+            },
+            "data_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "duplicate_content_groups": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "estimated_calls": {
+              "type": "integer"
+            },
+            "estimated_tokens": {
+              "type": "integer"
+            },
+            "estimated_usage": {
+              "properties": {
+                "estimated_calls": {
+                  "type": "integer"
+                },
+                "estimated_tokens": {
+                  "type": "integer"
+                },
+                "segment_count": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "segment_count",
+                "estimated_calls",
+                "estimated_tokens"
+              ],
+              "type": "object"
+            },
+            "files": {
+              "items": {
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "content_sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "duplicate_of": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "estimated_usage": {
+                    "properties": {
+                      "estimated_calls": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "estimated_tokens": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "segment_count": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "segment_count",
+                      "estimated_calls",
+                      "estimated_tokens"
+                    ],
+                    "type": "object"
+                  },
+                  "filename": {
+                    "type": "string"
+                  },
+                  "job_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "output_dir": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "output_subdir": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "plan": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "project_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "relative_path": {
+                    "type": "string"
+                  },
+                  "resolution": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "stem": {
+                    "type": "string"
+                  },
+                  "will_call_model": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path",
+                  "name",
+                  "status",
+                  "status_label",
+                  "action",
+                  "output_dir",
+                  "estimated_usage"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "jobs": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "model": {
+              "type": "string"
+            },
+            "online": {
+              "type": "boolean"
+            },
+            "output": {
+              "type": "string"
+            },
+            "output_root": {
+              "type": "string"
+            },
+            "preset": {
+              "type": "string"
+            },
+            "privacy_blocked": {
+              "type": "boolean"
+            },
+            "privacy_mode": {
+              "type": "boolean"
+            },
+            "project_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provider": {
+              "type": "string"
+            },
+            "requests_sent": {
+              "type": "integer"
+            },
+            "same_name_groups": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "segment_count": {
+              "type": "integer"
+            },
+            "source_lang": {
+              "type": "string"
+            },
+            "style": {
+              "type": "string"
+            },
+            "target_lang": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "action",
+            "dry_run",
+            "target_lang",
+            "output_root",
+            "files",
+            "counts",
+            "estimated_usage"
+          ],
+          "type": "object"
+        },
+        "summary": "批量预览文件夹或文件列表：新译/续译/已完成/坏文件、预计用量与各自输出目录（不发请求、不写文件）"
+      },
+      {
+        "arguments": [
+          {
             "description": "只列出运行/任务状态等于该值的任务",
             "name": "--status",
             "required": false,

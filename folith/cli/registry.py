@@ -21,6 +21,7 @@ COMMAND_MODULES: Dict[str, Any] = {
     "tm": "folith.cli.asset_commands",
     "style": "folith.cli.asset_commands",
     "projects": "folith.cli.project_admin",
+    "batch": "folith.cli.batch_command",
 }
 
 
