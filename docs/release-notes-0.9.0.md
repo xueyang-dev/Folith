@@ -20,6 +20,7 @@
 - **项目风格指南**：支持检查项，并可随项目迁移。
 - **界面改版**：任务库、准备页、工作台、审校页、交付页和设置窗口换成统一的新版面。
 - **交付页**按文件缩略图显示格式和内容，双语、译文、术语表一眼可分；「冻结交付」改称「生成交付」，行为不变，生成后仍不可修改。
+- **批次大小可自定义**：准备页的高级设置里，除三个预设外，可以用滑块选每批 1,200–8,000 字符，并提示适合多大上下文的模型（估算）。批次大，请求更少，但更容易漏段或超时。
 
 ### 改进与修复
 - 保存译文后的界面停顿缩短，大任务首次打开审校页明显变快。
@@ -63,6 +64,7 @@ This release adds the Folio Editorial Studio and the Book Bible: see what the tr
 - **Project style guide**: with checks, and it travels with the project.
 - **Redesigned interface**: the task library, setup, workbench, review, delivery and settings share one new layout.
 - The **delivery page** shows file thumbnails with format and content, so bilingual, translation-only and glossary files are easy to tell apart. “Freeze delivery” is renamed “Generate delivery”; it behaves the same and the result still cannot be changed.
+- **Custom batch size**: in the advanced settings of the setup page, besides the three presets, a slider sets each batch from 1,200 to 8,000 characters and shows which model context size it suits (an estimate). Larger batches mean fewer requests, but skipped segments and timeouts are more likely.
 
 ### Improvements and fixes
 - Shorter pauses after saving a translation, and a much faster first opening of the review page on large tasks.
