@@ -17,13 +17,13 @@ class _PageButton(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-    def present(self, heading, detail, tone, percent=None):
+    def present(self, heading, detail, tone, percent=None, hint=""):
         self.heading, self.detail, self.tone, self.percent = heading, detail, tone, percent
         name = f"{heading} · {detail}"
         if percent is not None:
             name = f"{name} · {percent}%"
         self.setAccessibleName(name)
-        self.setToolTip(name)
+        self.setToolTip(f"{hint}\n{name}" if hint else name)
         self.update()
 
     def enterEvent(self, event):  # noqa: N802

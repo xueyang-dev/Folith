@@ -849,7 +849,8 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         "translate": (zone_labels["translate"], "—" if loading else
                       i18n.tr("{v0}/{v1} 段", v0=translated_rows, v1=total_rows),
                       "done" if all_translated else "active", None if loading else percent),
-        "review": (zone_labels["review"], "—" if loading else review_status, review_tone),
+        "review": (zone_labels["review"], "—" if loading else review_status, review_tone, None,
+                   i18n.tr("审校工区（{n} 路并行审校）", n=rev_count) if rev_count > 1 else ""),
         "deliver": (i18n.tr("交付"), "—" if loading else delivery_status, deliver_tone),
     }
     review_disabled_note = ""

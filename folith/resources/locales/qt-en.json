@@ -1052,6 +1052,7 @@
   "审校工作台": "Review workbench",
   "审校工区": "Review Desk",
   "审校工区 · {n} 路并行": "Review Desk · {n} parallel",
+  "审校工区（{n} 路并行审校）": "Review Desk: {n} running in parallel",
   "审校所选": "Review selected",
   "审校所选 {v0} 段": "Review {v0} selected segments",
   "审校所选段落": "Review selected segments",
