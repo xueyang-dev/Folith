@@ -275,6 +275,9 @@ def test_coach_mark_popover_fits_wrapped_text_in_all_languages(app, settings, mo
             assert label is not None, code
             assert label.height() >= label.heightForWidth(label.width()), code
             assert marks._popover.height() >= label.sizeHint().height() + 70, code
+            card = marks._popover
+            for widget in (card.title_label, *card.content.findChildren(QPushButton)):
+                assert widget.width() >= widget.sizeHint().width(), (code, widget.text())
             marks.close()
             app.processEvents()
     finally:

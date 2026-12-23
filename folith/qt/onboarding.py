@@ -533,8 +533,6 @@ class CoachMarks:
             i18n.tr(text, v0=components.KEYCAP_MARKER), "source"))
         label.setTextFormat(Qt.TextFormat.RichText)
         label.setWordWrap(True)
-        tip_width = 360
-        label.setFixedWidth(tip_width - 20 - 2 * theme_module.SPACE["md"])
         column.addWidget(label)
         got = QPushButton(i18n.tr('知道了'))
         style_module.mark_primary(got)
@@ -545,6 +543,18 @@ class CoachMarks:
         row.addWidget(off)
         row.addStretch(1)
         row.addWidget(got)
+        # Long languages need a wider card than the default, not cut text.
+        frame = 20 + 2 * theme_module.SPACE["md"]  # shadow plus card margins
+        heading = QLabel(i18n.tr(title), self.parent)
+        heading.setObjectName("sectionTitle")
+        heading.ensurePolished()
+        close_width = 32 + 2 * theme_module.SPACE["sm"]
+        buttons = (off.sizeHint().width() + got.sizeHint().width()
+                   + 2 * theme_module.SPACE["sm"])
+        tip_width = max(360, buttons + frame,
+                        heading.sizeHint().width() + close_width + frame)
+        heading.deleteLater()
+        label.setFixedWidth(tip_width - frame)
         # Fit the whole wrapped tip: the old fixed 320x150 clipped line two.
         tip_height = max(160, int(body.sizeHint().height()) + 88)
         popover = components.Popover(i18n.tr(title), body, self.parent,

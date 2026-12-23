@@ -137,7 +137,8 @@ def _hint_value(seat, fallback: str = "") -> str:
     if seat is None:
         return fallback
     text = str(seat.hint_text or "").strip()
-    return text or fallback
+    # The projection is Qt-free and speaks source strings; translate here.
+    return i18n.tr(text) if text else fallback
 
 
 def _needs_chief(seat) -> bool:
@@ -155,6 +156,7 @@ def _seat_hint(seat) -> tuple[str, str]:
     text = str(seat.hint_text or "").strip()
     if not text:
         return "", ""
+    text = i18n.tr(text)
     count = seat.hint_count
     if seat.hint_kind in ("terms_conflict", "terms_pending") and count not in (None, 0):
         return text, f"{text} · {count}"

@@ -1,10 +1,12 @@
 """The Studio is a second navigation surface on the same live job."""
 from __future__ import annotations
 
+import re
 import time
 
 # ruff: noqa: F811 - pytest fixtures imported from the window suite
 
+import pytest
 from qt_client_window_test import client, qt_app  # noqa: F401
 from qt_workbench_poll_test import _book_job
 from PySide6.QtCore import QPoint, Qt
@@ -1447,5 +1449,58 @@ def test_studio_right_sidebar_strings_are_translated_in_all_locales():
         assert not cjk.search(text)
         assert "Chapter ch2" in text and "Batch 2" in text
         assert "Handoff Translator → Reviewer" in text or "Handoff" in text
+    finally:
+        i18n.set_language(previous)
+
+
+@pytest.mark.parametrize("code", ["en", "es", "ru", "ar", "fr", "de"])
+def test_panorama_shows_no_chinese_outside_book_content(client, code):
+    from folith.qt import i18n
+
+    previous = i18n.language()
+    try:
+        i18n.set_language(code)
+        pairs = [{"source": f"s{i}", "target": f"t{i}" if i < 6 else "",
+                  "reviewed": False, "segment_uid": f"u{i}"} for i in range(12)]
+        b = _open(client, pairs=pairs, review_evidence=[{
+            "phase": "formal_review", "review_event_id": "ev-failed",
+            "segment_ids": [0], "decision": "failed",
+            "completion_receipt": {"status": "failed"}}])
+        b.apply_runtime({
+            "status": "running", "stage_id": "translation",
+            "progress_total": 12, "progress_completed": 6,
+        })
+        client["app"].processEvents()
+        stage = b.studio.stage
+        book = (b.title_label.text(),) + tuple(
+            str(job) for job in (b.job_id,))
+        shown = []
+        for seat in stage._seats.values():
+            state = seat.state
+            shown += [state.title, state.pill, state.progress_text, state.scope,
+                      state.target_heading, state.source_heading,
+                      state.primary_cta, state.sample_target]
+        for text in shown:
+            for name in book:
+                text = str(text or "").replace(name, "")
+            assert not re.search(r"[\u4e00-\u9fff]", text), (code, text)
+    finally:
+        i18n.set_language(previous)
+
+
+@pytest.mark.parametrize("kind", ["terms_pending", "review_needed", "delivery_blocked"])
+def test_projection_hints_are_translated_at_display(kind):
+    from folith.qt import i18n
+    from folith.qt.studios.stage_adapter import _hint_value
+
+    class Seat:
+        hint_text = {"terms_pending": "待确认", "review_needed": "待核",
+                     "delivery_blocked": "交付阻断"}[kind]
+
+    previous = i18n.language()
+    try:
+        for code in ("en", "es", "ru", "ar", "fr", "de"):
+            i18n.set_language(code)
+            assert not re.search(r"[\u4e00-\u9fff]", _hint_value(Seat()))
     finally:
         i18n.set_language(previous)
