@@ -1718,9 +1718,9 @@ class WorkbenchView(QWidget):
         if self.details_tab.isVisible():
             # 与检查与修复同一种「凸」字卡片：从 ⓘ 下面长出来，约半个窗口高。
             self.details_popover.set_popup_size(QSize(520, self.popover_height()))
-            # 固定成右侧对齐成一条直线的样式，不随右边有没有空间变来变去（试用反馈）。
+            # 固定成末端对齐成一条直线的样式，不随右边有没有空间变来变去（试用反馈）。
             self.details_popover.open_at(self.details_tab, align="center", tether=True,
-                                         flush="right")
+                                         flush=True)
         else:
             self.details_popover.open_at(self)
         self._details_key = ()

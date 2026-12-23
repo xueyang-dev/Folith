@@ -2523,7 +2523,7 @@ class Popover(QFrame):
         return super().close()
 
     def open_at(self, anchor: QWidget, *, align: str = "right", tether: bool = False,
-                flush: str = "") -> bool:
+                flush: bool = False) -> bool:
         """Show below ``anchor`` (above it near the screen bottom), clamped to its screen.
 
         ``align="right"`` lines up the right edges (toolbar buttons); ``"left"`` lines up
@@ -2533,6 +2533,9 @@ class Popover(QFrame):
         ``tether=True``: no gap — the popover grows out of the anchor's bottom edge.  The
         anchor gets ``tethered=true`` (QSS fills it with the popover's surface and squares
         its bottom corners) so the two read as one shape, and the popover unfolds downwards.
+
+        ``flush=True`` (with ``tether``): the popover's trailing edge — right in LTR, left in
+        RTL — always runs straight down from the anchor's, so it grows into the window.
         """
         if not popup_guard.is_foreground() or not popup_guard.owner_available(anchor):
             if self.isVisible():
@@ -2570,13 +2573,18 @@ class Popover(QFrame):
             # 对齐（画成一条直线，见 _tether_path），而不是把颈部夹窄。
             pad, reach = 9, theme_module.RADIUS["md"] + self.TETHER_FILLET
             tab_left, tab_right = origin.x() + inset, origin.x() + anchor.width() - inset
-            if flush == "right":
-                # 固定样式：卡片右边与上半截右边对齐成一条直线（顶栏最右的 ⓘ）。
+            rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+            if flush and rtl:
+                x = round(tab_left - pad)
+            elif flush:
+                # 固定样式：卡片末端与上半截末端对齐成一条直线（顶栏末端的 ⓘ）。
                 x = round(tab_right - target.width() + pad)
             elif tab_right > x + target.width() - pad - reach:
                 x = round(tab_right - target.width() + pad)
             elif tab_left < x + pad + reach:
                 x = round(tab_left - pad)
+            if screen is not None:      # 挪过以后仍要留在屏幕里（投影留白可以出去）
+                x = max(area.left() - pad, min(x, area.right() + 1 - target.width() + pad))
             target.moveLeft(x)
             self._neck = (tab_left - x, tab_right - x)
         # 从锚点那一侧滑出来：在锚点上方展开时，往上滑。
