@@ -25,6 +25,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget  # noqa: E402
 
 from folith.qt import adapter, components, i18n, setting_rows, style, theme  # noqa: E402
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 from folith.qt.dialogs import EngineDialog  # noqa: E402
 from folith.qt.mode_switch import ModeSwitch  # noqa: E402
 from folith.qt.setting_rows import PickerLine, RowPicker  # noqa: E402
@@ -49,9 +50,9 @@ def app():
 def arabic(app):
     previous = i18n.language()
     i18n.set_language("ar")
-    app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    set_layout_direction(app, Qt.LayoutDirection.RightToLeft)
     yield app
-    app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(app, Qt.LayoutDirection.LeftToRight)
     i18n.set_language(previous)
 
 

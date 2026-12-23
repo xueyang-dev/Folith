@@ -42,7 +42,7 @@ from . import i18n, note_save, platform_ui, preferences, update_check, book_bibl
 from . import xliff_io, reveal_path
 from . import adapter, current_export, delivery_notes as _delivery_notes
 from . import _save_timing
-from . import home_refresh, import_completion, popup_guard, title_bar
+from . import home_refresh, import_completion, layout_direction, popup_guard, title_bar
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin, _WorkbenchSaveFlowMixin
 from . import bootstrap, setup_launch
@@ -750,10 +750,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
     def _apply_layout_direction(self) -> None:
         """阿拉伯语等从右到左的界面要整体镜像，否则排版是错的（不是"没翻译"）。"""
         app = QApplication.instance()
-        if app is None:
-            return
-        app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if i18n.is_rtl()
-                               else Qt.LayoutDirection.LeftToRight)
+        if app is not None:
+            layout_direction.apply_language_direction(app, i18n.is_rtl())
 
     def _extend_shell_under_title_bar(self) -> None:
         """macOS：外壳一直铺到标题栏底下，标题栏不再是一条与外壳不同色的系统灰带。

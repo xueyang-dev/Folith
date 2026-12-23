@@ -13,7 +13,7 @@
 
 ### 新功能
 - **译页翻译社**：新视图，按角色展示任务进展。在「设置 › 通用 › 工作界面」中选择「译社」，下次打开任务时生效。
-- **全书设定集**：汇总全书的人名、地名、术语与概念，可接受候选；自动锁定与人工确认分开标示。
+- **全书设定集**：汇总全书的人名、地名、术语与概念，可接受候选。自动锁定的条目单独标示；「已确认」包括你确认的条目，也包括模型审校通过的条目。
 - **称谓与身份规则**：人物关系和称呼方式会进入翻译提示。
 - **修改设定先预览**：应用前列出受影响的段落，确认后才改（命令行）。
 - **全书一致性报告与修复**：检查同一名称或术语的多种译法，预览后由你确认再修改。
@@ -39,6 +39,8 @@
 ### 已知限制
 - 大任务（约一万段）保存仍有停顿：Windows 源码运行实测 20 次，保存到可继续操作中位约 1.9 秒，其中 3 次界面卡住 1–1.5 秒。从任务库打开万段任务约需 3.5 秒。
 - 全书设定集不保证译名更统一：小样本对比没有看到稳定差异。提示词更长：同一样本单次实跑，输入 token 约 7.0 万，0.8.9 两次为 5.4 万和 6.4 万；总 token 约 10.9 万对 9.4 万和 10.4 万（单次小样本，仅供参考）。
+- 译完后修改一条译名，原文命中该词条的段落都会列为「必须处理」并挡住交付，同姓的其他人物也可能被连带（例如改 Miss Bennet 会带上 Mr. Bennet 的段落）。重新审校不会解除，需要在审校页逐段点「确认已解决」或「保留当前译文」。0.8.9 也是如此。如果这些段落同时变回「尚未审校」，还要再审校一次才能交付。
+- 译社右侧栏可能显示本机完整路径，其中含电脑账户名，分享截图前请留意。
 - 0.9.0 之前排除过段落的旧任务，大纲里可能显示「未能定位」。
 - 本机网关如果实际转发到云端，需在连接里勾选「本机网关 · 转发到云端」，否则隐私模式不会阻断。
 
@@ -57,7 +59,7 @@ This release adds the Folio Editorial Studio and the Book Bible: see what the tr
 
 ### New
 - **Folio Editorial Studio**: a view of task progress by role. Choose “Editorial Studio” under Settings › General › Workspace; it applies the next time you open a task.
-- **Book Bible**: people, places, terms and concepts across the whole book, with candidate acceptance. Auto-locked and human-confirmed entries are labelled separately.
+- **Book Bible**: people, places, terms and concepts across the whole book, with candidate acceptance. Auto-locked entries are labelled separately; “confirmed” covers entries you confirmed and entries that passed the model review.
 - **Address and identity rules**: relationships and forms of address are passed to the translation prompt.
 - **Preview before changing the bible**: see the affected segments and confirm before anything changes (command line).
 - **Book-wide consistency report and repair**: finds different renderings of the same name or term; you preview and confirm before anything changes.
@@ -83,5 +85,7 @@ Data folder:
 ### Known limitations
 - Saving still pauses on very large tasks (about 10,000 segments): in 20 saves on Windows, run from source, the median was about 1.9 s until you can continue, and 3 of them froze the window for 1–1.5 s. Opening such a task from the task library takes about 3.5 s.
 - The Book Bible does not guarantee more consistent names: small comparisons showed no stable difference. Prompts are longer: in one run on the same sample, about 70k input tokens against 54k and 64k in two 0.8.9 runs, and about 109k total tokens against 94k and 104k (a single small sample).
+- After you change a translation in a finished task, every segment whose source matches that entry is listed as must-fix and blocks delivery, possibly including other people with the same surname (changing Miss Bennet also flags Mr. Bennet segments). Reviewing again does not clear them: confirm or keep each segment on the review page. 0.8.9 behaves the same way. If those segments also go back to “not reviewed”, review them once more before delivery.
+- The side panel of the Editorial Studio can show full local paths, which include your computer account name. Check screenshots before sharing them.
 - Older tasks with excluded segments may show "not located" in the outline.
 - A local gateway that actually forwards to the cloud must be marked "Local gateway · forwards to cloud", or privacy mode will not block it.
