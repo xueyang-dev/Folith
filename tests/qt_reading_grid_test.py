@@ -230,10 +230,14 @@ def test_rtl_reading_text_stays_right_aligned_with_its_marks(app, theme_name):
                                                 delegate_cls=_RtlRowDelegate)
     layout = delegate.painted_layout
     assert layout is not None
-    for number in range(layout.lineCount()):
-        line = layout.lineAt(number)
-        assert line.x() > 0, "RTL 段落没有右对齐"
-        assert line.x() + line.naturalTextWidth() <= text_rect.width() + 1
+    # 右对齐 = 每一行的右边缘都贴住文字区右边缘。不能要求每行 x > 0：某一行恰好
+    # 占满整列时 x 就是 0（Windows 字体下真会遇到）。至少一行要在左侧留空，否则
+    # 整段都是满行，这条断言分不出左对齐和右对齐。
+    lines = [layout.lineAt(number) for number in range(layout.lineCount())]
+    edges = [(line.x(), line.x() + line.naturalTextWidth()) for line in lines]
+    assert all(abs(right - text_rect.width()) <= 1 for _left, right in edges), (
+        "RTL 段落没有右对齐", edges, text_rect.width())
+    assert max(left for left, _right in edges) > 1, ("没有一行留空", edges)
 
     start = layout.lineAt(0).textStart() + 8
     rect = term_highlight.layout_char_rects(layout, [(start, start + 6)],
