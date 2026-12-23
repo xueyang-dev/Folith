@@ -727,14 +727,25 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
     deliver_needs_chief = (not loading) and (
         deliver_blocked or _needs_chief(deliver_seat)) and not delivered
     deliver_hint = _hint_value(deliver_seat)
-    deliver_pill = (
-        i18n.tr("交付 · {count} 项阻断", count=blocking) if deliver_blocked
-        else i18n.tr("交付 · 已送达") if delivered
-        else i18n.tr("交付 · 当前稿已变更") if deliver_diverged
-        else i18n.tr("交付 · 可生成") if can_freeze
-        else i18n.tr("交付 · {v0}", v0=deliver_hint) if deliver_needs_chief and deliver_hint
-        else i18n.tr("交付")
-    )
+    review_failed = int((review.get("progress") or {}).get("failed") or 0)
+    if deliver_blocked and blocking:
+        deliver_block_reason = i18n.tr("{count} 项阻断", count=blocking)
+        deliver_pill = i18n.tr("交付 · {count} 项阻断", count=blocking)
+    elif deliver_blocked and review_failed:
+        deliver_block_reason = i18n.tr("{v0} 段未完成", v0=review_failed)
+        deliver_pill = i18n.tr("交付 · {v0}", v0=deliver_block_reason)
+    elif deliver_blocked and must:
+        deliver_block_reason = i18n.tr("{count} 待核", count=must)
+        deliver_pill = i18n.tr("交付 · {v0}", v0=deliver_block_reason)
+    else:
+        deliver_block_reason = ""
+        deliver_pill = (
+            i18n.tr("交付 · 已送达") if delivered
+            else i18n.tr("交付 · 当前稿已变更") if deliver_diverged
+            else i18n.tr("交付 · 可生成") if can_freeze
+            else i18n.tr("交付 · {v0}", v0=deliver_hint) if deliver_needs_chief and deliver_hint
+            else i18n.tr("交付")
+        )
     deliver_tone = (
         "active" if packing else "error" if deliver_blocked
         else "done" if delivered
@@ -743,7 +754,8 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         else "idle"
     )
     deliver_progress_text = (
-        i18n.tr("工作中") if packing else i18n.tr("有阻断项") if deliver_blocked
+        i18n.tr("工作中") if packing else
+        (deliver_block_reason or i18n.tr("有阻断项")) if deliver_blocked
         else i18n.tr("已递交至总编桌") if delivered
         else i18n.tr("当前稿已变更") if deliver_diverged
         else deliver_hint if deliver_needs_chief and deliver_hint
@@ -834,7 +846,11 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
     else:
         review_status = review_step.get("hint") or i18n.tr("待机")
         review_tone = "attention" if review_step.get("state") == stage.ATTENTION else "idle"
-    delivery_status = i18n.tr("{count} 项阻断", count=blocking) if deliver_blocked else deliver_progress_text
+    delivery_status = (
+        i18n.tr("{count} 项阻断", count=blocking) if deliver_blocked and blocking
+        else deliver_block_reason if deliver_blocked and deliver_block_reason
+        else deliver_progress_text
+    )
     overview = {
         "translate": (zone_labels["translate"], "—" if loading else
                       i18n.tr("{v0}/{v1} 段", v0=translated_rows, v1=total_rows),

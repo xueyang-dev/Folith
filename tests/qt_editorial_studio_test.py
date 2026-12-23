@@ -1375,3 +1375,23 @@ def test_studio_inspector_role_event_reason_and_sample_hide_host_paths(client, m
     assert "translation_generation" not in shown
     assert "translator" not in shown and "reviewer" not in shown
     assert "已记录产物" in shown
+
+
+def test_studio_delivery_uses_review_failed_reason_instead_of_zero_blockers(client):
+    b = _open(
+        client,
+        translation_core_review_required=True,
+        review_evidence=[{
+            "phase": "formal_review", "review_event_id": "ev-review-failed",
+            "segment_ids": [0], "decision": "failed",
+            "completion_receipt": {"status": "failed"},
+        }],
+    )
+    studio = b.studio
+    deliver = studio.stage._seats["deliver"].state
+    assert "0 项阻断" not in deliver.pill
+    assert "0 项阻断" not in deliver.progress_text
+    assert "未完成" in deliver.pill
+    overview = studio.stage.overview.pages["deliver"]
+    assert "0 项阻断" not in overview.detail
+    assert "未完成" in overview.detail
