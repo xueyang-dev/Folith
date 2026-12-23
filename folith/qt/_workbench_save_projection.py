@@ -10,92 +10,8 @@ import dataclasses
 import time
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QPainter
-
 from . import adapter, i18n, workbench_footer
 from . import _save_timing
-
-
-class _QuietLabelPainter(QObject):
-    """Paint a status label from a stored string without QLabel::setText.
-
-    QLabel.setText calls updateGeometry, which can invalidate the surrounding
-    layout while the save completion UI is being painted.  These one-line
-    status labels reserve a fixed width, keep their text in Python and repaint
-    only themselves; accessible names still follow the visible text.
-    """
-
-    def __init__(self, label, text: str) -> None:
-        super().__init__(label)
-        self.label = label
-        self._text = str(text or "")
-        self.label.setAccessibleName(self._text)
-
-    def set_text(self, text: Any) -> None:
-        value = str(text or "")
-        if value == self._text:
-            return
-        self._text = value
-        self.label.setAccessibleName(value)
-        self.label.update()
-
-    def get_text(self) -> str:
-        return self._text
-
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
-        if watched is self.label and event.type() == QEvent.Type.Paint:
-            painter = QPainter(self.label)
-            try:
-                self.label.style().drawItemText(
-                    painter, self.label.contentsRect(), self.label.alignment(),
-                    self.label.palette(), self.label.isEnabled(), self._text,
-                    self.label.foregroundRole())
-            finally:
-                painter.end()
-            return True
-        return False
-
-
-def install_quiet_label(label, texts: list[str], *, right: bool = False) -> None:
-    """Keep a one-line status QLabel layout-stable across text updates."""
-    if label is None or getattr(label, "_folith_quiet_label", False):
-        return
-    existing = label.text()
-    metrics = label.fontMetrics()
-    widths = [metrics.horizontalAdvance(str(item)) for item in (*texts, existing)
-              if str(item)]
-    width = max(widths or [metrics.horizontalAdvance("已保存")]) + 12
-    label.setFixedWidth(width)
-    if right:
-        label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-    painter = _QuietLabelPainter(label, existing)
-    label._quiet_painter = painter
-    label._folith_quiet_label = True
-    label.setText = painter.set_text
-    label.text = painter.get_text
-    label.installEventFilter(painter)
-
-
-def build_footer(view):
-    """Build the workbench footer and make its status text layout-stable."""
-    bar = workbench_footer.build(view)
-    install_quiet_label(
-        getattr(view, "save_state_label", None),
-        [i18n.tr('已保存'), i18n.tr('正在保存…'),
-         i18n.tr('有未提交草稿'), i18n.tr('保存失败：磁盘已满')],
-        right=True)
-    inline = getattr(getattr(view, "inline_editor", None), "state_label", None)
-    install_quiet_label(
-        inline,
-        [i18n.tr('● 未保存'), i18n.tr('正在保存…'), i18n.tr('已保存'),
-         i18n.tr('⚠ 草稿基于旧译文')])
-    segment_status = getattr(view, "segment_status", None)
-    install_quiet_label(
-        getattr(segment_status, "short", None),
-        [i18n.tr('正在保存…'), i18n.tr('人工修改'), i18n.tr('待审校'),
-         i18n.tr('已审校'), i18n.tr('待翻译'), i18n.tr('已翻译')])
-    return bar
 
 
 def cache_blocking_items(view, models: dict) -> None:
@@ -390,7 +306,7 @@ def apply_saved_edit(view, index: int, state: dict) -> None:
             view._sync_drafts_banner()
             view._sync_selection_count()
             if view._current_index == index and not view.has_unsaved_editor_text():
-                render_saved_detail(view, index)
+                render_saved_detail(view, index, state)
     view._mark_delivery_stale(clear_blocking=False)
     _save_timing.record_active("projection.apply_saved_edit", started)
 
@@ -400,19 +316,27 @@ def _set_label_text(label, text: str) -> None:
         label.setText(text)
 
 
-def render_saved_detail(view, index: int) -> None:
-    """Incremental detail update after one saved edit.
+def fact_terms_text(view, pair_now: dict) -> str:
+    """The translated-term summary shown in the inspector facts row."""
+    # `core.translation_terms_for_pair` returns [(source, target, kind), …],
+    # not dicts; accepting both keeps old synthetic states readable.
+    terms = (adapter.core.translation_terms_for_pair(view._state, pair_now)
+             if pair_now.get("glossary_entry_ids") else [])
+    labels = []
+    for item in terms[:6]:
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            labels.append(f"{item[0]} → {item[1]}")
+        elif isinstance(item, dict):
+            labels.append(str(item.get("target") or item.get("source") or ""))
+        else:
+            labels.append(str(item))
+    return "、".join(label for label in labels if label) or "—"
 
-    Only the fields that can change for a saved row are refreshed; the rest of
-    the detail panel (terms, TM, context, attention, candidates) keeps its
-    current widgets and does not trigger a fresh layout pass.
-    """
-    row = view._rows_by_index.get(index)
-    if row is None:
-        return
+
+def segment_status_info(view, row, position: int):
+    """Shared status-line text/tone and source label for full and saved detail."""
     from folith.qt import views as _views
 
-    position = view._pos_by_index.get(index, -1)
     readonly = adapter.segment_is_readonly(view._state, row.index)
     status_text = (i18n.tr("正在保存…") if row.index in view._pending_saved
                    else row.status)
@@ -425,36 +349,86 @@ def render_saved_detail(view, index: int) -> None:
     if row.has_draft:
         parts.append(i18n.tr("⚠ 草稿基于旧译文，提交会覆盖较新的文本")
                      if row.stale_draft else i18n.tr("有未提交草稿"))
-    tone = _views._segment_status_tone(row)
+    pairs_now = (view._state or {}).get("pairs") or []
+    pair_now = pairs_now[row.index] if 0 <= row.index < len(pairs_now) else {}
+    source_label, source_note = _views.translation_source_label(
+        pair_now, human_edited=row.human_edited)
     error = (getattr(view, "_save_errors", {}) or {}).get(row.index)
     if error:
-        final_text = " · ".join(parts) + " · " + i18n.tr('保存失败：{v0}', v0=error)
-        tone = "error"
-    else:
-        final_text = " · ".join(parts)
-        pairs_now = view._state.get("pairs") or []
-        pair_now = pairs_now[row.index] if 0 <= row.index < len(pairs_now) else {}
-        source_label, source_note = _views.translation_source_label(
-            pair_now, human_edited=row.human_edited)
-        if source_note:
-            final_text += " · " + source_note
-        elif bool(pair_now.get("from_tm")) and not row.human_edited:
-            final_text += " · " + i18n.tr('来自翻译记忆')
-        _set_label_text(view.fact_source, source_label)
-    if view.segment_status.text() != final_text or view.segment_status.tone() != tone:
-        view.segment_status.set_status(final_text, tone)
+        return (" · ".join(parts) + " · " + i18n.tr('保存失败：{v0}', v0=error),
+                "error", source_label, pair_now)
+    text = " · ".join(parts)
+    if source_note:
+        text += " · " + source_note
+    elif bool(pair_now.get("from_tm")) and not row.human_edited:
+        text += " · " + i18n.tr('来自翻译记忆')
+    return text, _views._segment_status_tone(row), source_label, pair_now
+
+
+def render_saved_detail(view, index: int, state: dict | None = None) -> None:
+    """Incremental detail update after one saved edit.
+
+    Refresh everything derived from the saved row's target, human_edited,
+    excluded/readonly state or status.  Source-only panels (terms, context, TM)
+    wait for the projection refresh.
+    """
+    row = view._rows_by_index.get(index)
+    if row is None:
+        return
+    from . import segment_lock_ui
+    position = view._pos_by_index.get(index, -1)
+    readonly = adapter.segment_is_readonly(view._state, row.index)
+    segment_lock_ui.sync_action(view, row)
+    editable = not row.excluded and not readonly
+    view.target_edit.setReadOnly(readonly)
+    view.submit_button.setEnabled(editable)
+    view.copy_source_button.setEnabled(editable)
+    view.review_button.setEnabled(not row.excluded)
+    view.retranslate_button.setEnabled(editable)
+    view.assist_retranslate.setEnabled(editable)
+    view._sync_exclude_action(enabled=editable, excluded=bool(row.excluded))
+    view._sync_structure_menu(row)
+    view.restore_button.setVisible(bool(row.human_edited) and not row.excluded)
+    status_text, tone, source_label, pair_now = segment_status_info(
+        view, row, position)
+    if view.segment_status.text() != status_text or view.segment_status.tone() != tone:
+        view.segment_status.set_status(status_text, tone)
     _set_label_text(view.fact_state, row.status)
     _set_label_text(view.fact_review,
                     i18n.tr("已审校") if row.reviewed else i18n.tr("未审校"))
+    _set_label_text(view.fact_source, source_label)
     record = view._excluded_by_index.get(row.index) or {}
     reason = str(record.get("reason") or "")
     excluded_text = (i18n.tr('已排除（{v0}）', v0=reason) if reason
                      else (i18n.tr("已排除") if row.excluded else i18n.tr("未排除")))
     _set_label_text(view.fact_excluded, excluded_text)
-    wanted = bool(row.human_edited) and not row.excluded and not readonly
-    restore = view.restore_button
-    if restore.isHidden() == wanted:
-        restore.setVisible(wanted)
+    _set_label_text(view.fact_terms, fact_terms_text(view, pair_now))
+    analyzing = view._analyzing_index == row.index
+    can_analyze = bool(str(row.target or "").strip()) and not row.excluded
+    view.analyze_button.setEnabled(can_analyze and not analyzing)
+    view.analyze_button.setText(i18n.tr('点评中…') if analyzing else i18n.tr('点评'))
+    status_state = state if isinstance(state, dict) and state else view._state
+    all_findings = view._findings_by_segment.get(row.index, [])
+    open_count = sum(1 for item in all_findings if not item.get("resolved"))
+    resolved_count = len(all_findings) - open_count
+    queue = segment_review_items(view, row.index)
+    decisions = adapter.segment_decisions(
+        status_state, row.index, findings=all_findings,
+        source_quality_blocked=bool(view._source_flags_by_segment.get(row.index)))
+    view.attention_list.set_items(queue, decisions, resolved_count)
+    attention = len(queue) + len(decisions)
+    view.attention_label.setText(
+        i18n.tr('需要注意 · {v0}', v0=attention) if attention
+        else i18n.tr('需要注意'))
+    view.attention_label.setVisible(bool(attention))
+    view.attention_list.setVisible(bool(attention))
+    try:
+        candidates = adapter.segment_candidates(view.job_id, row.index, status_state)
+    except Exception:  # noqa: BLE001 - candidates are optional hints
+        candidates = []
+    view.candidate_box.set_candidates(candidates)
+    view._sync_operation_panel()
+    view._decorate_current_row()
 
 
 def _saved_row_rect(view, index: int):
