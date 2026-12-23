@@ -331,7 +331,7 @@ def build_state(*, triage_enabled: bool):
 
 def _panel_snapshot(view: dict) -> list:
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication, QPushButton
+    from PySide6.QtWidgets import QApplication
 
     from folith.qt.review_panel import ReviewPanel
     app = QApplication.instance() or QApplication([])
@@ -343,8 +343,7 @@ def _panel_snapshot(view: dict) -> list:
         widget = panel.list.itemWidget(entry)
         rows.append({
             "text": entry.text(),
-            "widget": ("header" if isinstance(widget, QPushButton)
-                       else type(widget).__name__ if widget is not None else ""),
+            "widget": type(widget).__name__ if widget is not None else "",
             "queue_id": str(entry.data(Qt.ItemDataRole.UserRole) or ""),
         })
     return rows
@@ -386,6 +385,11 @@ def test_switch_off_projection_equals_golden():
 
 
 def test_switch_off_panel_rows_equal_golden():
+    """投影部分仍是最初 main 生成的；``panel_rows`` 随 0.9.0 的左栏改版更新过：
+
+    以前三个分组标题和展开的那一组排在同一个列表里，现在分组在左栏的行上，
+    列表只放打开的这一组，第一行写问题、第二行写在哪一段。
+    """
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
     state, _, _, view = _view(triage_enabled=False)
     assert _json(_panel_snapshot(view)) == _json(golden["panel_rows"]), \
@@ -494,63 +498,48 @@ def _open_panel(view):
     return panel
 
 
-def _group_header_texts(panel):
-    from PySide6.QtWidgets import QPushButton
-    out = []
-    for position in range(panel.list.count()):
-        widget = panel.list.itemWidget(panel.list.item(position))
-        if isinstance(widget, QPushButton) and widget.objectName() == "reviewGroupHeader":
-            out.append(widget.text())
-    return out
-
-
-def _audit_cards(panel):
-    from PySide6.QtWidgets import QPushButton
-    from folith.qt.followup_panel import IssueCard
-    cards = []
-    for position in range(panel.list.count()):
-        widget = panel.list.itemWidget(panel.list.item(position))
-        if isinstance(widget, IssueCard) and widget.objectName() == "qaAuditItem":
-            cards.append((position, widget))
-    return cards
-
-
-def _audit_labels(card):
-    from PySide6.QtWidgets import QLabel
-    return card.findChildren(QLabel)
+def _audit_rows(panel) -> list[int]:
+    """清单里的自动处理记录在哪几行（只有打开「自动处理」这一组时才有）。"""
+    from PySide6.QtCore import Qt
+    return [row for row in range(panel.list.count())
+            if panel.list.item(row).data(Qt.ItemDataRole.UserRole + 1)
+            and not panel.list.item(row).data(Qt.ItemDataRole.UserRole)]
 
 
 def test_switch_off_page_has_no_audit_group(qt_app):
     _state, _, _, view = _view(triage_enabled=False)
     panel = _open_panel(view)
-    assert not [t for t in _group_header_texts(panel) if "自动处理" in t]
-    assert not _audit_cards(panel)
+    assert panel.nav["auto"].isHidden()
+    assert not _audit_rows(panel)
 
 
-def test_audit_group_is_collapsed_by_default(qt_app):
+def test_audit_group_is_counted_but_not_open_by_default(qt_app):
     _state, _, _, view = _view(triage_enabled=True)
     panel = _open_panel(view)
-    header = [t for t in _group_header_texts(panel) if "自动处理" in t]
-    assert header, "审计组头必须存在"
-    assert "2" in header[0], "组头要带计数，队列变短不等于问题变少"
-    assert not _audit_cards(panel), "默认折叠：未展开不得渲染出审计行内容"
+    row = panel.nav["auto"]
+    assert not row.isHidden() and "自动处理" in row.text(), "审计组必须存在"
+    assert row.count() == 2, "要带计数，队列变短不等于问题变少"
+    assert not row.isChecked()
+    assert not _audit_rows(panel), "默认看的是要人处理的，审计记录不混在里面"
 
 
-def test_expanding_audit_shows_evidence_snapshot_candidate(qt_app):
+def test_opening_an_audit_record_shows_evidence_snapshot_candidate(qt_app):
     _state, findings, _records, view = _view(triage_enabled=True)
     panel = _open_panel(view)
-    panel._toggle_group("auto")
-    cards = _audit_cards(panel)
-    assert len(cards) == 2
+    panel.show_group("auto")
+    rows = _audit_rows(panel)
+    assert len(rows) == 2
     texts = []
-    for _position, card in cards:
-        card.set_expanded(True)
-        texts.append(" | ".join(label.text() for label in _audit_labels(card)
-                                if label.text()))
+    for row in rows:
+        panel.list.setCurrentRow(row)
+        assert not panel.evidence_area.isHidden(), "审计记录的依据直接展开"
+        texts.append(" | ".join((panel.list.item(row).text(), panel.item_meta.text(),
+                                 panel.item_body.toPlainText(),
+                                 panel.evidence_body.toPlainText())))
     joined = " || ".join(texts)
     assert ft.ORTHOGRAPHIC_EQUIVALENCE in joined          # evidence kind
     assert ("〈奏谳书〉" in joined and "奏谳书" in joined and "==" in joined)  # evidence ref
-    assert "当时原文" in joined and "当时译文" in joined   # snapshot 原文/译文
+    assert "原文" in joined and "译文" in joined           # snapshot 原文/译文
     assert "cand-289-a" in joined and "候选" in joined    # candidate id
     assert "已提交" in joined                              # committed 标志
     assert "规则" in joined                                # actor_type
@@ -558,32 +547,27 @@ def test_expanding_audit_shows_evidence_snapshot_candidate(qt_app):
 
 
 def test_revoke_button_emits_signal_without_writing_state(qt_app):
-    from PySide6.QtWidgets import QPushButton
     _state, findings, _records, view = _view(triage_enabled=True)
     panel = _open_panel(view)
-    panel._toggle_group("auto")
+    panel.show_group("auto")
     received = []
     panel.triageRevokeRequested.connect(received.append)
-    clicked = False
-    for _position, card in _audit_cards(panel):
-        for button in card.findChildren(QPushButton):
-            if button.text() == "撤销":
-                button.click()
-                clicked = True
-                break
-    assert clicked and len(received) == 2
+    for row in _audit_rows(panel):
+        panel.list.setCurrentRow(row)
+        assert not panel.audit_revoke_button.isHidden()
+        panel.audit_revoke_button.click()
+    assert len(received) == 2
     assert set(received) == {triage_key(findings["safe_entity"]),
                              triage_key(findings["committed_auto"])}
     # 面板不写状态：它连状态都没有——只允许发信号。
     assert not hasattr(panel, "revoke_auto_handling")
 
 
-def test_audit_rows_are_not_in_the_keyboard_cycle(qt_app):
-    from PySide6.QtCore import Qt
+def test_audit_rows_never_reach_the_human_decision_keys(qt_app):
     _state, findings, _records, view = _view(triage_enabled=True)
     panel = _open_panel(view)
-    panel._toggle_group("auto")
-    audit_rows = [position for position, _card in _audit_cards(panel)]
+    panel.show_group("auto")
+    audit_rows = _audit_rows(panel)
     assert audit_rows
     queue_ids = {item.get("id") for item in panel._items}
     assert all(str(item.get("id")) in queue_ids for item in panel._visible), \
@@ -595,14 +579,16 @@ def test_audit_rows_are_not_in_the_keyboard_cycle(qt_app):
     handlers = panel.shortcut_handlers()
     for name in ("confirm", "keep", "open", "apply"):
         handlers[name]()
-    assert not emitted, "审计项不进 N/A/C/K 键盘循环"
+    assert not emitted, "审计项不进 A/C/K 的人工处置"
+    assert not {"review_confirm", "review_keep", "review_open", "review_apply"} \
+        & set(panel.live_actions())
 
 
 def test_grouping_summary_renders_for_number_findings(qt_app):
     from PySide6.QtCore import Qt
     _state, findings, _records, view = _view(triage_enabled=True)
     panel = _open_panel(view)
-    panel._toggle_group("suggested")
+    panel.show_group("suggested")
     texts = [panel.list.item(position).text()
              for position in range(panel.list.count())
              if panel.list.item(position).data(Qt.ItemDataRole.UserRole)]
@@ -725,8 +711,8 @@ def test_revoke_refused_when_switch_off(tmp_path, monkeypatch):
 
 _NEW_UI_STRINGS = [
     "自动处理（审计）", "规则", "人工", "证据核验安全", "确定性自动修复",
-    "需人工决定", "阻断", "接受风险", "已解决", "已驳回", "候选 {v0}",
-    "已提交", "未提交", "证据", "当时原文", "当时译文", "撤销",
+    "需人工决定", "阻断", "接受风险", "已解决", "已驳回", "候选",
+    "已提交", "未提交", "证据", "处理前译文", "处理后译文", "撤销",
     "撤销这条自动处理结论；这一项回到人工队列。",
     "已撤销这条自动处理结论；这一项回到人工队列。",
     "无法撤销这条自动处理",

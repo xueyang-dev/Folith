@@ -49,8 +49,9 @@ def test_translation_scenarios_agree_with_findings(states):
 def test_empty_detector_summary_is_localized(states, app):
     i18n.set_language('en')
     panel = ReviewPanel(); panel.apply(visual.projection(states['empty_target']))
-    assert 'The translation is empty' in panel.item_body.toPlainText()
-    assert '译文为空' not in panel.item_body.toPlainText()
+    text = panel.item_title.text() + '\n' + panel.item_body.toPlainText()
+    assert 'The translation is empty' in text
+    assert '译文为空' not in text
     panel.close()
 
 

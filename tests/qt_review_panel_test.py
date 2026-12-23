@@ -202,16 +202,22 @@ def _item(**overrides):
 
 def test_panel_offers_decisions_for_a_decidable_finding(panel):
     panel.apply(_view(_item()))
-    assert panel.confirm_button.isVisibleTo(panel)
-    assert panel.preserve_button.isVisibleTo(panel)
+    # 窄的时候这两个收在底栏的「···」里，仍然能用。
+    assert not panel.confirm_button.isHidden() and panel.confirm_button.isEnabled()
+    assert not panel.preserve_button.isHidden() and panel.preserve_button.isEnabled()
     assert not panel.apply_button.isVisibleTo(panel)
     assert not panel.confirm_source_button.isVisibleTo(panel)
 
 
 def test_panel_separates_confirm_exists_from_confirm_resolved(panel):
-    """两个决定必须分成两个按钮：一个说"问题是真的"，一个说"已经改好了"。"""
+    """两个决定必须分成两个入口：一个说"问题是真的"，一个说"已经改好了"。
+
+    「确认问题存在」用得少，收在底栏的「···」里；它仍然是能用的独立操作。
+    """
     panel.apply(_view(_item()))
-    assert panel.open_button.isVisibleTo(panel)
+    assert not panel.open_button.isHidden() and panel.open_button.isEnabled()
+    assert panel.action_bar.overflow.holds(panel.open_button)
+    assert panel.action_bar.more_button.isVisibleTo(panel)
     assert panel.open_button.text() != panel.confirm_button.text()
     assert "存在" in panel.open_button.text()
     assert "解决" in panel.confirm_button.text()
@@ -328,18 +334,19 @@ def test_panel_counts_policy_skipped_items_as_reference_not_must(panel):
         "review_evidence": [event(index) for index in range(3)],
     }
     panel.apply(review_workbench_view(state))
-    assert panel.overview.value("must") == "0"
-    assert panel.overview.value("reference") == "3"
+    assert panel.nav["must"].count() == 0
+    assert panel.nav["reference"].count() == 3
     assert all(panel._group_of(item) == "reference" for item in panel._items)
 
 
-def test_collapsing_a_group_hides_its_cards_and_shows_a_hint(panel):
+def test_opening_an_empty_group_shows_a_hint_and_coming_back_restores_it(panel):
     panel.apply(_view(_item()))
+    group = panel._group_of(panel._items[0])
     assert len(panel._visible) == 1
-    panel._toggle_group(panel._group_of(panel._items[0]))
+    panel.show_group("reference" if group != "reference" else "must")
     assert panel._visible == []
     assert panel.empty_label.isVisibleTo(panel)
-    panel._toggle_group(panel._group_of(panel._items[0]))
+    panel.show_group(group)
     assert len(panel._visible) == 1
 
 
@@ -442,7 +449,7 @@ def _mixed_view():
               title="第 5 段 · 需要重新审校", segment_index=4),
         _item(id="finding:e", finding_id="e", finding_type="entity_conflict",
               entity_source="Lycidas", filter_group="suggested", severity="actionable",
-              segment_index=173, segment_indexes=[173, 792], title="第 174 段 · Lycidas"))
+              segment_index=173, segment_number=174, segment_indexes=[173, 792], title="第 174 段 · Lycidas"))
     view["filter_counts"] = {"all": 5, "pending": 1, "rereview": 1, "suggested": 2,
                              "reference": 1, "skipped": 0}
     view["entities"] = [_entity()]
@@ -455,13 +462,13 @@ def _visible_ids(panel):
 
 def test_default_view_lists_only_items_that_need_a_decision(panel):
     panel.apply(_mixed_view())
-    # #289 之后多了第四个组「自动处理（审计）」：默认收起；没有审计项时它
-    # 连组头都不渲染，必须处理的展开规则不变。
-    assert panel._expanded == {"must": True, "suggested": False,
-                               "reference": False, "auto": False}
+    # 左栏四行各是一组，清单只列打开的那一组；默认打开「必须处理」。
+    # 没开自动处理时不出现那一行。
+    assert [key for key, row in panel.nav.items() if row.isChecked()] == ["must"]
+    assert panel.nav["auto"].isHidden()
     assert set(_visible_ids(panel)) == {"finding:p", "stale:segment:4"}
-    assert "finding:r" not in _visible_ids(panel), "仅供参考默认收起"
-    assert "finding:s" not in _visible_ids(panel), "建议默认收起"
+    assert "finding:r" not in _visible_ids(panel), "仅供参考在自己那一行里"
+    assert "finding:s" not in _visible_ids(panel), "建议在自己那一行里"
 
 
 def test_tab_counts_for_the_existing_filters_are_unchanged(panel):
@@ -470,16 +477,17 @@ def test_tab_counts_for_the_existing_filters_are_unchanged(panel):
     assert counts["all"] == 5 and counts["reference"] == 1 and counts["suggested"] == 2
 
 
-def test_every_group_can_be_expanded(panel):
+def test_every_item_is_reachable_through_exactly_one_group(panel):
     panel.apply(_mixed_view())
-    for key in ("suggested", "reference"):
-        panel._toggle_group(key)
-    assert len(panel._visible) == 5
-    panel._toggle_group("reference")
-    assert "finding:r" not in _visible_ids(panel)
+    seen = []
+    for key in ("must", "suggested", "reference"):
+        panel.nav[key].click()
+        seen += _visible_ids(panel)
+    assert sorted(seen) == ["finding:e", "finding:p", "finding:r", "finding:s",
+                            "stale:segment:4"]
 
 
-def test_the_first_non_empty_group_expands_when_nothing_must_be_handled(panel):
+def test_the_first_non_empty_group_opens_when_nothing_must_be_handled(panel):
     view = _view(_item(id="finding:r", finding_id="r", filter_group="reference",
                        severity="informational"))
     view["filter_counts"] = {"all": 1, "reference": 1}
@@ -489,22 +497,26 @@ def test_the_first_non_empty_group_expands_when_nothing_must_be_handled(panel):
 
 def test_a_users_group_choice_survives_a_refresh(panel):
     panel.apply(_mixed_view())
-    panel._toggle_group("reference")
+    panel.nav["reference"].click()
     panel.apply(_mixed_view())
-    assert panel._expanded["reference"] is True
+    assert panel.nav["reference"].isChecked()
+    assert _visible_ids(panel) == ["finding:r"]
 
 
-def test_jumping_to_a_hidden_item_expands_its_group(panel):
+def test_jumping_to_a_hidden_item_opens_its_group(panel):
     panel.apply(_mixed_view())
     assert panel.select_item_id("finding:r")
-    assert panel._expanded["reference"] is True
+    assert panel.nav["reference"].isChecked()
     assert panel.selected_item()["id"] == "finding:r"
 
 
 def test_entity_rows_are_titled_by_name(panel):
     panel.apply(_mixed_view())
     panel.select_item_id("finding:e")
-    assert panel.item_title.text() == "译名不一致 · Lycidas（2 处）"
+    assert panel.item_title.text() == "译名不一致：Lycidas"
+    # 影响几段写在标题下面那一行，列表行里也看得到。
+    assert "影响 2 段" in panel.item_meta.text()
+    assert "等 2 段" in panel.list.currentItem().text()
 
 
 def test_review_queue_has_one_row_per_conflicting_name(tmp_path, monkeypatch):
@@ -632,13 +644,13 @@ def test_term_card_detail_lists_the_paragraphs_that_still_use_the_old_term(panel
     assert panel.item_title.text().startswith("Lycidas → 利西达斯")
 
 
-def test_term_card_title_counts_the_affected_paragraphs(panel):
+def test_term_card_says_how_many_paragraphs_are_affected(panel):
     item = _item(id="finding:t2", finding_id="t2", finding_type="glossary")
     item.update({"term_card": True, "term_source": "Lycidas",
                  "term_target": "利西达斯", "term_segment_total": 7,
                  "term_segments": []})
     panel.apply(_view(item))
-    assert "7" in panel._item_title(item)
+    assert "影响 7 段" in panel.item_meta.text()
 
 
 # ---- #277：概念决策类术语卡的决定参考字段 ---------------------------------------
@@ -788,14 +800,15 @@ def test_finding_copy_follows_the_ui_language(panel, qtbot_free_app, ui_language
         panel.apply(_view(_delivery_item()))
         queue = _queue_texts(panel)
         title = panel.item_title.text()
-        body = panel.item_body.toPlainText()
+        # 段号写在标题下面那一行，问题本身就是标题。
+        body = panel.item_meta.text() + "\n" + panel.item_body.toPlainText()
         assert queue, f"{code}: 队列里没有渲染出发现项"
         for text, where in ((queue[0], "queue"), (title, "title"), (body, "body")):
             assert not _has_cjk(text), f"{code}: {where} 仍是中文：{text!r}"
-        assert title.startswith(i18n.tr("第 {v0} 段", v0=15))
-        assert i18n.tr_dynamic(_delivery_item()["summary"]) in body
+        assert i18n.tr("第 {v0} 段", v0=15) in body
+        assert i18n.tr_dynamic(_delivery_item()["summary"]) in title + body
         assert i18n.tr_dynamic(_delivery_item()["recommendation"]) in body
-        assert not panel.item_chip.text().startswith("必须处理")
+        assert "必须处理" not in panel.item_meta.text()
 
 
 def test_category_label_in_the_queue_title_is_translated(panel, qtbot_free_app,
@@ -818,7 +831,7 @@ def test_model_written_copy_is_never_rewritten(panel, qtbot_free_app, ui_languag
         panel.apply(_view(_delivery_item(
             summary=summary, reason=summary, explanation=summary,
             recommendation=recommendation)))
-        body = panel.item_body.toPlainText()
+        body = panel.item_title.text() + "\n" + panel.item_body.toPlainText()
         assert summary in body, f"{code}: 模型摘要被改写了"
         assert recommendation in body, f"{code}: 模型建议被改写了"
         assert summary in _queue_texts(panel)[0], f"{code}: 队列卡片改写了模型摘要"
@@ -877,19 +890,14 @@ def _scale_view(items, *, groups=None):
 
 def _list_snapshot(panel):
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QPushButton
     rows = []
     for row in range(panel.list.count()):
         entry = panel.list.item(row)
-        widget = panel.list.itemWidget(entry)
         rows.append((
             entry.text(), entry.toolTip(),
             entry.data(Qt.ItemDataRole.UserRole),
             entry.data(Qt.ItemDataRole.UserRole + 1),
             entry.data(Qt.ItemDataRole.AccessibleTextRole),
-            type(widget).__name__ if widget is not None else "",
-            widget.text() if isinstance(widget, QPushButton) else "",
-            widget.isChecked() if isinstance(widget, QPushButton) else None,
         ))
     return rows
 
@@ -899,10 +907,10 @@ def test_review_panel_skips_list_rebuild_when_view_signature_unchanged(panel):
     second = _scale_item(1, list_group="suggested")
     view = _scale_view([_scale_item(0), _scale_item(2), second])
     panel.apply(view)
-    panel._toggle_group("suggested")
+    panel.nav["suggested"].click()
     panel.select_item_id("finding:1")
     assert panel.selected_item().get("id") == "finding:1"
-    expanded = dict(panel._expanded)
+    group = panel._group
     rows_before = [panel.list.item(index)
                    for index in range(panel.list.count())]
     rebuilt = []
@@ -918,7 +926,7 @@ def test_review_panel_skips_list_rebuild_when_view_signature_unchanged(panel):
     assert [panel.list.item(index)
             for index in range(panel.list.count())] == rows_before
     assert panel.selected_item().get("id") == "finding:1"
-    assert panel._expanded == expanded
+    assert panel._group == group
 
 
 def test_review_panel_incremental_update_matches_full_rebuild(panel):
@@ -967,7 +975,7 @@ def test_review_panel_incremental_update_matches_full_rebuild(panel):
         assert [item.get("id") for item in panel._visible] == \
             [item.get("id") for item in reference._visible], (step, action)
         assert panel._selected_id == reference._selected_id, (step, action)
-        assert panel._expanded == reference._expanded, (step, action)
+        assert panel._group == reference._group, (step, action)
         view = changed
 
 
@@ -986,7 +994,7 @@ def test_review_panel_changed_view_only_recreates_changed_cards(panel):
         position for position, (old_text, new_text)
         in enumerate(zip(before_text, [entry.text() for entry in after]))
         if old_text != new_text]
-    # Only the card row for finding:4 changes; header/all other rows and their
+    # Only the card row for finding:4 changes; all other rows and their
     # QListWidgetItem objects stay untouched.
     assert len(changed_rows) == 1, changed_rows
     row = changed_rows[0]
@@ -1012,9 +1020,8 @@ def test_review_panel_defers_hidden_build_and_flushes_on_return(qtbot_free_app):
     tabs.setCurrentWidget(panel)
     assert panel.list.count() > 0
     assert panel._list_dirty is False
-    panel._toggle_group("suggested")
     panel.select_item_id("finding:0")
-    expanded = dict(panel._expanded)
+    group = panel._group
     # Hide again, apply a changed view: list stays stale, only dirty is set.
     tabs.setCurrentWidget(other)
     second = _scale_view([_scale_item(0, summary="隐藏期间变化"),
@@ -1026,7 +1033,7 @@ def test_review_panel_defers_hidden_build_and_flushes_on_return(qtbot_free_app):
     tabs.setCurrentWidget(panel)
     assert panel._list_dirty is False
     assert panel.selected_item().get("id") == "finding:0"
-    assert panel._expanded == expanded
+    assert panel._group == group
     assert "隐藏期间变化" in "".join(
         panel.list.item(i).text() for i in range(panel.list.count()))
     tabs.deleteLater()
@@ -1040,7 +1047,7 @@ def test_review_panel_large_projection_stays_under_one_second(qtbot_free_app):
     view = _scale_view(items)
     panel = ReviewPanel()
     panel.apply(view)
-    assert panel.list.count() == 6261
+    assert panel.list.count() == 6260
     props = []
     for step in range(10):
         projection = copy.deepcopy(view)
@@ -1052,7 +1059,7 @@ def test_review_panel_large_projection_stays_under_one_second(qtbot_free_app):
         if step % 2:
             view = projection
     assert max(props) < 1.0, props
-    assert panel.list.count() == 6261
+    assert panel.list.count() == 6260
 
 
 def test_review_panel_theme_switch_refreshes_detail_with_current_theme(

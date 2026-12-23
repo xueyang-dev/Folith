@@ -65,7 +65,10 @@ _REASON_LABELS = {
 }
 
 
-def reason_text(reason: str) -> tuple[str, str]:
+def reason_text(reason: str, *, waiting: bool = False) -> tuple[str, str]:
+    """``waiting``：这一章的段落已经排好、只是还没译到，不是定位失败。"""
+    if waiting:
+        return i18n.tr('还没译到'), i18n.tr('译到这一章以后就能跳过去。')
     key = str(reason or "")
     if key in _REASON_LABELS:
         suffix, detail = _REASON_LABELS[key]
@@ -73,7 +76,7 @@ def reason_text(reason: str) -> tuple[str, str]:
     return '', ''
 
 
-def node_tooltip(node: dict, entry: dict, path: str) -> str:
+def node_tooltip(node: dict, entry: dict, path: str, *, waiting: bool = False) -> str:
     """Full path + resolver state for a tree node."""
     lines = [path or str(node.get('title') or '')]
     if node.get("provenance") == "ai_inferred" and isinstance(node.get("confidence"), (int, float)):
@@ -82,6 +85,8 @@ def node_tooltip(node: dict, entry: dict, path: str) -> str:
     if state == "partial":
         lines.append(i18n.tr('部分定位：{v0}', v0=i18n.tr(
             '部分原文段落没有和当前文本对上；点击会跳到已定位的第一段。')))
+    elif waiting:
+        lines.extend(reason_text("", waiting=True))
     elif state == "unresolved":
         suffix, detail = reason_text((entry or {}).get("reason") or "")
         lines.append(i18n.tr('不可跳转：{v0}', v0=suffix or i18n.tr('未能定位')))
@@ -108,6 +113,7 @@ class OutlinePanel(QWidget):
         super().__init__(parent)
         self._nodes: dict[str, dict] = {}
         self._mapping: dict[str, dict] = {}
+        self._waiting: frozenset[str] = frozenset()
         self._items: dict[str, QTreeWidgetItem] = {}
         self._children: dict[str, list[str]] = {}
         self._capped_parent: dict[str, str] = {}
@@ -184,8 +190,13 @@ class OutlinePanel(QWidget):
 
     # ---- data ---------------------------------------------------------
     def set_outline(self, outline: dict, mapping: dict | None = None, *,
-                    invalidated: str = "", corrections_dropped: int = 0) -> None:
-        """Show an outline and its resolved mapping; rebuild only on a new one."""
+                    invalidated: str = "", corrections_dropped: int = 0,
+                    waiting: frozenset[str] = frozenset()) -> None:
+        """Show an outline and its resolved mapping; rebuild only on a new one.
+
+        ``waiting`` names the nodes that are planned but not translated yet.
+        """
+        self._waiting = frozenset(waiting)
         outline = outline if isinstance(outline, dict) else {}
         nodes = [node for node in outline.get("nodes") or []
                  if isinstance(node, dict) and str(node.get("id") or "")]
@@ -240,6 +251,7 @@ class OutlinePanel(QWidget):
         self.tree.clear()
         self._nodes = {}
         self._mapping = {}
+        self._waiting = frozenset()
         self._children = {}
         self._capped_parent = {}
         self._paths = {}
@@ -250,6 +262,9 @@ class OutlinePanel(QWidget):
         self.status.clear()
         self.status.setVisible(False)
         self.empty.setVisible(False)
+
+    def waiting(self, node_id: str) -> bool:
+        return str(node_id) in self._waiting
 
     def navigable(self, node_id: str) -> bool:
         entry = self._mapping.get(str(node_id)) or {}
@@ -335,7 +350,8 @@ class OutlinePanel(QWidget):
         node = self._nodes.get(node_id) or {}
         entry = self._mapping.get(node_id) or {}
         state = str(entry.get("state") or "")
-        suffix, _ = reason_text(entry.get("reason") or "")
+        waiting = node_id in self._waiting and state == "unresolved"
+        suffix, _ = reason_text(entry.get("reason") or "", waiting=waiting)
         title = str(node.get("title") or "")
         if node.get("provenance") == "manual":
             title = f"{title}{PATH_SEPARATOR}{i18n.tr('手动修正')}"
@@ -346,7 +362,8 @@ class OutlinePanel(QWidget):
         if state == "partial" or state == "unresolved":
             title = f"{title}{PATH_SEPARATOR}{suffix}" if suffix else title
         item.setText(0, title)
-        item.setToolTip(0, node_tooltip(node, entry, self._paths.get(node_id, "")))
+        item.setToolTip(0, node_tooltip(
+            node, entry, self._paths.get(node_id, ""), waiting=waiting))
         # Always enabled: an unresolved *parent* may still have resolvable
         # children, and the click has to reach the workspace to get a notice.
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEnabled

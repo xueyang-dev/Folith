@@ -14,7 +14,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
 
-from . import components, i18n, theme
+from . import components, i18n, icons, theme
 
 
 class TriageModeRow(QFrame):
@@ -26,14 +26,18 @@ class TriageModeRow(QFrame):
         super().__init__(parent)
         self.setObjectName("triageModeRow")
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        # 它是「···」菜单里的一项：左右和别的菜单项对齐，键盘走到这一行就是开关。
+        outer.setContentsMargins(theme.SPACE["sm"], theme.SPACE["xs"], theme.SPACE["md"], theme.SPACE["xs"])
         outer.setSpacing(theme.SPACE["xs"])
 
         row = QHBoxLayout()
         outer.addLayout(row)   # attach before filling (SIGSEGV guard, see qt_layout_item_wrapper_test)
         row.setSpacing(theme.SPACE["sm"])
+        row.addWidget(icons.IconLabel("sparkles", 16, "text-secondary"), 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addSpacing(theme.SPACE["xs"])
         self.switch = components.Switch(self)
         self.switch.setObjectName("reviewTriageToggle")
+        self.setFocusProxy(self.switch)
         self.switch.setToolTip(i18n.tr(
             '只对本任务生效。有确定依据的发现会移入「自动处理（审计）」组，每条都能撤销；'
             '不修改译文，不调用模型，也不放宽交付门禁。'))

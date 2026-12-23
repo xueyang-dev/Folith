@@ -1,4 +1,4 @@
-"""阶段步骤条：准备 → 翻译 → 审校 → 交付，加上"术语"和"更多"两个旁路入口。
+"""阶段步骤条：准备 → 翻译 → 审校 → 交付，加上旁路入口「更多」。
 
 它取代了工作台原来的十个页签。主线四步各自带一句状态（"22 段未完成"），读一眼就知道
 卡在哪；次要页面（原页、检查与修复、运行记录，以及学术模式的报告/案例/合规）收进
@@ -38,22 +38,24 @@ class StepGeometry(NamedTuple):
 
 
 class StepButton(QAbstractButton):
-    """一个步骤（Golden Gate 胶囊分段里的一段）：✓ / ! + 标签 + 弱化的状态提示。
+    """一个步骤：✓ / ! + 标签；卡住或跳过的一步后面带一句弱化的提示。
 
-    整条步骤条是工具栏中间的一枚胶囊（见 :class:`StageBar` 的 ``stageTrack``）；
-    当前所在的一步是胶囊里浅色强调底的那一段，已完成的步骤前面一个成功色对勾，
-    卡住的步骤前面一个警示色叹号，还没轮到的只有文字。
+    当前所在的一步是灰底黑字（位置，不是状态，所以不用强调色）；已完成的前面一个对勾，
+    卡住的前面一个警示色叹号，还没轮到的只有浅色文字。
     """
 
     artifactRequested = Signal(str)
 
-    HEIGHT = 28
-    MARKER = 12
+    HEIGHT = 30
+    MARKER = 13
+    RADIUS = 8
+    #: 放得下时四步一样宽，切换步骤时文字不会左右挪。
+    WIDTH = 78
     #: Horizontal padding on each side of the label. Never shrink this to gain
     #: width: 980 px is handled by compact non-active steps instead.
     PAD = 13
     #: 窄窗里标签可以省略到的最小宽度（左侧内边距 + 一个省略号 + 右侧内边距）。
-    #: 胶囊里的四步都按这个下限参与最小宽度计算：980 逻辑 px 的窗口要把工具栏
+    #: 四步都按这个下限参与最小宽度计算：980 逻辑 px 的窗口要把工具栏
     #: 一起收窄，步骤标签先省略、完整文字留在提示与无障碍名称里，而不是让整页
     #: 拒绝缩到目标宽度。
     MIN_LABEL = 28
@@ -184,17 +186,17 @@ class StepButton(QAbstractButton):
     # ---- 尺寸 ---------------------------------------------------------------
     def _fonts(self) -> tuple[QFont, QFont]:
         label = QFont(self.font())
-        label.setPixelSize(theme_module.FONT_SIZES["label"])
+        label.setPixelSize(theme_module.FONT_SIZES["body"])
         label.setWeight(QFont.Weight.DemiBold if self._active else QFont.Weight.Medium)
         hint = QFont(self.font())
         hint.setPixelSize(theme_module.FONT_SIZES["caption"])
         return label, hint
 
     def _shows_hint(self) -> bool:
-        """提示只在当前一步、或这一步卡住时出现（胶囊里放不下四句状态）。"""
+        """提示只在这一步卡住或被跳过时出现；进行中的一步由顶栏右边的状态文字说。"""
         # 跳过的一步总是带着"未启用"：否则它和还没轮到的一步长得一样。
-        return bool(self._hint) and (self._active or self._state in (
-            stage_model.ATTENTION, stage_model.SKIPPED))
+        return bool(self._hint) and self._state in (
+            stage_model.ATTENTION, stage_model.SKIPPED)
 
     def _has_marker(self) -> bool:
         return self._state in (stage_model.DONE, stage_model.ATTENTION)
@@ -233,7 +235,7 @@ class StepButton(QAbstractButton):
             width += self.MARKER + 5
         if show_hint:
             width += 6 + QFontMetrics(hint_font).horizontalAdvance(self._hint)
-        return QSize(width, self.HEIGHT)
+        return QSize(max(width, self.WIDTH), self.HEIGHT)
 
     def hint_visible_at(self, width: int) -> bool:
         """这段宽度下是否会给状态提示留位置（尺寸与绘制共用这一个判断）。
@@ -270,8 +272,8 @@ class StepButton(QAbstractButton):
     def content_geometry(self) -> StepGeometry:
         """标记、标签、提示各画在哪，以及包住它们的高亮范围（绘制只用这一份）。
 
-        高亮从控件起始边开始，到最后一段文字之后再留一个 ``PAD``：两侧留白相等，
-        标记也在里面。提示放不下时高亮跟着收到标签末尾，不留空底（B-134）。
+        高亮从控件起始边开始，到最后一段文字之后再留一个 ``PAD``（至少 ``WIDTH`` 宽）：
+        两侧留白相等，标记也在里面。提示放不下时高亮跟着收到标签末尾，不留空底（B-134）。
         """
         label_font, hint_font = self._fonts()
         width, height = float(self.width()), float(self.height())
@@ -289,8 +291,12 @@ class StepButton(QAbstractButton):
             hint_advance = QFontMetrics(hint_font).horizontalAdvance(self._hint)
             hint = QRectF(label.right() + 6, 0, hint_advance + 2, height)
             end = hint.left() + hint_advance
-        highlight = QRectF(0, 0, min(width, end + self.PAD), height)
-        parts = (highlight, marker, label, hint)
+        content = end + self.PAD
+        highlight = QRectF(0, 0, min(width, max(content, self.WIDTH)), height)
+        # 短标签的一步有富余宽度：内容居中，两侧留白仍然相等。
+        shift = max(0.0, (highlight.width() - content) / 2)
+        parts = (highlight, *(None if part is None else part.translated(shift, 0)
+                              for part in (marker, label, hint)))
         if self.isRightToLeft():
             # 阿拉伯语里整条步骤条是镜像的：自绘内容也要跟着镜像。
             parts = tuple(None if part is None else QRectF(
@@ -306,19 +312,18 @@ class StepButton(QAbstractButton):
         state = self._state
         label_font, hint_font = self._fonts()
         geometry = self.content_geometry()
-        capsule = geometry.highlight.adjusted(0, 0.5, 0, -0.5)
-        radius = capsule.height() / 2
+        capsule, radius = geometry.highlight, self.RADIUS
         if self._active or hovered:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(theme_module.qcolor(
-                tokens["accent-soft" if self._active else "bg-hover"]))
+                tokens["library-field" if self._active else "library-hover"]))
             painter.drawRoundedRect(capsule, radius, radius)
 
         if geometry.marker is not None:
             marker = geometry.marker
             if state == stage_model.DONE:
                 pixmap = icons.pixmap("check", self.MARKER,
-                                      theme_module.qcolor(tokens["success"]),
+                                      theme_module.qcolor(tokens["library-ink-2"]),
                                       dpr=self.devicePixelRatioF())
                 painter.drawPixmap(marker.topLeft(), pixmap)
             else:
@@ -332,13 +337,13 @@ class StepButton(QAbstractButton):
                 painter.setFont(bang)
                 painter.drawText(marker, int(Qt.AlignmentFlag.AlignCenter), "!")
         if state in (stage_model.LOCKED, stage_model.SKIPPED) and not self._active:
-            label_color = tokens["text-muted"]
+            label_color = tokens["library-ink-3"]
         elif self._active:
-            label_color = tokens["accent"]
+            label_color = tokens["library-ink"]
         elif state == stage_model.TODO:
-            label_color = tokens["text-secondary"]
+            label_color = tokens["library-ink-3"]
         else:
-            label_color = tokens["text-primary"]
+            label_color = tokens["library-ink-2"]
         align = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         painter.setFont(label_font)
         painter.setPen(theme_module.qcolor(label_color))
@@ -409,12 +414,12 @@ class StageBar(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        # Golden Gate：四步装在工具栏中间的一枚胶囊里（统一工具栏的主控件）。
+        # 四步并排在顶栏正中，外面没有框。
         self.track = QFrame()
         self.track.setObjectName("stageTrack")
         track_row = QHBoxLayout(self.track)
-        track_row.setContentsMargins(2, 2, 2, 2)
-        track_row.setSpacing(0)
+        track_row.setContentsMargins(0, 0, 0, 0)
+        track_row.setSpacing(theme_module.SPACE["xxs"])
         self.steps: dict[str, StepButton] = {}
         self._connectors: list[_Connector] = []
         for number, step_id in enumerate(stage_model.STEP_IDS, start=1):
@@ -430,7 +435,7 @@ class StageBar(QWidget):
             button.artifactRequested.connect(self.artifactRequested.emit)
             self.steps[step_id] = button
             track_row.addWidget(button)
-        # 胶囊居中：左右各一段弹性空间，旁路入口「更多」紧跟在胶囊右边。
+        # 旁路入口「更多」紧跟在四步右边。
         row.addStretch(1)
         row.addWidget(self.track)
         row.addSpacing(theme_module.SPACE["sm"])

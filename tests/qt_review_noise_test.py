@@ -3,12 +3,14 @@
 Four separate wastes, all measured through the real panel:
 
 * the right-hand evidence rail took ~25% of the window to print the same segment
-  count the item title already carries;
+  count the item title already carries (0.9.0: one row under the text, with its
+  count, and no row at all when there is nothing to show);
 * the top area said "not enabled" three times;
 * every queue row inside a group started with the group's own name, pushing the
   useful line out to an ellipsis;
 * the footer advertised A/O/C/K/E on a 译名冲突 item, where none of them does
-  anything.
+  anything (0.9.0: the keycap sits inside its own button, so a button that is
+  not there cannot advertise a key).
 """
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from folith.qt import components, i18n, platform_ui, style  # noqa: E402
+from folith.qt import i18n, platform_ui, style  # noqa: E402
 from folith.qt.review_panel import ReviewPanel  # noqa: E402
 
 
@@ -114,65 +116,51 @@ def _select(panel, item):
     raise AssertionError(f"队列里找不到 {item.get('id')}")
 
 
-# ------------------------------------------------- 1 · the evidence rail ------
+# ------------------------------------------------- 1 · the evidence row -------
 
-def test_a_rail_holding_only_the_title_count_starts_folded():
-    panel = _panel([_conflict_item()], entities=ENTITIES)
+def test_an_item_without_evidence_has_no_evidence_row():
+    panel = _panel([_finding_item()])
     try:
-        panel._selected_id = "conflict:1"
-        _select(panel, _conflict_item())
-        assert not panel.evidence_area.isVisible(), \
-            "只剩与标题重复的段数时，证据栏不该占着 25% 的宽度"
-        assert panel.evidence_toggle.isChecked() is False
-        # …and the switch still brings it back.
-        panel.evidence_toggle.click()
-        assert panel.evidence_area.isVisible()
+        assert not panel.evidence_toggle.isVisible()
+        assert not panel.evidence_area.isVisible()
     finally:
         panel.close()
 
 
-def test_a_rail_with_real_evidence_stays_open():
+def test_recorded_decisions_are_counted_on_the_row():
     panel = _panel([_finding_item(decision_label="确认已解决")])
     try:
-        _select(panel, _finding_item(decision_label="确认已解决"))
-        assert panel.evidence_area.isVisible(), "有已记录的决定时证据栏应保持展开"
+        assert panel.evidence_toggle.isVisible()
+        assert "1" in panel.evidence_toggle.value()
+        panel.evidence_toggle.click()
+        assert "确认已解决" in panel.evidence_body.toPlainText()
     finally:
         panel.close()
 
 
 def test_the_users_choice_survives_switching_items():
-    folded = _conflict_item()
-    plain = _finding_item()
-    panel = _panel([folded, plain], entities=ENTITIES)
+    first = _finding_item(decision_label="确认已解决")
+    second = _finding_item(id="finding:b", finding_id="b", priority=6, decision_label="保留")
+    panel = _panel([first, second])
     try:
-        _select(panel, plain)
+        _select(panel, first)
         panel.evidence_toggle.click()          # user opens it explicitly
         assert panel.evidence_area.isVisible()
-        _select(panel, folded)                 # an item with no real evidence
-        assert panel.evidence_area.isVisible(), \
-            "用户手动展开过，就应该记住这个选择"
+        _select(panel, second)
+        assert panel.evidence_area.isVisible(), "用户手动展开过，就应该记住这个选择"
     finally:
         panel.close()
 
 
-# ------------------------------------------------- 2 · the top bar ------------
+# ------------------------------------------------- 2 · the auto row -----------
 
-def test_the_disabled_auto_cell_folds_away_instead_of_repeating_not_enabled():
-    panel = _panel([_finding_item()], triage_on=False)
-    try:
-        assert panel.overview.cell("auto").isVisible() is False
-        assert panel.overview.value("auto") != "未启用"
-    finally:
-        panel.close()
-
-
-def test_the_auto_cell_is_back_when_the_feature_is_on():
-    panel = _panel([_finding_item()], triage_on=True)
-    try:
-        assert panel.overview.cell("auto").isVisible() is True
-        assert panel.overview.value("auto") == "0"
-    finally:
-        panel.close()
+def test_the_auto_row_exists_only_when_the_feature_is_on():
+    for triage_on in (False, True):
+        panel = _panel([_finding_item()], triage_on=triage_on)
+        try:
+            assert panel.nav["auto"].isVisible() is triage_on
+        finally:
+            panel.close()
 
 
 # ------------------------------------------------- 3 · the queue rows --------
@@ -185,120 +173,119 @@ def _second_line(panel, item) -> str:
     raise AssertionError("找不到队列项")
 
 
-def test_a_queue_row_does_not_repeat_its_group_name():
+def test_a_queue_row_says_what_and_where_without_its_group_name():
     item = _finding_item()
     panel = _panel([item])
     try:
+        assert "这句话可以更自然一些" in panel.list.item(0).text().split("\n")[0], "第一行就是问题本身"
         second = _second_line(panel, item)
-        assert not second.startswith("建议"), second
-        assert "这句话可以更自然一些" in second, "真正的说明必须留在这一行里"
+        assert "第 4 段" in second and "建议" not in second, second
     finally:
         panel.close()
 
 
-def test_the_queue_focus_ring_is_softer_than_the_accent_border():
-    """#767: a full accent-coloured border reads as "the whole column is selected"."""
+def test_the_queue_focus_ring_stays_off_the_whole_column():
+    """#767: an accent-coloured border around the list reads as "the whole column
+    is selected"; focus is drawn on the selected row by the delegate instead."""
     sheet = style.build_qss(style.current_theme())
     assert "QListWidget#reviewQueue:focus" in sheet
     focus_rule = sheet.split("QListWidget#reviewQueue:focus", 1)[1].split("}", 1)[0]
     from folith.qt import theme as theme_module
     accent = theme_module.tokens(style.current_theme())["accent"]
     assert accent not in focus_rule, "焦点框不该再用强调色，否则整列都像被选中"
-    # The row highlight is still the strong signal.
-    assert "QListWidget#reviewQueue::item:selected" in sheet
 
 
 # ------------------------------------------------- 4 · the shortcut legend ----
 
 def _visible_actions(panel) -> list[str]:
-    return [action for action, cell in panel._hint_cells.items() if cell.isVisible()]
+    """有键帽看得见的操作，再加上收在「···」里、但按键有反应的那些。"""
+    live = panel.live_actions()
+    for action, button in panel._action_buttons.items():
+        cap = getattr(button, "key_hint", None)
+        if cap is not None and button.isVisible():
+            assert cap.isVisible() == (action in live), action
+    return live
 
 
-def test_the_legend_shows_only_what_works_on_a_conflict_item():
+def test_a_conflict_item_advertises_only_what_works_on_it():
     item = _conflict_item()
     panel = _panel([item, _finding_item(priority=6)], entities=ENTITIES)
     try:
         _select(panel, item)
         assert _visible_actions(panel) == ["review_next"], \
-            "译名冲突项上 A/O/C/K/E 都不生效，不该常驻两行"
+            "译名冲突项上 A/O/C/K/E 都不生效，不该写出来"
     finally:
         panel.close()
 
 
-def test_the_legend_omits_next_on_the_last_finding():
+def test_a_single_finding_has_no_previous_or_next():
     item = _finding_item()
     panel = _panel([item])
     try:
         _select(panel, item)
-        assert _visible_actions(panel) == [action for action, _label
-                                           in platform_ui.REVIEW_ACTIONS if action != "review_next"]
+        assert _visible_actions(panel) == [
+            action for action, _label in platform_ui.REVIEW_ACTIONS
+            if action not in ("review_previous", "review_next")]
     finally:
         panel.close()
 
 
-def test_the_legend_comes_from_the_single_binding_definition():
+def test_keycaps_come_from_the_single_binding_definition():
     """Keys and wording come from ``platform_ui``; only visibility is local."""
-    item = _finding_item()
-    panel = _panel([item])
+    panel = _panel([_finding_item()])
     try:
-        caps = panel.shortcut_hint.findChildren(components.KeyHint)
-        assert len(caps) == len(platform_ui.REVIEW_ACTIONS)
-        for action, _label in platform_ui.REVIEW_ACTIONS:
-            assert panel._hint_cells[action].text() == platform_ui.shortcut_text(action)
+        assert set(panel._action_buttons) == {action for action, _label in platform_ui.REVIEW_ACTIONS}
+        for action, button in panel._action_buttons.items():
+            cap = getattr(button, "key_hint", None)
+            if cap is not None:
+                assert cap.text() == platform_ui.shortcut_text(action)
+        for button, action in ((panel.previous_button, "review_previous"),
+                               (panel.next_button, "review_next")):
+            assert platform_ui.shortcut_text(action) in button.accessibleDescription()
     finally:
         panel.close()
 
 
-def test_an_empty_queue_hides_the_legend():
+def test_an_empty_queue_has_no_action_bar():
     panel = _panel([])
     try:
-        assert panel.shortcut_hint.isVisible() is False
+        assert panel.action_bar.isVisible() is False
+        assert panel.live_actions() == []
     finally:
         panel.close()
 
 
-def test_the_legend_follows_an_automatic_selection_move():
-    """CX-84: collapsing a group can move the selection without user input.
+def test_the_action_bar_follows_an_automatic_selection_move():
+    """CX-84: switching the group moves the selection without a click on a row.
 
     `_rebuild_list` blocks the list's signals while it restores the selection, so
-    `_current_changed` never ran and the legend kept describing the previous
-    item: pick the conflict entry (only `N`), collapse 建议, land on a finding —
-    the footer still showed just `N`.
+    `_current_changed` never ran and the footer kept describing the previous item.
     """
-    conflict = _conflict_item()                     # 建议 group
+    conflict = _conflict_item()                      # 建议 group
     finding = _finding_item(filter_group="pending")  # 必须处理 group
-    panel = _panel([conflict, _finding_item(id="finding:b", priority=6), finding], entities=ENTITIES)
+    panel = _panel([conflict, _finding_item(id="finding:b", priority=6), finding],
+                   entities=ENTITIES)
     try:
-        # Both groups visible: expand the one the conflict lives in.
-        if not panel._expanded.get("suggested"):
-            panel._toggle_group("suggested")
-            QApplication.processEvents()
+        panel.show_group("suggested")
         _select(panel, conflict)
         assert _visible_actions(panel) == ["review_next"]
-
-        # Collapse that group: the panel falls back to the other group's item.
-        panel._toggle_group(panel._group_of(conflict))
+        panel.show_group("must")
         QApplication.processEvents()
-
-        assert panel.selected_item().get("id") == finding.get("id"), \
-            "折叠后选中项应自动换成别的分组里的条目"
-        assert _visible_actions(panel) == [action for action, _label
-                                           in platform_ui.REVIEW_ACTIONS if action != "review_next"], \
-            "自动换项后图例必须跟着换，不能停在上一项"
+        assert panel.selected_item().get("id") == finding.get("id")
+        assert "review_apply" in _visible_actions(panel), "自动换项后底栏必须跟着换"
+        assert "review_next" not in _visible_actions(panel)
     finally:
         panel.close()
 
 
-def test_the_legend_empties_out_when_the_collapse_leaves_nothing_selected():
-    """The mirror case: no selection left means no legend to describe it."""
-    conflict = _conflict_item()
-    panel = _panel([conflict, _finding_item(priority=6)], entities=ENTITIES)
+def test_the_action_bar_goes_away_when_nothing_is_selected():
+    panel = _panel([_conflict_item(), _finding_item(priority=6)], entities=ENTITIES)
     try:
-        _select(panel, conflict)
-        assert panel.shortcut_hint.isVisible()
-        panel._toggle_group("suggested")
+        assert panel.action_bar.isVisible()
+        panel.show_group("reference")
         QApplication.processEvents()
         assert panel.selected_item() == {}
-        assert not panel.shortcut_hint.isVisible(), "队列空了还挂着上一项的图例"
+        assert not panel.action_bar.isVisible(), "没有选中的项，还挂着上一项的操作"
+        assert panel.live_actions() == []
     finally:
         panel.close()

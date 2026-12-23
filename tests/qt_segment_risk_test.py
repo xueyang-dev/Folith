@@ -70,12 +70,13 @@ def _view():
 def test_review_page_shows_risk_reasons_and_weights(panel):
     panel.apply(_view())
     assert panel.risk_hint.isVisibleTo(panel)
-    hint = panel.risk_hint.text()
-    assert "审校风险提示" in hint
+    # 这一行只说有几段；是哪几段、为什么，在悬停提示和读屏描述里。
+    assert "审校风险提示" in panel.risk_hint.text()
+    hint = panel.risk_hint.toolTip()
     assert "第 3 段" in hint
     assert "术语违例" in hint
     assert "0.34" in hint
-    body = panel.item_body.toPlainText()
+    body = panel.evidence_body.toPlainText()
     assert "风险原因" in body
     assert "术语违例" in body
     assert "0.34" in body
@@ -88,11 +89,11 @@ def test_review_page_localizes_risk_reasons(panel):
     try:
         i18n.set_language("en")
         panel.apply(_view())
-        hint = panel.risk_hint.text()
-        assert "Review risk" in hint
+        assert "Review risk" in panel.risk_hint.text()
+        hint = panel.risk_hint.toolTip()
         assert "Terminology violation" in hint
         assert "weight 0.34" in hint
-        body = panel.item_body.toPlainText()
+        body = panel.evidence_body.toPlainText()
         assert "Risk reasons" in body
         assert "Terminology violation" in body
     finally:

@@ -7,11 +7,12 @@ from PySide6.QtGui import QBrush
 from folith.workbench_rows import WorkbenchRow
 
 from . import i18n, qa_row_marker, style, theme
+from .workbench_grid import ISSUE_ROLE, MARK_ROLE
 
 _Role = Qt.ItemDataRole
 _CELL_ROLES = frozenset((_Role.DisplayRole, _Role.ForegroundRole, _Role.ToolTipRole,
                          _Role.AccessibleTextRole, _Role.AccessibleDescriptionRole,
-                         _Role.UserRole, _Role.UserRole + 1))
+                         _Role.UserRole, _Role.UserRole + 1, ISSUE_ROLE, MARK_ROLE))
 
 
 class SegmentTableModel(QAbstractTableModel):
@@ -24,6 +25,8 @@ class SegmentTableModel(QAbstractTableModel):
         self._pending_saved: dict = {}
         #: segment index -> unresolved actionable/blocking finding count (#780)
         self._qa_counts: dict[int, int] = {}
+        #: segment index -> (summary of the first open finding, severity)
+        self._qa_notes: dict[int, tuple[str, str]] = {}
         # CX-96 item 5: the description is computed once per rebuild, not on every
         # data() call — the 10k-row scroll cost was the repeated lookups.
         self._descriptions: dict = {}
@@ -32,7 +35,7 @@ class SegmentTableModel(QAbstractTableModel):
     def _update_palette(self) -> None:
         colors = theme.tokens(style.current_theme())
         self._brush = {key: QBrush(style.qcolor(colors[key])) for key in (
-            "text-muted", "text-secondary", "text-primary", "accent", "success", "warning")}
+            "library-ink", "library-ink-2", "library-ink-3")}
         self._untranslated = i18n.tr("（未翻译）")
 
     def rowCount(self, parent=QModelIndex()) -> int:  # noqa: N802
@@ -69,63 +72,38 @@ class SegmentTableModel(QAbstractTableModel):
             return row.index
         if role == _Role.UserRole + 1:
             return row.segment_uid
+        if role == ISSUE_ROLE:
+            return self.issue(row) if column == 2 else None
+        if role == MARK_ROLE:
+            return self.mark(row) if column == 0 else ""
         if role == _Role.AccessibleTextRole and column == 0:
             # W-80: a screen reader announces 「第 N 段」 for the row header, and the
             # full source/target text comes from the other two cells.
             return i18n.tr("第 {v0} 段", v0=row.index + 1)
         if role in (_Role.ToolTipRole, _Role.AccessibleDescriptionRole):
             if column != 0:
-                return None
+                issue = self.issue(row) if column == 2 else None
+                return issue[0] if issue else None
             # W-80: one short description, the same data the visual marker uses.
             return self.row_description(row) or i18n.tr_dynamic(row.status)
         if role in (_Role.DisplayRole, _Role.AccessibleTextRole):
             if column == 0:
-                # #764: four states, each with its own glyph — colour is never the
-                # only carrier.  🔒 locked, ⚠ QA-warning/stale draft, ★ hand-edited,
-                # ✓ reviewed, ● draft pending.
-                if self._qa_counts.get(row.index):
-                    # #780: a QA warning is independent of the review/draft
-                    # state; it always wins the glyph so the row is visible at
-                    # a glance.  Words live in the tooltip/accessible text.
-                    marker = f"{qa_row_marker.QA_MARKER_GLYPH} "
-                elif row.readonly:
-                    marker = "🔒 "
-                elif row.has_draft:
-                    marker = "●"
-                elif row.reviewed or (row.human_edited
-                                      and row.index not in self._pending_saved):
-                    # ✓ means "already dealt with": reviewed, or hand-edited and
-                    # its save acknowledged.  A pending save keeps the row blank
-                    # until the write lands (test_save_acknowledgement_...).
-                    marker = "✓ "
-                else:
-                    marker = ""
-                note = "✎" if row.segment_uid in self._notes else ""
-                return f"{marker}{row.index + 1}{note}"
+                # 只写段号：没问题的段落不标状态，有问题的在译文下面写一句
+                # （ISSUE_ROLE），锁定、草稿、批注是段号后面的小图标（MARK_ROLE）。
+                return str(row.index + 1)
             if column == 1:
                 return row.source or ""
             target = (row.draft_text if row.has_draft else row.target) or ""
             return target if target.strip() else self._untranslated
         if role == _Role.ForegroundRole:
-            if column == 0:
-                key = "text-secondary"
-                if self._qa_counts.get(row.index):
-                    key = "warning"
-                elif row.readonly:
-                    key = "text-muted"
-                elif not row.excluded:
-                    if row.human_edited:
-                        key = "accent"
-                    elif row.reviewed:
-                        key = "success"
-                    elif row.has_draft:
-                        key = "warning"
-                return self._brush[key]
+            key = "library-ink-3" if column == 0 else "library-ink"
             if column == 2:
                 target = (row.draft_text if row.has_draft else row.target) or ""
-                key = ("text-muted" if not target.strip() else
-                       "text-secondary" if row.has_draft else "text-primary")
-                return self._brush[key]
+                if not target.strip():
+                    key = "library-ink-3"
+                elif row.has_draft:
+                    key = "library-ink-2"
+            return self._brush[key]
         return None
 
     def _refresh_descriptions(self, *, only: set | None = None) -> None:
@@ -143,6 +121,32 @@ class SegmentTableModel(QAbstractTableModel):
             if row.index in only:
                 self._descriptions[row.index] = self.row_description(row)
 
+    def issue(self, row: WorkbenchRow) -> tuple[str, str] | None:
+        """这一段要处理的事，一句话和它的颜色；没有就是 ``None``。
+
+        检查项写第一条的说明，还有别的就补上还剩几项；已过期的草稿也要处理
+        （直接提交会盖掉更新的译文）。颜色只是辅助，文字本身说清是什么事。
+        """
+        if row.excluded:
+            return None
+        count = self._qa_counts.get(row.index, 0)
+        if count:
+            summary, severity = self._qa_notes.get(row.index, ("", ""))
+            text = summary or qa_row_marker.description(count)
+            if summary and count > 1:
+                text = i18n.tr("{v0} · 另有 {v1} 项", v0=summary, v1=count - 1)
+            return text, "library-danger" if severity == "blocking" else "library-warn"
+        if row.stale_draft:
+            return i18n.tr("草稿已过期"), "library-warn"
+        return None
+
+    def mark(self, row: WorkbenchRow) -> str:
+        if row.readonly:
+            return "lock"
+        if row.has_draft:
+            return "edit"
+        return "message" if row.segment_uid in self._notes else ""
+
     def row_description(self, row: WorkbenchRow) -> str:
         """Short state words for one row: 已审校 / 有批注 / 草稿已过期.
 
@@ -153,8 +157,16 @@ class SegmentTableModel(QAbstractTableModel):
         count = self._qa_counts.get(row.index, 0)
         if count:
             parts.append(qa_row_marker.description(count))
-        if row.reviewed:
+        if row.index in self._pending_saved:
+            parts.append(i18n.tr("正在保存…"))
+        elif row.reviewed:
             parts.append(i18n.tr("已审校"))
+        elif row.human_edited:
+            parts.append(i18n.tr("人工修改"))
+        if row.readonly:
+            parts.append(i18n.tr("已锁定（只读）"))
+        if row.has_draft and not row.stale_draft:
+            parts.append(i18n.tr("有未提交草稿"))
         if row.segment_uid in self._notes:
             parts.append(i18n.tr("有批注"))
         if row.stale_draft:
@@ -240,7 +252,8 @@ class SegmentTableModel(QAbstractTableModel):
     def qa_count(self, row_index: int) -> int:
         return int(self._qa_counts.get(row_index, 0))
 
-    def set_qa_marks(self, counts: dict[int, int] | None) -> list[int]:
+    def set_qa_marks(self, counts: dict[int, int] | None,
+                     notes: dict[int, tuple[str, str]] | None = None) -> list[int]:
         """Install the QA projection and refresh only the rows it changed.
 
         Called by both update paths (#780): the incremental ``apply_projection``
@@ -250,8 +263,10 @@ class SegmentTableModel(QAbstractTableModel):
         previous = self._qa_counts
         self._qa_counts = {int(index): int(value) for index, value in (counts or {}).items()
                            if int(value) > 0}
+        previous_notes, self._qa_notes = self._qa_notes, dict(notes or {})
         changed = [position for position, row in enumerate(self._rows)
-                   if previous.get(row.index, 0) != self._qa_counts.get(row.index, 0)]
+                   if previous.get(row.index, 0) != self._qa_counts.get(row.index, 0)
+                   or previous_notes.get(row.index) != self._qa_notes.get(row.index)]
         if not changed:
             return []
         self._refresh_descriptions(only={self._rows[p].index for p in changed})

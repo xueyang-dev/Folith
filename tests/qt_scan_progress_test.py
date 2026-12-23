@@ -95,15 +95,16 @@ def test_offer_tips_does_not_reference_removed_controls(app):
         current_page_id=lambda: "translate",
         check_button=SimpleNamespace(tone=lambda: "ok"),
         run_status=object(),
-        view_source_button=SimpleNamespace(isVisible=lambda: True))
+        segment_more_button=SimpleNamespace(isVisible=lambda: True),
+        view_source_button=SimpleNamespace(isHidden=lambda: False))
     marks = SimpleNamespace(showing=lambda: False,
                             offer=lambda tip, anchor: offered.append((tip, anchor)) or True)
     stack = SimpleNamespace(currentWidget=lambda: bench)
     fake = SimpleNamespace(stack=stack, workbench=bench, isVisible=lambda: True,
                            coach_marks=lambda: marks)
     assert window_module.MainWindow._offer_tips(fake, {"status": "idle"}) == "pdf"
-    assert offered[0][1] is bench.view_source_button
-    bench.view_source_button = SimpleNamespace(isVisible=lambda: False)
+    assert offered[0][1] is bench.segment_more_button, "「原位置」在这个「···」里"
+    bench.view_source_button = SimpleNamespace(isHidden=lambda: True)
     assert window_module.MainWindow._offer_tips(fake, {"status": "idle"}) == ""
 
 

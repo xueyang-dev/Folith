@@ -96,6 +96,8 @@ def test_ai_explain_button_is_live_now_that_the_chain_is_wired():
 
     QApplication.instance() or QApplication([])
     panel = ReviewPanel()
+    panel.apply({"queue_items": [{"id": "finding:a", "kind": "finding", "segment_index": 0,
+                                  "summary": "x", "list_group": "must"}]})
     assert not panel.ai_explain_button.isHidden(), (
         "the click -> provider -> result chain exists, so the entry is live again")
     assert hasattr(panel, "set_explainer")
@@ -428,7 +430,7 @@ def test_a_keyless_local_reviewer_still_works():
     assert problem == "", problem
 
 
-def test_collapsing_the_current_group_invalidates_the_explanation():
+def test_leaving_the_current_group_invalidates_the_explanation():
     """CX-80 blocker 2: _rebuild_list bypassed the invalidation."""
     from PySide6.QtWidgets import QApplication
     from folith.qt.review_panel import ReviewPanel
@@ -441,7 +443,7 @@ def test_collapsing_the_current_group_invalidates_the_explanation():
     assert not panel.explain_area.isHidden()
     stale = panel._explain_ticket
 
-    panel._expanded["needs_you"] = False      # collapse the group holding f1
+    panel._group = "suggested"                # leave the group holding f1
     panel._visible = [{"id": "f3"}]
     panel._selected_id = "f1"
     panel.list.blockSignals(True)
@@ -451,7 +453,7 @@ def test_collapsing_the_current_group_invalidates_the_explanation():
     panel._view = {"items": [], "handled": [], "auto": []}
     panel._rebuild_list()
     assert panel.explain_area.isHidden(), (
-        "a collapsed group moved the selection, so the old answer must be gone")
+        "another group moved the selection, so the old answer must be gone")
     assert panel._explain_ticket >= stale
     panel._apply_explanation((stale, {"ok": True, "text": "迟到的 f1"}))
     assert panel.explain_text.toPlainText() == ""

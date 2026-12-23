@@ -261,9 +261,9 @@ def test_review_panel_exposes_the_consistency_repair_entry():
         panel.apply({"job_id": "job-x", "queue_items": []})
         seen = []
         panel.consistencyRepairRequested.connect(lambda: seen.append(True))
-        assert panel.consistency_repair_button.isEnabled()
-        assert panel.consistency_repair_button.toolTip()
-        panel.consistency_repair_button.click()
+        assert panel.consistency_repair_action.isEnabled()
+        assert panel.consistency_repair_action.toolTip()
+        panel.consistency_repair_action.trigger()
         assert seen == [True]
     finally:
         panel.close()

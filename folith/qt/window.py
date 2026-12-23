@@ -42,7 +42,7 @@ from . import i18n, note_save, platform_ui, preferences, update_check, book_bibl
 from . import xliff_io, reveal_path
 from . import adapter, current_export, delivery_notes as _delivery_notes
 from . import _save_timing
-from . import home_refresh, import_completion, popup_guard
+from . import home_refresh, import_completion, popup_guard, title_bar
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin, _WorkbenchSaveFlowMixin
 from . import bootstrap, setup_launch
@@ -764,19 +764,10 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         仍可拖动。内容只往下让出安全区的高度（``_sync_safe_area``），外壳的底色铺满。
         """
         platform_ui.configure_title_bar(self, self._sync_safe_area)
+        title_bar.ButtonKeeper(self)
 
     def _sync_safe_area(self) -> None:
-        handle = self.windowHandle()
-        top = handle.safeAreaMargins().top() if handle is not None else 0
-        # 所有页面都铺到窗口边。系统按钮在左上角：有侧栏时由侧栏让开；工作台没有侧栏、
-        # 从右到左时侧栏在另一边，就由页面自己在上面留一条同色的底。
-        page, rtl = self.stack.currentWidget(), self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        bare = page is self.workbench
-        self.sheet.set_top(top if bare or rtl else 0, "bg-surface" if bare
-                           else "bg-library" if page is self.home else "bg-page")
-        self.home.set_top_inset(top)
-        self._drag_height = top if bare or not top else HomeView.HEADER_HEIGHT
-        platform_ui.hide_window_title(self)
+        title_bar.sync(self)
 
     def _system_dark(self) -> bool:
         return style_module.system_is_dark()
@@ -4285,9 +4276,10 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             status = str((runtime or {}).get("status") or "")
             if status in views_module.RUNNING_STATUSES:
                 candidates.append(("translate", bench.run_status))
-            # 原页入口是检查器里的「原位置」；它只在选中段落后才可见。
-            if getattr(bench, "_pdf_ok", False) and bench.view_source_button.isVisible():
-                candidates.append(("pdf", bench.view_source_button))
+            # 原页入口是右侧栏「···」里的「原位置」；它只在选中段落后才有。
+            if (getattr(bench, "_pdf_ok", False) and bench.segment_more_button.isVisible()
+                    and not bench.view_source_button.isHidden()):
+                candidates.append(("pdf", bench.segment_more_button))
         for tip, anchor in candidates:
             if marks.offer(tip, anchor):
                 return tip

@@ -1,10 +1,9 @@
-"""Decision-workspace slice: the compact overview strip and the no-empty-detail rules.
+"""Decision-workspace slice: the queue counts and the no-empty-detail rules.
 
 These pin the presentation-layer behaviour added by the Intelligent QA decision
-workspace redesign:
-  * the top overview shows the same numbers the projection reports, and never
-    turns a disabled capability into a fake zero;
-  * "requires attention" is visually emphasised only when it is non-zero;
+workspace redesign (0.9.0 moved the overview numbers into the left-hand rows):
+  * the rows show the same numbers the projection reports, and never turn a
+    disabled capability into a fake zero;
   * when the only content is automatic-handling records, the audit group opens
     so the detail area is not left blank.
 """
@@ -46,36 +45,23 @@ def _auto_item(key: str) -> dict:
     }
 
 
-def test_overview_reports_projection_counts(qapp):
+def test_rows_report_projection_counts(qapp):
     panel = rp.ReviewPanel()
     panel.apply(_view(group_counts={"must": 2, "suggested": 3,
                                     "reference": 1, "auto": 0}))
-    assert panel.overview.value("must") == "2"
-    assert panel.overview.value("suggested") == "3"
-    assert panel.overview.value("reference") == "1"
-    # triage off (#767): the cell folds away instead of printing a third
-    # 「未启用」; it never shows a fake 0 for a disabled capability either.
-    assert panel.overview.cell("auto").isVisible() is False
-    assert panel.overview.value("auto") != "0"
+    assert [panel.nav[key].count() for key in ("must", "suggested", "reference")] == [2, 3, 1]
+    # triage off (#767): the row is not there at all — no 「未启用」, no fake 0.
+    assert panel.nav["auto"].isHidden()
 
 
-def test_overview_auto_count_only_when_triage_on(qapp):
+def test_auto_row_appears_only_when_triage_is_on(qapp):
     panel = rp.ReviewPanel()
     panel.apply(_view(qa_triage_enabled=True,
                       auto_handled_items=[_auto_item("a"), _auto_item("b")],
                       group_counts={"must": 1, "suggested": 0,
                                     "reference": 0, "auto": 2}))
-    assert panel.overview.value("auto") == "2"
-
-
-def test_requires_attention_is_emphasised_only_when_nonzero(qapp):
-    panel = rp.ReviewPanel()
-    panel.apply(_view(group_counts={"must": 0, "suggested": 1,
-                                    "reference": 0, "auto": 0}))
-    assert panel.overview._values["must"].property("emphasis") == "default"
-    panel.apply(_view(group_counts={"must": 4, "suggested": 0,
-                                    "reference": 0, "auto": 0}))
-    assert panel.overview._values["must"].property("emphasis") == "danger"
+    assert not panel.nav["auto"].isHidden()
+    assert panel.nav["auto"].count() == 2
 
 
 def test_audit_only_state_opens_the_audit_group(qapp):
@@ -86,16 +72,17 @@ def test_audit_only_state_opens_the_audit_group(qapp):
                                     "reference": 0, "auto": 1}))
     # No human-actionable items, so nothing is in the keyboard cycle, but the
     # audit group must be open so the automatic record is reachable.
-    assert panel._expanded["auto"] is True
+    assert panel._group == "auto"
     assert panel._visible == []
     assert panel.list.count() > 0
 
 
 def test_large_collapsed_group_does_not_build_a_widget_per_finding(qapp):
-    """Large-queue rule: a collapsed group must not create one list row per finding.
+    """Large-queue rule: only the open group has rows.
 
-    Only expanded groups render rows, so a book-length task with thousands of
-    suggestions in a collapsed group keeps the left list cheap.
+    A book-length task with thousands of suggestions opens on 「必须处理」 and
+    does not pay for the others; opening the big group creates plain list rows
+    (drawn by a delegate), never one widget per finding.
     """
     panel = rp.ReviewPanel()
     many = [{
@@ -116,8 +103,10 @@ def test_large_collapsed_group_does_not_build_a_widget_per_finding(qapp):
         "queue_items": must + many,
         "handled_items": [], "auto_handled_items": [], "qa_triage_enabled": False,
     })
-    # must(1) expands to one row; suggested(2000) is collapsed -> header only.
-    assert panel.list.count() < 10, panel.list.count()
+    assert panel.list.count() == 1, panel.list.count()
+    panel.show_group("suggested")
+    assert panel.list.count() == 2000
+    assert all(panel.list.itemWidget(panel.list.item(row)) is None for row in range(2000))
 
 
 def _finding(fid, severity="actionable", group="suggested", **extra):
@@ -165,21 +154,22 @@ def test_handled_only_state_keeps_the_detail_pane_useful(qapp):
         handled_items=[_finding("finding:h", severity="informational",
                                 group="reference", handled=True,
                                 decision_label="确认问题存在")]))
-    assert panel._expanded["reference"] is True
+    assert panel._group == "reference"
     assert panel.selected_item().get("id") == "finding:h"
     assert panel.item_body.toPlainText().strip() != ""
 
 
-def test_large_audit_only_task_stays_collapsed(qapp):
-    """A huge audit-only task must not build one card per record on open: the
-    auto-expand convenience is capped, so it stays collapsed with the count."""
+def test_large_audit_only_task_builds_no_widget_per_record(qapp):
+    """A huge audit-only task must not build one card per record on open:
+    the records are plain rows, and the count is on the left-hand row."""
     panel = rp.ReviewPanel()
     panel.apply(_view(qa_triage_enabled=True,
                       auto_handled_items=[_auto_item(f"k{i}") for i in range(500)],
                       group_counts={"must": 0, "suggested": 0,
                                     "reference": 0, "auto": 500}))
-    assert panel._expanded["auto"] is False
-    assert panel.list.count() <= 2  # header only, no per-record widgets
+    assert panel.nav["auto"].count() == 500
+    assert all(panel.list.itemWidget(panel.list.item(row)) is None
+               for row in range(panel.list.count()))
 
 
 def _audit_view(disposition="auto_resolvable", committed=True,
@@ -274,8 +264,14 @@ def test_short_content_body_height_is_bounded(qapp):
     panel.apply(_view(group_counts={"must": 1, "suggested": 0, "reference": 0, "auto": 0},
                       queue_items=[item]))
     assert panel.select_item_id("finding:s")
+    panel.show()
+    for _ in range(4):
+        qapp.processEvents()
     # 内容自适应：短内容不会撑满整个工作区高度。
-    assert panel.item_body.height() <= 420
+    try:
+        assert panel.item_body.height() <= 420
+    finally:
+        panel.close()
 
 
 def test_missing_target_is_explicit_and_edit_is_primary(qapp):
@@ -285,45 +281,37 @@ def test_missing_target_is_explicit_and_edit_is_primary(qapp):
     panel.apply(_view(queue_items=[item], group_counts={"must": 0, "suggested": 1,
                                                        "reference": 0, "auto": 0}))
     assert "（未翻译）" in panel.item_body.toPlainText()
-    assert "<mark>" not in panel._translation_html(item)
+    assert "background-color" not in panel._translation_html(item), "界面文字里不标问题位置"
     assert panel.edit_button.property("kind") == "primary"
     assert panel.confirm_button.property("kind") != "primary"
-    assert "没有额外证据" in panel.evidence_body.toPlainText()
+    assert panel.evidence_toggle.isHidden(), "没有证据就没有这一行，不写「没有证据」"
 
 
-def test_evidence_inspector_yields_space_only_when_empty(qapp):
-    panel = rp.ReviewPanel()
-    item = _finding("evidence", source="Source", target="译文")
-    counts = {"must": 0, "suggested": 1, "reference": 0, "auto": 0}
-    panel.apply(_view(queue_items=[item], group_counts=counts))
-    assert panel.evidence_area.maximumWidth() == 200
-    item["decision_label"] = "确认已解决"
-    panel.apply(_view(queue_items=[item], group_counts=counts))
-    assert panel.evidence_area.minimumWidth() == 280
-    assert "确认已解决" in panel.evidence_body.toPlainText()
-
-
-def test_evidence_toggle_can_reopen_wide_inspector_and_switch_narrow(qapp):
+def test_evidence_is_one_row_with_its_count_and_opens_below(qapp):
+    """证据不再占右边一栏：正文下面一行，写着几条，点开就在下面。"""
     panel = rp.ReviewPanel()
     item = _finding("toggle", source="Source", target="译文")
+    counts = {"must": 0, "suggested": 1, "reference": 0, "auto": 0}
     panel.resize(1280, 900)
-    panel.apply(_view(queue_items=[item], group_counts={"suggested": 1}))
+    panel.apply(_view(queue_items=[item], group_counts=counts))
     panel.show()
     qapp.processEvents()
-    # #767: an inspector with nothing but the title's own segment count starts
-    # folded, and the switch is how the user gets it back.
-    assert not panel.evidence_area.isVisible()
-    panel.evidence_toggle.click()
-    assert panel.evidence_area.isVisible()
-    panel.evidence_toggle.click()
-    assert not panel.evidence_area.isVisible()
-    panel.evidence_toggle.click()
-    assert panel.evidence_area.isVisible()
-    panel.resize(980, 900)
+    assert panel.evidence_toggle.isHidden()
+    item["decision_label"] = "确认已解决"
+    panel.apply(_view(queue_items=[item], group_counts=counts))
     qapp.processEvents()
-    assert panel.workspace_area.isVisible() and not panel.evidence_area.isVisible()
+    assert panel.evidence_toggle.isVisible() and "1" in panel.evidence_toggle.value()
+    assert not panel.evidence_area.isVisible()
     panel.evidence_toggle.click()
-    assert panel.evidence_area.isVisible() and not panel.workspace_area.isVisible()
+    assert panel.evidence_area.isVisible()
+    assert "确认已解决" in panel.evidence_body.toPlainText()
+    assert panel.evidence_area.y() >= panel.evidence_toggle.geometry().bottom()
+    panel.resize(700, 900)
+    qapp.processEvents()
+    assert panel.evidence_area.isVisible() and panel.workspace_area.isVisible(), \
+        "窄窗口里正文和证据还是同一栏，不用来回切"
+    panel.evidence_toggle.click()
+    assert not panel.evidence_area.isVisible()
     panel.close()
 
 
@@ -429,15 +417,15 @@ def test_blocking_item_prefers_edit_and_keeps_last_record_accessible(qapp):
     assert panel.edit_button.property("kind") == "primary"
     assert panel.confirm_button.property("kind") != "primary"
     assert "不会修改译文" in panel.hint.text()
-    assert panel._hint_cells["review_apply"].isHidden()
+    assert "review_apply" not in panel.live_actions()
     panel.apply(_view(handled_items=[dict(item, handled=True, decision_label="已解决")],
                       group_counts={"reference": 1}))
     assert panel.selected_item()["id"] == "f"
     assert panel.edit_button.isVisibleTo(panel)
     assert "已解决" in panel.evidence_body.toPlainText()
-    assert panel.item_chip.text() == "已处理"
+    assert "已处理" in panel.item_meta.text()
     assert panel.confirm_button.isHidden()
-    assert panel._hint_cells["review_confirm"].isHidden()
+    assert "review_confirm" not in panel.live_actions()
     requests = []
     panel.reviewRequested.connect(requests.append)
     panel.review_button.click()
