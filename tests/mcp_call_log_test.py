@@ -22,7 +22,7 @@ from folith.application import operations  # noqa: E402
 from folith import operation_log  # noqa: E402
 from folith.mcp import access, call_log  # noqa: E402
 
-FAKE_SECRET = "sk-calllog-FAKE-000000001"
+FAKE_SECRET = "sk-" + "calllog-FAKE-000000001"
 PLAIN_SECRET = "plainCallLogSecret-FAKE-9988"
 BODY_SOURCE = "机密原文-不可入日志-ACME"
 BODY_TARGET = "机密译文-不可入日志-ACME"

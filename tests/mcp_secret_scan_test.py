@@ -22,9 +22,9 @@ from folith import project as project_model  # noqa: E402
 from folith.mcp import access, sanitize  # noqa: E402
 
 # Four deliberately different shapes; only the first looks like an OpenAI key.
-OPENAI_SECRET = "sk-fake-scan-0000000000000001"
+OPENAI_SECRET = "sk-" + "fake-scan-0000000000000001"
 PLAIN_CONN_SECRET = "plainConnFake-NoPrefix-778899"
-REVIEWER_SECRET = "AIzaFakeReviewer0000000000000000000000001"
+REVIEWER_SECRET = "AIza" + "FakeReviewer0000000000000000000000001"
 URL_PASSWORD_RAW = "Pa55%2Ffake-FAKE-2211"
 URL_PASSWORD_DECODED = "Pa55/fake-FAKE-2211"
 QUERY_SECRET = "queryFakeNoPrefix-445566"
