@@ -12,7 +12,7 @@
 - 任务状态文件损坏时，任务不再启动，原文件保留，不调用模型。
 
 ### 新功能
-- **译页翻译社**：新视图（侧栏「译社」）按角色展示任务进展。
+- **译页翻译社**：新视图，按角色展示任务进展。在「设置 › 通用 › 工作界面」中选择「译社」，下次打开任务时生效。
 - **全书设定集**：汇总全书的人名、地名、术语与概念，可接受候选；自动锁定与人工确认分开标示。
 - **称谓与身份规则**：人物关系和称呼方式会进入翻译提示。
 - **修改设定先预览**：应用前列出受影响的段落，确认后才改（命令行）。
@@ -56,7 +56,7 @@ This release adds the Folio Editorial Studio and the Book Bible: see what the tr
 - A damaged task state file now stops the task, keeps the file, and makes no model call.
 
 ### New
-- **Folio Editorial Studio**: a view of task progress by role (“Editorial Studio” in the sidebar).
+- **Folio Editorial Studio**: a view of task progress by role. Choose “Editorial Studio” under Settings › General › Workspace; it applies the next time you open a task.
 - **Book Bible**: people, places, terms and concepts across the whole book, with candidate acceptance. Auto-locked and human-confirmed entries are labelled separately.
 - **Address and identity rules**: relationships and forms of address are passed to the translation prompt.
 - **Preview before changing the bible**: see the affected segments and confirm before anything changes (command line).
