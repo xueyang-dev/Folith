@@ -361,3 +361,29 @@ def test_reserved_request_finishes_after_cap_latch_and_unsent_slot_refunds(task)
     assert usage.tracked_call(ok, {}, role="translation")(
         "p", "k", "m", "s", "u") == "ok"
     assert usage_caps.status(JOB)["calls"] == 1
+
+
+def test_counter_read_survives_a_windows_replacement_collision(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from folith.storage import atomic_file
+
+    counter = tmp_path / usage_caps.COUNTER_FILE
+    counter.write_text('{"max_calls": 2, "calls": 1}', encoding="utf-8")
+    monkeypatch.setattr(usage_caps, "_path", lambda _job_id: counter)
+    monkeypatch.setattr(atomic_file, "_WINDOWS", True)
+    attempts = []
+
+    @contextmanager
+    def reader(path, encoding="utf-8"):
+        attempts.append(path)
+        if len(attempts) == 1:
+            error = PermissionError(13, "sharing violation")
+            error.winerror = 32
+            raise error
+        with open(path, encoding=encoding) as stream:
+            yield stream
+
+    monkeypatch.setattr(atomic_file, "shared_text_reader", reader)
+    assert usage_caps.status("job")["calls"] == 1
+    assert len(attempts) == 2

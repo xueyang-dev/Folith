@@ -135,8 +135,9 @@ def _locked(job_id: str):
 def _read(job_id: str) -> Optional[Dict[str, Any]]:
     """The counter file, or ``None`` when there is none."""
     try:
-        with open(_path(job_id), encoding="utf-8") as stream:
-            data = json.load(stream)
+        # Polls read this without the lock while workers replace it; on Windows
+        # a plain open() then fails with PermissionError.
+        data = json.loads(atomic_file.read_shared_text(_path(job_id)))
     except FileNotFoundError:
         return None
     except ValueError as exc:
