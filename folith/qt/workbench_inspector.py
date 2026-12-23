@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QP
 from . import (adapter, components, i18n, icons, note_save, platform_ui, segment_assist,
                segment_lock_ui, style as style_module, theme as theme_module, tm_propagation,
                workbench_toolbar)
+from .fitting_placeholder import FittingPlaceholder
 
 SPACE = theme_module.SPACE
 #: 右侧栏的左右留白；上边距让标题与工具栏里的控件在同一条线上。
@@ -327,7 +328,7 @@ def _ask_box(bench) -> QFrame:
     column.setSpacing(SPACE["xs"])
     field = bench.assist_input = QLineEdit()
     field.setObjectName("askInput")
-    field.setPlaceholderText(i18n.tr('问这一段，或说想怎么改'))
+    FittingPlaceholder(field, i18n.tr('问这一段，或说想怎么改'), i18n.tr('提问'))
     field.setToolTip(i18n.tr('选中一句后直接输入问题或重译要求'))
     field.setAccessibleName(i18n.tr('AI 指令输入'))
     field.setMinimumWidth(160)

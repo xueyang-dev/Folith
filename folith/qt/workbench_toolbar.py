@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLayout, QMenu, QPushButton,
                                QToolButton, QVBoxLayout, QWidget)
 
 from . import components, i18n, icons, style as style_module, theme as theme_module
+from .fitting_placeholder import FittingPlaceholder
 
 HEIGHT = 52
 #: 表格、工具栏和底栏共用的左右留白：左边对齐段号，右边对齐译文的末端。
@@ -146,21 +147,39 @@ class MirrorMenu:
 
 
 class _Search(components.SearchBar):
-    """灰底搜索框。平时按占位文字的长度占位，表格变窄时它先收窄。"""
+    """灰底搜索框。平时按完整提示的长度占位，表格变窄时它先收窄，提示随之换成短的。"""
 
     def __init__(self, scope: QWidget) -> None:
         super().__init__(i18n.tr('搜索原文、译文或段号'), action="find", shortcut_scope=scope)
         self.setProperty("library", "true")
         self.setAccessibleName(i18n.tr('搜索原文、译文或段号'))
-        self.setToolTip(i18n.tr('搜索原文或译文，或输入段号'))
+        self.setToolTip(
+            f"{i18n.tr('搜索原文或译文，或输入段号')} ({components.key_hint_text('find')})")
         self.setFixedHeight(theme_module.CONTROL["md"])
         self.setMinimumWidth(SEARCH_MIN)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self._prompt = FittingPlaceholder(
+            self, i18n.tr('搜索原文、译文或段号'), i18n.tr('搜索'),
+            room=lambda text: self.width() - self._chrome(text), changed=self._sync_hint)
+
+    def _whole(self, text: str) -> bool:
+        return text == i18n.tr('搜索原文、译文或段号')
+
+    def _chrome(self, text: str) -> int:
+        """提示以外占掉的宽度：32 是前面的放大镜；末尾是两边的空隙，写整句时还有键帽。"""
+        return 32 + 16 + (self.hint.sizeHint().width() + 8 if self._whole(text) else 0)
+
+    def _sync_hint(self, *args) -> None:
+        """窄到只能写短句时，键帽先让位。"""
+        super()._sync_hint(*args)
+        if not self._whole(self.placeholderText()):
+            self.hint.hide()
+            self.setTextMargins(0, 0, 0, 0)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt naming
-        text = self.fontMetrics().horizontalAdvance(self.placeholderText())
-        # 32 = 前面的放大镜；末尾是键帽和两边的空隙。
-        width = text + 32 + self.hint.sizeHint().width() + 24
+        # 始终按完整提示算，不看眼下写的是哪一句，宽度才不会来回跳。
+        whole = self._prompt.choices[0]
+        width = self.fontMetrics().horizontalAdvance(whole) + self._chrome(whole)
         return QSize(max(SEARCH_WIDTH, width), self.height())
 
 
