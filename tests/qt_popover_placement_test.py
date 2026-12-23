@@ -11,6 +11,7 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 from folith.qt import components, i18n
+from folith.qt.layout_direction import set_layout_direction
 
 #: 浮层自己的矩形四周有一圈透明的投影留白。
 SHADOW = 11
@@ -30,7 +31,7 @@ def read_in(qt_app):
     """换界面语言和书写方向；``client`` 会先把语言设回中文，所以要在它之后调用。"""
     def apply(code):
         i18n.set_language(code)
-        qt_app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if i18n.is_rtl()
+        set_layout_direction(qt_app, Qt.LayoutDirection.RightToLeft if i18n.is_rtl()
                                   else Qt.LayoutDirection.LeftToRight)
     yield apply
     apply("zh-CN")

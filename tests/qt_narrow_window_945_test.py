@@ -17,6 +17,7 @@ from PySide6.QtGui import QFont, QFontMetrics  # noqa: E402
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
 from folith.qt import i18n, stage as stage_model, style, workbench_footer  # noqa: E402
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 from folith.qt.setup_panel import TaskSetupPanel  # noqa: E402
 from folith.qt.workbench_header import WorkbenchHeader  # noqa: E402
 from tests.qt_review_layout_a11y_test import _item, _panel  # noqa: E402
@@ -34,7 +35,7 @@ def app():
     style.set_current_theme(before)
     app.setStyleSheet(sheet)
     app.setFont(font)
-    app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(app, Qt.LayoutDirection.LeftToRight)
     i18n.set_language("zh-CN")
 
 
@@ -45,7 +46,7 @@ def _settle(app) -> None:
 
 def _speak(app, language: str) -> None:
     i18n.set_language(language)
-    app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if language == "ar"
+    set_layout_direction(app, Qt.LayoutDirection.RightToLeft if language == "ar"
                            else Qt.LayoutDirection.LeftToRight)
 
 
