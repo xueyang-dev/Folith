@@ -11398,12 +11398,11 @@ def save_source(job_id, file_bytes):
     payload = bytes(file_bytes or b"")
     temp = d / f".source.bin.{uuid.uuid4().hex}.tmp"
     temp.write_bytes(payload)
-    temp.replace(target)
+    _atomic_file.replace_file(temp, target)
 
 
 def load_source(job_id):
-    p = job_dir(job_id) / "source.bin"
-    return p.read_bytes() if p.is_file() else None
+    return _atomic_file.read_shared_bytes_or_none(job_dir(job_id) / "source.bin")
 
 
 @_serialized_job_mutation
