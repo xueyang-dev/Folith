@@ -12,7 +12,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, QSettings, Qt  # noqa: E402
+from PySide6.QtGui import QFont, QFontMetrics  # noqa: E402
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
 from folith.qt import i18n, stage as stage_model, style, workbench_footer  # noqa: E402
@@ -181,7 +182,8 @@ def _header(app, width: int) -> WorkbenchHeader:
     header.start_button.hide()
     header.pause_button.hide()
     header.run_status.hide()
-    header.stage_action_button.setText(i18n.tr('继续处理 {v0} 个必须处理的问题', v0=2))
+    header.stage_action_button.setText(i18n.tr('继续处理 {v0} 个必须处理的问题', v0=2),
+                                       i18n.tr('处理（{v0}）', v0=2))
     header.stage_action_button.show()
     header.resize(width, header.HEIGHT)
     header.show()
@@ -191,7 +193,7 @@ def _header(app, width: int) -> WorkbenchHeader:
 
 @pytest.mark.parametrize("language", LANGS)
 def test_steps_shrink_to_numbers_before_the_main_button_loses_its_words(app, language):
-    """窄到放不下时步骤先只写序号，主按钮仍读得出要做什么；拉宽后名字都回来。"""
+    """窄到连短句都放不下时步骤只写序号，主按钮仍写全短句；拉宽后名字都回来。"""
     _speak(app, language)
     header = _header(app, 2000)
     steps, action = header.stage_bar.steps, header.stage_action_button
@@ -201,17 +203,167 @@ def test_steps_shrink_to_numbers_before_the_main_button_loses_its_words(app, lan
     margins = header.layout().contentsMargins()
     header.setMinimumWidth(0)
     header.resize(margins.left() + header.TITLE_ROOM[0] + header.stage_bar.full_width()
-                  + header._tail_floor() + 2 * header.layout().spacing() + margins.right(),
-                  header.HEIGHT)
+                  + header._tail_need(brief=True) + 2 * header.layout().spacing()
+                  + margins.right() - 1, header.HEIGHT)
     _settle(app)
     assert [button.visible_label() for button in steps.values()] == ["1", names[1], "3", "4"]
-    assert action.width() >= min(header.ACTION_ROOM, action.sizeHint().width())
+    assert action.shown() == i18n.tr('处理（{v0}）', v0=2)
+    assert action.width() >= action.width_for(True)
     assert header.title_label.width() >= header.TITLE_ROOM[1]
     assert steps["review"].accessibleName(), "名字仍在读屏名称和提示里"
     header.resize(2000, header.HEIGHT)
     _settle(app)
     assert [button.visible_label() for button in steps.values()] == names, "拉宽后要能回来"
     header.close()
+
+
+#: 审校投影会推荐的每一种动作（中文原文，和 ``workbench_view._primary_action`` 一致）。
+ACTIONS = (("handle_finding", "继续处理 12 个必须处理的问题"), ("handle_finding", "检查 12 个建议"),
+           ("review_segments", "重试失败的 12 段"), ("review_segments", "重新审校 12 段"),
+           ("review_segments", "审校尚未完成的 12 段"))
+
+
+def _recommended(kind: str, label: str) -> dict:
+    return stage_model._action({"primary_action": {
+        "kind": kind, "label": label, "item_id": "f1", "segment_ids": [1]}}, {}, stage_model.REVIEW)
+
+
+@pytest.fixture()
+def wide_font(app, monkeypatch):
+    """每个字宽 1.3 倍：Windows 的界面字体比 macOS 宽，这里再多留一些。"""
+    plain = style.font_for
+
+    def wide(*args, **kwargs):
+        font = QFont(plain(*args, **kwargs))
+        font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 130)
+        return font
+
+    monkeypatch.setattr(style, "font_for", wide)
+    sample = "Resolve required issues"
+    ratio = (QFontMetrics(wide("light")).horizontalAdvance(sample)
+             / QFontMetrics(plain("light")).horizontalAdvance(sample))
+    assert 1.25 < ratio < 1.4, ratio
+    app.setFont(wide("light"))
+    style.apply_theme(app, "light")
+
+
+#: 打开过准备页后窗口最窄 836；没打开过时能到 720，那里只按系统字体的宽度查。
+@pytest.mark.parametrize(("width", "font"), ((836, "wide_font"), (720, "app")))
+@pytest.mark.parametrize("language", LANGS)
+def test_the_main_button_says_the_action_and_the_count_in_a_narrow_window(
+        request, make, language, width, font):  # noqa: F811
+    request.getfixturevalue(font)
+    view = make(language, width=width)
+    button = view.stage_action_button
+    actions = [_recommended(*action) for action in ACTIONS] + [
+        stage_model._action({}, {}, stage_model.REVIEW),
+        stage_model._action({}, {"can_deliver": True}, stage_model.DELIVER)]
+    for action in actions:
+        view._stage_action = action
+        view._sync_stage_action()
+        _settle(QApplication.instance())
+        full, short, shown = action["label"], action["short_label"], button.shown()
+        assert button.isVisible() and short
+        assert shown in (full, short), (shown, button.width())
+        assert button.width() >= button.width_for(shown != full), "字没有写全"
+        assert view.header.rect().contains(
+            QRect(button.mapTo(view.header, QPoint(0, 0)), button.size()))
+        if "12" in full:
+            assert "12" in shown
+        assert button.toolTip() == button.accessibleName() == full
+
+
+@pytest.mark.parametrize("language", LANGS)
+def test_the_main_button_says_the_whole_sentence_when_there_is_room(make, wide_font, language):  # noqa: F811
+    view = make(language, width=836)
+    view._stage_action = action = _recommended(*ACTIONS[0])
+    view._sync_stage_action()
+    for width, whole in ((1700, True), (836, False), (1700, True)):
+        view.resize(width, 860)
+        _settle(QApplication.instance())
+        assert view.stage_action_button.shown() == action["label" if whole else "short_label"]
+
+
+def test_every_recommended_review_action_has_a_short_form():
+    """``_primary_action`` 换了说法、短句没跟上时，这里先失败。"""
+    from folith import workbench_view
+
+    item = {"id": "x", "severity": "blocking"}
+    ready = {"failed_segment_ids": [], "stale_segment_ids": [], "missing_segment_ids": []}
+    cases = [(dict(ready, failed_segment_ids=[1, 2]), {}, []),
+             (dict(ready, stale_segment_ids=[1, 2]), {}, []),
+             (dict(ready, missing_segment_ids=[1, 2]), {}, []),
+             (ready, {"blocking": 2}, [item]),
+             (ready, {"actionable": 2}, [dict(item, severity="actionable")])]
+    for readiness, counts, items in cases:
+        primary = workbench_view._primary_action(readiness, counts, items)
+        short = _recommended(primary["kind"], primary["label"])["short_label"]
+        assert "2" in short and len(short) < len(primary["label"])
+
+
+# ---- 首次引导 -----------------------------------------------------------------
+@pytest.fixture()
+def guide(app, monkeypatch, tmp_path):
+    from folith.qt import adapter, dialog_fit, dialogs, onboarding, preferences
+    from folith.qt.workers import TaskRunner
+
+    store = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(preferences, "settings", lambda: store)
+    monkeypatch.setattr(adapter.core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(adapter.core, "load_ocr_online_config", lambda *a, **k: {})
+    opened = []
+
+    def build(language: str, area: QRect):
+        monkeypatch.setattr(dialog_fit, "available_area", lambda _widget: area)
+        _speak(app, language)
+        form = dialogs.EngineDialog(adapter.EngineConfig(), TaskRunner())
+        wizard = onboarding.WelcomeDialog(form)
+        opened.extend((wizard, form))
+        wizard.show()
+        wizard.go(1)
+        _settle(app)
+        return wizard, form.connection_library
+
+    yield build
+    for window in opened:
+        window.close()
+        window.deleteLater()
+    app.processEvents()
+
+
+@pytest.mark.parametrize("language", LANGS)
+def test_the_connect_step_opens_tall_enough_to_need_no_scrolling(guide, language):
+    wizard, library = guide(language, QRect(0, 0, 2400, 1400))
+    assert library.editor_scroll.verticalScrollBar().maximum() == 0
+    assert _on_screen(library.models, wizard).height() == library.models.height()
+    # 只加到够用：滚动区里最多空出一行。
+    spare = library.editor_scroll.height() - library.editor_scroll.widget().sizeHint().height()
+    assert spare <= library.models.height()
+
+
+@pytest.mark.parametrize("language", ("zh-CN", "fr", "ar"))
+def test_a_short_screen_scrolls_the_connect_step_and_shows_there_is_more(app, guide, language):
+    area = QRect(0, 0, 1600, 640)
+    wizard, library = guide(language, area)
+    assert area.contains(wizard.frameGeometry())
+    bar, fade = library.editor_scroll.verticalScrollBar(), library.editor_fade
+    assert bar.maximum() > 0 and fade.edges() == (False, True), "下沿淡出：下面还有"
+    bar.setValue(bar.maximum())
+    _settle(app)
+    assert fade.edges() == (True, False)
+    assert _on_screen(library.models, wizard).height() == library.models.height()
+
+
+@pytest.mark.parametrize("language", LANGS)
+def test_guide_step_names_wrap_instead_of_being_cut(app, wide_font, guide, language):  # noqa: F811
+    wizard, _library = guide(language, QRect(0, 0, 2400, 1400))
+    for index in range(4):
+        wizard.go(index)
+        _settle(app)
+        for _number, name in wizard.step_labels:
+            advance = name.fontMetrics().horizontalAdvance
+            assert max(advance(word) for word in name.text().split()) <= name.width()
+            assert name.height() >= name.heightForWidth(name.width())
 
 
 # ---- 审校页 -------------------------------------------------------------------

@@ -417,6 +417,8 @@ class ConnectionLibrary(QWidget):
         self.editor.setWindowFlags(Qt.WindowType.Widget)
         self.editor_title.hide()
         self.cancel_button.hide()
+        # 屏幕矮、要滚动时，看得出下面还有。
+        self.editor_fade = components.scroll_fade(self.editor_scroll)
         self.editor.show()
 
     def close_editor(self):

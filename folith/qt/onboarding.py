@@ -20,11 +20,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+    QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from . import components
-from . import i18n, platform_ui
+from . import dialog_fit, i18n, platform_ui
 from . import icons
 from . import style as style_module
 from . import theme as theme_module
@@ -118,7 +118,7 @@ class WelcomeDialog(QDialog):
         self.setWindowTitle(i18n.tr('欢迎使用 Folith'))
         self.setModal(True)
         self.resize(860, 600)
-        self._connected = False
+        self._connected = self._sized = False
 
         # ---- 左侧步骤 ----
         side = QFrame()
@@ -134,12 +134,21 @@ class WelcomeDialog(QDialog):
         logo.setPixmap(branding.app_icon().pixmap(QSize(48, 48)))
         side_layout.addWidget(logo)
         side_layout.addSpacing(theme_module.SPACE["md"])
-        self.step_labels: list[QLabel] = []
+        # 序号单独一列：长的步骤名（法语第 4 步）换行后和上一行的字对齐，不会被侧栏切掉。
+        steps = QGridLayout()
+        side_layout.addLayout(steps)
+        steps.setHorizontalSpacing(theme_module.SPACE["sm"])
+        steps.setVerticalSpacing(theme_module.SPACE["sm"])
+        steps.setColumnStretch(1, 1)
+        self.step_labels: list[tuple[QLabel, QLabel]] = []
         for index, (_key, label) in enumerate(self.STEPS):
-            item = QLabel(f"{index + 1}　{i18n.tr(label)}")
-            item.setObjectName("onboardingStep")
-            side_layout.addWidget(item)
-            self.step_labels.append(item)
+            number, name = QLabel(str(index + 1)), QLabel(i18n.tr(label))
+            for column, item in enumerate((number, name)):
+                item.setObjectName("onboardingStep")
+                item.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeading)
+                steps.addWidget(item, index, column)
+            name.setWordWrap(True)
+            self.step_labels.append((number, name))
         side_layout.addStretch(1)
         privacy = QLabel(i18n.tr('所有文档和密钥都只保存在这台{v0}上。', v0=platform_ui.device_name()))
         privacy.setObjectName("hint")
@@ -295,14 +304,42 @@ class WelcomeDialog(QDialog):
         column.addStretch(1)
         return page
 
+    # ---- 大小 ----
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        if not self._sized:
+            self._sized = True
+            self.resize(self.width(), self.height() + self._connect_shortfall())
+            dialog_fit.fit_to_screen(self, recenter=True)
+
+    def _connect_shortfall(self) -> int:
+        """「连接模型」一步还差多高才能不滚动就看全：它是四步里最高的。"""
+        page = self.stack.widget(1)
+        scroll = self.form.connection_library.editor_scroll
+        page.resize(self.stack.size())
+        widget = scroll
+        chain = []
+        while widget is not None and widget is not self.stack:
+            chain.append(widget)
+            widget = widget.parentWidget()
+        # 这一页还没显示过：从外到内各排一次，才量得到滚动区实际有多高。
+        for item in reversed(chain):
+            item.ensurePolished()
+            if item.layout() is not None:
+                item.layout().activate()
+        content = scroll.widget()
+        height = max(content.minimumSizeHint().height(), content.heightForWidth(scroll.width()))
+        return max(0, height - scroll.height())
+
     # ---- 导航 ----
     def go(self, index: int) -> None:
         index = max(0, min(index, self.stack.count() - 1))
         transitions.switch(self.stack, self.stack.widget(index))
-        for position, label in enumerate(self.step_labels):
-            label.setProperty("state", "current" if position == index
-                              else "done" if position < index else "todo")
-            style_module.repolish(label)
+        for position, labels in enumerate(self.step_labels):
+            for label in labels:
+                label.setProperty("state", "current" if position == index
+                                  else "done" if position < index else "todo")
+                style_module.repolish(label)
         self.back_button.setVisible(index > 0)
         last = index == self.stack.count() - 1
         self.next_button.setVisible(not last)
