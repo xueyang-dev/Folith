@@ -4,8 +4,8 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QSize, Qt
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QWidget
 
 from . import icons
 from . import theme as theme_module
@@ -57,6 +57,103 @@ class RowPicker(TextPicker):
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
         hint = self.sizeHint()
         return QSize(min(hint.width(), self._floor), hint.height())
+
+
+class PickerLine(QWidget):
+    """一行里的几个下拉，贴着右边线；挤的时候前面的先省略，最后一个留到最后才让。
+
+    前面的是连接名、模型名，长短不一，省略了也认得出；最后一个是固定的几种选择，要读得全。
+    交给布局的话，几个下拉平均让位，差几像素就全都带上省略号。
+    """
+
+    def __init__(self, *pickers: RowPicker, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._pickers = pickers
+        line = QHBoxLayout(self)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(theme_module.SPACE["lg"])
+        line.addStretch(1)
+        for picker in pickers:
+            line.addWidget(picker)
+
+    def _shown(self) -> list[RowPicker]:
+        return [picker for picker in self._pickers if not picker.isHidden()]
+
+    def _gaps(self) -> int:
+        return self.layout().spacing() * max(0, len(self._shown()) - 1)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        """按写全的宽度报；分给每个下拉的上限不影响它，拉宽后才回得来。"""
+        return QSize(sum(picker.sizeHint().width() for picker in self._shown()) + self._gaps(),
+                     super().sizeHint().height())
+
+    def _share(self) -> None:
+        shown = self._shown()
+        if not shown:
+            return
+        widths = [picker.sizeHint().width() for picker in shown]
+        over = sum(widths) + self._gaps() - self.width()
+        names = range(len(shown) - 1)
+        while over > 0:
+            # 前面几个里最宽的先让，都到下限了才轮到最后一个。
+            able = [i for i in names if widths[i] > shown[i].minimumSizeHint().width()]
+            pick = max(able, key=widths.__getitem__) if able else len(shown) - 1
+            if widths[pick] <= shown[pick].minimumSizeHint().width():
+                break
+            widths[pick] -= 1
+            over -= 1
+        for picker, width in zip(shown, widths):
+            if picker.maximumWidth() != width:
+                picker.setMaximumWidth(width)
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._share()
+        return super().event(event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._share()
+        self.layout().activate()
+
+
+class WrappingRow(QWidget):
+    """列表里的一行，高度跟着折行后的文字走。
+
+    会折行的文字在知道宽度之前只能猜高度。行高按猜的定死，折成两行时第二行就被切掉，
+    而滚动区仍按两行算总高，滚到底是一片空白。
+    """
+
+    #: 折行变了，行高跟着变了。
+    heightChanged = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._height = 0
+
+    def settled_height(self) -> int:
+        """这一行要多高；还没有排过版时是估计值。"""
+        return self._height or super().sizeHint().height()
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        return QSize(super().sizeHint().width(), self.settled_height())
+
+    def _settle(self) -> None:
+        height = self.heightForWidth(self.width())
+        if height > 0 and height != self._height:
+            self._height = height
+            self.setFixedHeight(height)
+            self.heightChanged.emit()
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.LayoutRequest and self.isVisible():
+            self._settle()
+        return super().event(event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._settle()
 
 
 class DirectionArrow(icons.IconLabel):

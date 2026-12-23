@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget  # noqa
 from folith.qt import adapter, components, i18n, setting_rows, style, theme  # noqa: E402
 from folith.qt.dialogs import EngineDialog  # noqa: E402
 from folith.qt.mode_switch import ModeSwitch  # noqa: E402
+from folith.qt.setting_rows import PickerLine, RowPicker  # noqa: E402
 from folith.qt.setup_panel import TaskSetupPanel  # noqa: E402
 from folith.qt.workers import TaskRunner  # noqa: E402
 
@@ -322,6 +323,76 @@ def test_long_languages_fit_the_smallest_settings_window(app, monkeypatch, langu
     finally:
         dialog.close()
         i18n.set_language(previous)
+
+
+@pytest.mark.parametrize("stretch", [100, 130, 145])
+def test_connection_rows_grow_with_their_wrapped_summary(app, monkeypatch, stretch):
+    """摘要折成两行时行也要变高；滚到底是最后一行，不是一片空白。"""
+    original = style.font_for
+
+    def wider(name):
+        font = QFont(original(name))
+        font.setStretch(stretch)
+        return font
+
+    monkeypatch.setattr(style, "font_for", wider)
+    dialog = _settings(app, "models")
+    library = dialog.connection_library
+    try:
+        for index in range(12):
+            library.profiles.append({
+                "id": f"long-{index}", "name": f"连接 {index}", "provider": "DeepSeek",
+                "model": "a-rather-long-model-name " * (1 + index % 4), "models": [],
+                "api_key": "", "base_url": ""})
+        library.refresh()
+        _settle(app)
+        heights = set()
+        for row, _words in library._entries:
+            summary = row.findChild(QLabel, "connectionSummary")
+            assert summary.height() >= summary.heightForWidth(summary.width()), "第二行被切掉"
+            heights.add(row.height())
+        assert len(heights) > 1, "这组数据里应当有折行的和不折行的"
+        last = library._entries[-1][0]
+        assert library.rows.height() == last.geometry().bottom() + 1, "最后一行下面没有空白"
+        bar = library.list_scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        _settle(app)
+        bottom = last.mapTo(library.list_scroll.viewport(), QPoint(0, last.height())).y()
+        assert bottom == library.list_scroll.viewport().height()
+        # 搜索只剩一行时，下面的控件不动。
+        height = library.list_scroll.maximumHeight()
+        library.search.setText("连接 3")
+        _settle(app)
+        assert library.list_scroll.maximumHeight() == height
+    finally:
+        dialog.close()
+
+
+def test_names_give_way_before_the_fixed_choice_at_the_end_of_a_row(app):
+    """差几像素时只省略连接名和模型名，思考强度仍写全；拉宽后都回来。"""
+    pickers = [RowPicker(floor=60), RowPicker(floor=60), RowPicker()]
+    for picker, text in zip(pickers, ("Ollama (11500)", "llama3.2", "Provider default")):
+        picker.addItem(text)
+    line = PickerLine(*pickers)
+    line.show()
+    _settle(app)
+    full = [picker.sizeHint().width() for picker in pickers]
+    whole = line.sizeHint().width()
+
+    def at(width: int) -> list[int]:
+        line.resize(width, 40)
+        _settle(app)
+        assert line.sizeHint().width() == whole, "要多宽不受当前宽度影响"
+        return [picker.width() for picker in pickers]
+
+    assert at(whole) == full
+    assert at(whole - 10) == [full[0] - 10, *full[1:]]
+    floors = [picker.minimumSizeHint().width() for picker in pickers]
+    spare = whole - sum(full)
+    assert at(spare + floors[0] + floors[1] + full[2]) == [floors[0], floors[1], full[2]]
+    assert at(spare + floors[0] + floors[1] + full[2] - 10) == [floors[0], floors[1], full[2] - 10]
+    assert at(whole + 100) == full
+    line.close()
 
 
 def test_every_colour_on_these_pages_is_a_theme_token():

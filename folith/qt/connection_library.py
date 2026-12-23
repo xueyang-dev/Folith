@@ -11,7 +11,7 @@ from . import theme as theme_module
 from folith import model_family
 from folith.model_connections import effective_config
 from .model_family_hint import ReviewFamilyHint
-from .setting_rows import RowPicker
+from .setting_rows import PickerLine, RowPicker, WrappingRow
 
 
 class ConnectionLibrary(QWidget):
@@ -26,8 +26,8 @@ class ConnectionLibrary(QWidget):
                   "missing": "未配置完整"}
     STATE_TONE = {"ok": "done", "failed": "error", "untested": "attention",
                   "missing": "attention"}
-    #: 窄窗口里连接和模型的名字至少留这么宽，先省略后面的思考档位。
-    NAME_ROOM = 104
+    #: 窄窗口里连接和模型的名字先省略，但至少留这么宽；思考档位最后才让。
+    NAME_ROOM = 96
     ROLES = (("translation", "翻译"), ("reviewer", "审校"), ("auxiliary", "辅助"), ("vision", "视觉"))
 
     def __init__(self, dialog):
@@ -70,6 +70,7 @@ class ConnectionLibrary(QWidget):
         self.list_group.layout().setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
         header = self.list_group.add_header(i18n.tr('连接'), self.count, self.search, self.add_button)
         header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.list_group.header_label.setWordWrap(False)     # 只有一个词：挤的时候让搜索框让
         self.rows = components.FormGroup()
         self.rows.layout().setAlignment(Qt.AlignmentFlag.AlignTop)
         self.list_scroll = QScrollArea()
@@ -126,13 +127,7 @@ class ConnectionLibrary(QWidget):
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
-        pickers = QWidget()
-        line = QHBoxLayout(pickers)
-        line.setContentsMargins(0, 0, 0, 0)
-        line.setSpacing(theme_module.SPACE["lg"])
-        line.addStretch(1)
-        for control in controls:
-            line.addWidget(control)
+        pickers = PickerLine(*controls)
         column.addWidget(components.FormRow(title, value=pickers))
         notes = []
         if role == "vision":
@@ -526,9 +521,7 @@ class ConnectionLibrary(QWidget):
         self.rows.add_row(self.empty)
         # 按完整列表决定视口上限，搜索时不要让下方控件随结果数上下移动。
         self._filter_rows("")
-        height = max(52, self.rows.sizeHint().height())
-        self.list_scroll.setMinimumHeight(min(144, height))
-        self.list_scroll.setMaximumHeight(height)
+        self._fit_list()
         if self.search.text():
             self._filter_rows(self.search.text())
         for role, box in self.selectors.items():
@@ -575,6 +568,13 @@ class ConnectionLibrary(QWidget):
         self.role_models = old_models
         return False
 
+    def _fit_list(self):
+        """列表最高到写全所有连接；按完整列表算，搜索时下面的控件不上下移动。"""
+        gap = self.rows.layout().spacing()
+        height = max(52, sum(row.settled_height() + gap for row, _words in self._entries) - gap)
+        self.list_scroll.setMinimumHeight(min(144, height))
+        self.list_scroll.setMaximumHeight(height)
+
     def _filter_rows(self, text):
         needle = text.strip().casefold()
         shown = 0
@@ -597,7 +597,7 @@ class ConnectionLibrary(QWidget):
         cfg.model = p["model"]
         status = connection_status.status("translation", cfg)
         tone = self.STATE_TONE.get(status["state"], "idle")
-        holder = QWidget()
+        holder = WrappingRow()
         holder.setObjectName("groupRow")
         row = QHBoxLayout(holder)
         row.setContentsMargins(0, theme_module.SPACE["sm"], 0, theme_module.SPACE["sm"])
@@ -670,8 +670,7 @@ class ConnectionLibrary(QWidget):
             lambda _checked=False, key=p["id"], name=p["name"]: self.confirm_delete(key, name))
         actions.setMenu(menu)
         row.addWidget(actions, 0, Qt.AlignmentFlag.AlignVCenter)
-        holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        holder.setMinimumHeight(holder.sizeHint().height())
+        holder.heightChanged.connect(self._fit_list)
         return holder
 
     def fill_selector(self, box, role):
@@ -691,7 +690,7 @@ class ConnectionLibrary(QWidget):
         self.update_model_selector(role)
 
     def make_level_selector(self, role):
-        box = RowPicker(maximum=250)
+        box = RowPicker(maximum=300)
         box.setAccessibleName(i18n.tr('{v0}的思考强度', v0=i18n.tr(connection_status.ROLE_LABELS[role])))
         box.currentIndexChanged.connect(lambda _i, r=role: self._set_level(r, box))
         self.level_selectors[role] = box
