@@ -226,7 +226,8 @@ def test_alias_match_covered_by_more_specific_entry_is_not_attributed():
         [{"source": "Mr. Bennet spoke.", "target": "贝内特先生说话。"}],
         entries_new) == []
     compiled_old = terminology.compiled_glossary(entries_old)
-    assert not terminology.entry_source_hit(
+    # A matcher alone cannot know entry statuses, so it must not guess coverage.
+    assert terminology.entry_source_hit(
         old_miss, "Mr. Bennet spoke.", compiled_old)
     assert terminology.entry_source_hit(
         old_miss, "Bennet arrived alone.", compiled_old)
@@ -252,18 +253,9 @@ def test_rename_stale_rows_merge_into_one_term_card():
     assert card["term_segment_total"] == 3
     assert card["affected_segment_ids"] == [0, 1, 2]
     assert len(card["finding_ids"]) == 3
+    assert card["term_not_using_target_total"] == 3
     assert [row["uses_frozen"] for row in card["term_segments"]] == [
         False, False, False]
-    # One confirmation on that card resolves every grouped stale finding.
-    confirmed = core.mark_findings_resolved(
-        "rename-card", [card["finding_id"]], "human_fixed",
-        note="已统一新译名")
-    assert not _stale_findings(confirmed)
-    assert not [
-        item for item in workbench_view.review_workbench_view(
-            confirmed)["queue_items"]
-        if item.get("term_card")
-    ]
 
 
 def test_review_pass_clears_stale_gate_but_old_rendering_stays_blocked():
@@ -322,3 +314,447 @@ def test_consistency_report_names_the_glossary_stale_term():
     markdown = consistency_report.render_markdown(report)
     assert "术语「Lycidas」" in markdown
     assert "术语「」" not in markdown
+
+
+# ---------------- OC-402 rework: independent constraints, history, scope ----
+
+def test_same_update_rename_and_new_locked_term_keep_both_blocking():
+    from folith.engine import glossary_ops
+
+    old_a = _entry("Lycidas", "吕西达斯", entry_id="ly")
+    old_b = _entry("Orpheus", "奥菲斯", entry_id="or", status="provisional")
+    new_a = _entry("Lycidas", "利西达斯", entry_id="ly")
+    new_b = _entry("Orpheus", "俄耳甫斯", entry_id="or", status="locked")
+    pairs = [{
+        "source": "Lycidas met Orpheus.", "target": "利西达斯遇见奥菲斯。",
+        # Only A was injected before this update; B is newly enforced now.
+        "glossary_entry_ids": ["ly"],
+    }]
+    state = _seed_rename("same-update-both", [old_a, old_b],
+                         [new_a, new_b], pairs)
+    assert _stale_indexes(state) == [0]
+    # Even a (possibly erroneous) reviewed=True must not clear B's blockage.
+    state["pairs"][0]["reviewed"] = True
+    glossary_ops._clear_reviewed_glossary_staleness(state)
+    assert state["pairs"][0].get("stale_due_to_glossary") is True
+    assert _stale_findings(state)
+
+
+def test_consecutive_renames_keep_intermediate_old_rendering_stale():
+    v1 = _entry("Lycidas", "吕西达斯", entry_id="ly")
+    v2 = _entry("Lycidas", "利希达斯", entry_id="ly")
+    v3 = _entry("Lycidas", "丽西达斯", entry_id="ly")
+    pairs = [
+        {"source": "Lycidas appears.", "target": "丽西达斯与利希达斯。",
+         "glossary_entry_ids": ["ly"]},
+        {"source": "Lycidas sings.", "target": "丽西达斯歌唱。",
+         "glossary_entry_ids": ["ly"]},
+    ]
+    state = _seed_rename("rename-chain", [v1], [v2], pairs)
+    # Keep pair 0 on v1 (its translated version) then freeze v3.
+    state = core.load_job_state("rename-chain")
+    pair = state["pairs"][0]
+    pair["glossary_hash_used"] = state["glossary_versions"][0]["glossary_hash"]
+    state["pairs"][1]["glossary_hash_used"] = state["glossary_versions"][0]["glossary_hash"]
+    core.save_job_state("rename-chain", state)
+    core.freeze_glossary("rename-chain", entries=[v3], frozen_by="test")
+    final = core.load_job_state("rename-chain")
+    assert _stale_indexes(final) == [0]
+    assert _stale_findings(final)
+
+
+def test_mark_findings_only_resolves_explicit_ids_not_whole_term_card():
+    old = _entry("Lycidas", "吕西达斯", entry_id="term-lycidas")
+    new = _entry("Lycidas", "利西达斯", entry_id="term-lycidas")
+    pairs = [
+        {"source": f"Lycidas stanza {index}.", "target": "吕西达斯诗节。",
+         "glossary_entry_ids": ["term-lycidas"]}
+        for index in range(3)
+    ]
+    state = _seed_rename("rename-card-scope", [old], [new], pairs)
+    view = workbench_view.review_workbench_view(state)
+    card = next(item for item in view["queue_items"] if item.get("term_card"))
+    assert len(card["finding_ids"]) == 3
+    one = core.mark_findings_resolved(
+        "rename-card-scope", [card["finding_ids"][0]], "human_fixed",
+        note="仅确认一段")
+    assert len(_stale_findings(one)) == 2, "one id must only resolve one segment"
+    resolved = {f.get("segment_index") for f in one["findings"]
+                if f.get("type") == "glossary_stale" and f.get("resolved")}
+    assert len(resolved) == 1
+    all_resolved = core.mark_findings_resolved(
+        "rename-card-scope", card["finding_ids"], "human_fixed",
+        note="整张术语卡确认")
+    assert not _stale_findings(all_resolved)
+
+
+def test_rejected_entry_does_not_cover_alias():
+    entry = _entry("Elizabeth", "伊丽莎白", entry_id="e",
+                   aliases=["Bennet"])
+    rejected = _entry("Mr. Bennet", "先生", entry_id="mr",
+                      status="rejected")
+    enabled = _entry("Mr. Bennet", "先生", entry_id="mr")
+
+    rejected_matcher = terminology.compiled_glossary([entry, rejected])
+    assert terminology.entry_matches(
+        entry, "Mr. Bennet came.", rejected_matcher) is True
+    assert terminology.entry_source_hit(
+        entry, "Mr. Bennet came.", rejected_matcher) is True
+    assert terminology.entry_matches(
+        entry, "Mr. Bennet came.", rejected_matcher,
+        entries=[entry, rejected]) is True
+
+    # Without entries the matcher cannot tell status: no coverage guessing.
+    enabled_matcher = terminology.compiled_glossary([entry, enabled])
+    assert terminology.entry_matches(
+        entry, "Mr. Bennet came.", enabled_matcher) is True
+    # With entries, only enabled longer entries cover the alias.
+    assert terminology.entry_matches(
+        entry, "Mr. Bennet came.", enabled_matcher,
+        entries=[entry, enabled]) is False
+    # A rejected longer entry must not suppress the alias during selection.
+    selected, injected = terminology.select_glossary_for_segments(
+        ["Mr. Bennet came."], [entry, rejected])
+    assert "e" in injected
+    assert any(item["id"] == "e" for item in selected)
+    assert terminology.check_glossary_compliance(
+        "Mr. Bennet came.", "无关译文。", [entry, rejected],
+        segment_id=0) != []
+
+
+def test_glossary_changes_respects_occurrences_unless_fully_covered():
+    old = _entry("Lycidas", "吕西达斯", entry_id="ly")
+    new = _entry("Lycidas", "利西达斯", entry_id="ly")
+    state = {
+        "pairs": [{"source": "He sang.", "target": "他唱。"}],
+        "paras": ["He sang."],
+        "glossary": [new],
+        "glossary_frozen": {"entries": [new]},
+        "glossary_versions": [{"glossary_hash": models.glossary_hash([new]),
+                               "entries": [new]}],
+    }
+    changes = [dict(old, occurrences=[0]), dict(new, occurrences=[0])]
+    assert terminology.glossary_changes_affect_segments(
+        state, changes, [0]) is True
+
+    miss = _entry("Miss Bennet", "班纳特小姐", entry_id="miss",
+                  aliases=["Bennet"])
+    miss_old = _entry("Miss Bennet", "贝内特小姐", entry_id="miss",
+                      aliases=["Bennet"])
+    mr = _entry("Mr. Bennet", "班纳特先生", entry_id="mr")
+    covered_state = {
+        "pairs": [{"source": "Mr. Bennet spoke.",
+                   "target": "班纳特先生说话。"}],
+        "paras": ["Mr. Bennet spoke."],
+        "glossary": [miss, mr],
+        "glossary_frozen": {"entries": [miss, mr]},
+        "glossary_versions": [{"glossary_hash": models.glossary_hash([miss, mr]),
+                               "entries": [miss, mr]}],
+    }
+    covered_changes = [
+        dict(miss_old, occurrences=[0]),
+        dict(miss, occurrences=[0]),
+    ]
+    assert terminology.glossary_changes_affect_segments(
+        covered_state, covered_changes, [0]) is False
+
+
+def test_term_card_pending_count_uses_all_segments_not_preview():
+    old = _entry("Lycidas", "吕西达斯", entry_id="ly")
+    new = _entry("Lycidas", "利西达斯", entry_id="ly")
+    pairs = [
+        {"source": f"Lycidas {index}.", "target": "吕西达斯。",
+         "glossary_entry_ids": ["ly"]}
+        for index in range(105)
+    ]
+    state = _seed_rename("rename-preview", [old], [new], pairs)
+    view = workbench_view.review_workbench_view(state)
+    card = next(item for item in view["queue_items"] if item.get("term_card"))
+    assert card["term_segment_total"] == 105
+    assert len(card["term_segments"]) == 100
+    assert card["term_not_using_target_total"] == 105
+
+
+# ---------------- OC-402 item 8: randomized differential vs v0.9.0-rc.1 ----
+
+def _old_v090_stale_segments(state):
+    """Verbatim-ish pre-OC-398 stale rule for differential comparison."""
+    pairs = state.get("pairs") or []
+    frozen = state.get("glossary_frozen") or {}
+    versions = [v for v in (state.get("glossary_versions") or [])
+                if isinstance(v, dict)]
+    current = models.normalize_glossary(frozen.get("entries") or [])
+    cur_by_source = {e["source"].casefold(): e for e in current}
+    ver_by_hash = {
+        v.get("glossary_hash"): models.normalize_glossary(v.get("entries") or [])
+        for v in versions
+    }
+    previous = models.normalize_glossary(versions[-2].get('entries') or []) \
+        if len(versions) >= 2 else None
+    previous_by_source = {e['source'].casefold(): e for e in previous or []}
+    legacy_changed = [
+        (old, cur_by_source[key])
+        for key, old in previous_by_source.items()
+        if key in cur_by_source
+        and terminology._semantic_entry_key(old)
+        != terminology._semantic_entry_key(cur_by_source[key])
+    ]
+    cur_matcher = terminology.compiled_glossary(current)
+    ver_matchers = {
+        digest: terminology.compiled_glossary(entries)
+        for digest, entries in ver_by_hash.items()
+    }
+    version_source_maps = {
+        digest: {e['source'].casefold(): e for e in entries}
+        for digest, entries in ver_by_hash.items()
+    }
+    stale = []
+    for index, pair in enumerate(pairs):
+        used_hash = pair.get("glossary_hash_used")
+        used = ver_by_hash.get(used_hash) if used_hash else previous
+        used_by_source = (version_source_maps.get(used_hash, {})
+                          if used_hash else previous_by_source)
+        used_matcher = (ver_matchers.get(used_hash) if used_hash
+                        else None)
+        src = pair.get("source") or ""
+        affected = bool(not used_hash
+                        and pair.get("stale_due_to_glossary"))
+        if not used_hash and used is not None and not affected:
+            for old_entry, new_entry in legacy_changed:
+                if terminology.entry_matches(old_entry, src) \
+                        or terminology.entry_matches(new_entry, src):
+                    affected = True
+                    break
+        if used is not None:
+            used_id_map = {e["id"]: e for e in used}
+            for uid in set(pair.get("glossary_entry_ids") or []):
+                ue = used_id_map.get(uid)
+                if ue is None:
+                    continue
+                if used_matcher is None or not terminology.entry_matches(
+                        ue, src, used_matcher):
+                    continue
+                ce = cur_by_source.get(ue["source"].casefold())
+                if ce is None:
+                    ce = next((entry for entry in current
+                               if ue['source'].casefold() in
+                               {form.casefold()
+                                for form in terminology.source_forms(entry)}),
+                              None)
+                if ce is None:
+                    continue
+                if terminology._semantic_entry_key(ue) \
+                        != terminology._semantic_entry_key(ce):
+                    affected = True
+                    break
+        if not affected:
+            for key, ce in cur_by_source.items():
+                old = used_by_source.get(key)
+                old_enforced = bool(
+                    old and (old["behavior"] == "preserve"
+                             or old["status"] == "locked"))
+                new_enforced = ce["behavior"] == "preserve" \
+                    or ce["status"] == "locked"
+                if new_enforced and not old_enforced \
+                        and terminology.entry_matches(ce, src, cur_matcher):
+                    affected = True
+                    break
+        if affected:
+            stale.append(index)
+    return stale
+
+
+def test_randomized_old_v090_blocks_are_justified_when_new_allows():
+    import random
+    import re
+
+    rng = random.Random(402)
+    exemptions = 0
+    for trial in range(90):
+        tokens = ["Alpha", "Beta", "Gamma", "Delta"]
+        sources = ["Miss Alpha", "Mr. Alpha", "Mrs. Alpha"]
+        sources += rng.sample(tokens, 2)
+        rng.shuffle(sources)
+        count = rng.randint(2, 3)
+        chosen = sources[:count]
+        old_entries = []
+        for index, source in enumerate(chosen):
+            aliases = ["Alpha"] if source == "Miss Alpha" else []
+            old_entries.append(_entry(
+                source, f"旧译{index}", entry_id=f"e{index}",
+                aliases=aliases))
+        rename_index = rng.randrange(len(old_entries))
+        chosen_rename = old_entries[rename_index]
+        old_pref = chosen_rename["preferred"]
+        # Distinct (non-substring) renderings keep the differential assertion
+        # about "contains the new and no old spelling" unambiguous.
+        new_pref = f"新译{rename_index}号"
+        intermediate = (f"中译{rename_index}号"
+                        if rng.random() < 0.4 else None)
+        histories = [old_entries]
+        if intermediate:
+            mid_entries = [dict(entry) for entry in old_entries]
+            mid_entries[rename_index] = _entry(
+                chosen_rename["source"], intermediate,
+                entry_id=chosen_rename["id"],
+                aliases=chosen_rename.get("source_aliases") or ())
+            histories.append(mid_entries)
+        new_entries = [dict(entry) for entry in old_entries]
+        new_entries[rename_index] = _entry(
+            chosen_rename["source"], new_pref,
+            entry_id=chosen_rename["id"],
+            aliases=chosen_rename.get("source_aliases") or ())
+        # Sometimes the more-specific Mr. Alpha is rejected: it must not cover.
+        if any(entry["source"] == "Mr. Alpha" for entry in new_entries) \
+                and rng.random() < 0.35:
+            new_entries = [
+                dict(entry, status="rejected")
+                if entry["source"] == "Mr. Alpha" else entry
+                for entry in new_entries
+            ]
+        versions = []
+        for version_index, entries in enumerate(
+                histories + [new_entries]):
+            versions.append({
+                "version": version_index + 1,
+                "glossary_hash": models.glossary_hash(entries),
+                "entries": entries,
+            })
+        old_hash = versions[0]["glossary_hash"]
+        pairs = []
+        for _pair_index in range(rng.randint(3, 6)):
+            source = rng.choice([
+                "Miss Alpha appears.", "Mr. Alpha spoke.",
+                "The Alpha spoke.", "Beta and Gamma met.",
+                "Delta is here.", "He sang.",
+            ])
+            roll = rng.random()
+            if roll < 0.35:
+                target = f"{old_pref}出现。"
+            elif roll < 0.7:
+                target = f"{new_pref}出现。"
+            elif roll < 0.8:
+                target = f"{old_pref}与{new_pref}并存。"
+            elif roll < 0.9 and intermediate:
+                target = f"{intermediate}出现。"
+            else:
+                target = "无关译文。"
+            matched_ids = [
+                entry["id"] for entry in old_entries
+                if terminology.entry_matches(entry, source)
+            ]
+            if rng.random() < 0.5 and matched_ids:
+                ids = rng.sample(matched_ids,
+                                 rng.randint(1, len(matched_ids)))
+            elif rng.random() < 0.5:
+                ids = [chosen_rename["id"]]
+            else:
+                ids = []
+            pair = {"source": source, "target": target,
+                    "glossary_entry_ids": ids}
+            if rng.random() < 0.85:
+                pair["glossary_hash_used"] = old_hash
+            else:
+                pair["stale_due_to_glossary"] = True
+            pairs.append(pair)
+        state = {
+            "pairs": pairs,
+            "paras": [pair["source"] for pair in pairs],
+            "glossary": new_entries,
+            "glossary_frozen": {
+                "version": len(versions),
+                "glossary_hash": versions[-1]["glossary_hash"],
+                "entries": new_entries,
+            },
+            "glossary_versions": versions,
+        }
+        old_stale = set(_old_v090_stale_segments(state))
+        new_stale = set(terminology.stale_segments_for_glossary(state))
+
+        def raw_hits(text, form):
+            return [(match.start(), match.end()) for match in re.finditer(
+                r"(?<![A-Za-z0-9_])" + re.escape(form)
+                + r"(?![A-Za-z0-9_])", text, re.IGNORECASE)]
+
+        old_forms = [old_pref]
+        if intermediate:
+            old_forms.append(intermediate)
+        forbidden = list(chosen_rename.get("forbidden") or [])
+        for entry in new_entries:
+            forbidden.extend(entry.get("forbidden") or [])
+        changed_forms = list(terminology.matching_source_forms(
+            _entry(chosen_rename["source"], old_pref,
+                   entry_id=chosen_rename["id"],
+                   aliases=chosen_rename.get("source_aliases") or ())))
+
+        def fully_covered(pair, changed=changed_forms,
+                          entries=list(new_entries),
+                          rename_id=chosen_rename["id"]):
+            raw_spans = [span for form in changed
+                         for span in raw_hits(pair["source"], form)]
+            if not raw_spans:
+                return False
+            other_spans = []
+            for entry in entries:
+                if entry["id"] == rename_id \
+                        or entry["status"] == "rejected":
+                    continue
+                for form in terminology.matching_source_forms(entry):
+                    other_spans.extend(raw_hits(pair["source"], form))
+            return all(
+                any(cs <= start and end <= ce
+                    and (ce - cs) > (end - start)
+                    for cs, ce in other_spans)
+                for start, end in raw_spans
+            )
+
+        for index in old_stale - new_stale:
+            exemptions += 1
+            target = pairs[index]["target"]
+            conforms = (
+                new_pref.casefold() in target.casefold()
+                and not any(form.casefold() in target.casefold()
+                            for form in old_forms)
+                and not any(form.casefold() in target.casefold()
+                            for form in forbidden)
+            )
+            assert conforms or fully_covered(pairs[index]), (
+                f"trial {trial} segment {index} escaped without justification: "
+                f"source={pairs[index]['source']!r} target={target!r} "
+                f"old={old_stale} new={new_stale}")
+    assert exemptions > 0
+
+
+def test_review_clear_only_computes_candidate_segment_and_reuses_cache(monkeypatch):
+    from folith.engine import glossary_ops
+
+    old = _entry("ZetaOmega402", "旧Zeta402", entry_id="zeta402")
+    new = _entry("ZetaOmega402", "新Zeta402", entry_id="zeta402")
+    pairs = [
+        {"source": "ZetaOmega402 appears.", "target": "旧Zeta402出现。",
+         "glossary_entry_ids": ["zeta402"]},
+        {"source": "ZetaOmega402 also.", "target": "旧Zeta402也出现。",
+         "glossary_entry_ids": ["zeta402"]},
+    ]
+    state = _seed_rename("clear-cache-scope", [old], [new], pairs)
+    state["pairs"][0]["reviewed"] = True
+    state["pairs"][1]["reviewed"] = False
+    with terminology._PAIR_STALE_CACHE_LOCK:
+        terminology._PAIR_STALE_CACHE.clear()
+    calls = []
+    original = terminology._compute_pair_glossary_stale_details
+
+    def spy(i, *args, **kwargs):
+        calls.append(i)
+        return original(i, *args, **kwargs)
+
+    monkeypatch.setattr(terminology, "_compute_pair_glossary_stale_details", spy)
+    try:
+        glossary_ops._clear_reviewed_glossary_staleness(state)
+        assert calls == [0]
+        assert state["pairs"][0].get("stale_due_to_glossary") is True
+        glossary_ops._clear_reviewed_glossary_staleness(state)
+        assert calls == [0], "unchanged segment and glossary version must reuse cache"
+    finally:
+        with terminology._PAIR_STALE_CACHE_LOCK:
+            terminology._PAIR_STALE_CACHE.clear()

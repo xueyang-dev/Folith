@@ -849,24 +849,6 @@ def mark_findings(state: Dict[str, Any], finding_ids: List[str], action: str,
                   note: str = "", actor: str = "user") -> Tuple[Dict[str, Any], List[str]]:
     """标记指定 findings 为已处理，并写入人工处理记录。返回 (state, marked_ids)。"""
     ids = set(finding_ids or [])
-    if action in ("human_fixed", "preserved"):
-        grouped_entries = {
-            str(item.get("entry_id") or "")
-            for item in state.get("findings") or []
-            if isinstance(item, Mapping) and not item.get("resolved")
-            and item.get("type") == "glossary_stale"
-            and str(item.get("entry_id") or "")
-            and finding_id(dict(item)) in ids
-        }
-        if grouped_entries:
-            # One term card is one confirmation for the whole term.
-            ids.update(
-                finding_id(dict(item))
-                for item in state.get("findings") or []
-                if isinstance(item, Mapping) and not item.get("resolved")
-                and item.get("type") == "glossary_stale"
-                and str(item.get("entry_id") or "") in grouped_entries
-            )
     marked: List[str] = []
     for f in state.get("findings") or []:
         fid = finding_id(f)

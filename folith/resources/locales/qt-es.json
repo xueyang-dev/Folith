@@ -3180,6 +3180,7 @@
   "还有 {v0} 个，在任务库中查看": "{v0} más: véalas en la biblioteca de tareas",
   "还有 {v0} 条": "{v0} más",
   "还有 {v0} 段尚未完成审校": "Faltan {v0} segmentos por revisar",
+  "还有 {v0} 段没有使用新译名，确认后不会修改译文": "Todavía hay {v0} párrafo(s) que no usan la nueva traducción; confirmar no modificará la traducción.",
   "还有 {v0} 项需要处理": "Quedan {v0} elementos por atender",
   "还有内容待处理": "Todavía hay contenido pendiente",
   "还没有任务": "Todavía no hay tareas",

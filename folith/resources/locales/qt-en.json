@@ -3179,6 +3179,7 @@
   "还有 {v0} 个，在任务库中查看": "{v0} more — see them in the task library",
   "还有 {v0} 条": "{v0} more",
   "还有 {v0} 段尚未完成审校": "{v0} segments are not reviewed yet",
+  "还有 {v0} 段没有使用新译名，确认后不会修改译文": "There are still {v0} paragraph(s) not using the new translation; confirming will not change the translation.",
   "还有 {v0} 项需要处理": "{v0} items still need attention",
   "还有内容待处理": "Some content still needs attention",
   "还没有任务": "No tasks yet",

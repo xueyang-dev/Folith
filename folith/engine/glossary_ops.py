@@ -420,7 +420,7 @@ def _clear_reviewed_glossary_staleness(state):
                                     target_satisfies_entry)
 
     blocking_by_index = {}
-    for item in glossary_stale_details(state):
+    for item in glossary_stale_details(state, indexes=sorted(candidates)):
         blocking_by_index.setdefault(int(item["index"]), []).append(item)
     current = normalize_glossary(
         (state.get("glossary_frozen") or {}).get("entries")
