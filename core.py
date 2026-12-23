@@ -5101,7 +5101,7 @@ def annotate_batch(pairs_slice, target_lang, provider, api_key, model):
             with trace.span("model_wait", operation="provider_gate", job_id=_runtime_job_id()):
                 controller.acquire(cancel_check)
             _annotation_fail_stop_check()
-            res = call_llm(provider, api_key, model, sys_prompt, user_prompt,
+            res = _usage.capped(call_llm)(provider, api_key, model, sys_prompt, user_prompt,
                            temperature=ANNOTATION_TEMPERATURE,
                            base_url=getattr(_LLM_CTX, "annotation_base_url", None))
             controller.note_success()

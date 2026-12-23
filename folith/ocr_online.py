@@ -658,7 +658,11 @@ class OnlineOCRBackend(OCRBackend):
         body = self._request_body(system_prompt, user_content)
         client = self._get_client()
         started = time.perf_counter()
-        with privacy_mode.model_request_job(self._trace_job_id or self._privacy_job_id):
+        from folith import usage_caps
+        job_id = self._trace_job_id or self._privacy_job_id
+        reserved = usage_caps.reserve(
+            job_id, prompt_chars=len(system_prompt) + len(str(user_prompt or "")))
+        with privacy_mode.model_request_job(job_id):
             response = request_control.call_cancellable(
                 lambda: client.chat.completions.create(**body), self._cancel_check)
         elapsed = time.perf_counter() - started
@@ -683,6 +687,7 @@ class OnlineOCRBackend(OCRBackend):
             cache_hit = getattr(usage, "prompt_cache_hit_tokens", None)
             if cache_hit is not None:
                 usage_dict["prompt_tokens_details"] = {"cached_tokens": cache_hit}
+        usage_caps.settle(job_id, reserved, (usage_dict or {}).get("total_tokens"))
         return {
             "text": content,
             "finish_reason": getattr(choice, "finish_reason", None),
@@ -877,7 +882,8 @@ class OnlineOCRBackend(OCRBackend):
                               if user_prompt is not None else self._attempt(png_bytes, system_prompt))
                 except BaseException as exc:  # noqa: BLE001 - classified below
                     from folith import privacy_mode
-                    if privacy_mode.is_privacy_blocked_error(exc) is not None:
+                    if privacy_mode.is_privacy_blocked_error(exc) is not None \
+                            or getattr(exc, "reason", "") == "usage_cap_reached":
                         raise
                     self._ensure_cancelled()  # a cancel is not a failed attempt to retry
                     # CX-06 §3: a rejected reply can echo the credential it was

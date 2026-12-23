@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
 from folith import i18n
+from folith import model_roles, usage_caps
 from folith import project_style as _project_style
 from folith import review_queues as _review_queues, role_events as _role_events
 from folith import snapshots as _snapshots
@@ -973,10 +974,11 @@ def analyze_outline_recovery(job_id: str, config: Any, expected_fingerprint: str
     calls = 0
     try:
         calls = 1
-        raw = core.call_llm(config.provider, config.api_key, config.model,
-            outline_recovery.AI_SYSTEM,
-            prompt, temperature=0.1, base_url=config.translator_base_url() or None,
-            max_attempts=outline_recovery.MAX_AI_CALLS)
+        with usage_caps.direct_calls(job_id, "auxiliary") as capped:
+            raw = capped(config.provider, config.api_key, config.model,
+                outline_recovery.AI_SYSTEM,
+                prompt, temperature=0.1, base_url=config.translator_base_url() or None,
+                max_attempts=outline_recovery.MAX_AI_CALLS)
         result = outline_recovery.from_ai(native, rows, raw)
         if (outline_anchor.source_sha256(core.load_source(job_id) or b"") != source_digest
                 or outline_corrections.has_corrections(job_id)
@@ -1238,12 +1240,16 @@ def review_segments(job_id: str, indexes: Sequence[int], config: Any,
     if not valid:
         raise AdapterError("请先选择至少一个段落。")
     provider, key, model, base = review_role.manual_review_runtime(config, core)
-    state, result = core.review_translation_segments(
-        job_id, valid, provider, key, model,
-        str(job.get("target_lang") or config.target_lang),
-        style_rules=_project_style.effective_style_rules(
-            job, config.style_rules or DEFAULT_STYLE_RULES),
-        base_url=base, review_focus=focus, on_progress=on_progress)
+    with usage_caps.direct_calls(job_id, "review") as capped:
+        state, result = core.review_translation_segments(
+            job_id, valid, provider, key, model,
+            str(job.get("target_lang") or config.target_lang),
+            style_rules=_project_style.effective_style_rules(
+                job, config.style_rules or DEFAULT_STYLE_RULES),
+            base_url=base, review_focus=focus, on_progress=on_progress,
+            call_llm_fn=model_roles.make_role_call(capped, {
+                "provider": provider, "api_key": key, "model": model, "base_url": base}))
+    state = core.load_job_state(job_id) or state
     return {"state": state, "result": result}
 
 
@@ -1294,13 +1300,14 @@ def explain_review_item(job_id: str, item: dict, config: Any, *,
     if force and cache is not None:
         # "Retry" means ask again: a cached answer would make the button a no-op.
         cache._entries.pop(identity, None)  # noqa: SLF001 - same cache contract
-    return ai_explain.explain(packet, call=core.call_llm, cache=cache, key=identity,
-                              provider=provider, api_key=key, model=model,
-                              base_url=base or "",
-                              may_forward=bool(
-                                  config.reviewer_may_forward
-                                  if config.reviewer_mode == "separate"
-                                  else config.may_forward))
+    with usage_caps.direct_calls(job_id, "auxiliary", record=False) as capped:
+        return ai_explain.explain(packet, call=capped, cache=cache, key=identity,
+                                  provider=provider, api_key=key, model=model,
+                                  base_url=base or "",
+                                  may_forward=bool(
+                                      config.reviewer_may_forward
+                                      if config.reviewer_mode == "separate"
+                                      else config.may_forward))
 
 
 
@@ -1531,8 +1538,9 @@ def analyze_segment_decisions(job_id: str, index: int, config: Any) -> list[dict
         return segment_decisions(state, index)
     system, prompt = _decisions.analysis_prompt(source, target)
     try:
-        raw = core.call_llm(config.provider, config.api_key, config.model, system, prompt,
-                            temperature=0.1, base_url=config.translator_base_url() or None)
+        with usage_caps.direct_calls(job_id, "auxiliary") as capped:
+            raw = capped(config.provider, config.api_key, config.model, system, prompt,
+                         temperature=0.1, base_url=config.translator_base_url() or None)
     except Exception as exc:  # noqa: BLE001 - 把模型错误原样告诉用户
         raise AdapterError(f"审视没有完成：{exc}") from exc
     decisions = _decisions.parse_analysis_response(
@@ -1671,9 +1679,10 @@ def ask_about_segment(job_id: str, index: int, question: str,
               + f"\n\n本段已有痕迹：\n{json.dumps(traces, ensure_ascii=False)}"
               + f"\n\n译者的问题：\n{question}")
     try:
-        answer = core.call_llm(config.provider, config.api_key, config.model, system,
-                               prompt, temperature=0.2,
-                               base_url=config.translator_base_url() or None)
+        with usage_caps.direct_calls(job_id, "auxiliary") as capped:
+            answer = capped(config.provider, config.api_key, config.model, system,
+                            prompt, temperature=0.2,
+                            base_url=config.translator_base_url() or None)
     except Exception as exc:  # noqa: BLE001 - 把模型错误原样告诉用户
         raise AdapterError(f"Agent 没有回答：{exc}") from exc
     answer = str(answer or "").strip()
