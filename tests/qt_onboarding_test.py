@@ -251,3 +251,64 @@ def test_whats_new_never_blocks_a_scripted_run_even_when_onboarding_is_not_autom
     finally:
         window.timer.stop()
         window.close()
+
+
+def test_coach_mark_popover_fits_wrapped_text_in_all_languages(app, settings, monkeypatch):
+    from folith.qt import i18n
+
+    monkeypatch.setattr(onboarding, "_automatic", lambda: False)
+    host = QWidget()
+    host.resize(700, 500)
+    anchor = QPushButton("start", host)
+    anchor.move(20, 20)
+    host.show()
+    app.processEvents()
+    previous = i18n.language()
+    try:
+        for code, _label in i18n.available_languages():
+            i18n.set_language(code)
+            settings.remove(onboarding.TIPS_SEEN_KEY)
+            marks = onboarding.CoachMarks(settings, host)
+            assert marks.offer("prepare", anchor) is True, code
+            app.processEvents()
+            label = marks._tip_label
+            assert label is not None, code
+            assert label.height() >= label.heightForWidth(label.width()), code
+            assert marks._popover.height() >= label.sizeHint().height() + 70, code
+            marks.close()
+            app.processEvents()
+    finally:
+        i18n.set_language(previous)
+        host.close()
+
+
+def test_coach_mark_closes_when_anchor_hidden_or_studio_panorama(app, settings, monkeypatch):
+    from types import SimpleNamespace
+    from folith.qt import window as window_module
+
+    monkeypatch.setattr(onboarding, "_automatic", lambda: False)
+    host = QWidget()
+    host.resize(700, 500)
+    anchor = QPushButton("start", host)
+    anchor.move(20, 20)
+    host.show()
+    app.processEvents()
+    marks = onboarding.CoachMarks(settings, host)
+    assert marks.offer("prepare", anchor) is True
+    assert marks.showing() == "prepare"
+    anchor.hide()
+    app.processEvents()
+    assert marks.anchor_detached() is True
+    assert marks.dismiss_if_detached() is True
+    assert marks.showing() == ""
+    anchor.show()
+    app.processEvents()
+    settings.remove(onboarding.TIPS_SEEN_KEY)
+    assert marks.offer("prepare", anchor) is True
+    bench = SimpleNamespace(studio=SimpleNamespace(in_panorama=lambda: True))
+    stack = SimpleNamespace(currentWidget=lambda: bench)
+    fake = SimpleNamespace(stack=stack, workbench=bench,
+                           isVisible=lambda: True, coach_marks=lambda: marks)
+    assert window_module.MainWindow._offer_tips(fake, {"status": "running"}) == ""
+    assert marks.showing() == ""
+    host.close()
