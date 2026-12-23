@@ -3510,7 +3510,7 @@
   "首选译名": "Preferred translation",
   "首选译名不能为空，且不能超过 300 个字符。": "The preferred translation must contain 1–300 characters.",
   "高": "High",
-  "高吞吐": "High throughput",
+  "高吞吐": "Fast",
   "高级设置": "Advanced settings",
   "高级设置 · 审校与执行参数": "Advanced settings · Review and execution",
   "高置信度": "High confidence",

@@ -56,7 +56,7 @@ def test_slider_and_presets_stay_in_step(data_env, qt_app):  # noqa: F811
         control.slider.setValue((3600 - batch_size.MIN_CHARS) // batch_size.STEP_CHARS)
         assert panel.payload()["strategy"]["batch_profile"] == "custom:3600"
         assert not any(control.button(key).isChecked() for key in PRESETS)
-        assert "3,600" in control.custom_section.summary_label.toolTip()
+        assert "3,600" in control.custom_button.text()
         control.slider.setValue((4800 - batch_size.MIN_CHARS) // batch_size.STEP_CHARS)
         assert panel.payload()["strategy"]["batch_profile"] == "均衡"
         assert control.button("均衡").isChecked()
@@ -77,10 +77,16 @@ def test_free_sizing_is_a_collapsed_second_level(data_env, qt_app):  # noqa: F81
         assert control.presets.isVisible() and control.hint.isVisible()
         assert not control.slider.isVisible()
         # 收起时也读得到当前大小。
-        assert "2,400" in control.custom_section.summary_label.toolTip()
-        control.custom_section.button.click()
+        assert "2,400" in control.custom_button.text()
+        control.custom_button.click()
         qt_app.processEvents()
         assert control.slider.isVisible()
+        # 入口和预设在同一行，排在最后一个预设后面。
+        last = control.button("快速")
+        assert control.custom_button.mapTo(control, control.custom_button.rect().center()).x() \
+            > last.mapTo(control, last.rect().center()).x()
+        assert abs(control.custom_button.mapTo(control, control.custom_button.rect().center()).y()
+                   - last.mapTo(control, last.rect().center()).y()) <= 2
     finally:
         panel.close()
 

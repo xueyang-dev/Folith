@@ -1,18 +1,19 @@
-"""「批次大小」这一项：三个预设 + 一句「适合多大上下文的模型」，
-以及默认收起的「自定义大小」滑块。
+"""「批次大小」这一项：一行三个预设，最右是「自定义大小」的入口，点开才出现滑块；
+下面是一句「适合多大上下文的模型」。
 
 对外的取值接口与 :class:`folith.qt.style.SegmentedControl` 相同（``value`` /
 ``set_value`` / ``set_options`` / ``button`` / ``changed``），准备面板照原样读写。
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
 
 from folith.application import batch_size
 from folith.application.task_setup import BATCH_PROFILES
 
 from . import i18n
+from . import icons
 from . import style as style_module
 from . import theme as theme_module
 
@@ -43,23 +44,19 @@ class BatchSizeControl(QWidget):
         top.setSpacing(theme_module.SPACE["md"])
         top.addWidget(style_module.field_label(i18n.tr('批次大小')), 1)
         top.addWidget(self.presets)
+        # 入口同时显示当前字符数：滑块收起时也读得到，自定义值没有对应的预设可亮。
+        self.custom_button = QPushButton()
+        self.custom_button.setCheckable(True)
+        self.custom_button.setIcon(icons.icon("sliders", 14, "text-secondary"))
+        self.custom_button.setIconSize(QSize(14, 14))
+        self.custom_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.custom_button.setToolTip(i18n.tr('自定义大小'))
+        style_module.set_button(self.custom_button, "quiet", small=True)
+        top.addWidget(self.custom_button)
 
-        # 说明占整行：各语言长短差很多，挤在左半列会折成七八行。
-        self.hint = QLabel("")
-        self.hint.setObjectName("hint")
-        self.hint.setWordWrap(True)
-        column.addWidget(self.hint)
-
-        # 自由调节收在二级菜单里，默认收起；当前大小在标题右侧，收起时也看得见。
-        from .setup_panel import DisclosureSection  # noqa: PLC0415 - 面板也导入本模块
-
-        self.custom_section = DisclosureSection(i18n.tr('自定义大小'))
-        # 二级标题不能比上面的「批次大小」更抢眼。
-        self.custom_section.title_label.setObjectName("rowValue")
-        column.addWidget(self.custom_section)
-        line = QWidget()
-        self.custom_section.body_layout.addWidget(line)
-        row = QHBoxLayout(line)
+        self.slider_row = QWidget()
+        column.addWidget(self.slider_row)
+        row = QHBoxLayout(self.slider_row)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(theme_module.SPACE["sm"])
         # 滑块按「第几格」取值：键盘左右键正好走一格 400 字符。
@@ -70,13 +67,18 @@ class BatchSizeControl(QWidget):
         self.slider.setMinimumWidth(150)
         self.slider.setAccessibleName(i18n.tr('自定义大小'))
         self.slider.valueChanged.connect(self._slide)
-        for part in (batch_size.MIN_CHARS, self.slider, batch_size.MAX_CHARS):
-            if part is self.slider:
-                row.addWidget(self.slider, 1)
-                continue
-            end = QLabel(format(part, ","))
-            end.setObjectName("hint")
-            row.addWidget(end)
+        row.addWidget(self.slider, 1)
+        self.amount = QLabel("")
+        self.amount.setObjectName("hint")
+        row.addWidget(self.amount)
+        self.slider_row.setVisible(False)
+        self.custom_button.toggled.connect(self.slider_row.setVisible)
+
+        # 说明占整行：各语言长短差很多，挤在左半列会折成七八行。
+        self.hint = QLabel("")
+        self.hint.setObjectName("hint")
+        self.hint.setWordWrap(True)
+        column.addWidget(self.hint)
 
         self._value = ""
         self._syncing = False
@@ -111,8 +113,10 @@ class BatchSizeControl(QWidget):
             self.slider.setValue((chars - batch_size.MIN_CHARS) // batch_size.STEP_CHARS)
             self.presets.set_value(self._value if self._value in BATCH_PROFILES else "")
             amount = i18n.tr('{count} 字符', count=format(chars, ","))
-            self.custom_section.set_summary(amount)
+            self.amount.setText(amount)
             self.slider.setAccessibleDescription(amount)
+            self.custom_button.setText(format(chars, ","))
+            self.custom_button.setAccessibleName(f"{i18n.tr('自定义大小')} · {amount}")
         finally:
             self._syncing = False
 
