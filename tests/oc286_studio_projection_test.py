@@ -450,3 +450,21 @@ def test_historical_completed_role_event_is_evidence_not_active_work():
     assert "role_event" in snapshot.as_dict()["zones"][1]["seats"][0]
     assert snapshot.role_events[0].event_id == "t-done"
     json.dumps(snapshot.as_dict(), ensure_ascii=False)
+
+
+def test_translator_fallback_progress_uses_book_segments_not_batch_counter():
+    state = _state(
+        pipeline_config={"translation_concurrency": 1, "enable_review": False},
+        batch_plan={},
+        pairs=[
+            {"source": "s0", "target": "t0"},
+            {"source": "s1", "target": "t1"},
+            {"source": "s2", "target": ""},
+            {"source": "s3", "target": ""},
+        ],
+    )
+    snapshot = studio.build_studio_snapshot(
+        state, _runtime(in_flight=(1,)))
+    seat = snapshot.translator_seats[0]
+    assert (seat.progress_completed, seat.progress_total) == (2, 4)
+    assert seat.progress == 50
