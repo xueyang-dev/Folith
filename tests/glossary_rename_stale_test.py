@@ -32,14 +32,14 @@ def _isolated_output(tmp_path, monkeypatch):
 
 
 def _entry(source, preferred, *, entry_id, status="locked",
-           aliases=(), forbidden=()):
+           aliases=(), forbidden=(), behavior="translate"):
     return models.normalize_glossary_entry({
         "id": entry_id,
         "source": source,
         "target": preferred,
         "preferred": preferred,
         "status": status,
-        "behavior": "translate",
+        "behavior": behavior,
         "scope": "document",
         "source_aliases": list(aliases),
         "forbidden": list(forbidden),
@@ -725,7 +725,7 @@ def test_randomized_old_v090_blocks_are_justified_when_new_allows():
     assert exemptions > 0
 
 
-def test_review_clear_only_computes_candidate_segment_and_reuses_cache(monkeypatch):
+def test_review_clear_only_computes_candidate_segments(monkeypatch):
     from folith.engine import glossary_ops
 
     old = _entry("ZetaOmega402", "旧Zeta402", entry_id="zeta402")
@@ -739,8 +739,6 @@ def test_review_clear_only_computes_candidate_segment_and_reuses_cache(monkeypat
     state = _seed_rename("clear-cache-scope", [old], [new], pairs)
     state["pairs"][0]["reviewed"] = True
     state["pairs"][1]["reviewed"] = False
-    with terminology._PAIR_STALE_CACHE_LOCK:
-        terminology._PAIR_STALE_CACHE.clear()
     calls = []
     original = terminology._compute_pair_glossary_stale_details
 
@@ -749,12 +747,76 @@ def test_review_clear_only_computes_candidate_segment_and_reuses_cache(monkeypat
         return original(i, *args, **kwargs)
 
     monkeypatch.setattr(terminology, "_compute_pair_glossary_stale_details", spy)
-    try:
-        glossary_ops._clear_reviewed_glossary_staleness(state)
-        assert calls == [0]
-        assert state["pairs"][0].get("stale_due_to_glossary") is True
-        glossary_ops._clear_reviewed_glossary_staleness(state)
-        assert calls == [0], "unchanged segment and glossary version must reuse cache"
-    finally:
-        with terminology._PAIR_STALE_CACHE_LOCK:
-            terminology._PAIR_STALE_CACHE.clear()
+    glossary_ops._clear_reviewed_glossary_staleness(state)
+    assert calls == [0]
+    assert state["pairs"][0].get("stale_due_to_glossary") is True
+
+
+# ---------------- OC-404: no-entry-ids scope and pure forbidden additions ----
+
+@pytest.mark.parametrize("status", ["candidate", "provisional"])
+def test_no_entry_ids_candidate_or_provisional_rename_is_not_stale(status):
+    old = _entry("Lycidas", "吕西达斯", entry_id="ly", status=status)
+    new = _entry("Lycidas", "利西达斯", entry_id="ly", status=status)
+    pairs = [{"source": "Lycidas appears.", "target": "吕西达斯出现。"}]
+    state = _seed_rename(f"no-ids-{status}", [old], [new], pairs)
+    assert _stale_indexes(state) == []
+    assert not _stale_findings(state)
+
+
+def test_no_entry_ids_locked_downgrade_to_candidate_is_not_stale():
+    old = _entry("Lycidas", "吕西达斯", entry_id="ly", status="locked")
+    new = _entry("Lycidas", "吕西达斯", entry_id="ly", status="candidate")
+    pairs = [{"source": "Lycidas appears.", "target": "吕西达斯出现。"}]
+    state = _seed_rename("no-ids-downgrade", [old], [new], pairs)
+    assert _stale_indexes(state) == []
+    assert not _stale_findings(state)
+
+
+def test_no_entry_ids_locked_pure_forbidden_addition_unused_is_not_stale():
+    old = _entry("Lycidas", "吕西达斯", entry_id="ly", status="locked")
+    new = _entry("Lycidas", "吕西达斯", entry_id="ly", status="locked",
+                 forbidden=("吕达斯",))
+    pairs = [{"source": "Lycidas appears.", "target": "吕西达斯出现。"}]
+    state = _seed_rename("no-ids-forbidden-unused", [old], [new], pairs)
+    assert _stale_indexes(state) == []
+    assert not _stale_findings(state)
+
+
+def test_no_entry_ids_locked_pure_forbidden_addition_used_is_stale():
+    old = _entry("Lycidas", "吕西达斯", entry_id="ly", status="locked")
+    new = _entry("Lycidas", "吕西达斯", entry_id="ly", status="locked",
+                 forbidden=("吕达斯",))
+    pairs = [{"source": "Lycidas appears.", "target": "吕达斯出现。"}]
+    state = _seed_rename("no-ids-forbidden-used", [old], [new], pairs)
+    assert _stale_indexes(state) == [0]
+    assert _stale_findings(state)
+
+
+def test_no_entry_ids_locked_rename_still_blocks_unfollowed_target():
+    old = _entry("Lycidas", "吕西达斯", entry_id="ly", status="locked")
+    new = _entry("Lycidas", "利西达斯", entry_id="ly", status="locked")
+    pairs = [{"source": "Lycidas appears.", "target": "吕西达斯出现。"}]
+    state = _seed_rename("no-ids-locked-rename", [old], [new], pairs)
+    assert _stale_indexes(state) == [0]
+    assert _stale_findings(state)
+
+
+def test_no_entry_ids_locked_rename_with_followed_target_is_not_stale():
+    old = _entry("Lycidas", "吕西达斯", entry_id="ly", status="locked")
+    new = _entry("Lycidas", "利西达斯", entry_id="ly", status="locked")
+    pairs = [{"source": "Lycidas appears.", "target": "利西达斯出现。"}]
+    state = _seed_rename("no-ids-locked-rename-ok", [old], [new], pairs)
+    assert _stale_indexes(state) == []
+    assert not _stale_findings(state)
+
+
+def test_no_entry_ids_preserve_entry_change_stays_stale():
+    old = _entry("Lycidas", "吕西达斯", entry_id="ly", status="candidate",
+                 behavior="preserve")
+    new = _entry("Lycidas", "利西达斯", entry_id="ly", status="candidate",
+                 behavior="preserve")
+    pairs = [{"source": "Lycidas appears.", "target": "吕西达斯出现。"}]
+    state = _seed_rename("no-ids-preserve", [old], [new], pairs)
+    assert _stale_indexes(state) == [0]
+    assert _stale_findings(state)

@@ -3150,6 +3150,41 @@ def _entry_preferred_target(entry: Any) -> str:
     return str(entry.get("preferred") or entry.get("target") or "").strip()
 
 
+def _only_forbidden_added(old_entry: Any, new_entry: Any) -> bool:
+    if not isinstance(old_entry, Mapping) or not isinstance(new_entry, Mapping):
+        return False
+    if _semantic_entry_key(dict(old_entry, forbidden=[])) \
+            != _semantic_entry_key(dict(new_entry, forbidden=[])):
+        return False
+    old_forms = {str(value or "").strip().casefold()
+                 for value in old_entry.get("forbidden") or []
+                 if str(value or "").strip()}
+    new_forms = {str(value or "").strip().casefold()
+                 for value in new_entry.get("forbidden") or []
+                 if str(value or "").strip()}
+    return bool(new_forms - old_forms) and old_forms <= new_forms
+
+
+def _target_uses_added_forbidden(old_entry: Mapping[str, Any],
+                                 new_entry: Mapping[str, Any],
+                                 target: str) -> bool:
+    old_forms = {str(value or "").strip().casefold()
+                 for value in old_entry.get("forbidden") or []
+                 if str(value or "").strip()}
+    added = [str(value or "").strip()
+             for value in new_entry.get("forbidden") or []
+             if str(value or "").strip()
+             and str(value).strip().casefold() not in old_forms]
+    preferred = _entry_preferred_target(new_entry)
+    preferred_spans = _form_spans(preferred, target, None) if preferred else []
+    for form in added:
+        for start, end in _form_spans(form, target, None):
+            if not any(ns <= start and end <= ne
+                       for ns, ne in preferred_spans):
+                return True
+    return False
+
+
 def _target_conforms_to_rename(old_entry: Any, new_entry: Any,
                                target: str, *,
                                old_forms: Optional[Iterable[str]] = None
@@ -3259,11 +3294,6 @@ def _previous_preferred_forms(old_entry: Optional[Mapping[str, Any]],
             if _history_entry_matches(entry, new_entry):
                 add(entry)
     return forms
-
-
-_PAIR_STALE_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()
-_PAIR_STALE_CACHE_LIMIT = 512
-_PAIR_STALE_CACHE_LOCK = threading.Lock()
 
 
 def _current_counterpart(old_entry: Mapping[str, Any], *, current: Sequence[Any],
@@ -3381,6 +3411,16 @@ def _compute_pair_glossary_stale_details(
                 if ce is not None and \
                         str(ce.get("status") or "") != "rejected" and \
                         _semantic_entry_key(old_entry) != _semantic_entry_key(ce):
+                    enforced = (ce.get("behavior") == "preserve"
+                                or ce.get("status") == "locked")
+                    if not enforced:
+                        continue
+                    if ce.get("status") == "locked" \
+                            and ce.get("behavior") != "preserve" \
+                            and _only_forbidden_added(old_entry, ce) \
+                            and not _target_uses_added_forbidden(
+                                old_entry, ce, target):
+                        continue
                     add_candidate(old_entry, ce)
     fallback_key = (used_hash if used_hash in enforced_by_key
                     else ("missing" if used_hash else None))
@@ -3394,55 +3434,6 @@ def _compute_pair_glossary_stale_details(
             "preferred_target": "", "previous_target": "",
         })
     return pair_details
-
-
-def _pair_glossary_stale_details(
-        i: int, p: Mapping[str, Any], *, current: Sequence[Any],
-        cur_by_id: Mapping[str, Any], cur_by_source: Mapping[str, Any],
-        cur_matcher: CompiledGlossary,
-        previous: Optional[Sequence[Any]],
-        previous_by_source: Mapping[str, Any],
-        previous_matcher: Optional[CompiledGlossary],
-        legacy_changed: Sequence[Tuple[Any, Any]],
-        ver_by_hash: Mapping[Any, Sequence[Any]],
-        version_entries: Sequence[Sequence[Any]],
-        version_hashes: Sequence[str],
-        ver_matchers: Mapping[Any, CompiledGlossary],
-        version_source_maps: Mapping[Any, Mapping[str, Any]],
-        enforced_by_key: Mapping[Any, Sequence[Tuple[Any, Any]]],
-        current_hash: str,
-        version_content_hashes: Sequence[str]
-        ) -> List[Dict[str, Any]]:
-    pair_ids = tuple(sorted({str(value) for value in
-                             (p.get("glossary_entry_ids") or [])}))
-    cache_key = (
-        str(current_hash),
-        str(version_hashes[-1] if version_hashes else ""),
-        tuple(str(value) for value in version_hashes),
-        tuple(str(value) for value in version_content_hashes),
-        str(p.get("source") or ""), str(p.get("target") or ""),
-        str(p.get("glossary_hash_used") or ""), pair_ids,
-        bool(p.get("stale_due_to_glossary")),
-    )
-    with _PAIR_STALE_CACHE_LOCK:
-        cached = _PAIR_STALE_CACHE.get(cache_key)
-        if cached is not None:
-            _PAIR_STALE_CACHE.move_to_end(cache_key)
-            return [dict(item, index=i) for item in cached]
-    details = _compute_pair_glossary_stale_details(
-        i, p, current=current, cur_by_id=cur_by_id,
-        cur_by_source=cur_by_source, cur_matcher=cur_matcher,
-        previous=previous, previous_by_source=previous_by_source,
-        previous_matcher=previous_matcher, legacy_changed=legacy_changed,
-        ver_by_hash=ver_by_hash, version_entries=version_entries,
-        version_hashes=version_hashes, ver_matchers=ver_matchers,
-        version_source_maps=version_source_maps,
-        enforced_by_key=enforced_by_key)
-    with _PAIR_STALE_CACHE_LOCK:
-        _PAIR_STALE_CACHE[cache_key] = tuple(dict(item) for item in details)
-        while len(_PAIR_STALE_CACHE) > _PAIR_STALE_CACHE_LIMIT:
-            _PAIR_STALE_CACHE.popitem(last=False)
-    return details
 
 
 def glossary_stale_details(state: Dict[str, Any], *,
@@ -3464,7 +3455,6 @@ def glossary_stale_details(state: Dict[str, Any], *,
     versions = [v for v in (state.get("glossary_versions") or [])
                 if isinstance(v, dict)]
     current = models.normalize_glossary(frozen.get("entries") or [])
-    current_hash = models.glossary_hash(current)
     cur_by_source = {e["source"].casefold(): e for e in current}
     cur_by_id = {str(e.get("id") or ""): e for e in current}
     version_entries: List[List[Any]] = []
@@ -3477,8 +3467,6 @@ def glossary_stale_details(state: Dict[str, Any], *,
                      or models.glossary_hash(entries))
         version_hashes.append(digest)
         ver_by_hash[digest] = entries
-    version_content_hashes = tuple(
-        models.glossary_hash(entries) for entries in version_entries)
     previous = version_entries[-2] if len(version_entries) >= 2 else None
     previous_by_source = {e['source'].casefold(): e for e in previous or []}
     previous_matcher = compiled_glossary(previous) if previous is not None else None
@@ -3514,7 +3502,7 @@ def glossary_stale_details(state: Dict[str, Any], *,
         enforced_by_key[digest] = enforced_for(old_map)
     details: List[Dict[str, Any]] = []
     for i in wanted:
-        details.extend(_pair_glossary_stale_details(
+        details.extend(_compute_pair_glossary_stale_details(
             i, pairs[i], current=current, cur_by_id=cur_by_id,
             cur_by_source=cur_by_source, cur_matcher=cur_matcher,
             previous=previous, previous_by_source=previous_by_source,
@@ -3522,8 +3510,7 @@ def glossary_stale_details(state: Dict[str, Any], *,
             ver_by_hash=ver_by_hash, version_entries=version_entries,
             version_hashes=version_hashes, ver_matchers=ver_matchers,
             version_source_maps=version_source_maps,
-            enforced_by_key=enforced_by_key, current_hash=current_hash,
-            version_content_hashes=version_content_hashes))
+            enforced_by_key=enforced_by_key))
     return details
 
 
