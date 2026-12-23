@@ -484,7 +484,8 @@ class TermsPanel(QWidget):
                 # disappear from the term column.
                 item_source = str(item.get('source') or '')
                 ids = {str(row.get('id') or '') for row in self._rows
-                       if item_source and entry_matches(row, item_source)}
+                       if item_source and entry_matches(
+                           row, item_source, entries=self._rows)}
                 ids.discard('')
             for entry_id in ids:
                 if entry_id:
@@ -587,10 +588,12 @@ class TermsPanel(QWidget):
         if self._compact or position < 0:
             return
         row = self._rows[position]
+        entries = [row.get('entry') or row for row in self._rows]
         generation = self._impact_generation
         self._impact_runner.submit(term_impact, {'source': row.get('source'),
                                                 'source_aliases': row.get('source_aliases') or []},
                                    str(row.get('preferred') or ''), self._pairs,
+                                   entries=entries,
                                    on_done=lambda result: self._show_impact(generation, result),
                                    on_error=lambda message, _detail: self._impact_error(generation, message))
 
@@ -713,7 +716,8 @@ class TermsPanel(QWidget):
         return [index for index, row in enumerate(self._rows)
                 if (not query or query in f"{row.get('source')}\n{row.get('preferred')}\n{' '.join(row.get('source_aliases') or [])}".casefold())
                 and (not status or row.get("status") == status)
-                and (not current_only or entry_matches(row, self._segment_source))
+                and (not current_only or entry_matches(
+                    row, self._segment_source, entries=self._rows))
                 and (not conflicts or self._conflict_counts.get(str(row.get('id') or '')))]
 
     def _fill_table(self, *_args) -> None:

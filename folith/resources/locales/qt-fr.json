@@ -3208,6 +3208,7 @@
   "还有 {v0} 个，在任务库中查看": "{v0} autres — voir dans la bibliothèque de tâches",
   "还有 {v0} 条": "Encore {v0}",
   "还有 {v0} 段尚未完成审校": "{v0} segment(s) ne sont pas encore révisé(s)",
+  "还有 {v0} 段没有使用新译名，确认后不会修改译文": "Il reste encore {v0} paragraphe(s) qui n’utilisent pas la nouvelle traduction ; confirmer ne modifiera pas la traduction.",
   "还有 {v0} 项需要处理": "Encore {v0} élément(s) à traiter",
   "还有内容待处理": "Du contenu reste à traiter",
   "还没有任务": "Aucune tâche pour l'instant",

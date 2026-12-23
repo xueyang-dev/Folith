@@ -460,10 +460,22 @@ def _extra_finding_conflicts(findings: Sequence[Mapping[str, Any]], *,
         raw = finding["raw"]
         source = _source_form(raw)
         preferred = _preferred_target(raw)
+        entry_id = _text(raw.get("entry_id"))
+        if (not source or not preferred) and entry_id:
+            entries = ((state.get("glossary_frozen") or {}).get("entries")
+                       or state.get("glossary") or [])
+            entry = next((item for item in entries
+                          if isinstance(item, Mapping)
+                          and _text(item.get("id")) == entry_id), {})
+            if not source:
+                source = _text(entry.get("source"))
+            if not preferred:
+                preferred = _text(entry.get("preferred")
+                                  or entry.get("target"))
         if finding["kind"] == "entity":
             identity = source.casefold()
         else:
-            identity = _text(raw.get("entry_id")) or source.casefold()
+            identity = entry_id or source.casefold()
         key = (finding["kind"], identity, preferred.casefold())
         group = groups.get(key)
         if group is None:
