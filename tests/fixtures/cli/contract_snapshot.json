@@ -14025,12 +14025,6 @@
             "asset": {
               "type": "string"
             },
-            "backup": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "backup_path": {
               "type": [
                 "string",
@@ -14572,12 +14566,6 @@
             "asset": {
               "type": "string"
             },
-            "backup": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "backup_path": {
               "type": [
                 "string",
@@ -15024,12 +15012,6 @@
             },
             "asset": {
               "type": "string"
-            },
-            "backup": {
-              "type": [
-                "string",
-                "null"
-              ]
             },
             "backup_path": {
               "type": [

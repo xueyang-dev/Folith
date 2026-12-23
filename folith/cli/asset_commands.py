@@ -19,13 +19,12 @@ def add_import_arguments(command: str, child: argparse.ArgumentParser) -> None:
     """Add import-only arguments while the shared query parser is built."""
     child.add_argument("file", metavar="FILE", nargs="?", default=None,
                        help="import：要导入的文件路径")
-    child.add_argument("--file", "--input", dest="import_file", default=None,
+    child.add_argument("--file", dest="import_file", default=None,
                        help="import：要导入的文件路径（也可作为位置参数）")
     child.add_argument("--apply", action="store_true",
                        help="import：真正写入；省略时只预览，不修改任何文件")
     if command == "style":
-        child.add_argument("--replace", "--replace-style",
-                           "--replace-existing", dest="replace",
+        child.add_argument("--replace", dest="replace",
                            action="store_true",
                            help="style import：项目已有内容时明确选择整份替换"
                                 "（替换前先保存旧内容备份）")
@@ -68,7 +67,7 @@ def _render_preview(command: str, result: Dict[str, Any]) -> list[str]:
     for row in result.get("rejected_details") or []:
         if isinstance(row, dict):
             lines.append(f"  - 拒绝：{row.get('reason')}：{row.get('message')}")
-    lines.append("去掉 --apply 才写入；本次未修改任何文件。")
+    lines.append("加上 --apply 才写入；本次未修改任何文件。")
     return lines
 
 

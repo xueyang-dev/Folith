@@ -116,7 +116,6 @@ _IMPORT_RESULT_PROPS = {
     "legacy_skipped": _INT,
     "equivalent_import": {"type": "object"},
     "backup_path": {"type": ["string", "null"]},
-    "backup": {"type": ["string", "null"]},
     "replaced": _BOOL,
     "replace_requested": _BOOL,
     "recorded_conflicts": _INT,

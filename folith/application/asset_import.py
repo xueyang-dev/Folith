@@ -157,8 +157,16 @@ def _norm_header_key(value: Any) -> str:
     return re.sub(r"[\s_\-]+", "", str(value or "").strip().casefold())
 
 
-def _split_text_values(value: Any) -> list[str]:
-    return [part.strip() for part in re.split(r"[;；,，|/]", str(value or ""))
+def _split_alias_values(value: Any) -> list[str]:
+    # Aliases may legitimately contain commas, slashes or pipes (e.g.
+    # "TCP/IP", "Smith, John"); only semicolons and newlines separate them.
+    return [part.strip() for part in re.split(r"[;；\r\n]+", str(value or ""))
+            if part.strip()]
+
+
+def _split_forbidden_values(value: Any) -> list[str]:
+    # Match parse_termbase's existing Forbidden column separators.
+    return [part.strip() for part in re.split(r"[;；,，]", str(value or ""))
             if part.strip()]
 
 
@@ -174,7 +182,7 @@ def _enrich_glossary_entry(entry: dict, values: Mapping[str, Any] | None, *,
     ]
     for column, value in raw_values.items():
         if column in _ALIAS_HEADERS:
-            aliases_found.extend(_split_text_values(value))
+            aliases_found.extend(_split_alias_values(value))
     source = str(entry.get("source") or "").strip()
     aliases_clean = [item for item in dict.fromkeys(aliases_found)
                      if item != source]
@@ -187,7 +195,7 @@ def _enrich_glossary_entry(entry: dict, values: Mapping[str, Any] | None, *,
     extra_forbidden: list[str] = []
     for column, value in raw_values.items():
         if column in _FORBIDDEN_HEADERS:
-            extra_forbidden.extend(_split_text_values(value))
+            extra_forbidden.extend(_split_forbidden_values(value))
     if extra_forbidden:
         existing = [str(item) for item in entry.get("forbidden") or []]
         entry["forbidden"] = list(dict.fromkeys([*existing, *extra_forbidden]))
@@ -1045,6 +1053,84 @@ def apply_glossary(path: str | os.PathLike[str], *, project_id: str | None = Non
                    "target": f"project:{pid}"})
 
 
+def _apply_tm_outcome(result: dict, file: Path, details: list[Mapping[str, Any]],
+                      outcome: Mapping[str, Any]) -> dict:
+    """Fold the locked append-only outcome into the preview report shape."""
+    outcome_by_key = {
+        str(item.get("key") or ""): item
+        for item in outcome.get("entries") or []
+        if isinstance(item, Mapping)
+    }
+    added: list[dict] = []
+    conflicts = list(result.get("conflict_details") or [])
+    skipped = list(result.get("skipped_details") or [])
+    rejected = list(result.get("rejected_details") or [])
+    for detail in details:
+        key = str(detail.get("key") or "")
+        info = outcome_by_key.get(key) or {}
+        action = str(info.get("action") or "written")
+        if action == "written":
+            added.append(detail)
+            continue
+        location = detail.get("location") if isinstance(detail.get("location"), Mapping) else {}
+        line = int(location.get("line") or 1)
+        source = str(detail.get("source") or info.get("source") or "")
+        incoming = str(info.get("incoming") or detail.get("target") or "")
+        if action == "conflict":
+            conflicts.append(_detail(
+                "conflict", path=file, line=line, reason="conflict",
+                message="键已存在，不覆盖已有记忆",
+                source=source, incoming=incoming,
+                local=str(info.get("local") or ""),
+                language=detail.get("language"), key=key))
+        else:
+            skipped.append(_detail(
+                "skipped", path=file, line=line, reason="already_exists",
+                message="记忆里已有相同译文",
+                source=source, target=incoming, key=key))
+    counts = {
+        "total": len(added) + len(conflicts) + len(skipped) + len(rejected),
+        "added": len(added),
+        "conflicts": len(conflicts),
+        "skipped": len(skipped),
+        "rejected": len(rejected),
+    }
+    issues = [*conflicts, *rejected]
+    updated = dict(result)
+    updated.update({
+        "has_issues": bool(issues),
+        "counts": counts,
+        "added": counts["added"],
+        "conflicts": counts["conflicts"],
+        "skipped": counts["skipped"],
+        "rejected": counts["rejected"],
+        "added_entries": added,
+        "conflict_details": conflicts,
+        "skipped_details": skipped,
+        "rejected_details": rejected,
+        "issues": issues,
+    })
+    preempted = sum(1 for item in details
+                    if str((outcome_by_key.get(str(item.get("key") or "")) or {})
+                           .get("action") or "written") != "written")
+    if preempted:
+        raw = updated.get("report_counts")
+        if isinstance(raw, Mapping):
+            raw = dict(raw)
+            moved = min(preempted, int(raw.get("imported") or 0))
+            raw["imported"] = int(raw.get("imported") or 0) - moved
+            raw["skipped_conflict"] = int(raw.get("skipped_conflict") or 0) + moved
+            updated["report_counts"] = raw
+        equivalent = updated.get("equivalent_import")
+        if isinstance(equivalent, Mapping):
+            equivalent = dict(equivalent)
+            equivalent["added"] = max(0, int(equivalent.get("added") or 0) - preempted)
+            equivalent["skipped"] = int(equivalent.get("skipped") or 0) + preempted
+            updated["equivalent_import"] = equivalent
+        updated["legacy_skipped"] = int(updated.get("legacy_skipped") or 0) + preempted
+    return updated
+
+
 def apply_tm(path: str | os.PathLike[str], *, project_id: str | None = None,
              target_lang: str = "", apply: bool = False,
              data_dir: Any = None) -> dict:
@@ -1054,6 +1140,8 @@ def apply_tm(path: str | os.PathLike[str], *, project_id: str | None = None,
     if not apply:
         result = preview_tm(file, project_id=project_id, target_lang=target_lang)
         return _decorate(result, dry_run=True, applied=False, changed=False)
+    from folith.engine import tm_persistence  # noqa: PLC0415
+
     core = _core()
     lock_project = str(project_id or "").strip() or core.SYSTEM_PROJECT_ID
     with core.project_mutation_lock(lock_project):
@@ -1071,8 +1159,8 @@ def apply_tm(path: str | os.PathLike[str], *, project_id: str | None = None,
                        "skipped": int(result.get("skipped") or 0),
                        "target": (f"project:{project_id}" if project_id
                                   else "project:system")})
-        current = core.load_tm(project_id)
-        written = 0
+        candidates: list[tuple[str, dict]] = []
+        kept_details: list[Mapping[str, Any]] = []
         for detail in added_details:
             key = str(detail.get("key") or "")
             source = detail.get("source")
@@ -1080,23 +1168,25 @@ def apply_tm(path: str | os.PathLike[str], *, project_id: str | None = None,
             language = detail.get("language")
             if not key or not source or not target or not language:
                 continue
-            # Re-check under the serialized import lock before writing.
-            if key in current:
-                continue
             record = core.tm_record(str(target), str(language))
             record["source"] = "tmx_import"
-            current[key] = record
-            written += 1
-        if written:
-            core.save_tm(current, project_id)
+            candidates.append((key, record))
+            kept_details.append(detail)
+        if not candidates:
+            return _decorate(result, dry_run=False, applied=True,
+                             changed=False, written=0)
+        outcome = tm_persistence.save_tm_add_only(candidates, project_id)
+        updated_result = _apply_tm_outcome(
+            result, file, kept_details, outcome)
+        written = int(outcome.get("written") or 0)
+        counts = updated_result.get("counts") or {}
         return _decorate(
-            result, dry_run=False, applied=True, changed=written > 0,
+            updated_result, dry_run=False, applied=True, changed=written > 0,
             written=written,
             store={"kind": "tm", "written": written,
-                   "skipped": int(result.get("skipped") or 0),
+                   "skipped": int(counts.get("skipped") or 0),
                    "target": (f"project:{project_id}" if project_id
                               else "project:system")})
-
 
 def _style_additive_merge(current: Mapping[str, Any],
                           added_details: Sequence[Mapping[str, Any]],
@@ -1192,8 +1282,6 @@ def apply_style(path: str | os.PathLike[str], *, project_id: str | None = None,
             written=written, replaced=bool(replace),
             replace_requested=bool(replace),
             backup_path=str(backup_path) if backup_path else None,
-            backup=str(backup_path) if backup_path else None,
-            backup_file=str(backup_path) if backup_path else None,
             guide=new_guide,
             store={"kind": "style", "written": written,
                    "skipped": int(result.get("skipped") or 0),

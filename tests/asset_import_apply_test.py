@@ -208,13 +208,16 @@ def test_glossary_save_failure_keeps_old_project_and_tm_failure_keeps_old_tm(
     tm_path = core.tm_path(pid)
     old_tm = tm_path.read_bytes()
     second_file = _tmx(tmp_path / "memory2.tmx", [("Beta sentence.", "乙句。")])
-    real_save_tm = core.save_tm
-    monkeypatch.setattr(core, "save_tm", fail_save)
+    from folith.engine import tm_persistence
+
+    real_write = tm_persistence._write_merged_mapping
+    monkeypatch.setattr(tm_persistence, "_write_merged_mapping", fail_save)
     with pytest.raises(OSError, match="simulated power loss"):
         asset_import.apply_tm(second_file, project_id=pid, target_lang="简体中文",
                               apply=True)
     assert tm_path.read_bytes() == old_tm
-    monkeypatch.setattr(core, "save_tm", real_save_tm)
+    assert not list(tm_path.parent.glob("*.tmp"))
+    monkeypatch.setattr(tm_persistence, "_write_merged_mapping", real_write)
     assert len(core.load_tm(pid)) == 1
 
 
@@ -321,6 +324,97 @@ def test_tm_duplicate_reimport_succeeds_with_added_zero_and_conflicts_keep_local
     assert stored[core.tm_scope_key("简体中文", "Gamma sentence.")]["target"] == "丙句。"
 
 
+def test_apply_tm_never_overwrites_concurrent_user_confirmed_translation(
+        isolated, tmp_path, monkeypatch):
+    pid = _project("时序项目")
+    path = _tmx(tmp_path / "race.tmx", [("Race source.", "导入译文。")])
+    key = core.tm_scope_key("简体中文", "Race source.")
+    real_preview = asset_import.preview_tm
+    fired = []
+
+    def racing_preview(file_arg, **kwargs):
+        result = real_preview(file_arg, **kwargs)
+        if not fired:
+            fired.append(True)
+            # Another writer commits a user-confirmed translation after the
+            # preview read the old (empty) memory but before apply writes.
+            current = core.load_tm(pid)
+            current[key] = core.tm_record("用户确认译文。", "简体中文")
+            core.save_tm(current, pid)
+        return result
+
+    monkeypatch.setattr(asset_import, "preview_tm", racing_preview)
+    result = asset_import.apply_tm(path, project_id=pid, target_lang="简体中文",
+                                   apply=True)
+    assert result["applied"] is True
+    assert result["written"] == 0 and result["changed"] is False
+    assert result["counts"]["added"] == 0
+    assert result["counts"]["conflicts"] == 1
+    assert result["conflict_details"][-1]["local"] == "用户确认译文。"
+    assert result["conflict_details"][-1]["incoming"] == "导入译文。"
+    assert core.load_tm(pid)[key]["target"] == "用户确认译文。"
+
+    # Same-target race lands in skipped (not conflict) and is still not lost.
+    same_path = _tmx(tmp_path / "same-race.tmx", [("Same race.", "相同译文。")])
+    same_key = core.tm_scope_key("简体中文", "Same race.")
+    fired.clear()
+
+    def same_racing_preview(file_arg, **kwargs):
+        result = real_preview(file_arg, **kwargs)
+        if not fired:
+            fired.append(True)
+            current = core.load_tm(pid)
+            current[same_key] = core.tm_record("相同译文。", "简体中文")
+            core.save_tm(current, pid)
+        return result
+
+    monkeypatch.setattr(asset_import, "preview_tm", same_racing_preview)
+    same = asset_import.apply_tm(same_path, project_id=pid,
+                                 target_lang="简体中文", apply=True)
+    assert same["written"] == 0 and same["counts"]["added"] == 0
+    assert same["counts"]["skipped"] == 1 and same["counts"]["conflicts"] == 0
+    assert core.load_tm(pid)[same_key]["target"] == "相同译文。"
+
+    # A different key committed in the gap must be preserved while our own
+    # missing key is appended.
+    other_key = core.tm_scope_key("简体中文", "Other writer.")
+    own_path = _tmx(tmp_path / "own.tmx", [("Own new.", "自己的译文。")])
+    own_key = core.tm_scope_key("简体中文", "Own new.")
+    fired.clear()
+
+    def other_racing_preview(file_arg, **kwargs):
+        result = real_preview(file_arg, **kwargs)
+        if not fired:
+            fired.append(True)
+            current = core.load_tm(pid)
+            current[other_key] = core.tm_record("别的译文。", "简体中文")
+            core.save_tm(current, pid)
+        return result
+
+    monkeypatch.setattr(asset_import, "preview_tm", other_racing_preview)
+    own = asset_import.apply_tm(own_path, project_id=pid,
+                                target_lang="简体中文", apply=True)
+    assert own["written"] == 1
+    assert own["counts"]["added"] == 1
+    stored = core.load_tm(pid)
+    assert stored[other_key]["target"] == "别的译文。"
+    assert stored[own_key]["target"] == "自己的译文。"
+
+
+def test_alias_and_forbidden_splitting_keeps_slash_and_comma_in_aliases(
+        isolated, tmp_path):
+    pid = _project("别名拆分")
+    path = _csv(tmp_path / "aliases.csv", (
+        "Source,Target,SourceAliases,Forbidden\n"
+        "Router,路由器,\"TCP/IP; Smith, John\",\"禁用/词|别, 其他；第三\"\n"))
+    result = asset_import.apply_glossary(path, project_id=pid,
+                                         target_lang="简体中文", apply=True)
+    assert result["counts"]["added"] == 1
+    entry = core.load_project(pid)["glossary"][0]
+    assert entry["source_aliases"] == ["TCP/IP", "Smith, John"]
+    assert entry["forbidden"] == ["禁用/词|别", "其他", "第三"]
+
+
 def test_style_default_keeps_existing_and_replace_backs_up_old(isolated,
                                                                tmp_path):
     pid = _project("风格导入")
@@ -366,6 +460,7 @@ def test_style_default_keeps_existing_and_replace_backs_up_old(isolated,
                                         replace=True)
     assert replaced["applied"] is True and replaced["replaced"] is True
     assert replaced["changed"] is True
+    assert "backup" not in replaced and "backup_file" not in replaced
     backup = Path(replaced["backup_path"])
     assert backup.is_file()
     assert json.loads(backup.read_text(encoding="utf-8")) == old_guide
@@ -416,6 +511,8 @@ def test_cli_import_preview_apply_errors_and_query_visibility(isolated,
     ], isolated)
     assert human.returncode == 0, (human.stdout, human.stderr)
     assert "预览" in human.stdout and "未写入" in human.stdout
+    assert "加上 --apply 才写入" in human.stdout
+    assert "去掉 --apply" not in human.stdout
     assert _snapshot(isolated) == before
 
     applied = _run_cli([
@@ -482,6 +579,23 @@ def test_cli_import_preview_apply_errors_and_query_visibility(isolated,
     ], isolated)
     assert no_project.returncode == 2
     assert _json(no_project)["error"]["code"] == "invalid_arguments"
+    for bad_args in (
+        ["glossary", "import", "--input", str(csv_path), "--project", pid, "--json"],
+        ["style", "import", str(style_path), "--project", pid,
+         "--replace-style", "--json"],
+        ["style", "import", str(style_path), "--project", pid,
+         "--replace-existing", "--json"],
+    ):
+        rejected = _run_cli(bad_args, isolated)
+        assert rejected.returncode == 2, (bad_args, rejected.stdout, rejected.stderr)
+        assert _json(rejected)["error"]["code"] == "invalid_arguments"
+    schema = _json(_run_cli(["schema", "--json"], isolated))
+    by_name = {row["name"]: row for row in schema["commands"]}
+    glossary_args = [arg["name"] for arg in by_name["glossary"]["arguments"]]
+    style_args = [arg["name"] for arg in by_name["style"]["arguments"]]
+    assert "--input" not in glossary_args and "--file" in glossary_args
+    assert "--replace" in style_args
+    assert "--replace-style" not in style_args and "--replace-existing" not in style_args
     # TM import can target the global/system memory without --project.
     global_tm = _tmx(tmp_path / "global.tmx", [("Global source.", "全局来源。")])
     global_result = _run_cli([
