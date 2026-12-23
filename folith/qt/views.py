@@ -4096,57 +4096,18 @@ class WorkbenchView(QWidget):
         self.restore_button.setVisible(bool(row.human_edited) and not row.excluded)
         self._sync_inline_footer()
         self._sync_operation_panel()
-        # 段号已经在操作栏标题里（"第 N 段"），这一行只说位置与状态。
-        status_text = (i18n.tr("正在保存…") if row.index in self._pending_saved
-                       else row.status)
-        parts = [f"{position + 1}/{len(self._rows)}" if position >= 0 else "—",
-                 status_text]
-        if readonly:
-            parts.append(i18n.tr("已锁定（只读）"))
-        if row.human_edited and row.status != i18n.tr("人工修改"):
-            parts.append(i18n.tr("人工修改"))
-        if row.has_draft:
-            parts.append(i18n.tr("⚠ 草稿基于旧译文，提交会覆盖较新的文本")
-                         if row.stale_draft else i18n.tr("有未提交草稿"))
-        error = (getattr(self, "_save_errors", {}) or {}).get(row.index)
-        if error:
-            self.segment_status.set_status(
-                " · ".join(parts) + " · " + i18n.tr('保存失败：{v0}', v0=error), "error")
-        else:
-            self.segment_status.set_status(" · ".join(parts), _segment_status_tone(row))
+        status_text, status_tone, source_label, pair_now = (
+            _save_projection.segment_status_info(self, row, position))
+        self.segment_status.set_status(status_text, status_tone)
         self.fact_state.setText(row.status)
         self.fact_review.setText(i18n.tr("已审校") if row.reviewed else i18n.tr("未审校"))
-        pairs_now = self._state.get("pairs") or []
-        pair_now = pairs_now[row.index] if 0 <= row.index < len(pairs_now) else {}
-        from_tm = bool(pair_now.get("from_tm"))
-        # #107：同一句原文在记忆里有、但前后文不同时，译文只是建议，不能
-        # 说成"已匹配并复用"。界面必须把"为什么没复用"说出来。
-        source_label, source_note = translation_source_label(
-            pair_now, human_edited=row.human_edited)
         self.fact_source.setText(source_label)
-        if source_note:
-            self.segment_status.setText(self.segment_status.text() + " · " + source_note)
-        elif from_tm and not row.human_edited:
-            self.segment_status.setText(self.segment_status.text() + " · "
-                                        + i18n.tr('来自翻译记忆'))
         record = self._excluded_by_index.get(row.index) or {}
         reason = str(record.get("reason") or "")
         self.fact_excluded.setText(i18n.tr("已排除") if row.excluded else i18n.tr("未排除"))
         if reason:
             self.fact_excluded.setText(i18n.tr('已排除（{v0}）', v0=reason))
-        # `core.translation_terms_for_pair` 的契约是 [(source, target, kind), …]，
-        # 不是字典列表：按字典取键会直接抛 AttributeError（真实运行中已出现过）。
-        terms = (adapter.core.translation_terms_for_pair(self._state, pair_now)
-                 if pair_now.get("glossary_entry_ids") else [])
-        labels = []
-        for item in terms[:6]:
-            if isinstance(item, (tuple, list)) and len(item) >= 2:
-                labels.append(f"{item[0]} → {item[1]}")
-            elif isinstance(item, dict):
-                labels.append(str(item.get("target") or item.get("source") or ""))
-            else:
-                labels.append(str(item))
-        self.fact_terms.setText("、".join(label for label in labels if label) or "—")
+        self.fact_terms.setText(_save_projection.fact_terms_text(self, pair_now))
         all_findings = self._findings_by_segment.get(row.index, [])
         open_count = sum(1 for item in all_findings if not item.get("resolved"))
         resolved_count = len(all_findings) - open_count
@@ -4506,9 +4467,6 @@ class WorkbenchView(QWidget):
             return False
         self._dirty = False
         self._autosave.stop()
-        marker = i18n.tr(" · 已保存草稿")
-        self.segment_status.setText(
-            self.segment_status.text().split(marker)[0] + marker)
         return True
 
     def draft_text(self) -> str:
@@ -4555,28 +4513,15 @@ class WorkbenchView(QWidget):
     def _mark_delivery_stale(self, *, clear_blocking: bool = True) -> None:
         _save_projection.mark_delivery_stale(self, clear_blocking=clear_blocking)
 
-    def settle_saved(self, index: int) -> None:
+    def settle_saved(self, index: int, *, sync_footer: bool = True) -> None:
         """The background save for ``index`` finished or failed: disk is the truth again."""
         self._pending_saved.pop(index, None)
-        if self._current_index == index:
+        if sync_footer and self._current_index == index:
             self._sync_inline_footer()
 
     def confirm_saved(self, index: int) -> None:
         """Acknowledge persistence in the row, without changing editor text."""
-        position = self._pos_by_index.get(index)
-        if position is not None:
-            self._segment_model.notify_rows([position])
-
-        def tint(value):
-            self.row_delegate.saved[index] = value
-            self.segment_list.viewport().update()
-
-        def finished():
-            self.row_delegate.saved.pop(index, None)
-            self.segment_list.viewport().update()
-
-        self._motion.animate(f"saved:{index}", 1.0, 0.0, tint, kind="save", finished=finished)
-        _save_projection.mark_saved(self, index)
+        _save_projection.confirm_saved(self, index)
 
     def _with_pending_save(self, row: adapter.SegmentRow) -> adapter.SegmentRow:
         text = self._pending_saved.get(row.index)
