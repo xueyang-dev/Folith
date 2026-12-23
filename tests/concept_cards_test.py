@@ -511,6 +511,53 @@ def test_contextual_limits_refuse_save_without_truncating():
     assert len(loaded["rejected_alternatives"]) == 21
 
 
+def test_evidence_anchors_limits_refuse_save_without_truncating():
+    state = {}
+    max_anchors = [f"{i}" + "引" * 199 for i in range(8)]
+    cc.record_concept_decision(
+        state, member_keys=["Kafka"], evidence_anchors=max_anchors)
+    card = state["cards"][cc.card_id(["kafka"])]
+    assert len(card["evidence_anchors"]) == 8
+    assert all(len(anchor) == 200 for anchor in card["evidence_anchors"])
+
+    before = json.loads(json.dumps(state))
+    for bad, marker in (
+        ([f"q{i}" for i in range(9)], "8"),
+        (["x" * 201], "200"),
+    ):
+        with pytest.raises(ValueError, match=marker):
+            cc.record_concept_decision(
+                state, member_keys=["Kafka"], evidence_anchors=bad)
+        assert state == before
+
+    # Loader keeps legacy/over-limit data intact and does not truncate.
+    raw = {"cards": {"kafka": {
+        "member_keys": ["Kafka"],
+        "evidence_anchors": [f"引文{i}" for i in range(8)] + ["长" * 201],
+    }}}
+    loaded = cc.normalize_concept_decisions(raw)["cards"]["kafka"]
+    assert len(loaded["evidence_anchors"]) == 9
+    assert loaded["evidence_anchors"][-1] == "长" * 201
+
+
+def test_split_after_extension_removes_card_stored_under_old_id():
+    state = {}
+    cc.record_concept_decision(
+        state, member_keys=["Alpha"], preferred_target="甲", note="先记")
+    cc.record_concept_decision(
+        state, member_keys=["Alpha", "Beta"], preferred_target="甲", note="扩展")
+    old_id = cc.card_id(["alpha"])
+    assert state["cards"][old_id]["member_keys"] == ["alpha", "beta"]
+
+    cc.split_concept_card(state, "Beta", "Alpha", note="Alpha 是不同概念")
+    assert set(state["cards"]) == {cc.card_id(["beta"])}
+    assert cc.decision_for_form(state, "Alpha") is None
+    hit = cc.decision_for_form(state, "Beta")
+    assert hit is not None
+    assert hit["preferred_target"] == "甲"
+    assert hit["member_keys"] == ["beta"]
+
+
 def test_split_concept_card_preserves_new_fields_without_materializing_missing():
     state = {}
     cc.record_concept_decision(
@@ -568,5 +615,7 @@ if __name__ == "__main__":
     test_record_decision_preserves_omitted_new_fields_and_clears_explicitly()
     test_unified_target_conflicts_with_existing_contextual_variants()
     test_contextual_limits_refuse_save_without_truncating()
+    test_evidence_anchors_limits_refuse_save_without_truncating()
+    test_split_after_extension_removes_card_stored_under_old_id()
     test_split_concept_card_preserves_new_fields_without_materializing_missing()
     print("\n全部通过 ✅")

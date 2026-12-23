@@ -51,6 +51,8 @@ MAX_CONTEXTUAL_TARGETS = 6
 MAX_REJECTED_ALTERNATIVES = 20
 MAX_CONTEXT_CUES = 8
 MAX_CUE_CHARS = 80
+MAX_EVIDENCE_ANCHORS = 8
+MAX_EVIDENCE_ANCHOR_CHARS = 200
 
 
 def _strip_text(value: Any) -> str:
@@ -70,6 +72,10 @@ def _normalize_nonempty_strings(value: Any) -> List[str]:
         if text:
             result.append(text)
     return result
+
+
+def _normalize_evidence_anchors(value: Any) -> List[str]:
+    return _normalize_nonempty_strings(value)
 
 
 def _normalize_evidence_segments(value: Any) -> List[int]:
@@ -139,7 +145,8 @@ def _normalize_rejected_alternatives(value: Any) -> List[Dict[str, str]]:
 
 
 def _validate_contextual_limits(variants: Sequence[Mapping[str, Any]],
-                                rejected: Sequence[Mapping[str, Any]]) -> None:
+                                rejected: Sequence[Mapping[str, Any]],
+                                anchors: Sequence[str] = ()) -> None:
     if len(variants) > MAX_CONTEXTUAL_TARGETS:
         raise ValueError(
             f"每个概念最多保存 {MAX_CONTEXTUAL_TARGETS} 个分译译名；"
@@ -159,6 +166,15 @@ def _validate_contextual_limits(variants: Sequence[Mapping[str, Any]],
                 raise ValueError(
                     f"每条语境线索最多 {MAX_CUE_CHARS} 个字符；"
                     "当前超出上限，未保存。")
+    if len(anchors) > MAX_EVIDENCE_ANCHORS:
+        raise ValueError(
+            f"每个概念最多保存 {MAX_EVIDENCE_ANCHORS} 条证据引文；"
+            "当前超出上限，未保存。")
+    for anchor in anchors:
+        if len(str(anchor)) > MAX_EVIDENCE_ANCHOR_CHARS:
+            raise ValueError(
+                f"每条证据引文最多 {MAX_EVIDENCE_ANCHOR_CHARS} 个字符；"
+                "当前超出上限，未保存。")
 
 
 # ---------------- 决策结构 ----------------
@@ -235,7 +251,7 @@ def normalize_concept_decisions(raw: Any) -> Dict[str, Any]:
         if "scope_note" in entry:
             card["scope_note"] = _strip_text(entry.get("scope_note"))
         if "evidence_anchors" in entry:
-            card["evidence_anchors"] = _normalize_nonempty_strings(
+            card["evidence_anchors"] = _normalize_evidence_anchors(
                 entry.get("evidence_anchors"))
         if "status" in entry:
             card["status"] = _strip_text(entry.get("status"))
@@ -510,7 +526,7 @@ def record_concept_decision(
         related_terms, "related_terms", _normalize_nonempty_strings)
     scope, has_scope = optional(scope_note, "scope_note", _strip_text)
     anchors, has_anchors = optional(
-        evidence_anchors, "evidence_anchors", _normalize_nonempty_strings)
+        evidence_anchors, "evidence_anchors", _normalize_evidence_anchors)
     decision_status, has_status = optional(status, "status", _strip_text)
     contextual = contextual or []
     rejected = rejected or []
@@ -525,7 +541,7 @@ def record_concept_decision(
         preferred = ""
     elif keep:
         preferred = ""
-    _validate_contextual_limits(contextual, rejected)
+    _validate_contextual_limits(contextual, rejected, anchors or [])
     entry = {
         "member_keys": keys,
         "preferred_target": preferred,
@@ -581,12 +597,11 @@ def split_concept_card(state: Dict[str, Any], form_a: str, form_b: str, *,
         decisions["manual_splits"].sort()
     _hit_id, hit = _stored_decision(decisions, [key_a, key_b])
     if hit is not None:
-        old_id = card_id(hit.get("member_keys") or [])
         # 约定：第二个形式是"离开"的一方。它（及其探测键）离开卡片，
         # 卡片保留其余成员（含 key_a）。
         removed = {key_b} & set(hit.get("member_keys") or [])
         remaining = sorted(set(hit.get("member_keys") or []) - removed)
-        decisions["cards"].pop(old_id, None)
+        decisions["cards"].pop(_hit_id, None)
         if remaining:
             moved = dict(hit)
             moved["member_keys"] = remaining
