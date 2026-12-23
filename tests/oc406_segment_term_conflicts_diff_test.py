@@ -7,11 +7,11 @@ import random
 import re
 from typing import Iterable, List, Optional, Tuple
 
+import core as _c
 from folith import models
 from folith import terminology as T
 from folith import finalization as _finalization
 from folith.engine import glossary_ops
-from folith.engine._link import core as _c
 from folith.engine.glossary_checks import normalize_glossary
 from folith.engine.tm_store import state_target_lang
 
