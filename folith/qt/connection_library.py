@@ -2,37 +2,20 @@
 from __future__ import annotations
 
 import uuid
-from PySide6.QtCore import QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea,
-                               QSizePolicy, QStyle, QStyleOptionComboBox,
-                               QToolButton, QVBoxLayout, QWidget)
+                               QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 from . import adapter, components, connection_status, i18n, icons, style
 from . import theme as theme_module
 from folith import model_family
 from folith.model_connections import effective_config
 from .model_family_hint import ReviewFamilyHint
-
-
-class _EffortComboBox(style.ComboBox):
-    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
-        size = super().sizeHint()
-        option = QStyleOptionComboBox()
-        self.initStyleOption(option)
-        option.rect = QRect(0, 0, size.width(), size.height())
-        field = self.style().subControlRect(
-            QStyle.ComplexControl.CC_ComboBox, option,
-            QStyle.SubControl.SC_ComboBoxEditField, self)
-        # Measure the actual text area after the styled arrow, frame and padding.
-        metrics = self.fontMetrics()
-        text_width = max((metrics.horizontalAdvance(self.itemText(i))
-                          for i in range(self.count())), default=0)
-        size.setWidth(max(size.width(), size.width() - field.width() + text_width + 2))
-        return size
+from .setting_rows import PickerLine, RowPicker, WrappingRow
 
 
 class ConnectionLibrary(QWidget):
-    """设置 · 模型（阶段 1 画布）：「连接」列表 + 「用途」分组 + 一个「测试并保存」。
+    """设置 · 模型：「连接」列表 + 「用途」分组 + 一个「测试并保存」。
 
     添加 / 编辑连接在一张单独的面板（:attr:`editor`）里，点「添加连接」或「编辑」才出现；
     页面本身保持很短。编辑面板里的控件仍是设置窗口原来那几个（提供商、模型、密钥、
@@ -43,6 +26,8 @@ class ConnectionLibrary(QWidget):
                   "missing": "未配置完整"}
     STATE_TONE = {"ok": "done", "failed": "error", "untested": "attention",
                   "missing": "attention"}
+    #: 窄窗口里连接和模型的名字先省略，但至少留这么宽；思考档位最后才让。
+    NAME_ROOM = 96
     ROLES = (("translation", "翻译"), ("reviewer", "审校"), ("auxiliary", "辅助"), ("vision", "视觉"))
 
     def __init__(self, dialog):
@@ -64,7 +49,7 @@ class ConnectionLibrary(QWidget):
         self._vision_probe_busy = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(theme_module.SPACE["md"])
+        layout.setSpacing(theme_module.SPACE["xl"])
 
         # ---- 连接列表 -------------------------------------------------------
         self.add_button = QPushButton(i18n.tr('添加连接'))
@@ -83,11 +68,10 @@ class ConnectionLibrary(QWidget):
         self.list_group = components.FormGroup()
         # 把视口的高度上限传给整组，单条连接时不让标题或行分走剩余空间。
         self.list_group.layout().setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
-        self.list_group.layout().setContentsMargins(4, 2, 4, 8)
-        header = self._group_header(i18n.tr('连接'), self.search, self.add_button, count=self.count)
-        self.list_group.add_row(header)
+        header = self.list_group.add_header(i18n.tr('连接'), self.count, self.search, self.add_button)
+        header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.list_group.header_label.setWordWrap(False)     # 只有一个词：挤的时候让搜索框让
         self.rows = components.FormGroup()
-        self.rows.set_fill("none")
         self.rows.layout().setAlignment(Qt.AlignmentFlag.AlignTop)
         self.list_scroll = QScrollArea()
         self.list_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
@@ -99,23 +83,20 @@ class ConnectionLibrary(QWidget):
         self.list_scroll.viewport().setAutoFillBackground(False)
         self.rows.setAutoFillBackground(False)
         self.list_scroll.verticalScrollBar().setSingleStep(18)
-        self.list_group.add_row(self.list_scroll)
+        self.list_group.add_row(self.list_scroll, line=False)
         layout.addWidget(self.list_group, 1)
 
         # ---- 用途：翻译 / 审校 / 视觉，各选一个已保存的连接和它的模型 ----------------
         dialog._vision_view = adapter.vision_connection_view()
-        dialog.vision_connection_box = style.ComboBox()
+        dialog.vision_connection_box = RowPicker(floor=self.NAME_ROOM)
         self.selectors = {}
         #: #540 PR-2：每个用途一个「思考强度」下拉，选项来自该模型的目录。
         self.level_selectors: dict[str, "object"] = {}
         #: 翻译 / 审校行：所选模型不匹配该角色时显示一行警告（#258）。保存仍然允许。
         self.capability_warnings: dict[str, components.StatusLabel] = {}
-        self.role_group = components.FormGroup()
-        self.role_group.add_row(self._group_header(i18n.tr('用途')))
+        self.role_group = components.FormGroup(i18n.tr('用途'))
         for role, label in self.ROLES:
-            box = dialog.vision_connection_box if role == "vision" else style.ComboBox()
-            box.setSizeAdjustPolicy(box.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            box.setMinimumContentsLength(12)
+            box = dialog.vision_connection_box if role == "vision" else RowPicker(floor=self.NAME_ROOM)
             box.setAccessibleName(i18n.tr(connection_status.ROLE_LABELS[role]))
             box.currentIndexChanged.connect(lambda _i, r=role: self.select(r))
             model_box = self.make_model_selector(role)
@@ -124,19 +105,6 @@ class ConnectionLibrary(QWidget):
                 self.selectors[role] = box
             self.role_group.add_row(
                 self._role_row(role, i18n.tr(label), box, model_box, level_box))
-            if role == "vision":
-                # #48 / #258：所选视觉模型的能力提示——OCR 专用、仅文本或未知，如实显示。
-                # 能力警告可能不止一行（别的语言更长），所以折行显示，不省略。
-                hint = components.StatusLabel("", "idle", wrap=True)
-                hint.dot.hide()
-                hint.setVisible(False)
-                holder = QWidget()
-                holder_row = QHBoxLayout(holder)
-                holder_row.setContentsMargins(theme_module.SPACE["lg"], 0,
-                                               theme_module.SPACE["md"], 0)
-                holder_row.addWidget(hint, 1)
-                self.role_group.add_row(holder)
-                self.vision_modality_hint = hint
         layout.addWidget(self.role_group)
 
         # ---- 本地模型：自动检测 Ollama / LM Studio，一键指派给翻译 / 审校 / 辅助（#489）----
@@ -152,57 +120,38 @@ class ConnectionLibrary(QWidget):
         self.reset()
         self._prefill_from_config()
 
-    @staticmethod
-    def _group_header(title, *controls, count=None):
-        holder = QWidget()
-        holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        row = QHBoxLayout(holder)
-        row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],
-                               theme_module.SPACE["sm"], theme_module.SPACE["xs"])
-        label = QLabel(title)
-        style.set_text_role(label, "section")
-        row.addWidget(label)
-        if count is not None:
-            row.addWidget(count)
-        row.addStretch(1)
-        for control in controls:
-            row.addWidget(control)
-        return holder
-
     def _role_row(self, role, title, *controls):
-        """用途选择器按可用宽度折行，能力警告仍跟随对应的用途。
-
-        警告放在同一行内（而不是另起 FormGroup 行），隐藏时不占高度、也不留多余的发丝线。
-        """
-        from .dialogs import SETTING_LABEL_WIDTH
-
+        """一个用途：右边依次是连接、模型、思考强度；提醒写在这一行下面，隐藏时不占高度。"""
         holder = QWidget()
-        holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        holder.setObjectName("groupRow")
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(theme_module.SPACE["xxs"])
-        line = components.FlowRow(spacing=theme_module.SPACE["md"], fill=False)
-        column.addLayout(line)
-        for control in controls:
-            line.addWidget(control)
-        if role != "vision":
-            warning = components.StatusLabel("", "attention", wrap=True)
-            warning.dot.hide()
-            warning.setVisible(False)
-            column.addWidget(warning)
-            self.capability_warnings[role] = warning
+        column.setSpacing(0)
+        pickers = PickerLine(*controls)
+        column.addWidget(components.FormRow(title, value=pickers))
+        notes = []
+        if role == "vision":
+            # #48 / #258：所选视觉模型的能力提示——OCR 专用、仅文本或未知，如实显示。
+            self.vision_modality_hint = components.StatusLabel("", "idle", wrap=True)
+            notes.append(self.vision_modality_hint)
+        else:
+            self.capability_warnings[role] = components.StatusLabel("", "attention", wrap=True)
+            notes.append(self.capability_warnings[role])
         if role == "reviewer":
             # #473: a same-family reviewer is a courtesy warning, not a gate.
             self.review_family_hint = ReviewFamilyHint()
-            column.addWidget(self.review_family_hint)
-        row = components.FormRow(title, value=holder)
-        row.title_label.setFixedWidth(SETTING_LABEL_WIDTH)
-        row.title_label.setWordWrap(True)
-        return row
+            notes.append(self.review_family_hint)
+        for note in notes:
+            note.dot.hide()
+            note.setVisible(False)
+            note.setContentsMargins(0, 0, 0, theme_module.SPACE["sm"])
+            column.addWidget(note)
+        return holder
 
     # ---- 添加 / 编辑连接的面板 ------------------------------------------------------
     def _build_editor(self):
         from .dialogs import _scroll_page, _setting_row
+        width = 300
         dialog = self.dialog
         from .dialog_fit import FittedDialog
         self.editor = FittedDialog(dialog)
@@ -227,27 +176,30 @@ class ConnectionLibrary(QWidget):
             ("catalog", i18n.tr('模型提供商')), ("custom", i18n.tr('自定义 API'))])
         self.kind.set_value("catalog")
         self.kind.changed.connect(self.change_kind)
-        body.addWidget(self.kind)
+        body.addWidget(self.kind, 0, Qt.AlignmentFlag.AlignLeft)
 
         fields = components.FormGroup()
         self.provider_row = _setting_row(i18n.tr('提供商'), dialog.provider_box)
-        dialog.provider_box.setMinimumWidth(240)
+        dialog.provider_box.setFixedWidth(width)
         self.provider_id = QLineEdit()
-        self.provider_id.setMinimumWidth(240)
+        self.provider_id.setFixedWidth(width)
         self.id_row = _setting_row(i18n.tr('提供商 ID'), self.provider_id)
         self.name = QLineEdit()
-        self.name.setMinimumWidth(240)
+        self.name.setFixedWidth(width)
         self.name.setPlaceholderText(i18n.tr('留空则用提供商名'))
         dialog.key_edit.setPlaceholderText(i18n.tr('留空则用环境变量'))
-        dialog.key_field.setMinimumWidth(240)
-        dialog.base_edit.setMinimumWidth(240)
+        dialog.key_field.setFixedWidth(width)
+        dialog.base_edit.setFixedWidth(width)
         dialog.base_edit.setPlaceholderText("http(s)://…/v1")
         self.address_row = _setting_row(i18n.tr('API 地址'), dialog.base_edit)
         self.may_forward = QCheckBox(i18n.tr('本机网关 · 转发到云端'))
+        # macOS 给复选框留了一圈看不见的边：按控件自己的宽度排，末尾的字才不会被切掉。
+        self.may_forward.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
         self.may_forward.setToolTip(i18n.tr(
             '本机网关可能把请求转发到云端模型；标记后按联网处理，隐私模式会拦截。'))
         self.may_forward_row = _setting_row(i18n.tr('联网标记'), self.may_forward)
         self.protocol = style.ComboBox()
+        self.protocol.setFixedWidth(width)
         self.protocol.addItem("OpenAI Chat Completions", "openai_compat")
         self.protocol_row = _setting_row(i18n.tr('API 协议'), self.protocol)
         for row in (self.provider_row, self.id_row, _setting_row(i18n.tr('名称'), self.name),
@@ -268,7 +220,7 @@ class ConnectionLibrary(QWidget):
         models_head = QHBoxLayout()
         body.addLayout(models_head)
         models_label = QLabel(i18n.tr('模型'))
-        style.set_text_role(models_label, "section")
+        models_label.setObjectName("groupHeader")
         models_head.addWidget(models_label, 1)
         style.set_button(dialog.fetch_button, "plain", small=True)
         models_head.addWidget(dialog.fetch_button)
@@ -465,6 +417,8 @@ class ConnectionLibrary(QWidget):
         self.editor.setWindowFlags(Qt.WindowType.Widget)
         self.editor_title.hide()
         self.cancel_button.hide()
+        # 屏幕矮、要滚动时，看得出下面还有。
+        self.editor_fade = components.scroll_fade(self.editor_scroll)
         self.editor.show()
 
     def close_editor(self):
@@ -569,9 +523,7 @@ class ConnectionLibrary(QWidget):
         self.rows.add_row(self.empty)
         # 按完整列表决定视口上限，搜索时不要让下方控件随结果数上下移动。
         self._filter_rows("")
-        height = max(52, self.rows.sizeHint().height())
-        self.list_scroll.setMinimumHeight(min(144, height))
-        self.list_scroll.setMaximumHeight(height)
+        self._fit_list()
         if self.search.text():
             self._filter_rows(self.search.text())
         for role, box in self.selectors.items():
@@ -618,6 +570,13 @@ class ConnectionLibrary(QWidget):
         self.role_models = old_models
         return False
 
+    def _fit_list(self):
+        """列表最高到写全所有连接；按完整列表算，搜索时下面的控件不上下移动。"""
+        gap = self.rows.layout().spacing()
+        height = max(52, sum(row.settled_height() + gap for row, _words in self._entries) - gap)
+        self.list_scroll.setMinimumHeight(min(144, height))
+        self.list_scroll.setMaximumHeight(height)
+
     def _filter_rows(self, text):
         needle = text.strip().casefold()
         shown = 0
@@ -628,45 +587,50 @@ class ConnectionLibrary(QWidget):
         total = len(self._entries)
         self.count.setText(f"{shown} / {total}" if needle else str(total))
         self.search.setVisible(total > 1 or bool(needle))
+        self.count.setVisible(total > 1 or bool(needle))
         self.empty.setText(i18n.tr('没有匹配的连接。') if total else
                            i18n.tr('还没有连接。点「添加连接」填写提供商和密钥。'))
         self.empty.setVisible(not shown)
         self.list_scroll.verticalScrollBar().setValue(0)
 
     def _connection_row(self, p):
-        """连接行：圆点 · 名称 · 可折行的模型摘要 · 状态 · ⋯ 操作菜单。
-
-        #517：编辑 / 删除收进「⋯」，一行就够；滚动长列表时「用途」不必滚就能看见。
-        """
+        """连接行：名称和模型摘要上下两行，右边是状态和「⋯」。"""
         cfg = effective_config(self.dialog.config, [p], {"translation": p["id"]})
         cfg.model = p["model"]
         status = connection_status.status("translation", cfg)
         tone = self.STATE_TONE.get(status["state"], "idle")
-        holder = QWidget()
+        holder = WrappingRow()
+        holder.setObjectName("groupRow")
         row = QHBoxLayout(holder)
-        row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
-                               theme_module.SPACE["sm"], theme_module.SPACE["xs"])
-        row.setSpacing(theme_module.SPACE["sm"])
-        row.addWidget(components.StatusDot(theme_module.STATUS_TONES[tone]), 0,
-                      Qt.AlignmentFlag.AlignVCenter)
+        row.setContentsMargins(0, theme_module.SPACE["sm"], 0, theme_module.SPACE["sm"])
+        row.setSpacing(theme_module.SPACE["md"])
+        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
+        copy = QVBoxLayout()
+        row.addLayout(copy, 1)
+        copy.setContentsMargins(0, 0, 0, 0)
+        copy.setSpacing(theme_module.SPACE["xxs"])
+        head = QHBoxLayout()
+        copy.addLayout(head)
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(theme_module.SPACE["sm"])
         name = style.PreferredElideLabel(p["name"])
         name.setTextFormat(Qt.TextFormat.PlainText)
         name.set_elide_mode(Qt.TextElideMode.ElideMiddle)
-        name.setMaximumWidth(172)
-        style.set_text_role(name, "name")
-        row.addWidget(name, 0, Qt.AlignmentFlag.AlignVCenter)
+        name.setObjectName("rowTitle")
+        head.addWidget(name, 0, Qt.AlignmentFlag.AlignVCenter)
         from folith.model_connections import connection_may_forward
         if connection_may_forward(p):
-            row.addWidget(style.Chip(i18n.tr('本机网关 · 转发到云端'), "attention"), 0,
-                          Qt.AlignmentFlag.AlignVCenter)
+            head.addWidget(style.Chip(i18n.tr('本机网关 · 转发到云端'), "attention"), 0,
+                           Qt.AlignmentFlag.AlignVCenter)
         elif p.get("custom"):
-            row.addWidget(style.Chip(i18n.tr('自定义'), "muted"), 0,
-                          Qt.AlignmentFlag.AlignVCenter)
+            head.addWidget(style.Chip(i18n.tr('自定义'), "muted"), 0,
+                           Qt.AlignmentFlag.AlignVCenter)
         else:
             from folith import local_models
             if local_models.is_local_connection(p.get("provider", ""), p.get("base_url", "")):
-                row.addWidget(style.Chip(i18n.tr('本地 · 0 费用'), "muted"), 0,
-                              Qt.AlignmentFlag.AlignVCenter)
+                head.addWidget(style.Chip(i18n.tr('本地 · 0 费用'), "muted"), 0,
+                               Qt.AlignmentFlag.AlignVCenter)
+        head.addStretch(1)
         models = list(dict.fromkeys([p["model"], *p.get("models", [])]))
         provider = i18n.tr('OpenAI 兼容') if p.get("custom") else i18n.tr_dynamic(p["provider"])
         detail = f"{provider} · {p['model']}"
@@ -678,13 +642,13 @@ class ConnectionLibrary(QWidget):
                         effort_settings.choices(p["provider"], p["model"])[1:]]
         if level_labels:
             detail += " · " + i18n.tr('思考：{v0}', v0=" / ".join(level_labels))
-        meta = QLabel(detail)
+        meta = components.RowLabel(detail)
         meta.setObjectName("connectionSummary")
         meta.setTextFormat(Qt.TextFormat.PlainText)
         meta.setWordWrap(True)
         meta.setToolTip(detail)
         style.set_text_role(meta, "meta")
-        row.addWidget(meta, 1, Qt.AlignmentFlag.AlignVCenter)
+        copy.addWidget(meta)
         state = components.StatusLabel(i18n.tr(self.STATE_TEXT.get(status["state"], "")), tone)
         state.dot.hide()
         state.label.setMinimumWidth(state.label.sizeHint().width())
@@ -708,14 +672,13 @@ class ConnectionLibrary(QWidget):
             lambda _checked=False, key=p["id"], name=p["name"]: self.confirm_delete(key, name))
         actions.setMenu(menu)
         row.addWidget(actions, 0, Qt.AlignmentFlag.AlignVCenter)
-        holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        holder.setMinimumHeight(holder.sizeHint().height())
+        holder.heightChanged.connect(self._fit_list)
         return holder
 
     def fill_selector(self, box, role):
         box.blockSignals(True)
         box.clear()
-        box.addItem(i18n.tr('选择连接') if role == "translation" else i18n.tr('沿用翻译模型'), "")
+        box.addItem(i18n.tr('选择连接') if role == "translation" else i18n.tr('和翻译一样'), "")
         for profile in self.profiles:
             if role == "vision" and profile["provider"] not in adapter.vision_providers():
                 continue
@@ -729,9 +692,7 @@ class ConnectionLibrary(QWidget):
         self.update_model_selector(role)
 
     def make_level_selector(self, role):
-        box = _EffortComboBox()
-        box.setMinimumContentsLength(10)
-        box.setSizeAdjustPolicy(box.SizeAdjustPolicy.AdjustToContents)
+        box = RowPicker(maximum=300)
         box.setAccessibleName(i18n.tr('{v0}的思考强度', v0=i18n.tr(connection_status.ROLE_LABELS[role])))
         box.currentIndexChanged.connect(lambda _i, r=role: self._set_level(r, box))
         self.level_selectors[role] = box
@@ -774,7 +735,7 @@ class ConnectionLibrary(QWidget):
             text = i18n.tr('旧设置：{v0}', v0=label) if effort_settings.is_legacy(key, provider, model) \
                 else i18n.tr(label)
             if inherited and key == inherited:
-                text = i18n.tr('{v0}（沿用翻译）', v0=text)
+                text = i18n.tr('{v0}（和翻译一样）', v0=text)
             box.addItem(text, key)
         index = box.findData(inherited or current)
         box.setCurrentIndex(index if index >= 0 else 0)
@@ -794,9 +755,7 @@ class ConnectionLibrary(QWidget):
             box.setToolTip(i18n.tr('只列这个模型已验证的思考档位。'))
 
     def make_model_selector(self, role):
-        box = style.ComboBox()
-        box.setSizeAdjustPolicy(box.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        box.setMinimumContentsLength(12)
+        box = RowPicker(floor=self.NAME_ROOM)
         box.setAccessibleName(i18n.tr(connection_status.ROLE_LABELS[role]))
         box.currentTextChanged.connect(lambda value, r=role: self.role_models.update({r: value}))
         if role == "vision":
@@ -824,11 +783,11 @@ class ConnectionLibrary(QWidget):
             box.setEnabled(True)
         else:
             self.role_models[role] = ""
-            # #540 C-35 (U-7)：沿用翻译模型时第二列保留占位，思考强度始终在第三列。
+            # 和翻译用同一个模型：连接那一格已经写了，这一格收起来，不重复一遍。
             box.clear()
-            box.addItem(i18n.tr('沿用翻译模型'), "")
+            box.addItem(i18n.tr('和翻译一样'), "")
             box.setEnabled(False)
-        box.setVisible(True)
+        box.setVisible(bool(profile))
         box.blockSignals(False)
         self._update_capability_warning(role)
         self._update_review_family_hint()

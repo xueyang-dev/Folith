@@ -61,6 +61,8 @@ class CoverPanel(QWidget):
         self.cover.set_book(book.job_id, book.title(), book.format(), book.pair())
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
+        if self.cover.is_ghost():       # 书正从任务库飞过来：落地之前不留影子
+            return
         painter = QPainter(self)
         library_cover.paint_shadow(painter, self.cover.geometry().toRectF())
         painter.end()

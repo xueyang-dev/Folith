@@ -26,11 +26,10 @@ QT_DIR = ROOT / "folith" / "qt"
 #: 允许的 QPushButton 对象名：它们是**别的控件**（导航项、分段、卡片、折叠头、
 #: 图标按钮），不是动作按钮。动作按钮一律用 ``style.set_button``。
 NON_ACTION_BUTTONS = {
-    "iconButton", "navItem", "navProject", "segment", "presetOption", "themeCard",
-    "settingsGroupHeader", "disclosureHeader", "jumpLatest", "stageUtility",
+    "iconButton", "navItem", "navProject", "segment",
+    "settingsGroupHeader", "jumpLatest", "stageUtility",
     "pill",  # 筛选芯片
-    "accentOption",  # 设置 · 通用的主题色点（取代主题色卡 themeCard）
-    "optionCard",    # 可点选的选项卡片：视觉与识别的读取方式、默认翻译方式（阶段 1 画布）
+    "accentOption",  # 设置 · 通用的主题色点
     "reviewDisclosure",   # 审校正文下面的一行（证据、AI 解读），点开在下面展开
     "inspectorLink",      # 工作台右侧栏分组标题末端的文字链接（添加、采用、提问）
     "segmentOffscreenHint",  # #764 表格上方的回跳提示（提示条，不是动作按钮）
@@ -92,13 +91,22 @@ def test_set_button_sets_kind_and_size(app):
         style.set_button(button, "hero")
 
 
-def test_form_group_rules_start_after_the_icon(app):
-    group = components.FormGroup()
-    with_icon = components.FormRow("归入项目", QLabel("未分类"), icon="folder")
-    plain = components.FormRow("说明", hint="一行说明")
-    group.add_row(with_icon)
-    group.add_row(plain)
-    assert with_icon.inset == components.FORM_ROW_INSET
-    assert plain.inset == components.FORM_ROW_INSET_PLAIN
-    assert plain.hint_label is not None and plain.hint_label.text() == "一行说明"
-    assert with_icon.minimumHeight() == components.FORM_ROW_HEIGHT
+def test_form_group_lines_sit_above_visible_rows_only(app):
+    """一组设置没有框：小标题上边没有线，每行上边一条，隐藏的行不留线。"""
+    group = components.FormGroup("翻译")
+    rows = [group.add_row(components.FormRow("归入项目", QLabel("未分类"))),
+            group.add_row(components.FormRow("说明", hint="一行说明")),
+            group.add_row(QLabel("紧跟着上一行"), line=False)]
+    group.resize(360, group.sizeHint().height())
+    group.show()
+    try:
+        app.processEvents()
+        assert group.header_label.text() == "翻译"
+        assert group.line_tops() == [rows[0].y() - 1, rows[1].y() - 1]
+        rows[0].hide()
+        app.processEvents()
+        assert group.line_tops() == [rows[1].y() - 1]
+        assert rows[1].hint_label is not None and rows[1].hint_label.text() == "一行说明"
+        assert rows[1].minimumHeight() == components.FORM_ROW_HEIGHT
+    finally:
+        group.close()

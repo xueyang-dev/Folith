@@ -50,7 +50,7 @@ def test_status_tones_resolve_in_every_theme():
 @pytest.mark.parametrize("name", theme.THEME_ORDER)
 def test_cards_have_no_outline_in_the_stylesheet(name):
     qss = style.build_qss(name)
-    for object_name in ("card", "headerCard", "sectionCard", "settingsGroup", "continueCard",
+    for object_name in ("card", "headerCard", "sectionCard", "continueCard",
                         "metricCard"):
         rules = re.findall(r"QFrame#%s\b[^{]*\{([^}]*)\}" % object_name, qss)
         assert rules, object_name
@@ -71,10 +71,13 @@ def test_card_reserves_room_for_its_shadow(app):
     assert not card.grab().isNull()
 
 
-def test_form_group_is_a_surface(app):
+def test_form_group_is_flat(app):
+    """设置和准备页是平铺的一页，不再一组一张卡：没有底、没有框、没有影子。"""
     group = components.FormGroup()
-    assert isinstance(group, style.Surface)
-    assert group.objectName() == "settingsGroup"
+    assert not isinstance(group, style.Surface)
+    assert group.graphicsEffect() is None
+    margins = group.contentsMargins()
+    assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (0, 0, 0, 0)
 
 
 def test_settings_separators_follow_visible_rows(app):
@@ -88,8 +91,11 @@ def test_settings_separators_follow_visible_rows(app):
         assert rows[2].y() - rows[0].geometry().bottom() == 2
         image = group.grab().toImage()
         scale = image.devicePixelRatio()
-        y = int((rows[2].y() - 1) * scale)
-        assert image.pixelColor(int(180 * scale), y) != image.pixelColor(int(355 * scale), y)
+        line = int((rows[2].y() - 1) * scale)
+        # 线从一头画到另一头，和旁边的底色不同。
+        for x in (5, 180, 355):
+            assert image.pixelColor(int(x * scale), line) \
+                != image.pixelColor(int(x * scale), line + int(4 * scale)), x
         rows[2].hide()
         app.processEvents()
         single = components.FormGroup()

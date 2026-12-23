@@ -214,7 +214,8 @@ def test_a_clean_review_hands_over_to_delivery():
     assert steps["review"]["state"] == stage.DONE
     assert steps["deliver"]["state"] == stage.CURRENT and steps["deliver"]["hint"] == "可以交付"
     assert view["current"] == stage.DELIVER
-    assert view["action"] == {"kind": "deliver", "label": "生成交付", "target": "deliver"}
+    assert view["action"] == {"kind": "deliver", "label": "生成交付",
+                              "short_label": "交付译文", "target": "deliver"}
 
 
 def test_a_frozen_delivery_finishes_the_line():

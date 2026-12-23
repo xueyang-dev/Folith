@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame,
                                QLabel, QPushButton, QRadioButton, QSizePolicy,
                                QStatusBar, QStyledItemDelegate, QWidget)
 
-from . import button_style, delivery_style, i18n, library_style, workbench_style
+from . import button_style, delivery_style, i18n, library_style, setting_style, workbench_style
 from . import theme as theme_module
 from .flow_layout import FlowRow
 
@@ -58,12 +58,6 @@ def format_badge(text: str = "", parent=None) -> "QLabel":
     label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     label.setProperty("format", format_tone(text))
     return label
-
-
-#: 原外观页主题预览色卡的几何（px，色卡已不用，QSS 仍引用）。QSS 与它
-#: 共用这一份真值：2×pad + 色块 + 间隙 + 主题名行高 + 2×2px 边框 = 卡片高度，
-#: 内容不再被裁掉。改这里时 QSS 里的 #themeCard 会自动跟上（同一常量）。
-THEME_CARD = {"width": 124, "height": 84, "swatch": 40, "gap": 6, "pad": 8, "accent": 10}
 
 
 #: 当前生效的主题名。由窗口在应用主题时写入；视图与对话框只读取，
@@ -254,18 +248,6 @@ QToolTip {{
     padding: {sp['xs']}px {sp['sm']}px;
 }}
 QWidget#transparent, QFrame#transparent, QStackedWidget#transparent {{ background: transparent; }}
-/* 选项卡片（视觉与识别的读取方式、默认翻译方式）：白面 + 发丝框；选中换成强调色描边。 */
-QPushButton#optionCard {{ background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
-    border-radius: {r['md']}px; padding: 0; text-align: left; }}
-QPushButton#optionCard:hover {{ border-color: {t['accent-border']}; }}
-QPushButton#optionCard:checked {{ border: 2px solid {t['accent']}; }}
-QPushButton#optionCard:disabled {{ background: {t['bg-surface-sunken']}; border-color: {t['border-subtle']}; }}
-QPushButton#optionCard QLabel {{ background: transparent; }}
-QLabel#optionTitle {{ font-size: {f['reading']}px; font-weight: 600; color: {t['text-primary']}; }}
-QPushButton#optionCard:checked QLabel#optionTitle {{ color: {t['accent']}; }}
-QPushButton#optionCard:disabled QLabel#optionTitle,
-QPushButton#optionCard:disabled QLabel#optionDetail {{ color: {t['text-muted']}; }}
-QLabel#optionDetail {{ font-size: {f['label']}px; color: {t['text-secondary']}; }}
 /* 设置 · 通用的主题色点：只有色点和名称，没有底和框（选中靠色点外圈）。 */
 QPushButton#accentOption {{ background: transparent; border: none; padding: 0;
     min-height: 32px; color: {t['text-secondary']}; font-size: {f['body']}px; }}
@@ -356,7 +338,7 @@ QToolButton#iconButton::menu-indicator {{ image: none; width: 0px; }}
 /* ================= 面（卡片） ================= */
 /* 填充、内描边和投影由 Surface 统一绘制，QSS 不重复占用边距。 */
 QFrame#card, QWidget#card, QFrame#headerCard, QWidget#headerCard,
-QFrame#sectionCard, QFrame#settingsGroup, QFrame#continueCard, QFrame#surface {{
+QFrame#sectionCard, QFrame#continueCard, QFrame#surface {{
     background: transparent; border: none;
 }}
 /* 卡片内的分区（事实列表、编辑器外壳） */
@@ -417,28 +399,6 @@ QFrame#inputGroup QPushButton#iconButton {{
 }}
 QFrame#inputGroup QPushButton#iconButton:hover {{ background: {t['bg-hover']}; }}
 QPushButton#iconButton:checked {{ background: {t['bg-selected']}; border-color: {t['accent-border']}; }}
-/* 外观页的主题预览卡：一张"可点的色卡"。
-   ⚠️ 尺寸必须写在这里（min/max-width/height），**不能只靠代码里的 setFixedSize**：
-   Qt 的 QSS ``min-height`` 会**覆盖** setFixedSize 设下的下限（实测：泛用的
-   ``QPushButton {{ min-height: 30px }}`` 把 78px 的色卡压成 30px，色块、主题名、
-   说明全部被裁掉）。且 QSS 的 min/max 指的是**内容盒**（不含 2×2px 边框），
-   所以这里写 THEME_CARD 减去边框 —— 渲染出来正好等于 THEME_CARD，
-   与代码里的 setFixedSize 三处一致。 */
-QPushButton#themeCard {{
-    background: transparent;
-    border: 2px solid {t['border-hairline']};
-    border-radius: {r['md']}px;
-    padding: 0;
-    min-width: {THEME_CARD['width'] - 4}px; max-width: {THEME_CARD['width'] - 4}px;
-    min-height: {THEME_CARD['height'] - 4}px; max-height: {THEME_CARD['height'] - 4}px;
-}}
-QPushButton#themeCard:hover {{ border-color: {t['border-strong']}; background: {t['bg-hover']}; }}
-/* 焦点态必须自己写一条：``QPushButton:focus`` 是 0 个 id 的规则，压不过上面的
-   #themeCard（Qt 按"id 数 > 伪类数"排优先级），于是键盘焦点在这张卡上不可见。 */
-QPushButton#themeCard:focus {{ border-color: {t['accent']}; }}
-QPushButton#themeCard:checked {{
-    border-color: {t['accent']}; background: {t['accent-soft']};
-}}
 /* 滚动区的画布：QScrollArea 的 viewport 不画背景，没有这一层就会露出未绘制的黑色区域。 */
 QWidget#pageCanvas {{ background: {t['bg-page']}; }}
 /* ================= 译前准备：翻译风格（Golden Gate） ================= */
@@ -598,24 +558,9 @@ QLabel#engineDot[state="ok"] {{ background: {t['success']}; }}
 QLabel#engineDot[state="warn"] {{ background: {t['warning']}; }}
 QLabel#engineDot[state="muted"] {{ background: {t['text-muted']}; }}
 QLabel#engineDot[state="error"] {{ background: {t['danger']}; }}
-/* 设置窗口顶部的页签（macOS 设置窗口的工具栏样式：图标在上、文字在下）。 */
-QToolButton#settingsTab {{
-    background: transparent; border: 1px solid transparent; border-radius: {r['sm']}px;
-    padding: {sp['xs'] - 1}px {sp['sm'] - 1}px; color: {t['text-secondary']};
-    font-size: {f['caption']}px; min-width: 64px;
-}}
-QToolButton#settingsTab:hover {{ background: {t['bg-hover']}; }}
-QToolButton#settingsTab:checked {{ background: {t['accent-soft-hover']}; color: {t['accent-active']}; }}
-QToolButton#settingsTab:focus {{ border-color: {t['accent']}; }}
-QFrame#settingsToolbar {{ background: {t['bg-surface']}; border: none;
-    border-bottom: 1px solid {t['border-hairline']}; }}
-/* C-35 (U-7)：设置底栏与内容同色，只用一条发丝线分隔，状态与按钮同一行。 */
-QWidget#settingsFooter {{ background: {t['bg-surface']};
-    border-top: 1px solid {t['border-hairline']}; }}
 QLabel#monoValue {{ font-family: "SF Mono", Menlo, monospace; font-size: {f['caption']}px;
     color: {t['text-secondary']}; }}
 QLabel#metricInline {{ font-weight: 600; color: {t['text-primary']}; }}
-QLabel#formatFile {{ font-size: {f['micro']}px; color: {t['text-muted']}; }}
 QLabel#betaBadge {{ font-size: {f['micro']}px; font-weight: 700; color: {t['warning']};
     border: 1px solid {t['warning']}; border-radius: {r['sm']}px; padding: 0 4px; }}
 /* 圆形工具按钮（侧栏底部的设置、工具栏的返回/检查器）：QToolButton 自己的圆角必须
@@ -749,23 +694,6 @@ QPushButton#iconButton:hover {{ background: {t['bg-hover']}; color: {t['text-pri
 QPushButton#iconButton:focus {{ border-color: {t['accent']}; }}
 QPushButton#iconButton:checked {{ background: {t['accent-soft']}; color: {t['brand-ink']}; }}
 
-/* 分段控件（全部 / 待审校 / 已审校） */
-QFrame#segmentTrack {{
-    background: {t['bg-surface-sunken']};
-    border: 1px solid {t['border-hairline']};
-    border-radius: {r['md']}px;
-}}
-QPushButton#segment {{
-    background: transparent; border: 1px solid transparent;
-    border-radius: {r['sm']}px; padding: {sp['xxs']}px {sp['md']}px;
-    min-height: {box('sm', pad_y=sp['xxs'])}px; color: {t['text-secondary']}; font-weight: 500;
-}}
-QPushButton#segment:hover {{ color: {t['text-primary']}; }}
-QPushButton#segment:checked {{
-    background: {t['bg-surface-raised']}; border-color: {t['control-border']};
-    color: {t['text-primary']}; font-weight: 600;
-}}
-
 /* 工具条按钮（筛选、查找替换、术语、结构、翻译范围）：
    用**控件底 + 发丝边**（和普通按钮同一层），不是沉底。
    以前用 bg-surface-sunken（#f2f4f7）压在页面上（#f4f6f8）：两颗灰几乎同色，
@@ -791,96 +719,7 @@ QToolButton#toolbarButton[active="true"] {{
     background: {t['accent-soft']}; border-color: {t['accent-border']}; color: {t['accent']}; font-weight: 600;
 }}
 QToolButton#toolbarButton::menu-indicator {{ image: none; width: 0px; }}
-/* #783：关于页。品牌卡、品牌磁贴、诊断卡与更新胶囊；颜色全部走语义 token。 */
-QFrame#aboutHero, QFrame#aboutDiagnostics {{
-    background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
-    border-radius: {r['md']}px;
-}}
-QFrame#aboutUpdateDrawer {{ background: transparent; border: none; }}
-QFrame#aboutUpdateDrawer::before {{ image: none; }}
-QToolButton#aboutTile {{
-    background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
-    border-radius: {r['md']}px; padding: {sp['xs']}px {sp['xxs']}px;
-    color: {t['text-secondary']}; font-size: {f['caption']}px;
-}}
-QToolButton#aboutTile:hover {{
-    background: {t['bg-hover']}; border-color: {t['border-strong']};
-    color: {t['text-primary']};
-}}
-QToolButton#aboutTile:pressed {{ background: {t['bg-selected']}; }}
-QToolButton#aboutTile:focus {{ border-color: {t['accent']}; }}
-QToolButton#aboutCopyVersion {{
-    background: transparent; border: 1px solid transparent;
-    border-radius: {r['sm']}px; padding: 1px;
-}}
-QToolButton#aboutCopyVersion:hover {{ background: {t['bg-hover']}; }}
-QLabel#aboutUpdateBadge {{
-    background: {t['accent-soft']}; border: 1px solid {t['accent-border']};
-    border-radius: {r['pill']}px; padding: 1px {sp['xs']}px;
-    color: {t['accent']}; font-size: {f['caption']}px;
-}}
 QToolButton#toolbarButton:checked {{ background: {t['accent-soft']}; border-color: {t['accent-border']}; color: {t['accent']}; font-weight: 600; }}
-
-/* ================= 翻译模式选项（译前准备 Level 1） =================
-   三个紧凑的"图标 + 标题 + 一行摘要"，横排。静止 = **沉底**（比卡片低一档），
-   选中 = **浮起**（bg-surface-raised）+ 1px accent 描边 —— 这是 macOS 分段控件的
-   语法（选中项从轨道里浮起来），不是"选中就刷一片蓝"。三套主题的取值都是同一批
-   token，所以不需要夜间专属结构规则。
-
-   ⚠️ 焦点态必须自己写一条：`QPushButton:focus` 是 0 个 id 的规则，而 Qt 按
-   "id 数 > 伪类数"排优先级 —— 它压不过 #presetOption（同 #themeCard 的坑）。
-   ⚠️ `:checked` 必须写在 `:hover` **之后**：两者 id 数与伪类数相同，平手时 Qt 取
-   后出现的那条；`:checked:hover` 再显式写一条，避免悬停把选中态洗回静止色。 */
-QWidget#modeTrack {{
-    background: {t['bg-surface-sunken']}; border-radius: {r['md']}px;
-}}
-QPushButton#presetOption {{
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: {r['sm']}px;
-    padding: 0;
-}}
-QPushButton#presetOption:hover {{
-    background: {t['bg-hover']}; border-color: transparent;
-}}
-QPushButton#presetOption:checked {{
-    background: {t['bg-surface-raised']}; border-color: {t['accent']};
-}}
-QPushButton#presetOption:checked:hover {{
-    background: {t['bg-surface-raised']}; border-color: {t['accent']};
-}}
-QPushButton#presetOption:focus {{ border-color: {t['accent']}; }}
-QLabel#presetTitle {{ font-size: {f['card']}px; font-weight: 600; color: {t['text-primary']}; }}
-QLabel#presetDesc {{ font-size: {f['caption']}px; color: {t['text-secondary']}; }}
-
-/* 译前准备：macOS「系统设置」式的分组列表。分组是一块圆角面，行之间是从标题起的
-   缩进发丝线（不穿过左侧图标块）；分组上方是一行小标题。 */
-QFrame#settingsGroup QWidget#groupRow, QFrame#settingsGroup QLabel {{ background: transparent; }}
-QLabel#rowTitle {{ font-size: {f['body']}px; color: {t['text-primary']}; }}
-QLabel#rowValue {{ font-size: {f['label']}px; color: {t['text-secondary']}; }}
-QComboBox#primaryCombo {{ font-size: {f['card']}px; padding-left: 12px; }}
-QLabel#overviewTitle {{ font-size: {f['section']}px; font-weight: 600; color: {t['text-primary']}; }}
-QLabel#overviewNote {{ font-size: {f['label']}px; color: {t['text-secondary']}; }}
-QLabel#groupHeader {{
-    font-size: {f['label']}px; font-weight: 600; color: {t['text-secondary']};
-    padding-left: 4px;
-}}
-QPushButton#settingsGroupHeader {{
-    background: transparent; border: none; border-radius: {r['md']}px; padding: 0;
-    min-height: 44px;
-}}
-QPushButton#settingsGroupHeader:hover {{ background: {t['bg-hover']}; }}
-QPushButton#settingsGroupHeader:focus {{ border: 1px solid {t['accent']}; }}
-
-/* 「高级设置」折叠头：整行可点的一节标题。静止时没有盒子（它是一行标题，不是
-   按钮），悬停才浮一点底色；字号仍由内部的 #sectionLabel 决定。
-   焦点态同样要自己写：0 个 id 的 `QPushButton:focus` 压不过 #disclosureHeader。 */
-QPushButton#disclosureHeader {{
-    background: transparent; border: 1px solid transparent;
-    border-radius: {r['sm']}px; padding: 0;
-}}
-QPushButton#disclosureHeader:hover {{ background: {t['bg-hover']}; }}
-QPushButton#disclosureHeader:focus {{ border-color: {t['accent']}; }}
 
 /* ================= 输入 ================= */
 QLineEdit, QPlainTextEdit, QTextBrowser, QTextEdit {{
@@ -1186,7 +1025,8 @@ QFrame#sectionCard QTableWidget {{
 QDialogButtonBox QPushButton {{ min-width: 84px; }}
 """ + (_night_surface_rules(t) if theme_module.resolve(theme) == "dark" else "") \
         + delivery_style.rules(t) + library_style.rules(t, control_box=box) \
-        + workbench_style.rules(t, control_box=box, reading_family=reading_family)
+        + workbench_style.rules(t, control_box=box, reading_family=reading_family) \
+        + setting_style.rules(t, control_box=box)
 
 
 def font_for(theme: str, *, mono: bool = False) -> QFont:
@@ -2069,6 +1909,21 @@ class NoticeStrip(QFrame):
         return self._action
 
 
+class _Segment(QPushButton):
+    """分段控件的一段：选中时是粗体，宽度一开始就按粗体留够，末尾的字不会被切掉。"""
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        hint = super().sizeHint()
+        bold = QFont(self.font())
+        bold.setWeight(QFont.Weight.DemiBold)
+        extra = (QFontMetrics(bold).horizontalAdvance(self.text())
+                 - self.fontMetrics().horizontalAdvance(self.text()))
+        return QSize(hint.width() + max(0, extra) + 2, hint.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        return self.sizeHint()
+
+
 class SegmentedControl(QFrame):
     """分段控件：一条浅色轨道 + 若干可选中段（Web 界面的"全部/待审校/已审校"）。"""
 
@@ -2096,7 +1951,7 @@ class SegmentedControl(QFrame):
         self._value = options[0][0] if options else ""
 
     def _add_button(self, value: str, label: str, row) -> None:
-        button = QPushButton(label)
+        button = _Segment(label)
         button.setObjectName(self.BUTTON)
         button.setCheckable(True)
         button.setCursor(Qt.CursorShape.PointingHandCursor)

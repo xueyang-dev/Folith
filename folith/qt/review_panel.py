@@ -693,6 +693,7 @@ class ReviewPanel(QWidget):
         self.action_bar.setVisible(bool(item))
         self.action_bar.arrange()
         self.hint.setVisible(bool(self.hint.text()))
+        self.footer_dock.setVisible(bool(item or self.hint.text()))
         self.list.setAccessibleDescription(" · ".join(
             f"{components.key_hint_text(action)} "
             f"{self._action_buttons[action].text() or self._action_buttons[action].accessibleName()}"

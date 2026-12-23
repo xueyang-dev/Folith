@@ -58,19 +58,25 @@ def test_setup_panel_owns_a_summary_row(qapp):
     assert panel.delivery_summary.isHidden(), "facts are stated once, by the shared row"
 
 
-def test_setup_uses_a_compact_overview(qapp):
-    from folith.qt.components import DocThumb
-    from folith.qt.setup_overview import CompactOverview
+def test_setup_shows_the_library_cover_beside_the_decisions(qapp):
+    from PySide6.QtCore import QPoint
+
+    from folith.qt.doc_overview import DocumentOverview
     from folith.qt.setup_panel import TaskSetupPanel
 
     panel = TaskSetupPanel()
-    assert isinstance(panel.overview, CompactOverview)
-    assert panel.overview.paper.height() <= 200, "the cover must not eat the viewport"
-    assert panel.overview.findChildren(DocThumb) == [panel.overview.paper]
+    assert isinstance(panel.overview, DocumentOverview)
     panel.resize(1280, 800)
     panel.show()
     qapp.processEvents()
-    assert panel.scroll.verticalScrollBar().maximum() == 0, "common case fits without scrolling"
+    assert panel.overview.width() * 3 < panel.width(), "the cover must not eat the page"
+    # Everything a start needs is on the first screen; only collapsed optional rows
+    # (document handling, advanced settings) may sit below the fold.
+    viewport = panel.scroll.viewport()
+    for control in (panel.source_box, panel.mode_selector, panel.estimate_label,
+                    panel.delivery_card, panel.target_box, panel.project_box):
+        bottom = control.mapTo(viewport, QPoint(0, control.height())).y()
+        assert bottom <= viewport.height(), control.objectName()
 
 
 def test_the_delivery_section_has_no_preset_control(qapp):
@@ -154,11 +160,10 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
         while not panel.source_size() and time.monotonic() < deadline:
             qapp.processEvents()
             time.sleep(0.01)
-        assert panel.overview.mode_label.text()
-        assert panel.overview.estimate_label.text()
+        assert panel.mode_summary.text()
+        assert panel.estimate_label.text()
         # CX-94: the count lives only in the bottom fixed bar.
-        assert panel.overview.outputs_label.isHidden()
-        assert panel.overview.outputs_label.text() == ""
+        assert "个文件" not in panel.overview.meta_label.text()
         assert panel.delivery_footer_label.text() == "将生成 4 个文件"
 
         def bounds(widget, ancestor):
@@ -170,7 +175,7 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
             qapp.processEvents()
             assert window.size().toTuple() == (width, height)
             assert panel.scroll.horizontalScrollBar().maximum() == 0
-            # Core decisions (language, mode, always-expanded delivery matrix + assets)
+            # Core decisions (language, mode, always-expanded delivery rows + assets)
             # are visible above the fold without expanding any dropdown.
             for control in (panel.source_box, panel.target_box, panel.mode_selector,
                             panel.delivery_card):
@@ -201,10 +206,11 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("source", ["pdf", "docx", "txt"])
-def test_setup_deliverable_matrix_shows_unavailable_reasons(qapp, source):
-    """#759: a cell the source/backend cannot produce has no checkbox and says why."""
+def test_setup_deliverables_say_why_a_format_is_unavailable(qapp, source):
+    """#759/#945: a format the source or the backend cannot produce says why."""
     from folith.application.task_setup import DELIVERY_OUTPUT_KEYS
     from folith.qt import adapter
+    from folith.qt.delivery_selector import _CELL_KEYS
     from folith.qt.setup_panel import TaskSetupPanel
 
     panel = TaskSetupPanel()
@@ -213,28 +219,26 @@ def test_setup_deliverable_matrix_shows_unavailable_reasons(qapp, source):
                 "is_docx": source == "docx"})
     selector = panel.delivery_selector
 
-    # Every backend output still has a control somewhere (matrix cell or chip).
+    # Every backend output still has a control somewhere.
     assert set(selector.buttons) == set(DELIVERY_OUTPUT_KEYS)
-    # Cells without a backend capability have no checkbox, only a reason.
+    # Formats without a backend capability have no chip; the row title says why.
     for cell_key in (("bilingual", "PDF"),
                      ("annotate", "PDF"), ("annotate", "EPUB"),
                      ("original", "EPUB")):
-        cell = selector.cells[cell_key]
-        assert cell.check is None or not cell.check.isVisible(), cell_key
-        assert cell.reason.text(), cell_key
-        assert cell.reason.accessibleName(), cell_key
-    # CX-93: source-dependent cells this source cannot produce hide the checkbox
-    # and show the same "不可用" mark as permanently unsupported cells.
+        content, fmt = cell_key
+        assert cell_key not in _CELL_KEYS, cell_key
+        title = selector.rows[content].title_label
+        assert f"{fmt}：" in title.toolTip(), cell_key
+        assert f"{fmt}：" in title.accessibleDescription(), cell_key
+    # Source-dependent formats this source cannot produce stay as disabled chips
+    # that say why.
     for key, wanted in (("deliver_original_pdf", source == "pdf"),
                         ("deliver_original_docx", source == "docx")):
         box = selector.buttons[key]
-        assert box.isHidden() != wanted, key
-        if wanted:
-            assert box.isEnabled()
-    unavailable_cell = selector.cells[(
-        "original", "PDF" if source != "pdf" else "DOCX")]
-    assert unavailable_cell.reason.text() == "不可用"
-    assert not unavailable_cell.reason.isHidden()
+        assert not box.isHidden(), key
+        assert box.isEnabled() == wanted, key
+        assert ("仅" in box.toolTip()) != wanted, key
+        assert ("仅" in box.accessibleDescription()) != wanted, key
     assert not selector.buttons["enable_annotate"].isEnabled()
     selector.buttons["deliver_bilingual_docx"].click()
     selector.buttons["enable_annotate"].click()
@@ -244,7 +248,7 @@ def test_setup_deliverable_matrix_shows_unavailable_reasons(qapp, source):
 
 
 def test_matrix_edits_drive_the_single_summary_and_the_payload(qapp):
-    """#759: ticking matrix cells updates the one summary and the saved config."""
+    """#759: ticking format chips updates the one summary and the saved config."""
     from folith.qt import adapter
     from folith.qt.setup_panel import TaskSetupPanel
 
@@ -256,8 +260,7 @@ def test_matrix_edits_drive_the_single_summary_and_the_payload(qapp):
     selector.buttons["deliver_terms_xlsx"].click()
     assert panel.delivery_summary_row.detail.text() == \
         "将生成 2 个文件 · DOCX ×1 · XLSX ×1"
-    assert panel.overview.outputs_label.isHidden()
-    assert panel.overview.outputs_label.text() == ""
+    assert "个文件" not in panel.overview.meta_label.text()
     assert panel.delivery_footer_label.text() == "将生成 2 个文件"
     assert panel.delivery_footer_label.text() == "将生成 2 个文件"
     assert panel.payload()["delivery"]["deliver_bilingual_docx"] is True

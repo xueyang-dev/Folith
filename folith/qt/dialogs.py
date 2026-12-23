@@ -8,17 +8,14 @@ never displayed in clear text or copied into a report.
 from __future__ import annotations
 
 import dataclasses
-import os
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
-    QDialogButtonBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
-    QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QSpinBox, QStackedWidget,
-    QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
+    QPushButton, QScrollArea, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from . import i18n, platform_ui
@@ -30,47 +27,32 @@ from . import preferences
 from . import prompts
 from . import style as style_module
 from . import transitions
+from .delivery_defaults import DeliveryDefaults
+from .mode_switch import ModeSwitch, mode_options, steps_text
+from .setting_rows import RowPicker
 from .style import Card
+from .settings_nav import SettingsNav, SettingsPlane, fit_minimum_width, titled
 from . import theme as theme_module
 from .workers import TaskRunner
 
 
-def _panel(title: str, hint: str = "") -> tuple[Card, QVBoxLayout]:
-    """一张带标题的卡片 + 竖排内容区（层级靠"面"，不靠边框堆叠）。
-
-    内边距 12 / 间距 8：这两处直接乘上"每张选项卡卡数 × 字段数"，
-    是设置页纵向长度的主要来源（原先 14 / 10）。
-    """
-    card = Card()
-    outer = QVBoxLayout(card)
-    outer.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["md"],
-                             theme_module.SPACE["md"], theme_module.SPACE["md"])
+def _panel(title: str, hint: str = "") -> tuple[QWidget, QVBoxLayout]:
+    """带小标题的一段：没有框也没有底色，和设置行同一条左边线。"""
+    section = QWidget()
+    outer = QVBoxLayout(section)
+    outer.setContentsMargins(0, 0, 0, 0)
     outer.setSpacing(theme_module.SPACE["sm"])
     heading = QLabel(title)
-    heading.setObjectName("cardTitle")
+    heading.setObjectName("groupHeader")
     outer.addWidget(heading)
     if hint:
         heading.setToolTip(hint)
-    return card, outer
+    return section, outer
 
 
 def _setting_row(title: str, *controls: QWidget) -> QWidget:
-    """设置分组里的一行：左边固定宽的名称，右边控件从左排起（阶段 1 画布）。"""
-    holder = QWidget()
-    row = QHBoxLayout(holder)
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(theme_module.SPACE["md"])
-    for control in controls:
-        row.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
-    row.addStretch(1)
-    line = components.FormRow(title, value=holder)
-    line.title_label.setFixedWidth(SETTING_LABEL_WIDTH)
-    line.title_label.setWordWrap(True)        # 长语言的名称折成两行，不截断
-    return line
-
-
-#: 设置分组里左侧名称的宽度：五种语言里最长的「Interface language」也放得下。
-SETTING_LABEL_WIDTH = 132
+    """设置里的一行：左边是名称，右边是控件，两头贴着内容的边线。"""
+    return components.FormRow(title, *controls)
 
 
 def _field(label: str, widget: QWidget, hint: str = "") -> QWidget:
@@ -91,18 +73,20 @@ def _field(label: str, widget: QWidget, hint: str = "") -> QWidget:
 
 
 def _scroll_page(inner: QWidget) -> QScrollArea:
-    """标签页内容放进滚动区：设置页最长的一栏不该把整个对话框顶出屏幕。
+    """页面放进滚动区：最长的一页不该把整个窗口顶出屏幕。
 
     页面必须自带底色：`QScrollArea` 的 viewport 按约定是透明的（上面那行
     `setAutoFillBackground(False)`），内容比视口短时**剩下的那片就没有人画**——
-    浅色主题下是纯黑。「扫描件识别」是唯一内容短到会露出来的一栏，所以此前没人看见。
-    复用既有的 `QWidget#pageCanvas`（值与 `QDialog` 同为 `bg-page`），不新增 QSS。
+    浅色主题下是纯黑。
+
+    平时不会横向滚动（窗口的最小宽度跟着内容，见 ``fit_minimum_width``）；屏幕本身
+    都放不下时才出现横向滚动条，控件不会被切掉。
     """
-    inner.setObjectName("pageCanvas")
+    inner.setObjectName("settingsPage")
+    inner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     area = QScrollArea()
     area.setWidgetResizable(True)
     area.setFrameShape(QScrollArea.Shape.NoFrame)
-    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.viewport().setAutoFillBackground(False)
     area.setWidget(inner)
     return area
@@ -134,7 +118,7 @@ class EngineDialog(QDialog):
     """设置窗口：macOS 原生设置的形态（acceptance-feedback 8.3-1、D6、12-H）。
 
     * **非模态**：打开设置时仍可操作主窗口；⌘, 再按一次只是把它带到前面。
-    * 顶部是带图标的页签（通用 / 模型 / 视觉与识别 / 任务默认值 / 存储 / 关于），
+    * 左边是一列页面（通用 / 模型 / 视觉与识别 / 任务默认值 / 阅读 / 存储 / 关于），右边是当前页；
       窗口标题跟着当前页走。各页独立滚动，切换时保留用户调整的窗口尺寸。
     * **普通选项改了立即生效**（主题、语言、工作模式、任务默认值）——没有「保存 / 取消」。
       只有改错会让任务失败的「模型」「视觉与识别」两页保留「应用」，应用前先自动测试连接。
@@ -167,7 +151,7 @@ class EngineDialog(QDialog):
         # 只在创建时选择尺寸。切换页签或异步更新内容都不改变窗口几何。
         self.setMinimumSize(720, 480)
         screen = parent.screen() if parent is not None else self.screen()
-        initial = QSize(800, 560)
+        initial = QSize(860, 600)
         if screen:
             available = screen.availableGeometry()
             initial = initial.boundedTo(QSize(available.width() - 40,
@@ -210,65 +194,27 @@ class EngineDialog(QDialog):
         # 工作模式的复选框在「任务默认值」里，但「通用」页先建：先把它造出来。
         self._make_academic_box()
 
-        toolbar = QFrame()
-        toolbar.setObjectName("settingsToolbar")
-        bar = QHBoxLayout(toolbar)
-        bar.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
-                               theme_module.SPACE["md"], theme_module.SPACE["xs"])
-        bar.setSpacing(theme_module.SPACE["xxs"])
-        bar.addStretch(1)
-        self.stack = QStackedWidget()
-        self.tab_buttons: dict[str, QToolButton] = {}
+        self.nav = SettingsNav(self.PAGES)
+        self.nav.picked.connect(self.show_page)
+        self.tab_buttons = self.nav.buttons
+        self.plane = SettingsPlane()
+        self.stack = self.plane.stack
         self.pages: dict[str, QWidget] = {}
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-        for key, icon, label in self.PAGES:
-            button = QToolButton()
-            button.setObjectName("settingsTab")
-            button.setText(i18n.tr(label))
-            button.setIcon(icons.icon(icon, 20, "text-secondary", color_on="accent"))
-            button.setIconSize(QSize(20, 20))
-            button.setCheckable(True)
-            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            button.setAccessibleName(i18n.tr(label))
-            button.setToolTip(i18n.tr(label))
-            button.clicked.connect(lambda _checked=False, value=key: self.show_page(value))
-            group.addButton(button)
-            bar.addWidget(button)
-            self.tab_buttons[key] = button
-            page = _scroll_page(builders[key]())
+        for key, _icon, label in self.PAGES:
+            page = _scroll_page(titled(builders[key](), i18n.tr(label)))
             self.pages[key] = page
             self.stack.addWidget(page)
-        bar.addStretch(1)
-
-        # #517：底部操作区钉在滚动区之外。「测试并保存」以前在连接页里面，
-        # 连接一多就跟着内容滚出可见区域；现在它属于对话框本身，只有页内容滚动。
-        self._pinned_actions = QWidget()
-        self._pinned_layout = QVBoxLayout(self._pinned_actions)
-        self._pinned_layout.setContentsMargins(0, 0, 0, 0)
-        self._pinned_layout.setSpacing(0)
-
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(toolbar)
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        body = QVBoxLayout()
-        layout.addLayout(body, 1)
-        body.setContentsMargins(20, theme_module.SPACE["sm"], 20, theme_module.SPACE["md"])
-        body.setSpacing(theme_module.SPACE["sm"])
-        body.addWidget(self.stack, 1)
-        # C-35 (U-7)：底栏压到一行——状态文字在按钮左侧，中间细分隔线过渡。
-        footer = QWidget()
-        footer.setObjectName("settingsFooter")
-        footer_row = QHBoxLayout(footer)
-        footer_row.setContentsMargins(20, theme_module.SPACE["xs"], 20,
-                                      theme_module.SPACE["xs"])
-        footer_row.setSpacing(theme_module.SPACE["sm"])
-        footer_row.addWidget(self._status, 1)
-        footer_row.addWidget(self._pinned_actions, 0)
-        body.addWidget(footer)
-        self._pinned_layout.addWidget(self._apply_row("models"))
+        layout.addWidget(self.nav)
+        layout.addWidget(self.plane, 1)
+
+        # #517：「测试并保存」钉在滚动区之外，只有连接页有；状态文字在按钮左侧。
+        self._pinned_actions = self._apply_row("models")
+        self.plane.footer_row.addWidget(self._status, 1)
+        self.plane.footer_row.addWidget(self._pinned_actions, 0)
+        platform_ui.configure_title_bar(self, self._sync_safe_area)
 
         # 立即生效：改动合并 250 ms 再落盘（拖动、连续输入不会每一下都写一次）。
         self._defaults_timer = QTimer(self)
@@ -285,9 +231,21 @@ class EngineDialog(QDialog):
         from . import macwindow
 
         macwindow.hide_when_app_inactive(self)
+        self._sync_safe_area()
+        if not self._centered_once:
+            fit_minimum_width(self, self.nav, self.pages.values())
         # 首次显示时窗口管理器可能已把它放到了靠下的位置：只在这里居中一次。
         self._clamp_to_screen(recenter=not self._centered_once)
         self._centered_once = True
+
+    def _sync_safe_area(self) -> None:
+        """macOS：红绿灯画在内容上面，由它所在的那一边让开；别的平台是 0。"""
+        handle = self.windowHandle()
+        top = handle.safeAreaMargins().top() if handle is not None else 0
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        self.nav.set_top_inset(0 if rtl else top)
+        self.plane.set_top_inset(top if rtl else 0)
+        platform_ui.hide_window_title(self)
 
     def show_page(self, key: str) -> None:
         if key not in self.pages:
@@ -295,7 +253,7 @@ class EngineDialog(QDialog):
         self.tab_buttons[key].setChecked(True)
         transitions.switch(self.stack, self.pages[key])
         # 固定操作区只服务连接页；其他页的选项改了立即生效，没有「应用」。
-        self._pinned_actions.setVisible(key == "models")
+        self.plane.footer.setVisible(key == "models")
         if key == "models":
             self.sync_models_primary_button()
             if hasattr(self, "connection_library") and hasattr(self.connection_library, "local_models_panel"):
@@ -429,7 +387,7 @@ class EngineDialog(QDialog):
     def _apply_row(self, page: str) -> QWidget:
         holder = QWidget()
         row = QHBoxLayout(holder)
-        row.setContentsMargins(0, theme_module.SPACE["xs"], 0, 0)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(theme_module.SPACE["sm"])
         # 页面底部只有一个动作：用途改了以后「测试并保存」（阶段 1 画布）。
         apply_button = QPushButton(i18n.tr('测试并保存') if page == "models" else i18n.tr('保存'))
@@ -594,13 +552,13 @@ class EngineDialog(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(theme_module.SPACE["sm"])
+        layout.setSpacing(0)
         layout.addWidget(self._build_scan_group())
         layout.addStretch(1)
         return page
 
     def refresh_connection_states(self) -> None:
-        """各连接标题下的状态行：圆点 + 同色文字（已连接 / 未测试 / 失败 / 沿用翻译模型）。"""
+        """各连接标题下的状态行：圆点 + 同色文字（已连接 / 未测试 / 失败 / 和翻译一样）。"""
         from . import connection_status
 
         for role, label in (("translation", getattr(self, "translation_state", None)),
@@ -611,21 +569,17 @@ class EngineDialog(QDialog):
             row = connection_status.status(role, self.config)
             text = {"ok": i18n.tr('已连接'), "failed": i18n.tr('上次测试失败'),
                     "untested": i18n.tr('未测试'), "missing": i18n.tr('未配置完整'),
-                    "inherited": i18n.tr('沿用翻译模型')}[row["state"]]
+                    "inherited": i18n.tr('和翻译一样')}[row["state"]]
             if row["at"]:
                 text += " · " + i18n.tr('上次测试 {v0}', v0=row["at"].replace("T", " ")[:16])
             label.set_status(text, {"ok": "done", "danger": "error",
                                     "warning": "attention"}.get(row["tone"], "idle"))
 
-    #: 默认翻译方式：（界面名, 预设键, 图标）。精细 = 核心里的「学术增强」预设。
-    DEFAULT_MODES = (("快速", "快速", "play"), ("标准", "标准", "check-circle"),
-                     ("精细", "学术增强", "shield-check"))
-    #: 模式卡片下面的四步：（名称, 预设里的开关）。亮 = 这个模式会做。
-    MODE_STEPS = (("画像", "enable_understanding"), ("术语", "auto_term"),
-                  ("记忆", "use_tm"), ("审校", "enable_review"))
+    #: 默认翻译方式：（界面名, 预设键）。精细 = 核心里的「学术增强」预设。
+    DEFAULT_MODES = (("快速", "快速"), ("标准", "标准"), ("精细", "学术增强"))
 
     def _build_task_tab(self) -> QWidget:
-        """任务默认值（阶段 1 画布）：默认翻译方式 + MTI 一排小选项 · 目标语言与 PDF 纠错 · 交付文件。
+        """任务默认值：翻译方式 · 目标语言等几行 · 交付文件。
 
         翻译流程的四个开关（术语、记忆、画像、审校）由翻译方式决定，准备页里还能逐项改；
         这里不再重复列出（控件仍在，保存时原样带回）。
@@ -633,7 +587,7 @@ class EngineDialog(QDialog):
         page = QWidget()
         outer = QVBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(theme_module.SPACE["md"])
+        outer.setSpacing(theme_module.SPACE["xl"])
 
         # 文案与「译前准备 · 翻译设置」逐字一致（同一个开关在两个面上必须同名）。
         self.auto_term_box = style_module.CheckBox(i18n.tr('自动识别术语'), page)
@@ -649,135 +603,66 @@ class EngineDialog(QDialog):
         self.cleanup_box = components.Switch()
         self.cleanup_box.setAccessibleName(i18n.tr('PDF 原文先做模型纠错'))
         self.cleanup_box.setChecked(self.config.enable_source_cleanup)
-        self.report_box = style_module.CheckBox(i18n.tr('完成后生成实践报告'), page)
+        self.report_box = components.Switch()
+        self.report_box.setAccessibleName(i18n.tr('完成后生成实践报告'))
         self.report_box.setChecked(self.config.enable_report)
         self.academic_box.toggled.connect(self._academic_toggled)
-        self.report_box.setVisible(self.academic_box.isChecked())
 
         # ---- 默认翻译方式：与准备页同一组选择，这里只预选，不会自动开跑 ----------
         self.default_mode_box = style_module.ComboBox(page)
-        for label, key, _icon in self.DEFAULT_MODES:
+        for label, key in self.DEFAULT_MODES:
             self.default_mode_box.addItem(i18n.tr(label), key)
         self.default_mode_box.setCurrentIndex(max(0, self.default_mode_box.findData(
             self.config.default_translation_mode)))
         self.default_mode_box.hide()
-        from folith.application.task_setup import STRATEGY_PRESETS
-        self.mode_cards: dict[str, components.OptionCard] = {}
-        cards = QHBoxLayout()
-        cards.setSpacing(theme_module.SPACE["sm"])
-        for label, key, icon in self.DEFAULT_MODES:
-            preset = STRATEGY_PRESETS.get(key, {})
-            card = components.OptionCard(key, i18n.tr(label), self._mode_steps_html(preset),
-                                         icon=icon)
-            card.toggled.connect(lambda on, value=key: on and self.default_mode_box.setCurrentIndex(
-                self.default_mode_box.findData(value)))
-            cards.addWidget(card, 1)
-            self.mode_cards[key] = card
-        self.default_mode_box.currentIndexChanged.connect(lambda _i: self._sync_mode_cards())
-        self._sync_mode_cards()
-        mti = QHBoxLayout()
-        mti.setSpacing(theme_module.SPACE["lg"])
-        mti_label = QLabel(i18n.tr('MTI（翻译硕士）'))
-        mti_label.setToolTip(i18n.tr(
-            'MTI 是翻译硕士（Master of Translation and Interpreting）专业学位；'
-            '打开后，学术写作、案例与合规页面才会出现。'))
-        style_module.set_text_role(mti_label, "label")
-        mti.addWidget(mti_label)
-        mti.addWidget(self.academic_box)
-        mti.addWidget(self.report_box)
-        mti.addStretch(1)
-        mode_card, mode_body = _panel(i18n.tr('默认翻译方式'))
-        mode_body.addLayout(cards)
-        mode_body.addLayout(mti)
-        outer.addWidget(mode_card)
+        mode, mode_body = _panel(i18n.tr('默认翻译方式'))
+        self.mode_switch = ModeSwitch()
+        self.mode_switch.setAccessibleName(i18n.tr('默认翻译方式'))
+        self.mode_switch.set_options(mode_options(self.DEFAULT_MODES))
+        self.mode_switch.changed.connect(lambda key: self.default_mode_box.setCurrentIndex(
+            self.default_mode_box.findData(key)))
+        self.mode_note = QLabel("")
+        self.mode_note.setObjectName("rowHint")
+        self.mode_note.setWordWrap(True)
+        mode_body.addWidget(self.mode_switch)
+        mode_body.addWidget(self.mode_note)
+        self.default_mode_box.currentIndexChanged.connect(lambda _i: self._sync_mode())
+        self._sync_mode()
+        outer.addWidget(mode)
 
-        # ---- 目标语言 · PDF 纠错 ------------------------------------------------
-        self.target_box = style_module.ComboBox()
-        self.target_box.setEditable(True)
-        self.target_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.target_box = RowPicker(editable=True)
+        self.target_box.setAccessibleName(i18n.tr('目标语言'))
         self.target_box.addItems(list(adapter.TARGET_LANGUAGES))
         self.target_box.setCurrentText(self.config.target_lang)
-        self.target_box.setFixedWidth(200)
-        slower = QLabel(i18n.tr('更慢'))
-        style_module.set_text_role(slower, "time")
-        general = components.FormGroup()
+        general = components.FormGroup(i18n.tr('翻译'))
         general.add_row(_setting_row(i18n.tr('目标语言'), self.target_box))
         general.add_row(components.FormRow(i18n.tr('PDF 原文先做模型纠错'), self.cleanup_box,
-                                           value=slower))
+                                           hint=i18n.tr('更慢')))
+        general.add_row(components.FormRow(
+            i18n.tr('MTI（翻译硕士）'), self.academic_box,
+            hint=i18n.tr('实践报告 · 案例与合规 · 终稿 QA'),
+            tooltip=i18n.tr('MTI 是翻译硕士（Master of Translation and Interpreting）专业学位；'
+                            '打开后，学术写作、案例与合规页面才会出现。')))
+        self.report_row = general.add_row(_setting_row(i18n.tr('完成后生成实践报告'), self.report_box))
         outer.addWidget(general)
+        self._academic_toggled(self.academic_box.isChecked())
 
-        # ---- 交付文件：两列复选框，不再列文件名 -----------------------------------
-        delivery, delivery_body = _panel(i18n.tr('交付文件'))
-
-        def fmt(attr: str, label: str, default: bool, badge: str = "") -> tuple:
-            box = style_module.CheckBox(i18n.tr(label))
-            box.setChecked(bool(getattr(self.config, attr, default)))
-            holder = QWidget()
-            row = QHBoxLayout(holder)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(theme_module.SPACE["sm"])
-            row.addWidget(box)
-            if badge:
-                row.addWidget(style_module.Chip(badge, "muted"))
-            row.addStretch(1)
-            setattr(self, f"_{attr}_holder", holder)
-            return box, holder
-
-        self.deliver_plain_box, plain = fmt("deliver_plain_docx", '纯译文 DOCX', True)
-        self.deliver_bilingual_box, bilingual = fmt("deliver_bilingual_docx", '双语对照 DOCX', True)
-        self.deliver_pdf_box, pdf = fmt("deliver_pdf", '译文 PDF', False)
-        self.deliver_original_pdf_box, original = fmt(
-            "deliver_original_pdf", '原排版译文 PDF', False, i18n.tr('仅 PDF'))
-        # 默认值在选文件之前就定了，不知道源文件类型；导入时非 PDF 任务会去掉这一项。
-        self.deliver_original_pdf_box.setToolTip(
-            i18n.tr('仅 PDF 任务可用：按原文件的版式重建译文页面。'))
-        self.deliver_original_docx_box, original_docx = fmt(
-            "deliver_original_docx", '原格式译文 DOCX', False, i18n.tr('仅 DOCX'))
-        # 与原排版 PDF 同理：默认值不知道源文件类型，非 DOCX 任务不会产出这一项。
-        self.deliver_original_docx_box.setToolTip(
-            i18n.tr('仅 DOCX 任务可用：在原 DOCX 文件上写回译文，保留样式、表格与页眉页脚。'))
-        self.deliver_epub_box, epub = fmt("deliver_epub", 'EPUB 电子书', False)
-        self.deliver_bilingual_epub_box, bilingual_epub = fmt(
-            "deliver_bilingual_epub", '双语对照 EPUB', False, i18n.tr('实验'))
-        self.deliver_bilingual_epub_box.setToolTip(
-            i18n.tr('实验功能：每段原文在上、译文在下交替排版，保留图片与章节目录，支持阅读器调整字号；'
-                    '默认关闭，尚未经实机阅读器验收。'))
-        self.deliver_terms_box, terms = fmt("deliver_terms_xlsx", '术语表 XLSX', True)
-        self.deliver_evidence_box, evidence = fmt("deliver_evidence", '段落证据 JSONL', True)
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(theme_module.SPACE["xl"])
-        grid.setVerticalSpacing(theme_module.SPACE["sm"])
-        for index, widget in enumerate((plain, bilingual, pdf, original, original_docx,
-                                        epub, bilingual_epub, terms, evidence)):
-            grid.addWidget(widget, index // 2, index % 2)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
-        delivery_body.addLayout(grid)
-        outer.addWidget(delivery)
+        self.delivery_defaults = DeliveryDefaults(self.config)
+        for name, chip in self.delivery_defaults.chips.items():
+            setattr(self, name, chip)
+        outer.addWidget(self.delivery_defaults)
         outer.addStretch(1)
         return page
 
-    def _mode_steps_html(self, preset: dict) -> str:
-        lit = style_module.html_color("accent")
-        dim = style_module.html_color("text-muted")
-        parts = []
-        for label, key in self.MODE_STEPS:
-            colour = lit if preset.get(key) else dim
-            parts.append(f"<span style='color:{colour}'>●&nbsp;{i18n.tr(label)}</span>")
-        return "&nbsp; ".join(parts)          # 末尾是普通空格：窄时按步折行
-
-    def _sync_mode_cards(self) -> None:
-        current = str(self.default_mode_box.currentData() or "标准")
-        for key, card in self.mode_cards.items():
-            card.blockSignals(True)
-            card.setChecked(key == current)
-            card.blockSignals(False)
-            card._sync()
+    def _sync_mode(self) -> None:
+        """开关和它下面那一行跟着数据走：这一档会做哪几步。"""
+        self.mode_switch.set_value(str(self.default_mode_box.currentData() or "标准"))
+        self.mode_note.setText(steps_text(self.mode_switch.steps()))
 
     def _make_academic_box(self) -> None:
         # 实践报告 / 案例 / 终稿 QA 是专用能力：默认不出现，用户主动打开"学术专业模式"才显示。
-        self.academic_box = style_module.CheckBox(i18n.tr('实践报告 · 案例与合规 · 终稿 QA'))
+        self.academic_box = components.Switch()
+        self.academic_box.setAccessibleName(i18n.tr('MTI（翻译硕士）'))
         self.academic_box.setToolTip(i18n.tr('打开后，工作台多出实践报告、案例与合规、终稿 QA 三页。'))
         self.academic_box.setChecked(bool(self.academic_preference or self.config.enable_report))
 
@@ -841,20 +726,18 @@ class EngineDialog(QDialog):
             self._vision_view = adapter.clear_vision_connection()
 
     def _build_scan_group(self) -> QWidget:
-        """扫描件怎么读（阶段 1 画布）：读取方式两张选项卡 · 何时识别三段 ·（本机 OCR 时）识别语言。
+        """扫描件怎么读：读取方式 · 何时识别 ·（本机 OCR 时）识别语言。
 
-        视觉模型在「模型 › 用途」里选，这里只显示用的是哪一个。三个下拉框仍是数据来源
-        （窗口、准备页与测试读它们），界面上看到的是选项卡和分段控件。
+        视觉模型在「模型 › 用途」里选，这里只显示用的是哪一个。读取方式和何时识别的下拉框仍是
+        数据来源（窗口、准备页与测试读它们），界面上看到的是分段开关。
         """
         page = QWidget()
         page_layout = QVBoxLayout(page)
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.setSpacing(theme_module.SPACE["sm"])
-        self.ocr_language_box = style_module.ComboBox()
         # 可编辑：既能从核心注册表里选（30 项，带中文标签），也能直接填语言代码。
-        self.ocr_language_box.setEditable(True)
-        self.ocr_language_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.ocr_language_box.setFixedWidth(220)
+        self.ocr_language_box = RowPicker(editable=True)
+        self.ocr_language_box.setAccessibleName(i18n.tr('识别语言'))
         for label, value in adapter.ocr_language_choices():
             self.ocr_language_box.addItem(label, value)
         self._select_ocr_language(self.config.ocr_language)
@@ -880,34 +763,28 @@ class EngineDialog(QDialog):
             self.ocr_backend_box.setCurrentIndex(self.ocr_backend_box.findData("online"))
 
         # 读取方式：视觉理解（默认）/ 本机 OCR（可选附加，未安装时不可选）。
-        self.vision_option = components.OptionCard("online", i18n.tr('视觉理解'), icon="eye")
-        if command:
-            local_detail = ("Tesseract " + adapter.core._ocr_backend_version("tesseract", command)
-                            + " · " + ", ".join(adapter.core.installed_ocr_languages()))
-        else:
-            local_detail = i18n.tr('未安装')
-        self.local_option = components.OptionCard("tesseract", i18n.tr('本机 OCR'),
-                                                  local_detail, icon="file-text")
+        self.ocr_backend_picker = style_module.SegmentedControl(
+            [("online", i18n.tr('视觉理解')), ("tesseract", i18n.tr('本机 OCR'))])
+        self.vision_option = self.ocr_backend_picker.button("online")
+        self.local_option = self.ocr_backend_picker.button("tesseract")
         self.local_option.setEnabled(bool(command))
-        self.ocr_local_info = self.local_option.detail_label if command else None
-        options = QWidget()
-        options_row = QHBoxLayout(options)
-        options_row.setContentsMargins(0, 0, 0, 0)
-        options_row.setSpacing(theme_module.SPACE["sm"])
-        options_row.addWidget(self.vision_option, 1)
-        options_row.addWidget(self.local_option, 1)
-        options.setMinimumWidth(380)
-        for option in (self.vision_option, self.local_option):
-            option.toggled.connect(lambda on, value=option.key: on and self.ocr_backend_box.setCurrentIndex(
-                self.ocr_backend_box.findData(value)))
-        read_controls = [options]
+        if command:
+            self._local_detail = ("Tesseract " + adapter.core._ocr_backend_version("tesseract", command)
+                                  + " · " + ", ".join(adapter.core.installed_ocr_languages()))
+        else:
+            self._local_detail = i18n.tr('未安装')
+        self.local_option.setToolTip(self._local_detail)
+        self.ocr_backend_picker.changed.connect(
+            lambda value: self.ocr_backend_box.setCurrentIndex(self.ocr_backend_box.findData(value)))
+        read_controls = [self.ocr_backend_picker]
         if not command:
             install = QPushButton(i18n.tr('如何安装…'))
             style_module.set_button(install, "plain", small=True)
+            install.setToolTip(i18n.tr('本机 OCR') + " · " + self._local_detail)
             from .settings_pages import _open_url
             from .support import TESSERACT_INSTALL_URL
             install.clicked.connect(lambda: _open_url(TESSERACT_INSTALL_URL))
-            read_controls.append(install)
+            read_controls.insert(0, install)
 
         self.ocr_mode_picker = style_module.SegmentedControl(
             [(mode, i18n.tr(label.split("（")[0])) for label, mode in adapter.OCR_MODE_CHOICES])
@@ -917,17 +794,10 @@ class EngineDialog(QDialog):
         self.ocr_mode_box.currentIndexChanged.connect(
             lambda _i: self.ocr_mode_picker.set_value(str(self.ocr_mode_box.currentData() or "")))
 
-        group = components.FormGroup()
-        heading = QLabel(i18n.tr('扫描件'))
-        style_module.set_text_role(heading, "section")
-        heading.setToolTip(i18n.tr('只影响没有可用文本层的页面（扫描件）；文本层 PDF 与 DOCX 不走这一步。'))
-        head = QWidget()
-        head_row = QHBoxLayout(head)
-        head_row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],
-                                    theme_module.SPACE["md"], theme_module.SPACE["xs"])
-        head_row.addWidget(heading)
-        group.add_row(head)
-        group.add_row(_setting_row(i18n.tr('读取方式'), *read_controls))
+        group = components.FormGroup(i18n.tr('扫描件'))
+        group.header_label.setToolTip(
+            i18n.tr('只影响没有可用文本层的页面（扫描件）；文本层 PDF 与 DOCX 不走这一步。'))
+        self.read_row = group.add_row(_setting_row(i18n.tr('读取方式'), *read_controls))
         group.add_row(_setting_row(i18n.tr('何时识别'), self.ocr_mode_picker))
         self.ocr_language_row = _setting_row(i18n.tr('识别语言'), self.ocr_language_box)
         group.add_row(self.ocr_language_row)
@@ -935,14 +805,11 @@ class EngineDialog(QDialog):
 
         def sync_backend(*_args):
             value = str(self.ocr_backend_box.currentData() or "online")
-            for option in (self.vision_option, self.local_option):
-                option.blockSignals(True)
-                option.setChecked(option.key == value)
-                option.blockSignals(False)
+            self.ocr_backend_picker.set_value(value)
             self.ocr_language_row.setVisible(value != "online")
+            self._sync_vision_detail()
         self.ocr_backend_box.currentIndexChanged.connect(sync_backend)
         sync_backend()
-        self._sync_vision_detail()
         if hasattr(self, "vision_connection_box"):
             self.vision_connection_box.currentIndexChanged.connect(
                 lambda _i: self._sync_vision_detail())
@@ -951,8 +818,11 @@ class EngineDialog(QDialog):
         return page
 
     def _sync_vision_detail(self) -> None:
-        """视觉理解那张卡的第二行：用的是哪个连接 · 模型。"""
-        if not hasattr(self, "vision_option"):
+        """「读取方式」下面那一行：视觉理解用的是哪个连接 · 模型，本机 OCR 是哪个版本。"""
+        if not hasattr(self, "read_row"):
+            return
+        if self.ocr_backend_box.currentData() != "online":
+            self.read_row.set_hint(self._local_detail)
             return
         library = getattr(self, "connection_library", None)
         selected = library.roles.get("vision") if library else ""
@@ -960,20 +830,20 @@ class EngineDialog(QDialog):
                         if p["id"] == selected), None)
         if profile:
             model = library.role_models.get("vision") or profile["model"]
-            self.vision_option.set_detail(f"{profile['name']} · {model}")
+            self.read_row.set_hint(f"{profile['name']} · {model}")
         else:
-            self.vision_option.set_detail(i18n.tr('在「模型 › 用途」里选择视觉模型'))
+            self.read_row.set_hint(i18n.tr('在「模型 › 用途」里选择视觉模型'))
 
     def _build_appearance_tab(self) -> QWidget:
-        """外观（三段）· 主题色（色点）· 界面语言：一张分组卡，改了立即生效（阶段 1 画布）。
+        """外观 · 主题色 · 界面语言 · 工作界面，然后是隐私和更新；改了立即生效。
 
         下拉框仍是保存时的数据来源（窗口读 ``theme_box`` / ``accent_box``），
-        只是不显示：用户看到的是分段控件和色点。
+        只是不显示：用户看到的是分段开关和色点。
         """
         page = QWidget()
         page_layout = QVBoxLayout(page)
         page_layout.setContentsMargins(0, 0, 0, 0)
-        page_layout.setSpacing(theme_module.SPACE["sm"])
+        page_layout.setSpacing(theme_module.SPACE["xl"])
         self.theme_box = style_module.ComboBox(page)
         for name in (theme_module.FOLLOW_SYSTEM, "light", "dark"):
             self.theme_box.addItem(i18n.tr(theme_module.label(name)), name)
@@ -993,18 +863,18 @@ class EngineDialog(QDialog):
         self.accent_box.currentIndexChanged.connect(
             lambda _index: self.accent_picker.set_value(str(self.accent_box.currentData() or "blue")))
 
-        self.language_box = style_module.ComboBox()
+        self.language_box = RowPicker()
+        self.language_box.setAccessibleName(i18n.tr('界面语言'))
         for code, label in i18n.available_languages():
             self.language_box.addItem(label, code)
         self._select_language(self.language_preference)
-        self.language_box.setFixedWidth(200)
         self.language_box.setToolTip(i18n.tr('切换语言后需要重启才能完全生效'))
 
         group = components.FormGroup()
         group.add_row(_setting_row(i18n.tr('外观'), self._build_appearance_picker()))
         group.add_row(_setting_row(i18n.tr('主题色'), self.accent_picker))
         group.add_row(_setting_row(i18n.tr('界面语言'), self.language_box))
-        self.workspace_box = style_module.ComboBox()
+        self.workspace_box = RowPicker()
         self.workspace_box.setAccessibleName(i18n.tr('工作界面'))
         self.workspace_box.addItem(i18n.tr('工作台'), 'workbench')
         self.workspace_box.addItem(i18n.tr('译社'), 'studio')
@@ -1018,60 +888,36 @@ class EngineDialog(QDialog):
         page_layout.addWidget(group)
 
         from folith import privacy_mode
-        privacy_group = components.FormGroup()
+        privacy_group = components.FormGroup(i18n.tr('隐私'))
         self.privacy_mode_switch = components.Switch()
         self.privacy_mode_switch.setObjectName("settingsPrivacySwitch")
         self.privacy_mode_switch.setAccessibleName(i18n.tr('零出境隐私模式'))
         self.privacy_mode_switch.setChecked(privacy_mode.is_enabled())
         self.privacy_mode_switch.toggled.connect(self._on_privacy_mode_toggled)
-        privacy_group.add_row(_setting_row(i18n.tr('零出境隐私模式'), self.privacy_mode_switch))
-        privacy_hint = QLabel(
-            i18n.tr('开启后仅允许连接本机模型（127.0.0.1 / ::1 / localhost），拦截所有外部网络、云端模型、在线更新与外链请求。'))
-        privacy_hint.setObjectName("hint")
-        privacy_hint.setWordWrap(True)
-        hint_holder = QWidget()
-        hint_row = QHBoxLayout(hint_holder)
-        hint_row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
-                                    theme_module.SPACE["md"], theme_module.SPACE["sm"])
-        hint_row.addWidget(privacy_hint)
-        privacy_group.add_row(hint_holder)
+        privacy_group.add_row(components.FormRow(
+            i18n.tr('零出境隐私模式'), self.privacy_mode_switch, hint=i18n.tr(
+                '开启后仅允许连接本机模型（127.0.0.1 / ::1 / localhost），拦截所有外部网络、云端模型、在线更新与外链请求。')))
         page_layout.addWidget(privacy_group)
 
         # #518: the launch update check is disclosed and switchable, not an
         # invisible background request.  Saving applies it from the next launch.
-        update_group = components.FormGroup()
+        update_group = components.FormGroup(i18n.tr('软件更新'))
         self.update_check_switch = components.Switch()
         self.update_check_switch.setObjectName("settingsUpdateCheckSwitch")
         self.update_check_switch.setAccessibleName(i18n.tr('启动时检查更新'))
         self.update_check_switch.setChecked(preferences.update_check_on_launch())
-        update_group.add_row(_setting_row(i18n.tr('启动时检查更新'), self.update_check_switch))
-        update_hint = QLabel(
-            i18n.tr('启动时在后台向 GitHub 查询一次新版本；关闭后仍可在「关于」里手动检查。隐私模式下不会联网。'))
-        update_hint.setObjectName("hint")
-        update_hint.setWordWrap(True)
-        update_holder = QWidget()
-        update_row = QHBoxLayout(update_holder)
-        update_row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
-                                      theme_module.SPACE["md"], theme_module.SPACE["sm"])
-        update_row.addWidget(update_hint)
-        update_group.add_row(update_holder)
+        update_group.add_row(components.FormRow(
+            i18n.tr('启动时检查更新'), self.update_check_switch, hint=i18n.tr(
+                '启动时在后台向 GitHub 查询一次新版本；关闭后仍可在「关于」里手动检查。隐私模式下不会联网。')))
 
         self.update_auto_download_switch = components.Switch()
         self.update_auto_download_switch.setObjectName("settingsUpdateAutoDownloadSwitch")
         self.update_auto_download_switch.setAccessibleName(i18n.tr('自动下载更新'))
         self.update_auto_download_switch.setChecked(preferences.update_auto_download())
         self.update_auto_download_switch.toggled.connect(self._on_update_auto_download_toggled)
-        update_group.add_row(_setting_row(i18n.tr('自动下载更新'), self.update_auto_download_switch))
-        auto_download_hint = QLabel(
-            i18n.tr('发现可用更新后自动在后台下载安装包；安装与重启仍需你确认。隐私模式下不会联网。'))
-        auto_download_hint.setObjectName("hint")
-        auto_download_hint.setWordWrap(True)
-        auto_download_holder = QWidget()
-        auto_download_row = QHBoxLayout(auto_download_holder)
-        auto_download_row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
-                                             theme_module.SPACE["md"], theme_module.SPACE["sm"])
-        auto_download_row.addWidget(auto_download_hint)
-        update_group.add_row(auto_download_holder)
+        update_group.add_row(components.FormRow(
+            i18n.tr('自动下载更新'), self.update_auto_download_switch, hint=i18n.tr(
+                '发现可用更新后自动在后台下载安装包；安装与重启仍需你确认。隐私模式下不会联网。')))
         page_layout.addWidget(update_group)
         page_layout.addStretch(1)
         return page
@@ -1124,6 +970,7 @@ class EngineDialog(QDialog):
 
     def _academic_toggled(self, on: bool) -> None:
         """关掉学术专业模式就不再生成实践报告（避免一个看不见的选项悄悄生效）。"""
+        self.report_row.setVisible(on)
         self.report_box.setVisible(on)
         if not on:
             self.report_box.setChecked(False)

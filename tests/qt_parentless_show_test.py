@@ -8,7 +8,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, QObject  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from folith.qt import components, segment_assist, style as style_module  # noqa: E402
+from folith.qt import (format_chips, mode_switch, segment_assist,  # noqa: E402
+                       style as style_module)  # noqa: E402
 
 
 class _ShowSpy(QObject):
@@ -35,15 +36,23 @@ def _shown_windows(factory) -> list[str]:
     return spy.windows
 
 
-def test_option_card_builds_without_a_top_level_show():
-    assert _shown_windows(lambda: components.OptionCard("k", "标题", "细节", icon="check-circle")) == []
-
-
-def test_option_card_set_detail_stays_inside_the_card():
+def test_mode_switch_builds_and_rebuilds_without_a_top_level_show():
     def build():
-        card = components.OptionCard("k", "标题")
-        card.set_detail("<b>x</b>")
-        return card
+        switch = mode_switch.ModeSwitch()
+        switch.set_options([{"key": "a", "label": "甲"}, {"key": "b", "label": "乙"}])
+        switch.set_options([{"key": "c", "label": "丙"}])
+        return switch
+
+    assert _shown_windows(build) == []
+
+
+def test_delivery_chips_rebuild_without_a_top_level_show():
+    def build():
+        row = format_chips.ChipRow()
+        row.add(format_chips.FormatChip("DOCX"))
+        row.clear()
+        row.add(format_chips.FormatChip("PDF"))
+        return row
 
     assert _shown_windows(build) == []
 

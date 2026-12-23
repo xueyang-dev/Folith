@@ -129,6 +129,7 @@ TOKENS: dict[str, dict[str, str]] = {
         'library-field-hover': '#e8e8e6',
         'library-hover': 'rgba(0,0,0,.05)',
         'library-line': '#e9e9e8',
+        'library-raise': '#ffffff',      # 分段开关里选中的那一段
         'library-ink': '#1d1d1f',
         'library-ink-2': '#55575b',
         'library-ink-3': '#66686c',
@@ -261,6 +262,7 @@ TOKENS: dict[str, dict[str, str]] = {
         'library-field-hover': 'rgba(255,255,255,.13)',
         'library-hover': 'rgba(255,255,255,.07)',
         'library-line': 'rgba(255,255,255,.09)',
+        'library-raise': '#3a3a3d',
         'library-ink': '#f0f0f2',
         'library-ink-2': '#bcbdc1',
         'library-ink-3': '#a3a5a9',

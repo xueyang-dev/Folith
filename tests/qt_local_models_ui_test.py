@@ -203,7 +203,10 @@ def test_settings_show_full_effort_choices_and_connection_summary(
         app.processEvents()
         library = dialog.connection_library
         viewport = dialog.pages["models"].viewport()
-        for box in library.level_selectors.values():
+        for role, box in library.level_selectors.items():
+            # 「和翻译一样」的那一行没有自己的档位，不显示这一格。
+            if not box.isVisible():
+                continue
             option = QStyleOptionComboBox()
             box.initStyleOption(option)
             field = box.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
