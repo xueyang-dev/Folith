@@ -336,3 +336,30 @@ def test_accept_candidates_locks_terms_and_entities_in_one_batch(tmp_path, monke
     with pytest.raises(workspace.AdapterError):
         workspace.accept_book_bible_candidates(
             job_id, [{"source": "empty", "target": ""}])
+
+
+def test_model_reviewed_entity_is_not_reported_as_human_confirmed():
+    """#1052 follow-up: entity status=reviewed is model review, not human confirmation."""
+    state = {
+        "paras": ["Alan met Bella."],
+        "pairs": [{"source": "Alan met Bella.", "target": "艾伦遇见了贝拉。"}],
+        "entity_registry": [
+            {"id": "ent-alan", "source_form": "Alan", "preferred_target": "艾伦",
+             "status": "reviewed", "provenance": "reviewed", "entity_type": "person"},
+            {"id": "ent-bella", "source_form": "Bella", "preferred_target": "贝拉",
+             "status": "human_accepted", "provenance": "human_accepted",
+             "entity_type": "person"},
+        ],
+    }
+    bible = book_bible.build_book_bible(state)
+    confirmed_sources = {entry["source"] for entry in bible["confirmed"]}
+    assert "Bella" in confirmed_sources
+    assert "Alan" not in confirmed_sources
+    reviewed = next(entry for entry in bible["candidates"]
+                    if entry["source"] == "Alan")
+    assert reviewed["confirmed"] is False
+    assert reviewed["status"] == "candidate"
+    assert reviewed["proposed_target"] == "艾伦"
+    assert [record["source_form"]
+            for record in book_bible.confirmed_entity_records(state)] == ["Bella"]
+    assert bible["stats"]["confirmed"] == 1
