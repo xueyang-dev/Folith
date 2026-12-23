@@ -156,6 +156,39 @@ def test_annotation_requests_are_capped(task, monkeypatch):
     assert len(sent) == 1
 
 
+def test_a_failed_settle_keeps_the_reply_and_sends_once(task, monkeypatch):
+    usage_caps.set_caps(JOB, max_calls=5)
+    sent = []
+
+    def broken(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(usage_caps, "_settle", broken)
+    assert _call(sent)() == "ok"
+    assert usage_caps.capped(lambda *a, **kw: "ok", JOB)("p", "k", "m", "s", "u") == "ok"
+    assert len(sent) == 1
+    assert usage_caps.status(JOB)["calls"] == 2  # reservations stay counted
+
+
+def test_annotation_without_a_cap_does_not_reread_the_task(task, monkeypatch):
+    monkeypatch.setattr(core, "call_llm", lambda *a, **kw: "[]")
+    reads = []
+    original = core.load_job_state
+    monkeypatch.setattr(core, "load_job_state",
+                        lambda *a, **kw: reads.append(1) or original(*a, **kw))
+    pairs = [{"source": "A sentence.", "target": "一句。"}]
+    core.annotate_batch(pairs, "简体中文", next(iter(core.PROVIDERS)), "k", "m")
+    assert not reads
+
+
+def test_align_updates_the_state_the_caller_holds(task):
+    usage_caps.set_caps(JOB, max_calls=3)
+    held = core.load_job_state(JOB)
+    held["usage_caps"] = {"max_calls": 1, "max_tokens": None}
+    usage_caps.align(JOB, held)
+    assert held["usage_caps"]["max_calls"] == 3
+
+
 def _with_review(job_id):
     state = core.load_job_state(job_id)
     state.update(enable_review=True, review_mode="always", enable_understanding=True)

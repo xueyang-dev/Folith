@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 import os
 import tempfile
 from contextlib import contextmanager
@@ -25,6 +26,7 @@ from folith.storage import atomic_file
 from folith.workflow_errors import WorkflowStopped
 
 
+logger = logging.getLogger(__name__)
 COUNTER_FILE = "usage_caps.json"
 LOCK_FILE = ".usage_caps.lock"
 REASON = "usage_cap_reached"
@@ -166,6 +168,8 @@ def align(job_id: Optional[str], state: Optional[Dict[str, Any]] = None) -> None
     wanted: Dict[str, Any] = {}
     _store(wanted, data.get("max_calls"), data.get("max_tokens"))
     if wanted.get("usage_caps") != saved:
+        # The caller's copy too, or its next save would undo the change.
+        _store(state, data.get("max_calls"), data.get("max_tokens"))
         _mutate_state(job_id, lambda current: _store(
             current, data.get("max_calls"), data.get("max_tokens")))
 
@@ -230,9 +234,20 @@ def reserve(job_id: Optional[str], *, prompt_chars: int = 0) -> Optional[int]:
 
 
 def settle(job_id: str, estimate: Optional[int], tokens: Optional[int]) -> None:
-    """Replace a reservation's estimate with what the request really used."""
+    """Replace a reservation's estimate with what the request really used.
+
+    Never raises: the reply is already paid for, so a counter that cannot be
+    updated keeps the estimate instead of discarding the reply.
+    """
     if estimate is None or tokens is None:
         return  # no cap, or no reply to measure: the estimate stays counted
+    try:
+        _settle(job_id, estimate, tokens)
+    except Exception:  # noqa: BLE001
+        logger.warning("usage cap settle failed for %s", job_id, exc_info=True)
+
+
+def _settle(job_id: str, estimate: int, tokens: int) -> None:
     with _locked(job_id):
         data = _read(job_id)
         if data is None:
@@ -250,17 +265,20 @@ def current_job_id() -> Optional[str]:
     return core._runtime_job_id()
 
 
-def capped(call_fn, job_id: Optional[str] = None):
+def capped(call_fn, job_id: Optional[str] = None, *, aligned: bool = False):
     """Hold ``call_fn`` to the task's cap where no usage ledger is kept.
 
     The cap is looked up on every request, so one set during a run applies.
     The task is bound here, on the owning thread, so the wrapper also holds on
     pool threads; without a task ``call_fn`` is returned unchanged.
+    ``aligned``: the task start already reconciled the counter, so the task
+    state is not read again (per-batch callers).
     """
     job_id = job_id or current_job_id()
     if not job_id:
         return call_fn
-    align(job_id)
+    if not aligned:
+        align(job_id)
 
     @functools.wraps(call_fn)
     def call(provider, api_key, model, system_prompt, user_prompt, **kwargs):

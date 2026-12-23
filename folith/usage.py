@@ -362,9 +362,9 @@ def today_usage() -> Dict[str, int]:
 
 
 def capped(call_fn):
-    """See :func:`folith.usage_caps.capped`."""
+    """:func:`folith.usage_caps.capped` for a stage of an already started run."""
     from folith import usage_caps
-    return usage_caps.capped(call_fn)
+    return usage_caps.capped(call_fn, aligned=True)
 
 
 def tracked_call(call_fn, ledger: Dict[str, Any], *, role: str):
