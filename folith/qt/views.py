@@ -3580,7 +3580,7 @@ class WorkbenchView(QWidget):
             if notice:
                 self.run_status.set_state(tone="idle", line=notice[1],
                                           line_tone="failed" if notice[2] else None)
-            save_status = getattr(self, "_save_status", "")
+            save_status = "" if self.current_page_id() == "translate" else self._save_status
             if save_status and not (notice and notice[2]):
                 self.run_status.setVisible(True)
                 self.run_status.set_state(tone="running", line=save_status, quiet=True)
@@ -3690,7 +3690,7 @@ class WorkbenchView(QWidget):
         if notice:
             self.run_status.set_state(tone=tone, line=notice[1],
                                       line_tone="failed" if notice[2] else None)
-        save_status = getattr(self, "_save_status", "")
+        save_status = "" if self.current_page_id() == "translate" else self._save_status
         if save_status and not (notice and notice[2]):
             self.run_status.set_state(tone=tone, line=save_status, quiet=True)
         self._sync_header_actions()

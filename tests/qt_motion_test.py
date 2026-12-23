@@ -234,7 +234,7 @@ def test_reference_area_fills_the_inspector_height(bench, app):
 def test_reference_overflow_scrolls_without_compressing_term_rows(bench, app):
     bench.term_list.set_terms([{"source": "A name", "target": "译名"},
                                {"source": "Another name", "target": "另一个译名"}])
-    bench.note_box.setMinimumHeight(400)   # 前后文平时隐藏（只在筛选时出现），用批注撑出溢出
+    bench.note_box.setMinimumHeight(700)   # 前后文平时隐藏（只在筛选时出现），用批注撑出溢出
     # Nested scroll-area layout is queued and can take longer on a busy CI runner.
     assert _wait_for(lambda: bench.segment_extra_section.verticalScrollBar().maximum() > 0)
     for button in bench.term_list.buttons:
@@ -367,10 +367,13 @@ def test_save_acknowledgement_waits_for_persistence(bench, monkeypatch):
     monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
     index = bench._rows[0].index
     bench.show_saved_locally(index, "saved text")
-    assert "✓" not in bench.segment_row_text(0, 0)
+    def said():
+        return bench._segment_model.index(0, 0).data(Qt.ItemDataRole.AccessibleDescriptionRole)
+
+    assert "正在保存…" in said()
     bench.settle_saved(index)
     bench.confirm_saved(index)
-    assert "✓" in bench.segment_row_text(0, 0)
+    assert "正在保存…" not in said() and "人工修改" in said()
     assert index in bench.row_delegate.saved
     assert _wait_for(lambda: index not in bench.row_delegate.saved)
 
@@ -586,7 +589,7 @@ def test_column_rewrap_keeps_first_visible_row_anchored_when_active_row_is_off_s
 
     width_before = table.columnWidth(1)
     heights_before = sum(table.rowHeight(position) for position in range(60))
-    table.setColumnWidth(1, max(120, width_before - 170))
+    table.setColumnWidth(1, max(120, width_before - 230))
     assert table.columnWidth(1) < width_before, "the rewrap stimulus must be real"
 
     # setColumnWidth re-places the inline editor synchronously through

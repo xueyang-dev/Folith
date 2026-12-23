@@ -21,6 +21,13 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
+def _mark(view, row: int) -> str:
+    """段号后面的小图标：批注、草稿、锁定（:data:`workbench_grid.MARK_ROLE`）。"""
+    from folith.qt.workbench_grid import MARK_ROLE
+
+    return view._segment_model.index(row, 0).data(MARK_ROLE)
+
+
 def _wait_note_save(view, app, timeout=5.0):
     deadline = time.time() + timeout
     while view._note_saver.busy and time.time() < deadline:
@@ -264,7 +271,7 @@ def test_notes_live_outside_the_task_state(bench):  # noqa: F811
     view.select_segment(1)
     _pump(app)
     assert view.note_box.edit.toPlainText() == "客户要求保留英文书名"
-    assert view.segment_row_text(view._rows.index(view._all_rows[1]), 0).endswith("✎")
+    assert _mark(view, view._rows.index(view._all_rows[1])) == "message"
     view.filter_actions["notes"].setChecked(True)
     assert view.filtered_indexes() == [1]
     view.filter_actions["notes"].setChecked(False)
@@ -334,7 +341,7 @@ def test_term_chip_edit_action_is_discoverable_and_keeps_existing_interactions(q
     chip.insertRequested.connect(inserted.append)
     chip.activated.connect(activated.append)
     # 可发现的编辑动作：按钮在卡片里、有提示、有无障碍名、键盘可达。
-    assert chip.edit_button.parentWidget() is chip
+    assert chip.isAncestorOf(chip.edit_button)
     assert not chip.edit_button.isHidden() and chip.edit_button.toolTip()
     assert chip.edit_button.accessibleName() == "编辑术语"
     assert chip.edit_button.focusPolicy() != Qt.FocusPolicy.NoFocus
@@ -465,10 +472,25 @@ def test_a_long_term_elides_with_an_ellipsis_instead_of_being_cut_glyph_by_glyph
     assert LONG_TERM["target"] in chip.accessibleName()
 
 
-def test_the_chip_uses_two_rows(qapp):
+def test_the_chip_is_one_line_and_hover_moves_nothing(qapp):
+    """两列一行：左边原文、末端译名。两个按钮浮在末端，指针来去文字都不动。"""
     chip = _chip()
-    outer = chip.layout()
-    assert outer is not None and outer.count() == 2, "row 1 = pair, row 2 = actions"
+    chip.show()
+    qapp.processEvents()
+    labels = (chip.source_label, chip.target_label)
+    before = [chip.height(), *(label.geometry() for label in labels)]
+    assert labels[0].geometry().center().y() == labels[1].geometry().center().y()
+    chip.actions_box.set_lit(False)
+    chip.actions_box.set_lit(True)
+    qapp.processEvents()
+    assert [chip.height(), *(label.geometry() for label in labels)] == before
+    assert chip.rect().contains(chip.actions_box.geometry())
+    # 平时看不见，但键盘一直走得到；焦点到了就显示。
+    chip.actions_box.set_lit(False)
+    assert not chip.edit_button.isHidden() and not chip.insert_button.isHidden()
+    for button in (chip.edit_button, chip.insert_button):
+        assert button.focusPolicy() & Qt.FocusPolicy.TabFocus
+    chip.close()
 
 
 def test_both_action_buttons_share_the_same_look(qapp):
@@ -486,15 +508,18 @@ def test_the_stylesheet_treats_both_buttons_identically(qapp):
     """The rule that made them look different was #termEdit having no rule at all."""
     import pathlib
     import re
-    css = pathlib.Path("folith/qt/style.py").read_text(encoding="utf-8")
+    css = pathlib.Path("folith/qt/workbench_style.py").read_text(encoding="utf-8")
     assert re.search(r"QToolButton#termEdit, QToolButton#termInsert \{", css), (
         "the two buttons must share one rule, otherwise #termEdit falls back to the "
         "default QToolButton chrome (the grey chip in the issue)")
-    assert re.search(r"QToolButton#termEdit:hover, QToolButton#termInsert:hover", css)
+    # 平时看不见，指针或键盘焦点到了这一行才着色；两个按钮每个状态都同进同出。
+    for state in ("", ":hover", ":focus", ":disabled"):
+        assert re.search(rf'#termEdit\[lit="true"\]{state}, QToolButton#termInsert\[lit="true"\]{state}[ ,]',
+                         css), state
 
 
-def test_rtl_puts_the_source_on_the_right_and_the_arrow_points_left(qapp):
-    """#761: in RTL the pair must read 译名 ← 原文, i.e. the source starts on the right."""
+def test_rtl_puts_the_source_on_the_right_and_the_actions_on_the_left(qapp):
+    """#761: in RTL the source starts on the right; the target ends the line on the left."""
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     from folith.qt.segment_assist import TermChip
@@ -510,9 +535,8 @@ def test_rtl_puts_the_source_on_the_right_and_the_arrow_points_left(qapp):
         assert chip.layoutDirection() == Qt.LayoutDirection.RightToLeft
         assert chip.source_label.geometry().x() > chip.target_label.geometry().x(), (
             "RTL: the source must start on the right, the target on the left")
-        assert chip.arrow_label.text() == "←", "the arrow must point at the target"
-        # Row 2 mirrors too: the count starts on the right.
-        assert chip.count_label.geometry().x() > chip.edit_button.geometry().x()
+        # The floating actions sit at the end of the line, over the target.
+        assert chip.actions_box.geometry().x() == 0
         chip.close()
     finally:
         app.setLayoutDirection(previous)
@@ -861,7 +885,7 @@ def test_note_save_runs_off_the_gui_and_updates_one_row(bench, monkeypatch):  # 
     assert adapter.segment_notes(view.job_id)[uid]["text"] == "客户要求保留英文书名"
     assert view._notes[uid]["text"] == "客户要求保留英文书名"
     row_position = view._rows.index(view._all_rows[0])
-    assert view.segment_row_text(row_position, 0).endswith("✎")
+    assert _mark(view, row_position) == "message"
     assert renders == [], "saving a note must not rebuild the whole table"
 
 
@@ -929,7 +953,7 @@ def test_switching_segment_does_not_clobber_the_new_editor(bench, monkeypatch): 
     assert adapter.segment_notes(view.job_id)[first_uid]["text"] == "第一段的批注"
     assert view._loaded_uid == view._all_rows[1].segment_uid
     assert view.note_box.edit.toPlainText() == ""
-    assert view.segment_row_text(view._rows.index(view._all_rows[0]), 0).endswith("✎")
+    assert _mark(view, view._rows.index(view._all_rows[0])) == "message"
 
 
 def test_notes_filter_follows_a_background_save_and_delete(bench, monkeypatch):  # noqa: F811

@@ -704,7 +704,7 @@ def test_tabs_leave_room_around_the_progress_bar_and_the_shield(app):
     run = views.RunStatusGroup()
     left, top, right, _bottom = run.PADDING
     assert left - run.TAB_INSET >= 10 and right - run.TAB_INSET >= 10
-    assert top - run.TAB_INSET >= 6
+    assert top - run.TAB_INSET >= 3         # 进度条不在这一块里了（在顶栏下沿），只剩一行字
     tab = views.RoundTab(views.CheckStatusButton())
     left, top, right, _bottom = tab.PADDING
     assert min(left, top, right) - tab.TAB_INSET >= 5
@@ -859,11 +859,12 @@ def test_details_card_is_always_flush_right(app):
     tab = views.RoundTab(QToolButton())
     tab.setParent(host)
     tab.adjustSize()
-    tab.move(300, 4)  # 右边空间充足
+    host.move(200, 0)
+    tab.move(300, 4)  # 两边空间都充足：卡片一律不伸出屏幕，这里要看的是对齐
     host.show()
     app.processEvents()
     popover = components.Popover("x", QWidget(), host, size=QSize(420, 300), header=False)
-    popover.open_at(tab, align="center", tether=True, flush="right")
+    popover.open_at(tab, align="center", tether=True, flush=True)
     app.processEvents()
     assert popover._neck[1] == pytest.approx(popover._popup_size.width() - 9, abs=1)
     popover.close()

@@ -128,7 +128,7 @@ def test_the_only_editor_sits_in_the_selected_row_of_the_grid(bench):
     editor = view.inline_editor
     # 编辑框是表格视口的子控件，摆在当前行的译文格里。
     assert editor.parentWidget() is view.segment_list.viewport()
-    assert view.target_edit.parentWidget() is editor
+    assert editor.isAncestorOf(view.target_edit)
     assert editor.isVisible()
     cell = view.segment_list.visualRect(view.segment_list.model().index(1, 2))
     assert cell.contains(editor.geometry().center())
@@ -404,7 +404,7 @@ def test_filter_menu_combines_conditions(bench):
     assert view.filtered_indexes() == [2]
     view.clear_filters()
     assert view.filtered_indexes() == [0, 1, 2]
-    assert view.filter_button.text() == "筛选"
+    assert view.filter_button.text() == "全部段落"
     assert view.filter_button.property("active") == "false"
 
 

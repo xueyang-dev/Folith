@@ -121,7 +121,9 @@ def _apply_save_status(view, text: str) -> None:
         return
     view._save_status = text
     workbench_footer.sync_save_state(view)      # 翻译页的底栏写着保存状态
-    if text and view.current_page_id() != "translate":
+    if text and view.current_page_id() == "translate":
+        return                                  # 底栏已经说了，顶栏不用动，也不用重画
+    if text:
         view.run_status.setVisible(True)
         view.run_status.set_state(tone=view.run_status.track.tone() or "idle",
                                   line=text, quiet=True)

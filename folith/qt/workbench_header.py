@@ -61,11 +61,14 @@ class WorkbenchHeader(QFrame):
 
     HEIGHT = 60
     TITLE_WIDTH = 230
+    #: 整个工作台的下限：再窄，原文、译文和右侧栏就没法一起用了。
+    MIN_WIDTH = 720
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("unifiedToolbar")
         self.setFixedHeight(self.HEIGHT)
+        self.setMinimumWidth(self.MIN_WIDTH)
         # 空白处（书名、按钮之间）也能拖动窗口，像 macOS 的统一工具栏。
         self._drag = components.WindowDragArea(self)
 
