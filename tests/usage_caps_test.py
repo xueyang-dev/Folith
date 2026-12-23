@@ -108,6 +108,23 @@ def test_a_crash_keeps_the_reservation_and_a_new_cap_allows_more(task):
     assert "usage_caps" not in core.load_job_state(JOB)
 
 
+def test_requests_without_a_ledger_are_still_capped(task):
+    sent = []
+
+    def fake(*args, **kwargs):
+        sent.append(1)
+        return "ok"
+
+    assert usage_caps.capped(fake, JOB) is fake  # no cap: nothing changes
+    usage_caps.set_caps(JOB, max_calls=1)
+    call = usage_caps.capped(fake, JOB)
+    core._RUNTIME_CTX.job_id = None  # a pool thread has no task bound
+    call("p", "k", "m", "s", "u")
+    with pytest.raises(usage_caps.UsageCapReachedError):
+        call("p", "k", "m", "s", "u")
+    assert len(sent) == 1
+
+
 def test_direct_review_is_counted_in_the_ledger_and_capped(task, monkeypatch):
     monkeypatch.setattr(core, "_call_llm_transport", lambda *a, **kw: "[]")
     provider = next(iter(core.PROVIDERS))

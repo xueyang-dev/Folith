@@ -185,6 +185,26 @@ def current_job_id() -> Optional[str]:
     return core._runtime_job_id()
 
 
+def capped(call_fn, job_id: Optional[str] = None):
+    """Hold ``call_fn`` to the task's cap where no usage ledger is kept.
+
+    Returns ``call_fn`` itself when there is no cap.  The task is bound here,
+    on the owning thread, so the wrapper also holds on pool threads.
+    """
+    job_id = job_id or current_job_id()
+    if not job_id or status(job_id) is None:
+        return call_fn
+
+    def call(provider, api_key, model, system_prompt, user_prompt, **kwargs):
+        chars = len(str(system_prompt or "")) + len(str(user_prompt or ""))
+        reserved = reserve(job_id, prompt_chars=chars)
+        result = call_fn(provider, api_key, model, system_prompt, user_prompt, **kwargs)
+        settle(job_id, reserved, _usage._estimate_tokens(chars + len(str(result or ""))))
+        return result
+
+    return call
+
+
 @contextmanager
 def direct_calls(job_id: str, role: str, *, record: bool = True):
     """A counted and capped ``call_llm`` for requests made outside a run.

@@ -5154,6 +5154,8 @@ def run_academic_pipeline(
     human_evidence_sources: Optional[Iterable[Dict[str, Any]]] = None,
 ) -> str:
     """Run or resume the complete academic evidence-to-repair pipeline."""
+    from folith import usage_caps
+    call_llm = usage_caps.capped(call_llm, job_id)
     artifact_dir = Path(artifact_dir)
     academic = _state(state)
     validation_runs: List[Dict[str, Any]] = []
