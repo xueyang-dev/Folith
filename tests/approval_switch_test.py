@@ -480,7 +480,7 @@ def test_reject_currently_leaves_no_way_to_start(data_env, monkeypatch):
     again = _run(job_id, monkeypatch, auto_term=False, extracted=[])
     print("AFTER REJECT", again.status,
           core.load_job_state(job_id)["book_bible_approval"]["work_order"]["status"])
-    with pytest.raises(Exception):
+    with pytest.raises(cmd.ApplicationError):
         cmd.apply_task_setup(job_id, SettingsSources(explicit={
             "book_bible_approval_enabled": False, "target_lang": "English",
         }), target_lang="English")
