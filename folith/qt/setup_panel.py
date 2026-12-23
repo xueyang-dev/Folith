@@ -521,8 +521,8 @@ class TaskSetupPanel(QWidget):
         group.add_row(self.doc_section)
         self.approval_box = components.Switch()
         self.approval_row = ToggleRow(
-            i18n.tr('开工前先审批人名和设定'),
-            i18n.tr('只对这个任务生效；术语抽取后先停下，等你确认人名与设定后再开始翻译。'),
+            i18n.tr('开工前先审批全书设定集'),
+            i18n.tr('只对这个任务生效。抽完术语后先停下，等你批准全书设定集再开始翻译。'),
             self.approval_box)
         self.approval_box.stateChanged.connect(self._on_approval_changed)
         group.add_row(self.approval_row)

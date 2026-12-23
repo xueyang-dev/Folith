@@ -29,8 +29,8 @@ from folith.application.settings import SettingsSources  # noqa: E402
 from folith.qt import adapter  # noqa: E402
 from folith.storage import job_repository  # noqa: E402
 
-TITLE = "开工前先审批人名和设定"
-HINT = "只对这个任务生效；术语抽取后先停下，等你确认人名与设定后再开始翻译。"
+TITLE = "开工前先审批全书设定集"
+HINT = "只对这个任务生效。抽完术语后先停下，等你批准全书设定集再开始翻译。"
 
 
 @pytest.fixture()
@@ -411,3 +411,76 @@ def test_approval_switch_text_is_translated_in_all_seven_languages():
         i18n.set_language(code)
         assert i18n.tr(TITLE) == data[TITLE]
         assert i18n.tr(HINT) == data[HINT]
+
+
+def test_setup_without_the_key_leaves_an_enabled_switch_alone(data_env):
+    """Other callers of the panel save must not turn the switch off."""
+    job_id = _new_task(data_env)
+    config = adapter.EngineConfig()
+    adapter.apply_task_setup(
+        config, job_id, {"book_bible_approval_enabled": True,
+                         "target_lang": "English"})
+    adapter.apply_task_setup(config, job_id, {"target_lang": "English"})
+    assert core.load_job_state(job_id)["book_bible_approval_enabled"] is True
+
+
+def _run(job_id, monkeypatch, *, auto_term, extracted):
+    def fake_extract(paragraphs, target_lang, provider, api_key, model, **kwargs):
+        return list(extracted), []
+
+    def fake_translate(st, *args, **kwargs):
+        st["p2_done"] = True
+        return st
+
+    monkeypatch.setattr("folith.terminology.extract_auto_terms_v2", fake_extract)
+    monkeypatch.setattr(core, "translate_stage", fake_translate)
+    return core.run_job_pipeline(
+        job_id, "approval-book.docx", None, provider="mock", api_key="x",
+        model="m", target_lang="Chinese", auto_term=auto_term,
+        enable_report=False, translation_theory="", enable_understanding=False,
+        enable_review=False, enable_annotate=False)
+
+
+@pytest.mark.parametrize("auto_term", [False, True])
+@pytest.mark.parametrize("has_digests", [False, True])
+def test_switch_on_without_extracted_terms_never_wedges_the_task(
+        data_env, monkeypatch, auto_term, has_digests):
+    """Either the task runs through, or it waits on a work order one can approve."""
+    job_id = "approval-empty"
+    state = _producer_state()
+    if not has_digests:
+        state["section_digests"] = []
+    core.save_job_state(job_id, state)
+
+    result = _run(job_id, monkeypatch, auto_term=auto_term, extracted=[])
+    if getattr(result, "status", "") == "pending_chief_approval":
+        order = core.load_job_state(job_id)["book_bible_approval"]["work_order"]
+        assert order["status"] == "pending_approval"
+        approved = operations.approve_book_bible_approval(
+            job_id, expected_version=int(order["version"]),
+            proposal_hash=str(order.get("proposal_hash") or ""),
+            source_signature=str(order.get("source_signature") or ""),
+            actor="chief_editor", confirmed=True, source=operations.SOURCE_CLI)
+        assert approved["start_allowed"] is True
+        result = _run(job_id, monkeypatch, auto_term=auto_term, extracted=[])
+    assert result["p2_done"] is True
+
+
+def test_reject_currently_leaves_no_way_to_start(data_env, monkeypatch):
+    """Records today's dead end after "reject"; pending a decision."""
+    job_id = "approval-rejected"
+    core.save_job_state(job_id, _producer_state())
+    _run(job_id, monkeypatch, auto_term=False, extracted=[])
+    order = core.load_job_state(job_id)["book_bible_approval"]["work_order"]
+    operations.reject_book_bible_approval(
+        job_id, expected_version=int(order["version"]),
+        proposal_hash=str(order.get("proposal_hash") or ""),
+        source_signature=str(order.get("source_signature") or ""),
+        actor="chief_editor", confirmed=True, source=operations.SOURCE_CLI)
+    again = _run(job_id, monkeypatch, auto_term=False, extracted=[])
+    print("AFTER REJECT", again.status,
+          core.load_job_state(job_id)["book_bible_approval"]["work_order"]["status"])
+    with pytest.raises(Exception):
+        cmd.apply_task_setup(job_id, SettingsSources(explicit={
+            "book_bible_approval_enabled": False, "target_lang": "English",
+        }), target_lang="English")

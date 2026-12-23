@@ -1525,7 +1525,7 @@ def apply_task_setup(config: EngineConfig, job_id: str, setup: dict, *,
         "delivery_config": delivery,
         # 空串 = 自动识别（不给视觉模型语言提示）。
         "source_lang": str(setup.get("source_lang") or ""),
-        "book_bible_approval_enabled": _task_setup.approval_switch_enabled(setup),
+        **{key: setup[key] for key in (_task_setup.APPROVAL_SWITCH_KEY,) if key in setup},
     }
     if setup.get("is_pdf"):
         ocr = dict(setup.get("ocr") or {})
