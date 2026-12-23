@@ -1901,6 +1901,12 @@
                   "caps_restore_pending": {
                     "type": "boolean"
                   },
+                  "caps_written": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
                   "content_sha256": {
                     "type": [
                       "string",

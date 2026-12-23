@@ -723,6 +723,7 @@ def _item_from_plan(entry: Mapping[str, Any]) -> Dict[str, Any]:
         "original_caps": None,
         "caps_applied": False,
         "caps_restore_pending": False,
+        "caps_written": None,
     }
 
 
@@ -935,6 +936,41 @@ def _current_task_caps(job_id: str, data_dir: Path) -> Dict[str, Optional[int]]:
     return caps
 
 
+def _caps_pair(value: Any) -> Dict[str, Optional[int]]:
+    if not isinstance(value, Mapping):
+        return {"max_calls": None, "max_tokens": None}
+    return {
+        "max_calls": _cap_value(value.get("max_calls")),
+        "max_tokens": _cap_value(value.get("max_tokens")),
+    }
+
+
+def _sync_item_original_caps(item: Dict[str, Any], data_dir: Path) -> bool:
+    """Adopt a user-edited task cap as the baseline when it differs from ours."""
+    job_id = str(item.get("job_id") or "")
+    if not job_id or not _job_exists(job_id, data_dir):
+        return False
+    current = _current_task_caps(job_id, data_dir)
+    written = item.get("caps_written")
+    baseline = (_caps_pair(written) if isinstance(written, Mapping)
+                else _caps_pair(item.get("original_caps")))
+    if current == baseline:
+        return False
+    item["original_caps"] = dict(current)
+    return True
+
+
+def _written_caps(job_id: str, data_dir: Path, max_calls: Optional[int],
+                  max_tokens: Optional[int]) -> Dict[str, Optional[int]]:
+    current = (_current_task_caps(job_id, data_dir)
+               if job_id and _job_exists(job_id, data_dir)
+               else {"max_calls": None, "max_tokens": None})
+    return {
+        "max_calls": max_calls if max_calls is not None else current["max_calls"],
+        "max_tokens": max_tokens if max_tokens is not None else current["max_tokens"],
+    }
+
+
 def _ensure_item_tracking(items: Sequence[Any], data_dir: Path) -> bool:
     changed = False
     for item in items:
@@ -957,6 +993,13 @@ def _ensure_item_tracking(items: Sequence[Any], data_dir: Path) -> bool:
         if not isinstance(item.get("caps_restore_pending"), bool):
             item["caps_restore_pending"] = False
             changed = True
+        if "caps_written" not in item or (
+                item.get("caps_written") is not None
+                and not isinstance(item.get("caps_written"), Mapping)):
+            item["caps_written"] = None
+            changed = True
+        if exists and _sync_item_original_caps(item, data_dir):
+            changed = True
     return changed
 
 
@@ -968,6 +1011,8 @@ def _item_caps_plan(record: Mapping[str, Any], item: Mapping[str, Any],
         config.get("batch_caps"), Mapping) else {}
     job_id = str(item.get("job_id") or "")
     exists = bool(job_id) and _job_exists(job_id, data_dir)
+    if exists and isinstance(item, dict):
+        _sync_item_original_caps(item, data_dir)
     current = _task_usage(job_id, data_dir) if exists else _zero_usage()
     used_batch = _batch_usage(record, data_dir)
     original = item.get("original_caps")
@@ -1017,6 +1062,7 @@ def _restore_item_caps(record: Mapping[str, Any], item: Dict[str, Any],
     if not job_id or not _job_exists(job_id, data_dir):
         item["caps_restore_pending"] = False
         return True
+    _sync_item_original_caps(item, data_dir)
     original = item.get("original_caps")
     if not isinstance(original, Mapping):
         original = _current_task_caps(job_id, data_dir)
@@ -1039,6 +1085,10 @@ def _restore_item_caps(record: Mapping[str, Any], item: Dict[str, Any],
         return False
     if saved:
         item["caps_restore_pending"] = False
+        item["caps_written"] = {
+            "max_calls": desired_calls,
+            "max_tokens": desired_tokens,
+        }
     return bool(saved)
 
 
@@ -1216,6 +1266,11 @@ def _item_needs_model(item: Mapping[str, Any], data_dir: Path) -> bool:
     return bool(item.get("will_call_model"))
 
 
+def _item_is_cancelled(item: Mapping[str, Any]) -> bool:
+    error = item.get("error")
+    return isinstance(error, Mapping) and str(error.get("code") or "") == "cancelled"
+
+
 def _replan_item(record: Mapping[str, Any], item: Dict[str, Any],
                  data_dir: Path) -> None:
     config = record.get("config") if isinstance(record.get("config"), Mapping) else {}
@@ -1278,7 +1333,50 @@ def _replan_item(record: Mapping[str, Any], item: Dict[str, Any],
                                      "max_calls": None, "max_tokens": None})
         item["caps_applied"] = False
         item["caps_restore_pending"] = False
+        item["caps_written"] = None
     item["deferred_reason"] = ""
+
+
+def _export_and_complete(record: Dict[str, Any], item: Dict[str, Any],
+                         data_dir: Path, job_id_text: str,
+                         finish: Callable[..., str]) -> str:
+    try:
+        exported = cli_run.export_job(
+            str(item.get("job_id") or ""), data_dir,
+            working=True, output_dir=str(item.get("output_dir") or ""))
+    except cli_run.CliCommandError as exc:
+        _refresh_task_fields(item, data_dir)
+        if exc.code == "interrupted":
+            if getattr(exc, "ctrl_c", False):
+                _interrupt_result(item, exc)
+                return finish("interrupted")
+            if _job_runtime_status(job_id_text, data_dir) == "cancelled":
+                _item_status(item, "needs_human", {
+                    "code": "cancelled",
+                    "message": str(exc) or "任务已取消。",
+                    "hint": "在桌面端打开该任务确认；本批次继续下一本。",
+                })
+            else:
+                _item_status(item, "failed", _error_payload(exc))
+            item["finished_at"] = _utc_now()
+            return finish("continue")
+        _item_status(item, "failed", _error_payload(exc))
+        item["finished_at"] = _utc_now()
+        return finish("continue")
+    except Exception as exc:  # noqa: BLE001
+        _item_status(item, "failed", {
+            "code": "export_failed",
+            "message": type(exc).__name__,
+            "hint": "检查输出目录权限或冲突后重试；其余书籍不受影响。",
+        })
+        item["finished_at"] = _utc_now()
+        return finish("continue")
+    item["exported_files"] = list(exported.get("files") or [])
+    item["export_output_dir"] = str(exported.get("output_dir")
+                                    or item.get("output_dir") or "")
+    _item_status(item, "completed")
+    item["finished_at"] = _utc_now()
+    return finish("continue")
 
 
 def _process_item(record: Dict[str, Any], item: Dict[str, Any],
@@ -1326,6 +1424,15 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
     job_id_text = str(item.get("job_id") or "")
     already_attempted = int(item.get("attempts") or 0) > 0
     job_exists = _job_exists(job_id_text, data_dir)
+    if mode == "resume" and _item_is_cancelled(item):
+        live_fields = _task_view_fields(job_id_text, data_dir)
+        if live_fields:
+            _apply_task_fields(item, live_fields)
+        if not (job_exists
+                and _job_runtime_status(job_id_text, data_dir) == "completed"):
+            return finish("continue")
+        return _export_and_complete(
+            record, item, data_dir, job_id_text, finish)
     use_retry_command = (
         job_exists and mode == "retry"
         and _job_runtime_status(job_id_text, data_dir) == "failed")
@@ -1358,6 +1465,8 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
             item["caps_restore_pending"] = True
             apply_calls = plan.get("calls")
             apply_tokens = plan.get("tokens")
+            item["caps_written"] = _written_caps(
+                job_id_text, data_dir, apply_calls, apply_tokens)
     _item_status(item, "running")
     item["attempts"] = int(item.get("attempts") or 0) + 1
     if not item.get("started_at"):
@@ -1458,43 +1567,8 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
     status = str(result.get("status") or "")
     blocking = int(result.get("blocking_count") or 0)
     if status == "completed" and blocking == 0:
-        try:
-            exported = cli_run.export_job(
-                str(item.get("job_id") or ""), data_dir,
-                working=True, output_dir=str(item.get("output_dir") or ""))
-        except cli_run.CliCommandError as exc:
-            _refresh_task_fields(item, data_dir)
-            if exc.code == "interrupted":
-                if getattr(exc, "ctrl_c", False):
-                    _interrupt_result(item, exc)
-                    return finish("interrupted")
-                if _job_runtime_status(job_id_text, data_dir) == "cancelled":
-                    _item_status(item, "needs_human", {
-                        "code": "cancelled",
-                        "message": str(exc) or "任务已取消。",
-                        "hint": "在桌面端打开该任务确认；本批次继续下一本。",
-                    })
-                else:
-                    _item_status(item, "failed", _error_payload(exc))
-                item["finished_at"] = _utc_now()
-                return finish("continue")
-            _item_status(item, "failed", _error_payload(exc))
-            item["finished_at"] = _utc_now()
-            return finish("continue")
-        except Exception as exc:  # noqa: BLE001
-            _item_status(item, "failed", {
-                "code": "export_failed",
-                "message": type(exc).__name__,
-                "hint": "检查输出目录权限或冲突后重试；其余书籍不受影响。",
-            })
-            item["finished_at"] = _utc_now()
-            return finish("continue")
-        item["exported_files"] = list(exported.get("files") or [])
-        item["export_output_dir"] = str(exported.get("output_dir")
-                                        or item.get("output_dir") or "")
-        _item_status(item, "completed")
-        item["finished_at"] = _utc_now()
-        return finish("continue")
+        return _export_and_complete(
+            record, item, data_dir, job_id_text, finish)
     if status == "completed":
         _item_status(item, "needs_human", {
             "code": "needs_human",
@@ -1705,12 +1779,18 @@ def resume_batch(
                 if isinstance(config.get("batch_caps"), Mapping) else {},
                 batch_caps["max_calls"], batch_caps["max_tokens"])
         record["config"] = config
-        indices = [
-            index for index, item in enumerate(record.get("items") or [])
-            if isinstance(item, Mapping)
-            and str(item.get("status") or "pending")
-            in {"pending", "running", "needs_human"}
-        ]
+        indices: List[int] = []
+        for index, item in enumerate(record.get("items") or []):
+            if not isinstance(item, Mapping):
+                continue
+            if str(item.get("status") or "pending") not in {
+                    "pending", "running", "needs_human"}:
+                continue
+            if _item_is_cancelled(item):
+                job_id = str(item.get("job_id") or "")
+                if not job_id or _job_runtime_status(job_id, resolved) != "completed":
+                    continue
+            indices.append(index)
         return _execute_record(
             record, resolved, action="resume", indices=indices,
             explicit_book_caps=any(

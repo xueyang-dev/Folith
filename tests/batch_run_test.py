@@ -801,6 +801,75 @@ def test_batch_does_not_raise_user_lower_book_cap(tmp_path):
         assert _read_state(data_dir, job_id)["usage_caps"]["max_calls"] == 1
 
 
+def test_batch_resume_adopts_user_raised_cap_after_batch_wrote_caps(tmp_path):
+    data_dir = tmp_path / "data"
+    books = tmp_path / "books"
+    _write(books / "cap.txt", "\n\n".join(
+        f"Cap adoption sentence number {index}." for index in range(40)) + "\n")
+    output_root = tmp_path / "out"
+    with _gateway(tmp_path) as (url, log_path):
+        _write_provider(data_dir, url)
+        seeded = _run_cli([
+            "run", str(books / "cap.txt"), "--target", "English",
+            "--preset", "fast", "--connection", "stub",
+            "--max-calls", "1", "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert seeded.returncode == 3, (seeded.stdout, seeded.stderr)
+        job_id = _json(seeded)["job_id"]
+        old_output = core.OUTPUT_DIR
+        core.OUTPUT_DIR = data_dir
+        try:
+            from folith import usage_caps  # noqa: PLC0415
+            usage_caps.set_caps(job_id, max_calls=50, max_tokens=None)
+        finally:
+            core.OUTPUT_DIR = old_output
+        capped = _run_cli([
+            "batch", "run", str(books), "--target", "English",
+            "--preset", "fast", "--connection", "stub",
+            "--batch-max-calls", "2", "--output", str(output_root),
+            "--json", "--data-dir", str(data_dir)], data_dir)
+        assert capped.returncode == 3, (capped.stdout, capped.stderr)
+        first = _json(capped)
+        batch_id = first["batch_id"]
+        assert first["items"][0]["job_id"] == job_id
+        assert first["items"][0]["status"] == "pending"
+        record = _batch_record(data_dir, batch_id)
+        record_item = record["items"][0]
+        assert record_item["original_caps"] == {
+            "max_calls": 50, "max_tokens": None}
+        assert record_item["caps_written"] == {
+            "max_calls": 50, "max_tokens": None}
+
+        counter_path = data_dir / job_id / "usage_caps.json"
+        counter = json.loads(counter_path.read_text(encoding="utf-8"))
+        counter["calls"] = 48
+        counter_path.write_text(json.dumps(counter), encoding="utf-8")
+        old_output = core.OUTPUT_DIR
+        core.OUTPUT_DIR = data_dir
+        try:
+            usage_caps.set_caps(job_id, max_calls=100, max_tokens=None)
+        finally:
+            core.OUTPUT_DIR = old_output
+
+        before = _request_count(log_path)
+        resumed = _run_cli([
+            "batch", "resume", batch_id, "--batch-max-calls", "100",
+            "--json", "--data-dir", str(data_dir)], data_dir)
+        assert resumed.returncode == 0, (resumed.stdout, resumed.stderr)
+        second = _json(resumed)
+        item = second["items"][0]
+        assert item["status"] == "completed"
+        assert item["original_caps"] == {
+            "max_calls": 100, "max_tokens": None}
+        assert _request_count(log_path) > before
+        counter_after = json.loads(counter_path.read_text(encoding="utf-8"))
+        assert counter_after["max_calls"] == 100
+        assert _read_state(data_dir, job_id)["usage_caps"]["max_calls"] == 100
+        record_after = _batch_record(data_dir, batch_id)
+        assert record_after["items"][0]["caps_written"] == {
+            "max_calls": 100, "max_tokens": None}
+
+
 def test_batch_resume_applies_book_cap_to_existing_incomplete_task(tmp_path):
     data_dir = tmp_path / "data"
     books = tmp_path / "books"
@@ -900,6 +969,66 @@ def test_batch_run_cancel_continues_next_and_job_busy_stays_pending(tmp_path):
         assert items["a.txt"]["error"]["code"] == "cancelled"
         assert items["b.txt"]["status"] == "completed"
         assert _request_count(log_path, "Cancel beta") > 0
+
+        requests_before_resume = _request_count(log_path)
+        resumed = _run_cli([
+            "batch", "resume", payload["batch_id"], "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert resumed.returncode == 3, (resumed.stdout, resumed.stderr)
+        resumed_payload = _json(resumed)
+        after = _items_by_name(resumed_payload)
+        assert after["a.txt"]["status"] == "needs_human"
+        assert after["a.txt"]["error"]["code"] == "cancelled"
+        assert after["a.txt"]["attempts"] == 1
+        assert after["b.txt"]["status"] == "completed"
+        assert _request_count(log_path) == requests_before_resume
+
+
+def test_batch_resume_exports_cancelled_book_completed_elsewhere(tmp_path):
+    data_dir = tmp_path / "data"
+    books = tmp_path / "books"
+    book = books / "done.txt"
+    _write(book, "Cancelled then completed elsewhere sentence.\n")
+    output_root = tmp_path / "out"
+    with _gateway(tmp_path) as (url, log_path):
+        _write_provider(data_dir, url)
+        finished = _run_cli([
+            "run", str(book), "--target", "English", "--preset", "fast",
+            "--connection", "stub", "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert finished.returncode == 0, (finished.stdout, finished.stderr)
+        job_id = _json(finished)["job_id"]
+        plan = _run_cli([
+            "batch", "plan", str(books), "--target", "English",
+            "--preset", "fast", "--connection", "stub",
+            "--output", str(output_root), "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert plan.returncode == 0, (plan.stdout, plan.stderr)
+        entry = _json(plan)["files"][0]
+        item = _pending_item_from_plan(entry, data_dir)
+        item["action"] = "new"
+        item["planned_status"] = "new"
+        item["status"] = "needs_human"
+        item["status_label"] = "需人工处理"
+        item["attempts"] = 1
+        item["error"] = {
+            "code": "cancelled", "message": "任务已取消。", "hint": "",
+        }
+        batch_id = "batch-20261223-000000-cancelled-completed"
+        _seed_batch_record(data_dir, batch_id, [item], output_root)
+        before = _request_count(log_path)
+        resumed = _run_cli([
+            "batch", "resume", batch_id, "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert resumed.returncode == 0, (resumed.stdout, resumed.stderr)
+        resumed_payload = _json(resumed)
+        after = resumed_payload["items"][0]
+        assert after["job_id"] == job_id
+        assert after["status"] == "completed"
+        assert after["error"] is None
+        assert after["exported_files"]
+        assert Path(after["export_output_dir"]).is_dir()
+        assert _request_count(log_path) == before
 
 
 def test_batch_retry_replans_repaired_bad_and_resume_replans_conflict(tmp_path):

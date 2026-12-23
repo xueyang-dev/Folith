@@ -104,6 +104,7 @@ _RUN_RESULT_ITEM_SCHEMA = {
         "original_caps": {"type": ["object", "null"]},
         "caps_applied": _BOOL,
         "caps_restore_pending": _BOOL,
+        "caps_written": {"type": ["object", "null"]},
     },
 }
 
