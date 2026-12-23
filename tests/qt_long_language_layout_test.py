@@ -101,11 +101,11 @@ def test_supplement_chips_and_reasons_fit(app, language):
         for chip in selector.buttons.values():
             if chip.isVisible():
                 assert chip.width() >= chip.sizeHint().width(), (language, chip.text())
-        # #759: unavailable cells show a compact reason label; it must not be cut.
-        for cell in selector.cells.values():
-            reason = cell.reason
-            if reason.isVisible():
-                assert reason.height() >= reason.heightForWidth(reason.width()), language
+        # Row titles sit left of the chips: they may wrap, but never lose a line.
+        for content, row in selector.rows.items():
+            title = row.title_label
+            if row.isVisible():
+                assert title.height() >= title.heightForWidth(title.width()), (language, content)
     finally:
         view.deleteLater()
 

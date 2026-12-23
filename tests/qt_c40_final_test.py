@@ -61,7 +61,7 @@ def test_inherited_service_default_is_marked(app):
         for role in ("reviewer", "vision"):
             box = dlg.connection_library.level_selectors[role]
             assert box.currentData() == "service_default"
-            assert "沿用翻译" in box.currentText()
+            assert "和翻译一样" in box.currentText()
     finally:
         dlg.close()
 
@@ -70,9 +70,9 @@ def test_inherited_off_is_marked_and_override_is_not(app):
     dlg = _panel(app, {"translation": "off"})
     try:
         box = dlg.connection_library.level_selectors["reviewer"]
-        assert box.currentData() == "off" and "沿用翻译" in box.currentText()
+        assert box.currentData() == "off" and "和翻译一样" in box.currentText()
         index = box.findData("on")
         box.setCurrentIndex(index)
-        assert "沿用翻译" not in box.currentText()
+        assert "和翻译一样" not in box.currentText()
     finally:
         dlg.close()

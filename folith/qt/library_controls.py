@@ -6,6 +6,7 @@ from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QStyle, QToolButton, QWidget
 
 from . import components, i18n, icons
+from . import setting_style
 from . import style as style_module
 from . import theme as theme_module
 
@@ -49,8 +50,8 @@ class GridPage(QWidget):
 class TextPicker(style_module.ComboBox):
     """「最近更新 ⌄」：没有框的下拉。弹出的列表、键盘和数据接口都还是普通下拉框。"""
 
-    ARROW = 12
-    GAP = 4
+    ARROW = setting_style.PICKER_ARROW
+    GAP = setting_style.PICKER_GAP
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -74,18 +75,19 @@ class TextPicker(style_module.ComboBox):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         lively = self.underMouse() or self.hasFocus()
-        token = "library-ink" if lively else "library-ink-2"
+        token = ("library-ink" if lively else "library-ink-2") if self.isEnabled() else "disabled-ink"
         width, height = self.width(), self.height()
         arrow_x = 0 if rtl else width - self.ARROW
         icons.icon("chevron-down", self.ARROW, token).paint(
             painter, QRect(arrow_x, (height - self.ARROW) // 2 + 1, self.ARROW, self.ARROW))
         room = width - self.ARROW - self.GAP
         rect = QRect(self.ARROW + self.GAP if rtl else 0, 0, room, height)
-        painter.setPen(theme_module.qcolor(tokens[token]))
-        text = self.fontMetrics().elidedText(self.currentText(), Qt.TextElideMode.ElideRight, room)
-        side = Qt.AlignmentFlag.AlignLeft if rtl else Qt.AlignmentFlag.AlignRight
-        painter.drawText(rect, int(side | Qt.AlignmentFlag.AlignAbsolute
-                                   | Qt.AlignmentFlag.AlignVCenter), text)
+        if not self.isEditable():      # 可编辑时文字由输入框自己画
+            painter.setPen(theme_module.qcolor(tokens[token]))
+            text = self.fontMetrics().elidedText(self.currentText(), Qt.TextElideMode.ElideRight, room)
+            side = Qt.AlignmentFlag.AlignLeft if rtl else Qt.AlignmentFlag.AlignRight
+            painter.drawText(rect, int(side | Qt.AlignmentFlag.AlignAbsolute
+                                       | Qt.AlignmentFlag.AlignVCenter), text)
         if self.hasFocus():
             # 焦点只画一条下划线：加框会让右端看起来不在线上。
             painter.fillRect(QRectF(rect.x(), height - 3, room, 1.5),

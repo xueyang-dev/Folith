@@ -418,10 +418,12 @@ def test_settings_pickers_drive_the_saved_values(isolated, app):
     dialog = dialogs.EngineDialog(adapter.EngineConfig(), Runner())
     dialog.accent_picker.button("green").click()
     assert dialog.accent_box.currentData() == "green"
-    dialog.mode_cards["快速"].click()
+    dialog.mode_switch.button("快速").click()
     assert dialog.default_mode_box.currentData() == "快速"
     dialog.default_mode_box.setCurrentIndex(dialog.default_mode_box.findData("学术增强"))
-    assert dialog.mode_cards["学术增强"].isChecked() and not dialog.mode_cards["快速"].isChecked()
+    assert dialog.mode_switch.value() == "学术增强"
+    assert dialog.mode_switch.button("学术增强").isChecked()
+    assert not dialog.mode_switch.button("快速").isChecked()
     dialog.ocr_mode_picker.button("off").click()
     assert dialog.ocr_mode_box.currentData() == "off"
     dialog.vision_option.click()
@@ -456,12 +458,13 @@ def test_labels_looked_up_from_tables_are_translated():
     """The coverage script only sees literal tr() strings; labels kept in tables slip past it."""
     from folith.qt import connection_status, theme as theme_module
     from folith.qt.connection_library import ConnectionLibrary
+    from folith.qt.mode_switch import MODE_STEPS
     from folith.qt.settings_pages import ConnectionPanel
     keys = {theme_module.label(n) for n in (theme_module.FOLLOW_SYSTEM, "light", "dark")}
     keys |= {label for _key, label in theme_module.ACCENT_LABELS}
     keys |= {label for _key, _icon, label in dialogs.EngineDialog.PAGES}
-    keys |= {label for label, _key, _icon in dialogs.EngineDialog.DEFAULT_MODES}
-    keys |= {label for label, _key in dialogs.EngineDialog.MODE_STEPS}
+    keys |= {label for label, _key in dialogs.EngineDialog.DEFAULT_MODES}
+    keys |= {label for label, _key in MODE_STEPS}
     keys |= set(ConnectionPanel.STATE_TEXT.values()) | set(ConnectionPanel.ROLE_SHORT.values())
     keys |= set(ConnectionLibrary.STATE_TEXT.values()) | {l for _r, l in ConnectionLibrary.ROLES}
     keys |= set(ConnectionLibrary.INPUT_LABELS.values())

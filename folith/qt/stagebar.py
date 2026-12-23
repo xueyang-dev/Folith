@@ -59,12 +59,16 @@ class StepButton(QAbstractButton):
     #: 一起收窄，步骤标签先省略、完整文字留在提示与无障碍名称里，而不是让整页
     #: 拒绝缩到目标宽度。
     MIN_LABEL = 28
+    #: 只写一个序号时两边的留白。
+    TIGHT_PAD = theme_module.SPACE["sm"]
 
     def __init__(self, step_id: str, number: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.step_id = step_id
         self.number = number
         self._compact = False
+        self._tight = False
+        self._quiet = False
         self._label = ""
         self._hint = ""
         self._role = ""
@@ -132,6 +136,31 @@ class StepButton(QAbstractButton):
             self.updateGeometry()
             self.update()
 
+    def set_tight(self, tight: bool) -> None:
+        """顶栏放不下时少占一点地方：报的宽度里去掉提示，非当前步只按序号算。"""
+        if tight != self._tight:
+            self._tight = tight
+            self.updateGeometry()
+
+    def set_quiet(self, quiet: bool) -> None:
+        """不给状态提示留位置（提示仍在悬停提示和读屏名称里）。"""
+        if quiet != self._quiet:
+            self._quiet = quiet
+            self.updateGeometry()
+
+    def hint_width(self) -> int:
+        """状态提示要多占多宽；没有提示时是 0。"""
+        return (self._size_hint(show_hint=self._shows_hint()).width()
+                - self._size_hint(show_hint=False).width())
+
+    def _pad(self) -> int:
+        return self.TIGHT_PAD if self._tight and not self._active else self.PAD
+
+    def full_width(self) -> int:
+        """写全步骤名要多宽；不受当前是否收紧影响。"""
+        width = self._size_hint(show_hint=False).width()
+        return max(self.WIDTH, width + 2 * (self.PAD - self._pad()))
+
     def set_active(self, active: bool) -> None:
         if active != self._active:
             self._active = active
@@ -171,10 +200,10 @@ class StepButton(QAbstractButton):
         if self._compact and not self._active:
             return str(self.number)
         label_font, _hint_font = self._fonts()
-        cursor = float(self.PAD)
+        cursor = float(self._pad())
         if self._has_marker():
             cursor += self.MARKER + 5
-        limit = max(0, int(self.width() - cursor - self.PAD))
+        limit = max(0, int(self.width() - cursor - self._pad()))
         if limit <= 0:
             return ""
         text = QFontMetrics(label_font).elidedText(
@@ -202,6 +231,11 @@ class StepButton(QAbstractButton):
         return self._state in (stage_model.DONE, stage_model.ATTENTION)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        if self._tight:
+            return (self._size_hint(show_hint=False) if self._active
+                    else self.minimumSizeHint())
+        if self._quiet:
+            return self._size_hint(show_hint=False)
         # When the widget has already been squeezed narrower than the with-hint
         # preferred width, report the without-hint width so the layout stops
         # reserving room for a hint that will not be drawn (no trailing gutter).
@@ -221,7 +255,7 @@ class StepButton(QAbstractButton):
                             QFontMetrics(self._fonts()[0]).horizontalAdvance(self._label) + 8)
         else:
             label_min = 18 if self._compact else self.MIN_LABEL
-        width = self.PAD + label_min + self.PAD
+        width = self._pad() + label_min + self._pad()
         if self._has_marker():
             width += self.MARKER + 5
         return QSize(width, self.HEIGHT)
@@ -230,7 +264,7 @@ class StepButton(QAbstractButton):
         label_font, hint_font = self._fonts()
         label_width = max(self.MIN_LABEL,
                           QFontMetrics(label_font).horizontalAdvance(self._label) + 8)
-        width = self.PAD + label_width + self.PAD
+        width = self._pad() + label_width + self._pad()
         if self._has_marker():
             width += self.MARKER + 5
         if show_hint:
@@ -277,12 +311,12 @@ class StepButton(QAbstractButton):
         """
         label_font, hint_font = self._fonts()
         width, height = float(self.width()), float(self.height())
-        end = float(self.PAD)
+        end = float(self._pad())
         marker = hint = None
         if self._has_marker():
             marker = QRectF(end, (height - self.MARKER) / 2, self.MARKER, self.MARKER)
             end += self.MARKER + 5
-        limit = max(0.0, width - end - self.PAD)
+        limit = max(0.0, width - end - self._pad())
         advance = QFontMetrics(label_font).horizontalAdvance(self.visible_label())
         # 文字框比字宽多 2px，免得最后一笔被裁；留白按字宽算。
         label = QRectF(end, 0, min(limit, advance + 2), height)
@@ -291,7 +325,7 @@ class StepButton(QAbstractButton):
             hint_advance = QFontMetrics(hint_font).horizontalAdvance(self._hint)
             hint = QRectF(label.right() + 6, 0, hint_advance + 2, height)
             end = hint.left() + hint_advance
-        content = end + self.PAD
+        content = end + self._pad()
         highlight = QRectF(0, 0, min(width, max(content, self.WIDTH)), height)
         # 短标签的一步有富余宽度：内容居中，两侧留白仍然相等。
         shift = max(0.0, (highlight.width() - content) / 2)
@@ -407,6 +441,7 @@ class StageBar(QWidget):
         self._more: list[tuple[str, str]] = []
         self._actions: list[tuple[str, str]] = []
         self._badge = 0
+        self._tight = False
         self._side_visible = True
         self._role_steps: dict = {}
         self._active_roles: list = []
@@ -467,13 +502,38 @@ class StageBar(QWidget):
         """At narrow widths keep the current name; other steps show their number."""
         if not self.isVisible():
             return
-        compact = self.width() < 320
+        compact = self._tight or self.width() < 320
         for button in self.steps.values():
             active = button.is_active()
             button.set_compact(compact and not active)
             button.setMinimumWidth(0)
             if (compact and active) or not compact:
                 button.setMinimumWidth(button._size_hint(show_hint=False).width())
+
+    def full_width(self) -> int:
+        """四步都写全名字要多宽；顶栏据此决定要不要收紧。"""
+        width = (sum(button.full_width() for button in self.steps.values())
+                 + self.track.layout().spacing() * (len(self.steps) - 1)
+                 + theme_module.SPACE["sm"])
+        return width if self.more_button.isHidden() else (
+            width + self.more_button.sizeHint().width())
+
+    def hint_width(self) -> int:
+        return sum(button.hint_width() for button in self.steps.values())
+
+    def set_quiet(self, quiet: bool) -> None:
+        """顶栏放不下「必须处理 2」这类提示时，只留步骤名。"""
+        for button in self.steps.values():
+            button.set_quiet(quiet)
+
+    def set_tight(self, tight: bool) -> None:
+        """顶栏放不下四个名字时，非当前步只写序号。"""
+        if tight == self._tight:
+            return
+        self._tight = tight
+        for button in self.steps.values():
+            button.set_tight(tight)
+        self._sync_compact()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)

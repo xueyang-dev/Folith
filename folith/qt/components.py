@@ -24,7 +24,7 @@ from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QPointF, QRec
                             QSize, Qt, QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QGuiApplication, QImage, QKeySequence, QLinearGradient,
                            QIcon, QPainter, QPainterPath, QPen, QPixmap, QShortcut)
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLayout,
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QSizePolicy, QSplitter, QSplitterHandle,
                                QStackedWidget, QTableWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -1646,7 +1646,7 @@ class DataTable(QTableWidget):
 __all__ = [
     "BADGE_TONES", "DataTable", "DocThumb", "FilterChipButton", "FilterChips",
     "IconBadge",
-    "MetricCards", "ModeCard", "ModeCards", "OptionCard", "ProgressLine", "SearchBar",
+    "MetricCards", "ProgressLine", "SearchBar",
     "SectionCard", "STATUS_CELL_INDENT", "StatusDot", "StatusLabel", "TERM_TONES",
     "relative_time", "status_cell", "status_cell_width",
 ]
@@ -2897,318 +2897,15 @@ class ResizeSplitter(QSplitter):
 
 
 # ---------------------------------------------------------------------------
-# 表单：分组 + 分组行（设计审校 40 号第三节：全应用只用这一种表单写法）
+# 表单：分组 + 分组行（全应用只用这一种表单写法）
 # ---------------------------------------------------------------------------
 
-#: 分组行的左缩进：12 内边距 + 16 图标 + 12 间距。发丝线与折叠体都从这里开始。
-FORM_ROW_INSET = 40
-#: 没有图标的行：发丝线从内边距开始。
-FORM_ROW_INSET_PLAIN = 12
 #: 分组行最小高度（标题一行时；带说明的行自然长高）。
 FORM_ROW_HEIGHT = 44
 
 
-class OptionCard(QPushButton):
-    """可点选的选项卡片：（图标 +）标题，下面一行细节（阶段 1 画布：视觉与识别、默认翻译方式）。
-
-    选中 = 强调色描边 + 强调色标题；不可用 = 浅底灰字，细节行里可以放链接（如「如何安装」）。
-    QPushButton 的 sizeHint 看不见内部布局，所以用布局的尺寸覆盖它。
-    """
-
-    def __init__(self, key: str, title: str, detail: str = "", icon: str = "",
-                 parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("optionCard")
-        self.setCheckable(True)
-        self.setAutoExclusive(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        policy.setHeightForWidth(True)
-        self.setSizePolicy(policy)
-        self.setAccessibleName(title)
-        self.key = str(key)
-        self._icon_name = icon
-        column = QVBoxLayout(self)
-        column.setContentsMargins(theme_module.SPACE["md"] + 2, theme_module.SPACE["sm"] + 2,
-                                  theme_module.SPACE["md"] + 2, theme_module.SPACE["sm"] + 2)
-        column.setSpacing(theme_module.SPACE["xxs"])
-        head = QHBoxLayout()
-        column.addLayout(head)
-        head.setSpacing(theme_module.SPACE["xs"] + 2)
-        # 子控件一开始就带父窗口：没有父窗口时 setVisible(True) 会让它闪成顶层小窗。
-        self.icon_label = QLabel(self)
-        self.icon_label.setVisible(bool(icon))
-        # 标题用 ElideLabel：俄语「Стандартный」在窄卡里比可用宽度长，普通 QLabel
-        # 会把字直接裁掉（没有省略号、没有提示）。ElideLabel 省略并把全文放进 tooltip。
-        self.title_label = style_module.ElideLabel(title, parent=self)
-        self.title_label.setObjectName("optionTitle")
-        head.addWidget(self.icon_label)
-        head.addWidget(self.title_label, 1)
-        self.detail_label = QLabel(detail, self)
-        self.detail_label.setObjectName("optionDetail")
-        self.detail_label.setTextFormat(Qt.TextFormat.RichText)
-        # 长语言（俄、阿）里细节行会比卡片宽：折行，而不是把整页撑出横向滚动。
-        self.detail_label.setWordWrap(True)
-        self.detail_label.setMinimumWidth(1)
-        self.detail_label.setVisible(bool(detail))
-        column.addWidget(self.detail_label)
-        self.toggled.connect(self._sync)
-        self._sync()
-
-    def set_detail(self, html: str) -> None:
-        self.detail_label.setText(html)
-        self.detail_label.setVisible(bool(html))
-        self.updateGeometry()
-
-    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.EnabledChange:
-            self._sync()
-        elif event.type() == QEvent.Type.StyleChange:
-            QTimer.singleShot(0, self, self._sync)      # 等这一轮套样式结束再写自己的颜色
-
-    def _sync(self, *_args) -> None:
-        # 标题颜色在这里写：QSS 的「父控件 :checked 下的子标签」在夜间主题里不可靠。
-        title = ("accent" if self.isChecked() else "text-primary") if self.isEnabled() \
-            else "text-muted"
-        self.title_label.setStyleSheet(f"color: {style_module.html_color(title)};")
-        if not self._icon_name:
-            return
-        token = ("accent" if self.isChecked() else "text-secondary") if self.isEnabled() \
-            else "text-muted"
-        self.icon_label.setPixmap(icons.icon(self._icon_name, 15, token).pixmap(15, 15))
-
-    def setText(self, value: str) -> None:  # noqa: N802 - 文案由内部标签承担
-        return
-
-    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt 命名
-        return True
-
-    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt 命名
-        return self.layout().totalHeightForWidth(width)
-
-    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
-        hint = self.layout().sizeHint()
-        return QSize(min(hint.width(), 220), self.heightForWidth(min(hint.width(), 220)))
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
-        return QSize(96, self.layout().minimumSize().height())
-
-
-class ModeCard(OptionCard):
-    """一张翻译模式卡：图标 + 名称 + 一行细节（成本或步骤，由页面决定）。
-
-    F18（2026-11-04 UI 审查）：同一件事原来有两套设计——准备页是"分段轨道 + 名字 +
-    三行数字"，设置页是"图标 + 名字 + 步骤点"。现在两边都是这一个控件，差别只在
-    **细节行写什么**：准备页写这份文档的成本，设置页写这套模式包含哪几步。
-    """
-
-    def __init__(self, key: str, title: str, description: str = "", icon_name: str = "",
-                 parent: QWidget | None = None, *,
-                 steps: tuple[tuple[str, str, bool], ...] = (),
-                 bench_note: str = "") -> None:
-        super().__init__(key, title, "", icon_name, parent)
-        #: 工作流步骤（键是**已翻译**的步骤名）：悬停提示与面板的一句话说明都读它，
-        #: 卡片上不画小图标——模式的差别用细节行说，不用图标表。
-        self.steps: dict[str, bool] = {label: bool(on) for _icon, label, on in steps}
-        self._review_summary = next(
-            (label if on else i18n.tr("不含{v0}", v0=label)
-             for icon, label, on in steps if icon == "review"), "")
-        # 旧调用点/测试读 ``_title`` / ``_description``：保留同名别名，避免为了换个外观
-        # 去改一圈无关代码。
-        self._title = self.title_label
-        # 一整句摘要不进卡片布局（卡片只有"图标 + 名称 + 一行细节"），但它仍在
-        # 悬停提示里、也仍可被读屏器读到；这里保留一个隐藏的承载控件。
-        self._description = QLabel(description, self)
-        self._description.setObjectName("presetDesc")
-        self._description.hide()
-        self._estimate_text = ""
-        self._bench_note = str(bench_note or "")
-        included = [label for label, on in self.steps.items() if on]
-        tip = [title]
-        if description:
-            tip.append(description)
-        if self._bench_note:
-            tip.append(self._bench_note)
-        if included:
-            tip.append(" · ".join(included))
-        self._base_tooltip = "\n".join(tip)
-        self.setToolTip(self._base_tooltip)
-        self.setAccessibleDescription(self._base_tooltip)
-
-    def set_estimate(self, tokens: str, duration: str = "", calls: str = "") -> None:
-        """这个模式在这份文档上的大约成本（acceptance-feedback 13.6-3）。
-
-        成本写在**卡片自己的细节行**里，所以下面那句总结不再重复同样的数字（F18）。
-        """
-        self._estimate_text = " · ".join(part for part in (calls, tokens, duration) if part)
-        self.set_detail("<br>".join(filter(None, (self._review_summary, self._estimate_text))))
-        self.setToolTip("\n".join(part for part in (
-            self._base_tooltip, self._estimate_text) if part))
-        self.setAccessibleDescription(self.toolTip())
-        self.updateGeometry()
-
-    def estimate(self) -> str:
-        """完整的预估文字（窄处可能被省略显示，悬停提示里有全文）。"""
-        return self._estimate_text
-
-    def bench_note(self) -> str:
-        """This mode's cited offline Bench cost note (empty when unavailable)."""
-        return self._bench_note
-
-    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
-        """按**当前宽度**算高度。
-
-        ``OptionCard.sizeHint`` 用 ``min(hint.width(), 220)`` 估高：细节行一旦折行，
-        三个模式卡并排时窄窗里的实际高度会比它小，"被压扁"的判断就假报警。这里按
-        真实分配到的宽度算，再和布局的最小高度取大值。
-        """
-        hint = self.layout().sizeHint()
-        width = max(hint.width(), self.width() or hint.width())
-        width = min(width, 260)
-        return QSize(width, max(self.heightForWidth(width),
-                                self.layout().minimumSize().height()))
-
-
-class ModeCards(QWidget):
-    """一排 :class:`ModeCard`（准备页与设置页共用，F18）。
-
-    与 :class:`style.SegmentedControl` 同语义：``changed`` 只在**真的换了选项**时发出；
-    ``value()`` 为空表示当前配置不对应任何一项（用户改成了"自定义"，界面据此不高亮）。
-    """
-
-    changed = Signal(str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._group = QButtonGroup(self)
-        self._group.setExclusive(True)
-        self._options: dict[str, ModeCard] = {}
-        self._value = ""
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(theme_module.SPACE["sm"])
-        self._row = row
-
-    # ---- 构建/取值 ----
-    def set_options(self, options: list[dict]) -> None:
-        """按目录重建选项：每项 ``{"key", "label", "description", "icon", "steps"}``。"""
-        for button in self._options.values():
-            self._group.removeButton(button)
-            button.hide()      # 先藏，再脱离父级（见 segment_assist 的同类注释）
-            button.setParent(None)
-            button.deleteLater()
-        self._options = {}
-        self._value = ""
-        for item in options:
-            key = str(item.get("key") or "")
-            if not key:
-                continue
-            button = ModeCard(
-                key, str(item.get("label") or key), str(item.get("description") or ""),
-                str(item.get("icon") or ""), steps=tuple(item.get("steps") or ()),
-                bench_note=str(item.get("bench_note") or ""))
-            button.clicked.connect(lambda _checked=False, k=key: self._pick(k))
-            self._group.addButton(button)
-            self._row.addWidget(button, 1)
-            self._options[key] = button
-        # 选项是在构造之后才装进来的：父级在"还空着"的时候就算过一次尺寸，那份缓存
-        # 不会被自动失效，于是卡片被分到 0 高。逐级打掉最近几层的布局缓存。
-        self._invalidate_ancestors()
-
-    def _invalidate_ancestors(self) -> None:
-        self._row.activate()
-        # 卡片的实际高度可以大于一行文字，但一行的高度是下限：任何祖先都不该把它
-        # 压到 0（不然就是"模式选项被压扁"）。同时刷新自己的尺寸缓存。
-        self.setMinimumHeight(max(self.sizeHint().height(), 1))
-        widget = self
-        for _ in range(4):
-            widget.updateGeometry()
-            layout = widget.layout()
-            if layout is not None:
-                layout.invalidate()
-                layout.activate()
-            widget = widget.parentWidget()
-            if widget is None:
-                break
-
-    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
-        """高度取"最高的那张卡"，不跟着布局算。
-
-        卡片在 ``set_options`` 里刚建出来时还没显示，``QHBoxLayout`` 会跳过隐藏的子控件，
-        于是容器第一次被问尺寸时高度是 0；父布局一旦按 0 分配就再也不问第二次，卡片
-        全被压成 0 高（窄窗用例里的"模式选项被压扁了"）。
-        """
-        hint = super().sizeHint()
-        tallest = max((button.sizeHint().height() for button in self._options.values()),
-                      default=0)
-        return QSize(hint.width(), max(hint.height(), tallest))
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
-        hint = super().minimumSizeHint()
-        tallest = max((button.minimumSizeHint().height()
-                       for button in self._options.values()), default=0)
-        return QSize(hint.width(), max(hint.height(), tallest))
-
-    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt 命名
-        """按宽度算高度——**必须实现**。
-
-        卡片带 ``heightForWidth``，容器因此也被标记为"高度依赖宽度"；此时外层
-        ``QBoxLayout`` 问的是 ``heightForWidth()`` 而不是 ``sizeHint()``。QWidget 的
-        默认实现返回 0/``-1``，于是父布局认为这一行不需要高度，三张卡被压成 0 高
-        （窄窗用例单跑就是这样；整文件跑时前面的用例偶然触发过一次重排才正常）。
-        """
-        count = max(1, len(self._options))
-        spacing = theme_module.SPACE["sm"]
-        each = max(1, (max(width, 1) - spacing * (count - 1)) // count)
-        tallest = max((button.heightForWidth(each) for button in self._options.values()),
-                      default=0)
-        return max(tallest, self.sizeHint().height())
-
-    def options(self) -> tuple[str, ...]:
-        return tuple(self._options)
-
-    def button(self, key: str) -> ModeCard | None:
-        return self._options.get(key)
-
-    def set_estimates(self, texts: dict[str, tuple[str, str, str]]) -> None:
-        """每个模式的成本（调用次数、token、耗时）；空字典表示清掉。"""
-        for key, button in self._options.items():
-            tokens, duration, calls = texts.get(key, ("", "", ""))
-            button.set_estimate(tokens, duration, calls)
-        # 预估异步返回后，细节会由一行变成多行，立即按新内容重算高度。
-        self._invalidate_ancestors()
-
-    def value(self) -> str:
-        return self._value
-
-    def set_value(self, key: str) -> None:
-        """选中某一项；空值表示**不选中任何一项**（当前配置是自定义）。"""
-        key = str(key or "")
-        if key == self._value:
-            return
-        if not key:
-            self._group.setExclusive(False)
-            for button in self._options.values():
-                button.setChecked(False)
-            self._group.setExclusive(True)
-            self._value = ""
-            return
-        button = self._options.get(key)
-        if button is None:
-            return
-        button.setChecked(True)
-        self._value = key
-
-    def _pick(self, key: str) -> None:
-        if key == self._value:
-            return
-        self._value = key
-        self.changed.emit(key)
-
-
 class AccentPicker(QWidget):
-    """一排主题色点（色点 + 名称）：选中的那个外面多一圈同色描边（阶段 1 画布）。"""
+    """一排主题色点：选中的那个外面多一圈同色描边；名称在悬停提示和读屏里。"""
 
     changed = Signal(str)
     DOT = 20
@@ -3217,11 +2914,13 @@ class AccentPicker(QWidget):
         super().__init__(parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(theme_module.SPACE["lg"])
+        layout.setSpacing(theme_module.SPACE["sm"])
         self._buttons: dict[str, QPushButton] = {}
         for key, label, colour in options:
-            button = QPushButton(label)
+            button = QPushButton()
             button.setObjectName("accentOption")
+            button.setToolTip(label)
+            button.setAccessibleName(label)
             button.setCheckable(True)
             button.setAutoExclusive(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -3230,7 +2929,6 @@ class AccentPicker(QWidget):
             button.toggled.connect(lambda on, value=key: on and self.changed.emit(value))
             layout.addWidget(button)
             self._buttons[key] = button
-        layout.addStretch(1)
 
     def _dot_icon(self, colour: str) -> QIcon:
         icon = QIcon()
@@ -3268,44 +2966,61 @@ class AccentPicker(QWidget):
         return self._buttons.get(value)
 
 
-class FormRow(QWidget):
-    """一行设置：（图标）+ 标题（+ 一行说明）+（取值）+ 右侧控件。
+class RowLabel(QLabel):
+    """会折行的行文字。
 
-    左边永远是"这是什么"，右边永远是"现在是什么 / 改它"。图标统一用 ``text-muted``：
-    它只帮眼睛定位，不表达状态；颜色留给当前选择、需要注意的提示和主行动。
+    折行的 QLabel 按**文字自己**的方向对齐：阿拉伯语界面里一行「MTI …」或模型名会跑到另一边。
+    这里按界面方向对齐，和旁边的行同一条边线。
     """
 
-    def __init__(self, title: str, *controls: QWidget, icon: str = "",
-                 hint: str = "", value: QWidget | None = None, tooltip: str = "",
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._align()
+
+    def _align(self) -> None:
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        self.setAlignment((Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft)
+                          | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.LayoutDirectionChange:
+            self._align()
+
+
+class FormRow(QWidget):
+    """一行设置：标题（+ 一行说明）+（取值）+ 右侧控件。
+
+    左边永远是"这是什么"，右边永远是"现在是什么 / 改它"，两头都贴着内容的边线。
+    """
+
+    def __init__(self, title: str, *controls: QWidget, hint: str = "",
+                 value: QWidget | None = None, tooltip: str = "",
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("groupRow")
         self.setMinimumHeight(FORM_ROW_HEIGHT)
-        self.inset = FORM_ROW_INSET if icon else FORM_ROW_INSET_PLAIN
         sp = theme_module.SPACE
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(sp["md"], sp["xs"] + 2, sp["md"], sp["xs"] + 2)
+        layout.setContentsMargins(0, sp["xs"] + 2, 0, sp["xs"] + 2)
         layout.setSpacing(sp["md"])
-        if icon:
-            layout.addWidget(icons.IconLabel(icon, 16, "text-muted"), 0,
-                             Qt.AlignmentFlag.AlignVCenter)
-        self.title_label = QLabel(title)
+        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
+        column = QVBoxLayout()
+        layout.addLayout(column, 0 if value is not None else 1)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(sp["xxs"])
+        # 上下各一个弹簧来居中：给布局设对齐会按没折行的高度摆，折成两行的标题少一行。
+        column.addStretch(1)
+        self.title_label = RowLabel(title)
         self.title_label.setObjectName("rowTitle")
-        self.hint_label: QLabel | None = None
-        stretch = 0 if value is not None else 1
-        if hint:
-            # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-            column = QVBoxLayout()
-            layout.addLayout(column, stretch)
-            column.setContentsMargins(0, 0, 0, 0)
-            column.setSpacing(sp["xxs"])
-            column.addWidget(self.title_label)
-            self.hint_label = QLabel(hint)
-            self.hint_label.setObjectName("hint")
-            self.hint_label.setWordWrap(True)
-            column.addWidget(self.hint_label)
-        else:
-            layout.addWidget(self.title_label, stretch, Qt.AlignmentFlag.AlignVCenter)
+        self.title_label.setWordWrap(value is None)     # 长语言折成两行，不挤右边的控件
+        column.addWidget(self.title_label)
+        self.hint_label = RowLabel(hint)
+        self.hint_label.setObjectName("rowHint")
+        self.hint_label.setWordWrap(True)
+        column.addWidget(self.hint_label)
+        column.addStretch(1)
+        self.hint_label.setVisible(bool(hint))
         if value is not None:
             layout.addWidget(value, 1, Qt.AlignmentFlag.AlignVCenter)
         for control in controls:
@@ -3313,46 +3028,65 @@ class FormRow(QWidget):
         if tooltip:
             self.title_label.setToolTip(tooltip)
 
+    def set_hint(self, text: str) -> None:
+        """标题下面那一行；空串收掉。"""
+        self.hint_label.setText(str(text or ""))
+        self.hint_label.setVisible(bool(text))
 
-class FormGroup(style_module.Surface):
-    """macOS「系统设置」式的圆角分组：一列 :class:`FormRow`，行间是从标题起的缩进发丝线。
 
-    分组外侧用统一细边线，内部只分隔相邻行。
-    """
+class FormGroup(QWidget):
+    """一组 :class:`FormRow`：（小标题 +）每行上边一条发丝线。没有框，也没有底色。"""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent, object_name="settingsGroup", elevation="flat")
+    def __init__(self, title: str = "", *actions: QWidget, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("settingsGroup")
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(0, 2, 0, 2)
+        self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(1)
+        self._plain: list[QWidget] = []
+        self.header_label: QLabel | None = None
+        if title:
+            self.add_header(title, *actions)
 
-    def add_row(self, widget: QWidget) -> QWidget:
+    def add_header(self, title: str, *actions: QWidget) -> QWidget:
+        """小标题那一行：右端可以放一个动作；它上边没有线。"""
+        header = QWidget()
+        row = QHBoxLayout(header)
+        row.setContentsMargins(0, 0, 0, theme_module.SPACE["sm"])
+        row.setSpacing(theme_module.SPACE["sm"])
+        self.header_label = RowLabel(title)
+        self.header_label.setObjectName("groupHeader")
+        self.header_label.setWordWrap(True)
+        row.addWidget(self.header_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        for action in actions:
+            row.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
+        return self.add_row(header, line=False)
+
+    def add_row(self, widget: QWidget, *, line: bool = True) -> QWidget:
+        """``line=False``：上边不画线（小标题、紧跟着上一行的说明）。"""
+        if not line:
+            self._plain.append(widget)
         self._layout.addWidget(widget)
         return widget
 
-    def paintEvent(self, event) -> None:  # noqa: N802
-        super().paintEvent(event)
-        # 分隔线只画在可见行之间的布局间隙。隐藏可选项时，不留下双线或贴边的尾线。
+    def line_tops(self) -> list[int]:
+        """每条发丝线的 y。隐藏的行没有线，不会留下双线或贴边的尾线。"""
+        rows = (self._layout.itemAt(index).widget() for index in range(self._layout.count()))
+        return [row.y() - 1 if row.y() else 0 for row in rows
+                if row is not None and row not in self._plain
+                and not row.isHidden() and row.height()]
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
-        color = theme_module.qcolor(_tokens()["border-divider"])
-        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        first = True
-        for i in range(self._layout.count()):
-            row = self._layout.itemAt(i).widget()
-            if row.isHidden() or not row.height():
-                continue
-            if not first:
-                inset = getattr(row, "inset", FORM_ROW_INSET_PLAIN)
-                end = theme_module.SPACE["md"]
-                painter.fillRect(end if rtl else inset, row.y() - 1,
-                                 self.width() - inset - end, 1, color)
-            first = False
+        colour = theme_module.qcolor(_tokens()["library-line"])
+        for top in self.line_tops():
+            painter.fillRect(0, top, self.width(), 1, colour)
         painter.end()
 
     def clear(self) -> None:
+        self._plain.clear()
         while self._layout.count():
-            item = self._layout.takeAt(0)
-            widget = item.widget()
+            widget = self._layout.takeAt(0).widget()
             if widget is not None:
                 widget.hide()  # before detaching (see segment_assist._clear)
                 widget.setParent(None)

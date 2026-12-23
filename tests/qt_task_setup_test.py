@@ -428,11 +428,11 @@ def test_research_products_only_appear_for_a_research_strategy(data_env, qt_app)
     qt_app.processEvents()
 
     # #836: 「交付内容」常驻展开，直接观察研究产物是否随策略显隐。
-    assert panel.research_group.isVisible() is False
+    assert panel.delivery_selector.rows["research"].isVisible() is False
     panel.mode_selector.set_value("学术增强")
     panel._on_strategy_preset("学术增强")
     qt_app.processEvents()
-    assert panel.research_group.isVisible() is True
+    assert panel.delivery_selector.rows["research"].isVisible() is True
     panel.close()
 
 
@@ -492,12 +492,11 @@ def test_the_translation_mode_panel_is_modes_plus_a_collapsed_advanced_section(
         assert panel.mode_selector.options() == ("快速", "标准", "学术增强")
         for key in panel.mode_selector.options():
             button = panel.mode_selector.button(key)
-            # 标题是 ElideLabel：窄卡里显示省略、完整文字必须还在（F18 一度换成普通
-            # QLabel，俄语「Стандартный」被直接裁掉且没有提示）。
-            assert button._title.fullText(), key
-            # 一行摘要不再占位，但仍在悬停提示里。
-            assert button._description.isHidden()
-            assert button._description.text() in button.toolTip()
+            # 窄处显示省略、完整文字必须还在（F18 一度把俄语「Стандартный」直接裁掉）。
+            assert button.text() and button.text() in button.toolTip(), key
+            # 说明在悬停提示和读屏描述里。
+            assert button.description() and button.description() in button.toolTip()
+            assert button.description() in button.accessibleDescription()
         fast = panel.mode_selector.button("快速").steps
         standard = panel.mode_selector.button("标准").steps
         fine = panel.mode_selector.button("学术增强").steps
@@ -570,7 +569,7 @@ def test_each_mode_loads_its_own_configuration(data_env, qt_app):
                 preset["translation_concurrency"], key
             assert panel.batch_seg.value() == preset["batch_profile"], key
             # 选项上的摘要说的就是这套配置在做的事。
-            assert panel.mode_selector.button(key)._description.text() == \
+            assert panel.mode_selector.button(key).description() == \
                 task_setup.STRATEGY_PRESET_SUMMARIES[key]
             # 套完之后必须报告"用的是该模式默认配置"。
             assert "默认配置" in panel.strategy_note.text(), key
@@ -728,7 +727,7 @@ def test_clicking_the_row_toggles_the_switch_once(data_env, qt_app):
 
 
 def test_the_selected_mode_is_drawn_with_theme_tokens(data_env, qt_app):
-    """选中态的像素证据：选中项用 accent 描边、静止项不用（三套主题各查一次）。"""
+    """选中态的像素证据：选中的那一档抬起来（主题里的中性色），不用强调色（每套主题各查一次）。"""
     from folith.qt import style, theme
 
     for name in theme.theme_names():
@@ -738,21 +737,18 @@ def test_the_selected_mode_is_drawn_with_theme_tokens(data_env, qt_app):
             panel.resize(980, 900)
             panel.show()
             qt_app.processEvents()
-            chosen = panel.mode_selector.button("标准")
-            other = panel.mode_selector.button("快速")
 
-            def edge_pixels(button) -> set[str]:
+            def ground(button) -> str:
                 image = button.grab().toImage()
-                row = image.height() // 2
-                return {image.pixelColor(x, row).name()
-                        for x in range(0, 4)} | {
-                    image.pixelColor(x, row).name()
-                    for x in range(image.width() - 4, image.width())}
+                scale = image.devicePixelRatio()
+                return image.pixelColor(int(8 * scale), image.height() // 2).name()
 
-            accent = theme.qcolor(theme.tokens(name)["accent"])
-            assert accent.name() in edge_pixels(chosen), f"{name}: 选中项没有 accent 描边"
-            assert accent.name() not in edge_pixels(other), \
-                f"{name}: 未选中的项也画了 accent 描边"
+            tokens = theme.tokens(name)
+            chosen = ground(panel.mode_selector.button("标准"))
+            other = ground(panel.mode_selector.button("快速"))
+            assert chosen == theme.qcolor(tokens["library-raise"]).name(), name
+            assert other != chosen, f"{name}: 选中和没选中看不出区别"
+            assert theme.qcolor(tokens["accent"]).name() not in {chosen, other}, name
         finally:
             panel.close()
 
@@ -832,7 +828,8 @@ def test_every_section_expanded_still_fits_the_narrowest_window(data_env, qt_app
             assert button.width() >= button.minimumWidth(), key
         assert panel.delivery_card.isVisible()
         assert panel.scroll.horizontalScrollBar().maximum() == 0
-        assert panel.translation_group.width() == panel.asset_group.width()
+        assert len({row.width() for row in panel.delivery_selector.rows.values()
+                    if row.isVisible()}) == 1
         for chip in panel.delivery_selector.buttons.values():
             if chip.isVisible():
                 assert chip.width() >= chip.minimumSizeHint().width()
@@ -841,7 +838,7 @@ def test_every_section_expanded_still_fits_the_narrowest_window(data_env, qt_app
 
 
 def test_a_long_translated_description_lives_in_the_tooltip(data_env, qt_app):
-    """长文案（德语/俄语那种长度）不在模式卡上截断：卡上只有名字与步骤图标，
+    """长文案（德语/俄语那种长度）不在开关上截断：开关上只有名字，
     完整说明在悬停提示里；窄窗也不出现横向滚动。"""
     from PySide6.QtWidgets import QScrollArea
 
@@ -862,17 +859,15 @@ def test_a_long_translated_description_lives_in_the_tooltip(data_env, qt_app):
     try:
         assert scroll.horizontalScrollBar().maximum() == 0
         option = panel.mode_selector.button("快速")
-        assert option._description.isHidden(), "说明不再占卡片的一行"
-        # F18 之后模式卡是共享的 components.ModeCard（标题/说明是普通 QLabel，
-        # 没有 PresetOption 时代的 fullText()）；断言意图不变：完整译文仍在。
-        assert option._description.text() == long_description
+        assert option.text() == "Schnell", "开关上只有名字"
+        assert option.description() == long_description
         assert long_description in option.toolTip()
     finally:
         scroll.close()
 
 
 def test_the_card_keeps_one_left_baseline(data_env, qt_app):
-    """分组里的折叠行：标题与展开后的每一行共享同一条左基线（都在图标块之后），
+    """分组里的折叠行：标题与展开后的每一行共享同一条左基线，
     折叠头本身铺满整行（悬停高亮不被内边距切窄）。参差是"手工拼出来"的味道。"""
     from PySide6.QtCore import QPoint
 
@@ -890,12 +885,8 @@ def test_the_card_keeps_one_left_baseline(data_env, qt_app):
                    panel.batch_seg.parent()]
         edges = {w.mapTo(panel, QPoint(0, 0)).x() for w in widgets}
         assert len(edges) == 1, f"左基线不齐：{sorted(edges)}"
-        # 折叠头铺满整行；标题在图标块之后。
+        # 折叠头铺满整行。
         assert panel.advanced_toggle.width() == panel.advanced_section.width()
-        tile = panel.advanced_section.icon_tile
-        assert tile is not None
-        assert tile.mapTo(panel, QPoint(0, 0)).x() < panel.advanced_label.mapTo(
-            panel, QPoint(0, 0)).x()
     finally:
         panel.close()
 
@@ -1433,9 +1424,9 @@ def test_every_catalog_label_reaches_tr_while_values_stay_internal(
 
     for expected in ("快速", "标准", "精细",            # 模式（键是 快速/标准/学术增强）
                      "稳妥", "均衡", "高吞吐",          # 请求调度档
-                     # #759 matrix + assets: labels are i18n'd static strings.
-                     "内容", "纯译文", "标记术语与翻译难点", "保留原格式",
-                     "术语表", "标准术语库", "翻译记忆", "结构化数据",
+                     # #759 contents + assets: labels are i18n'd static strings.
+                     "译文", "双语对照", "标记术语与翻译难点", "保留原格式",
+                     "语言资产", "术语表", "标准术语库", "翻译记忆", "结构化数据",
                      "翻译实践报告",                      # 研究产物标题
                      "视觉理解（VLM，默认）", "自动判断"):  # OCR 目录
         assert expected in seen, f"「{expected}」没有经过 i18n.tr()"
@@ -1480,7 +1471,7 @@ def test_a_translated_display_name_is_never_used_as_a_value(
 
     fake = {"快速": "Quick", "标准": "Standard", "精细": "Fine",
             "稳妥": "Steady", "均衡": "Balanced", "高吞吐": "Throughput",
-            "内容": "Content", "纯译文": "Translation only",
+            "译文": "Translation only",
             "标记术语与翻译难点": "Terms and notes",
             "保留原格式": "Keep source format",
             "术语表": "Glossary", "标准术语库": "Termbase",
@@ -1501,13 +1492,12 @@ def test_a_translated_display_name_is_never_used_as_a_value(
         qt_app.processEvents()
         try:
             # 显示名确实换成了译文……
-            assert panel.mode_selector.button("学术增强")._title.text() == "Fine"
+            assert panel.mode_selector.button("学术增强").text() == "Fine"
             assert panel.batch_seg.button("快速").text() == "Throughput"
-            # #759/#836: asset chips put the checkbox + translated label first, badge second.
-            assert panel.delivery_selector._asset_chips["deliver_terms_xlsx"] \
-                .layout().itemAt(0).widget().text() == "Glossary"
-            assert panel.delivery_selector._asset_chips["deliver_terms_xlsx"] \
-                .layout().itemAt(1).widget().text() == "XLSX"
+            assert panel.delivery_selector.rows["plain"].title_label.text() == "Translation only"
+            glossary = panel.delivery_selector.buttons["deliver_terms_xlsx"]
+            assert glossary.text() == "Glossary"
+            assert "XLSX" in glossary.accessibleName()
             assert panel.ocr_backend_box.itemText(0) == "Vision (VLM, default)"
 
             # ……而取值一个都没动。
@@ -1614,7 +1604,9 @@ def test_the_prepare_page_never_narrows_below_its_content(data_env, qt_app, lang
 
 def test_a_long_mode_title_elides_instead_of_being_cut(qt_app):
     """俄语「Стандартный」在窄卡里比可用宽度长：要省略并保留完整悬停提示。"""
-    from folith.qt import components, style
+    from PySide6.QtWidgets import QPushButton
+
+    from folith.qt import mode_switch, style
 
     # 直接量 ElideLabel：宽度给得足够小，任何平台的字体都放不下，结果与字体度量无关。
     label = style.ElideLabel("Стандартный")
@@ -1628,15 +1620,20 @@ def test_a_long_mode_title_elides_instead_of_being_cut(qt_app):
     finally:
         label.close()
 
-    # 模式卡本身也要保留完整标题（窄卡里显示的是省略版）。
-    card = components.ModeCard("k", "Стандартный", "", "")
-    card.resize(120, 120)
-    card.show()
+    # 模式开关上的一档也一样：窄了就省略，完整名字留在悬停提示和读屏名称里。
+    switch = mode_switch.ModeSwitch()
+    switch.set_options([{"key": "k", "label": "Стандартный"}])
+    switch.resize(56, 32)
+    switch.show()
     qt_app.processEvents()
     try:
-        assert card._title.fullText() == "Стандартный"
+        segment = switch.button("k")
+        assert segment.text() == "Стандартный"
+        assert QPushButton.text(segment) != "Стандартный", "放不下时要省略"
+        assert "Стандартный" in segment.toolTip()
+        assert segment.accessibleName() == "Стандартный"
     finally:
-        card.close()
+        switch.close()
 
 
 @pytest.fixture(autouse=True)

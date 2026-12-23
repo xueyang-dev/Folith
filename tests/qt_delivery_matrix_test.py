@@ -1,9 +1,9 @@
-"""#759: the delivery section is a content × format matrix, not presets.
+"""#759/#945: one row per content, one format-coloured chip per format — not presets.
 
-Covers what the redesign promises: no preset control, the plain-translation /
-bilingual / notes / source-format rows, unavailable cells carry a reason (and no
-checkbox), language assets as chips, one summary line, and the last selection
-remembered in client preferences (temporary settings — never the user's).
+Covers what the redesign promises: no preset control, the translation / bilingual /
+notes / source-format rows, unavailable formats that say why, language assets as one
+more row, one summary line, and the last selection remembered in client preferences
+(temporary settings — never the user's).
 """
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 pytest.importorskip("PySide6")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from folith.qt.format_chips import FormatChip  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -64,52 +66,59 @@ def test_the_section_has_no_preset_control_anymore(qapp):
         panel.deleteLater()
 
 
-def test_matrix_rows_and_columns_are_the_redesigned_ones(qapp):
+def test_rows_and_formats_are_the_redesigned_ones(qapp):
     from folith.qt.delivery_selector import _CONTENT_ROWS, _FORMATS
 
     assert [title for _key, title in _CONTENT_ROWS] == [
-        "纯译文", "双语对照", "标记术语与翻译难点", "保留原格式"]
+        "译文", "双语对照", "标记术语与翻译难点", "保留原格式"]
     assert _FORMATS == ("DOCX", "PDF", "EPUB")
-
-
-def test_plain_translation_can_be_epub_but_bilingual_cannot(qapp):
     panel = _panel(qapp)
     try:
-        selector = panel.delivery_selector
-        plain_epub = selector.cells[("plain", "EPUB")]
-        assert plain_epub.check is not None and plain_epub.check.isEnabled()
-        selector.buttons["deliver_epub"].click()
-        assert panel.payload()["delivery"]["deliver_epub"] is True
-
-        # Bilingual PDF remains unavailable; #760 enables experimental bilingual EPUB (off by default).
-        pdf_cell = selector.cells[("bilingual", "PDF")]
-        assert pdf_cell.check is None or not pdf_cell.check.isVisible()
-        assert pdf_cell.reason.text()
-        assert not pdf_cell.reason.isHidden()
-
-        bilingual_epub = selector.cells[("bilingual", "EPUB")]
-        assert bilingual_epub.check is not None and bilingual_epub.check.isEnabled()
-        assert bilingual_epub.check.isChecked() is False
-        assert "实验" in bilingual_epub.badge.text()
-        assert not bilingual_epub.badge.isHidden()
+        shown = {content: [chip.text() for chip in row.findChildren(FormatChip)]
+                 for content, row in panel.delivery_selector.rows.items()}
+        assert shown["plain"] == ["DOCX", "PDF", "EPUB"]
+        assert shown["bilingual"] == ["DOCX", "EPUB 实验"]
+        assert shown["annotate"] == ["DOCX"]
+        assert shown["original"] == ["DOCX", "PDF"]
+        assert shown["assets"] == ["术语表", "TBX", "TMX", "JSONL"]
     finally:
         panel.deleteLater()
 
 
-def test_unavailable_cells_name_their_reason_in_text_and_accessibility(qapp):
+def test_a_format_nobody_can_produce_has_no_chip_and_the_row_says_why(qapp):
+    panel = _panel(qapp)
+    try:
+        selector = panel.delivery_selector
+        assert selector.buttons["deliver_epub"].isEnabled()
+        selector.buttons["deliver_epub"].click()
+        assert panel.payload()["delivery"]["deliver_epub"] is True
+
+        # Bilingual PDF has no exporter: no chip, and the reason is on the row title.
+        row = selector.rows["bilingual"]
+        assert "PDF" not in [chip.text() for chip in row.findChildren(FormatChip)]
+        assert "双语 PDF 暂无导出能力" in row.title_label.toolTip()
+        assert "双语 PDF 暂无导出能力" in row.title_label.accessibleDescription()
+
+        # #760: bilingual EPUB works but is experimental — said in text, off by default.
+        bilingual_epub = selector.buttons["deliver_bilingual_epub"]
+        assert bilingual_epub.isEnabled() and not bilingual_epub.isChecked()
+        assert "实验" in bilingual_epub.text()
+        assert "实验" in bilingual_epub.accessibleName()
+    finally:
+        panel.deleteLater()
+
+
+def test_formats_this_source_cannot_give_stay_visible_and_say_why(qapp):
     panel = _panel(qapp, filename="scan.pdf", is_pdf=True, is_docx=False)
     try:
         selector = panel.delivery_selector
-        # CX-93: a source-type unavailable cell has *no* checkbox — just the
-        # "不可用" mark with the full reason on hover/accessibility.
-        cell = selector.cells[("original", "DOCX")]
-        assert cell.check is not None and cell.check.isHidden()
-        assert cell.reason.text() == "不可用"
-        assert not cell.reason.isHidden()
-        assert "DOCX" in cell.reason.accessibleDescription()
+        chip = selector.buttons["deliver_original_docx"]
+        assert not chip.isHidden()
+        assert not chip.isEnabled() and not chip.isChecked()
+        assert "仅 DOCX 任务可用" in chip.toolTip()
+        assert "仅 DOCX 任务可用" in chip.accessibleDescription()
         # Original-format PDF is available for a PDF source.
         assert selector.buttons["deliver_original_pdf"].isEnabled()
-        assert selector.buttons["deliver_original_docx"].isHidden()
     finally:
         panel.deleteLater()
 
@@ -120,16 +129,66 @@ def test_language_assets_are_one_row_of_format_coloured_chips(qapp):
     panel = _panel(qapp)
     try:
         selector = panel.delivery_selector
-        for key in ("deliver_terms_xlsx", "deliver_tbx", "deliver_tmx", "deliver_jsonl"):
-            assert key in selector.buttons
-            check = selector.buttons[key]
-            assert check.text(), key
+        for key, fmt in (("deliver_terms_xlsx", "XLSX"), ("deliver_tbx", "TBX"),
+                         ("deliver_tmx", "TMX"), ("deliver_jsonl", "JSONL")):
+            chip = selector.buttons[key]
+            assert selector.rows["assets"].isAncestorOf(chip), key
             # The format is written as text too — colour is only a helper.
-            chip = selector._asset_chips[key]
-            labels = [chip.layout().itemAt(i).widget() for i in range(chip.layout().count())]
-            assert any(isinstance(label, type(style.format_badge("XLSX")))
-                       for label in labels), key
+            assert chip.text(), key
+            assert fmt in chip.accessibleName(), key
+            assert chip.tone() == style.format_tone(fmt), key
     finally:
+        panel.deleteLater()
+
+
+def test_format_colours_do_not_follow_the_accent(qapp):
+    """Colour here means the file format; changing the accent must not touch it."""
+    from folith.qt import style, theme
+
+    panel = _panel(qapp)
+    try:
+        panel.resize(1160, 820)
+        panel.show()
+        qapp.processEvents()
+        chip = panel.delivery_selector.buttons["deliver_plain_docx"]
+        if not chip.isChecked():
+            chip.click()
+
+        def picture():
+            qapp.processEvents()
+            return chip.grab().toImage()
+
+        first = picture()
+        theme.set_accent("green")
+        style.apply_theme(qapp, "light")
+        assert picture() == first
+    finally:
+        theme.set_accent("blue")
+        style.apply_theme(qapp, "light")
+        panel.close()
+        panel.deleteLater()
+
+
+def test_a_chip_is_a_checkbox_for_the_keyboard_and_the_whole_block_is_clickable(qapp):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    panel = _panel(qapp)
+    try:
+        panel.resize(1160, 820)
+        panel.show()
+        qapp.processEvents()
+        chip = panel.delivery_selector.buttons["deliver_epub"]
+        assert chip.focusPolicy() & Qt.FocusPolicy.TabFocus
+        assert not chip.isChecked()
+        QTest.keyClick(chip, Qt.Key.Key_Space)
+        assert panel.payload()["delivery"]["deliver_epub"] is True
+        # The far end of the block toggles too, not just the mark on the left.
+        QTest.mouseClick(chip, Qt.MouseButton.LeftButton,
+                         pos=QPoint(chip.width() - 3, chip.height() // 2))
+        assert panel.payload()["delivery"]["deliver_epub"] is False
+    finally:
+        panel.close()
         panel.deleteLater()
 
 
@@ -259,16 +318,15 @@ def test_only_the_bottom_bar_shows_the_file_count(qapp):
                   if label.isVisible() and "个文件" in label.text()]
         assert counts == [panel.delivery_footer_label.text()], counts
         assert panel.delivery_summary_row.isHidden(), "no in-card summary on setup"
-        assert panel.overview.outputs_label.isHidden(), "left overview has no file count"
     finally:
         panel.close()
         panel.deleteLater()
 
 
 @pytest.mark.parametrize("lang", ["zh-CN", "de", "ar"])
-def test_matrix_cells_center_under_format_headers(qapp, lang):
-    """#836: checkboxes and unavailable labels align dead-center under DOCX/PDF/EPUB."""
-    from PySide6.QtCore import Qt
+def test_chips_line_up_at_the_trailing_edge_and_never_overlap(qapp, lang):
+    """#836/#945: every row ends on the same edge; neighbours keep a gap."""
+    from PySide6.QtCore import QPoint, QRect, Qt
 
     from folith.application import task_setup
     from folith.qt import i18n
@@ -283,19 +341,21 @@ def test_matrix_cells_center_under_format_headers(qapp, lang):
     try:
         panel.resize(1160, 820)
         panel.show()
-        qapp.processEvents()
+        for _ in range(4):
+            qapp.processEvents()
         sel = panel.delivery_selector
-        for fmt, header in sel.format_headers.items():
-            header_x = header.mapTo(sel, header.rect().center()).x()
-            for (content, cell_fmt), cell in sel.cells.items():
-                if cell_fmt != fmt:
-                    continue
-                target = (cell.check if (cell.check is not None and cell.check.isVisible())
-                          else cell.reason)
-                assert target.isVisible(), (lang, content, fmt)
-                target_x = target.mapTo(sel, target.rect().center()).x()
-                assert abs(header_x - target_x) <= 1, (
-                    lang, content, fmt, header_x, target_x)
+        ends = set()
+        for content, row in sel.rows.items():
+            if not row.isVisible():
+                continue
+            rects = sorted((QRect(chip.mapTo(sel, QPoint(0, 0)), chip.size())
+                            for chip in row.findChildren(FormatChip)), key=lambda r: r.left())
+            for left, right in zip(rects, rects[1:]):
+                assert right.left() - left.right() > 1, (lang, content)
+            for chip in row.findChildren(FormatChip):
+                assert chip.width() >= chip.sizeHint().width(), (lang, content, chip.text())
+            ends.add(rects[0].left() if lang == "ar" else rects[-1].right())
+        assert len(ends) == 1, (lang, ends)
     finally:
         panel.close()
         panel.deleteLater()
@@ -304,11 +364,9 @@ def test_matrix_cells_center_under_format_headers(qapp, lang):
 
 
 @pytest.mark.parametrize("lang", ["en", "de", "fr", "es", "ru", "ar"])
-def test_asset_chips_put_checkbox_before_badge_and_localize_every_label(qapp, lang):
-    """#836: checkbox + translated label precedes format badge; no Chinese leaks."""
+def test_every_row_and_chip_is_localized(qapp, lang):
+    """#836: no Chinese leaks in titles, chips, tooltips or screen-reader text."""
     import re
-
-    from PySide6.QtWidgets import QCheckBox, QLabel
 
     from folith.qt import i18n
 
@@ -318,14 +376,12 @@ def test_asset_chips_put_checkbox_before_badge_and_localize_every_label(qapp, la
     panel = _panel(qapp)
     try:
         sel = panel.delivery_selector
-        for key in ("deliver_terms_xlsx", "deliver_tbx", "deliver_tmx", "deliver_jsonl"):
-            chip = sel._asset_chips[key]
-            first = chip.layout().itemAt(0).widget()
-            second = chip.layout().itemAt(1).widget()
-            assert isinstance(first, QCheckBox), (lang, key)
-            assert isinstance(second, QLabel) and second.objectName() == "formatBadge", (
-                lang, key)
-            assert first.text() and not cjk.search(first.text()), (lang, key, first.text())
+        for content, row in sel.rows.items():
+            texts = [row.title_label.text(), row.title_label.toolTip()]
+            for chip in row.findChildren(FormatChip):
+                texts += [chip.text(), chip.toolTip(), chip.accessibleName(),
+                          chip.accessibleDescription()]
+            assert not [text for text in texts if cjk.search(text)], (lang, content)
     finally:
         panel.deleteLater()
         i18n.set_language(previous_lang)
@@ -345,8 +401,8 @@ def test_delivery_is_always_expanded_and_prioritized_above_secondary_settings(qa
         assert not hasattr(panel, "delivery_section")
         assert panel.delivery_card.isVisible()
         assert panel.delivery_selector.isVisible()
-        assert panel.delivery_selector.groups["translation_items"].isVisible()
-        assert panel.delivery_selector.groups["asset_items"].isVisible()
+        assert panel.delivery_selector.rows["plain"].isVisible()
+        assert panel.delivery_selector.rows["assets"].isVisible()
 
         y_of = lambda w: w.mapTo(panel.body, QPoint(0, 0)).y()
         assert y_of(panel.source_box) < y_of(panel.mode_selector)

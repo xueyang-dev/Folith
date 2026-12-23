@@ -65,7 +65,7 @@ from . import stage as stage_model
 from . import status_voice
 from . import style as style_module
 from .status_text import stalled_minutes as _stalled_minutes
-from .status_text import start_button_label
+from .status_text import start_button_label, start_button_short
 from .terminology_conflicts import (TERMINOLOGY_CONFLICT_KINDS,
                                     terminology_conflict_kind,
                                     terminology_conflict_label)
@@ -2596,7 +2596,7 @@ class WorkbenchView(QWidget):
                                             and not (self.studio and self.studio.in_panorama()))
         if action:
             label = str(action.get("label") or "")
-            self.stage_action_button.setText(label)
+            self.stage_action_button.setText(label, str(action.get("short_label") or ""))
             # W-84: at 980 px the label elides ("Freeze and deliver" loses its
             # tail).  The full name must stay available to screen readers even
             # while the painted text is shortened; ElideButton keeps the full
@@ -3437,10 +3437,11 @@ class WorkbenchView(QWidget):
             self.word_bar.setVisible(bool(prefix))
             return
         self.word_bar.setVisible(True)
-        self.word_total_label.setText(prefix + i18n.tr(
-            '原文 {v0} 词 · 已译 {v1}% · 已审校 {v2}%',
-            v0=f"{count.total.words:,}", v1=count.percent(count.translated),
-            v2=count.percent(count.reviewed)))
+        done = {"v1": count.percent(count.translated), "v2": count.percent(count.reviewed)}
+        self.word_total_label.setText(
+            prefix + i18n.tr('原文 {v0} 词 · 已译 {v1}% · 已审校 {v2}%',
+                             v0=f"{count.total.words:,}", **done),
+            i18n.tr('已译 {v1}% · 已审校 {v2}%', **done), i18n.tr('已译 {v1}%', v1=done["v1"]))
 
     def _sync_selection_count(self) -> None:
         """当前段（或所选多段）的词数：原文 → 译文。"""
@@ -3673,7 +3674,7 @@ class WorkbenchView(QWidget):
         #   在"暂无运行信号"时反而看不到取消入口。
         actions = set(runtime.get("available_actions") or [])
         self.start_button.setVisible("resume" in actions and not self._state.get("xliff"))
-        self.start_button.setText(start_button_label(self._state))
+        self.start_button.setText(start_button_label(self._state), start_button_short(self._state))
         # 暂停只在"管线确实在跑"时出现，但不能只认 `running`：每次请求模型时状态会
         # 在 running ⇄ waiting_external 之间来回切换，按钮于是一闪一闪、时有时无。
         # 等待模型响应时请求暂停同样有效（当前请求结束后暂停）。已请求暂停时按钮
