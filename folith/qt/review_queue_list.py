@@ -109,6 +109,24 @@ class QueueList(QListView):
         self.setUniformItemSizes(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
+        #: 正在用键盘走这张清单。打开审校页时焦点会自动落到这里，那时不画焦点框。
+        self.keyboard = False
+
+    def focusInEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self.keyboard = event.reason() in (
+            Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason,
+            Qt.FocusReason.ShortcutFocusReason)
+        super().focusInEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self.keyboard = True
+        super().keyPressEvent(event)
+        self.viewport().update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self.keyboard = False
+        super().mousePressEvent(event)
+        self.viewport().update()
 
     def replace(self, items: list[dict], *, audit: bool = False) -> None:
         self.model().replace(items, audit=audit)

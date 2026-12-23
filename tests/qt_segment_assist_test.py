@@ -633,14 +633,57 @@ def test_placeholders_fit_at_1280_in_every_language(lang):
         i18n.set_language(previous)
 
 
-def test_placeholders_fit_with_a_font_twice_as_wide(monkeypatch):
-    """Windows 和 Linux 的字体更宽：搜索框跟着字长变宽，提问框的提示写得短。"""
+@pytest.mark.parametrize("lang", ["zh-CN", "en", "de", "es", "fr", "ru", "ar"])
+def test_placeholders_fit_with_a_font_twice_as_wide(lang, monkeypatch):
+    """Windows 和 Linux 的字体更宽：放不下整句时换短的，不写半句。"""
     from PySide6.QtGui import QFontMetrics
 
     real = QFontMetrics.horizontalAdvance
     monkeypatch.setattr(QFontMetrics, "horizontalAdvance",
                         lambda self, *args: real(self, *args) * 2)
-    test_placeholders_fit_at_1280_in_every_language("en")
+    test_placeholders_fit_at_1280_in_every_language(lang)
+
+
+def _wide_enough(view, app) -> None:
+    """表格宽到放得下整句，字体多宽都一样。"""
+    view.resize(900 + 2 * view.search_edit.sizeHint().width(), 800)
+    _pump(app)
+
+
+def test_the_search_prompt_is_whole_when_there_is_room_and_short_when_not(bench):  # noqa: F811
+    view, app = bench
+    field = view.search_edit
+    whole, short = "搜索原文、译文或段号", "搜索"
+    _wide_enough(view, app)
+    assert field.placeholderText() == whole
+    assert field.hint.isVisibleTo(field)
+    # 不经布局，直接给一个刚好放得下短句的宽度：键帽让位，短句写全。
+    field.setMinimumWidth(0)
+    field.setMaximumWidth(field.fontMetrics().horizontalAdvance(short) + 32 + 16)
+    _pump(app)
+    assert field.placeholderText() == short
+    assert not field.hint.isVisibleTo(field)
+    # 不管写的是哪一句，读屏名称和悬停提示都是完整的。
+    assert field.accessibleName() == whole and "段号" in field.toolTip()
+
+
+def test_resizing_back_and_forth_settles_on_one_prompt_per_width(bench):  # noqa: F811
+    """换一句提示不改变搜索框想要的宽度；同一个宽度永远得到同一句、同样宽。"""
+    view, app = bench
+    field = view.search_edit
+    _wide_enough(view, app)
+    wide, wanted = view.width(), field.sizeHint()
+    seen: dict[int, set] = {}
+    for width in (wide, 760, wide, 760, 900, wide, 900, 760):
+        view.resize(width, 800)
+        _pump(app)
+        settled = (field.placeholderText(), field.width())
+        for _ in range(5):
+            app.processEvents()
+            assert (field.placeholderText(), field.width()) == settled, "停下来以后不再变"
+        assert field.sizeHint() == wanted
+        seen.setdefault(width, set()).add(settled)
+    assert all(len(results) == 1 for results in seen.values()), seen
 
 
 # --- B-135 / #764: row status, header alignment, offscreen hint, W-80 a11y --

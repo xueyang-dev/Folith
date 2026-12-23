@@ -101,10 +101,8 @@ QFrame#workbenchFooter {{
     background: {t['bg-library']}; border: none; border-top: 1px solid {t['library-line']};
 }}
 QLabel#wordTotal, QLabel#footerText {{
-    color: {t['library-ink-2']}; font-size: {f['label']}px; background: transparent;
+    font-size: {f['label']}px; background: transparent;
 }}
-QLabel#wordTotal:hover, QLabel#wordTotal:focus {{ color: {t['accent']}; }}
-QLabel#footerText[tone="error"] {{ color: {t['library-danger']}; }}
 """
 
 
