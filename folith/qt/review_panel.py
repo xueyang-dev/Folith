@@ -7,10 +7,10 @@
 "确认问题存在"与"确认已解决"是两件事：前者只记录人的判断，发现项保持待处理、
 仍挡住交付；后者才结束它。两个按钮不能合并成一个含混的动作。
 
-右栏详情里内嵌一份 ``PdfPanel``（与翻译页同一个部件）：选中的项变了，原页就跟着翻到
-那一段并高亮。人工判断"这段到底该不该改"时，原文的位置与它在整页里的上下文就在旁边，
-不用先跳到翻译页去看。没有 PDF 原文的任务不显示这一列。
+选中的项有 PDF 原页时，正文右边并排一份 ``PdfPanel``（与翻译页同一个部件），跟着翻到那一段
+并高亮：判断「这段到底该不该改」时，不用先跳到翻译页去看。
 
+版面在 :mod:`folith.qt.review_layout`，这里是状态和规则。
 只做展示与发出信号：队列由 :func:`adapter.review_queue` 给出（复用
 ``folith.workbench_view``，不另写一套规则），真正写状态的是窗口层调用的适配器。
 """
@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import marshal
 import threading
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QShortcut
 try:  # Qt 6.8+ has the live-region event; older PySide6 keeps the text-only path.
     from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent
@@ -28,39 +29,27 @@ except ImportError:  # pragma: no cover - selected by the installed PySide6
     QAccessible = None
     QAccessibleAnnouncementEvent = None
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
-    QTabWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QLineEdit, QPlainTextEdit, QTabWidget, QTextEdit,
+    QWidget,
 )
 
-from . import adapter
-from . import components
-from . import i18n
+from . import components, i18n
 from . import platform_ui
-from folith import review_queues
-from . import icons
-from . import pdf_panel as pdf_panel_module
+from . import review_layout
 from . import style as style_module
-# #289: 复用仓库里唯一已有的可展开行原语 IssueCard（「检查与修复」抽屉同款）。
-# followup_panel 不 import 本模块，无循环依赖；本模块也不改它。
-from .followup_panel import IssueCard
-from .name_conflict import NameConflictWidget
-from .style import Card
+from . import theme as theme_module
+from .review_queue_list import AUDIT_KEY_ROLE, ITEM_ID_ROLE
 from folith import segment_risk as _segment_risk
 
-#: 左栏分组（xueyang-dev/Folith#102）：必须处理展开，其余默认收起。
-#: #289 新增「自动处理（审计）」组：只在 QA triage 开关打开且有项时出现，
-#: 默认收起；它是同一个复核页里的一组，不是新页面、不是新窗口，
-#: 也不按操作系统分叉。
+#: 左栏分组（xueyang-dev/Folith#102），一次看一组。「自动处理（审计）」（#289）只在
+#: 打开 QA 分诊后出现；它是同一个审校页里的一组，不是新页面、不是新窗口。
 GROUP_ORDER = ("must", "suggested", "reference", "auto")
-#: Which shortcuts actually do something for the selected item (#767).
-#:
-#: The bindings and their visible text come from
-#: :data:`folith.qt.platform_ui.REVIEW_ACTIONS` — the single definition — so this
-#: table only decides *visibility*, never the key or the wording.  A 译名冲突 item
-#: is answered by its own 「确认」 inside the conflict widget; A/O/C/K/E act on a
-#: finding's review decision and do nothing there.
-_HINT_ACTION_SCOPES: dict[str, tuple[str, ...]] = {
+
+#: 哪些操作对哪一类项目有意义（#767）。键位和文字都来自
+#: :data:`folith.qt.platform_ui.REVIEW_ACTIONS`；这里只说作用范围。译名冲突由它自己的
+#: 「统一 N 段译名」回答，A/O/C/K/E 作用在发现项的决定上，对它没有意义。
+_ACTION_SCOPES: dict[str, tuple[str, ...]] = {
+    "review_previous": ("finding", "conflict", "audit"),
     "review_next": ("finding", "conflict", "audit"),
     "review_apply": ("finding",),
     "review_open": ("finding",),
@@ -75,14 +64,6 @@ GROUP_LABELS = {
     "reference": "已处理 / 仅供参考",
     "auto": "自动处理（审计）",
 }
-GROUP_EXPANDED_BY_DEFAULT = {"must": True, "suggested": False, "reference": False,
-                             "auto": False}
-
-#: When only automatic-handling records exist, open the audit group so the pane
-#: is not blank — but only up to this many; a large audit-only task keeps the
-#: group collapsed (header count still visible) instead of building hundreds of
-#: card widgets on open.
-AUDIT_AUTO_EXPAND_LIMIT = 50
 
 #: #289: 界面显示 actor_type（谁产出的结论），不显示 actor 字符串——
 #: "qa_triage" 绝不能看起来像人工决定。
@@ -103,9 +84,6 @@ _DISPOSITION_LABELS = {
     "dismissed": "已驳回",
 }
 
-_SEVERITY_TONE = {"blocking": "danger", "actionable": "warn",
-                  "informational": "info"}
-
 #: 队列项里「需要重新审校」的几种合成项。
 _REVIEW_TASK_KINDS = {"failed", "stale", "missing", "skipped"}
 
@@ -121,6 +99,13 @@ _FINDING_GROUP_LABELS = {
 }
 _FINDING_GROUP_LABEL_TEXTS = frozenset(_FINDING_GROUP_LABELS.values())
 
+#: 摘要不超过这么多字就直接当标题。
+TITLE_LIMIT = 48
+#: 说明和下面的小标题之间空一点；空段落在 Qt 里没有高度，要放一个字符。
+_GAP = '<p style="margin:0;font-size:12px">&nbsp;</p>'
+#: 理由不超过这么多字，才跟在「旧 → 新」后面同一行。
+NOTE_LIMIT = 40
+
 #: 术语卡详情里最多并排列出的段落数；再多就只报数。
 TERM_ROWS_SHOWN = 40
 
@@ -131,12 +116,16 @@ def _escape(text: object) -> str:
 
 
 def _stable_digest(value: object) -> str:
+    """内容摘要，只在本进程里比较。上万项时 marshal 比 JSON 快几倍；它不认的类型才退回 JSON。"""
     try:
-        raw = json.dumps(value, sort_keys=True, ensure_ascii=False,
-                         separators=(",", ":"), default=repr)
-    except (TypeError, ValueError):
-        raw = repr(value)
-    return hashlib.blake2s(raw.encode("utf-8"), digest_size=16).hexdigest()
+        raw = marshal.dumps(value, 2)       # 2：不写对象引用，同样的内容一定得到同样的字节
+    except ValueError:
+        try:
+            raw = json.dumps(value, sort_keys=True, ensure_ascii=False,
+                             separators=(",", ":"), default=repr).encode("utf-8")
+        except (TypeError, ValueError):
+            raw = repr(value).encode("utf-8", "replace")
+    return hashlib.blake2b(raw, digest_size=16).hexdigest()
 
 
 def view_content_digest(view: dict) -> str:
@@ -157,34 +146,42 @@ def _view_signature(view: dict, *, busy: bool = False) -> tuple:
 
 
 def _term_card_title(item: dict) -> str:
-    """术语卡的标题：术语、锁定译法、影响段数——不写某一处的段号。"""
+    """术语卡的标题：术语和锁定译法；影响几段写在下一行。"""
     source = str(item.get("term_source") or "").strip()
     target = str(item.get("term_target") or "").strip()
-    count = int(item.get("term_segment_total") or 0)
     if source and target:
-        return i18n.tr('{v0} → {v1} · 影响 {v2} 段',
-                       v0=source, v1=target, v2=count)
+        return f"{source} → {target}"
     if source:
-        return i18n.tr('术语「{v0}」· 影响 {v1} 段', v0=source, v1=count)
+        return i18n.tr('术语「{v0}」', v0=source)
     return i18n.tr_dynamic(str(item.get("title") or ""))
 
 
-def _decision_reference_html(frozen: str, previous: str, total: int) -> str:
-    """两类术语卡共用的决定参考行：锁定译法、旧译法、影响段落（#277）。
+def _colour(name: str) -> str:
+    """正文里用的颜色：正文画在 ``bg-library`` 上，半透明的按它折成实色。"""
+    return style_module.html_color(name, over="bg-library")
+
+
+def _field(name: str, value: str) -> str:
+    """「名称：内容」一行；``name`` 自己带冒号。"""
+    return (f'<p style="margin:0 0 4px 0"><span style="color:{_colour("library-ink-2")}">'
+            f"{_escape(name)}</span>{_escape(value)}</p>")
+
+
+def _decision_reference_rows(frozen: str, previous: str, total: int) -> list[str]:
+    """两类术语卡共用的决定参考：锁定译法、旧译法、影响段落（#277）。
 
     过期译法卡（#102）与概念决策卡都走这里，避免各写一套。缺值不占位：
     没有锁定译法、或旧译法与锁定译法一致时就不画那一行——不留一个空字段
     冒充有值。
     """
     sep = _colon()
-    parts = []
+    rows = []
     if frozen:
-        parts.append(f"<p><b>{_escape(i18n.tr('锁定译法'))}{sep}</b>{_escape(frozen)}</p>")
+        rows.append(_field(i18n.tr('锁定译法') + sep, frozen))
     if previous and previous != frozen:
-        parts.append(f"<p><b>{_escape(i18n.tr('旧译法'))}{sep}</b>{_escape(previous)}</p>")
-    parts.append(f"<p><b>{_escape(i18n.tr('影响段落'))}{sep}</b>"
-                 f"{_escape(i18n.tr('{v0} 段', v0=total))}</p>")
-    return "".join(parts)
+        rows.append(_field(i18n.tr('旧译法') + sep, previous))
+    rows.append(_field(i18n.tr('影响段落') + sep, i18n.tr('{v0} 段', v0=total)))
+    return rows
 
 
 def _trim(text: object, limit: int = 90) -> str:
@@ -271,20 +268,9 @@ def _risk_reason_line(reason: dict) -> str:
 
 
 def _risk_summary_text(view: dict) -> str:
-    """Top-N risk lines for the review page header; empty without a signal."""
+    """有几段带风险信号；是哪几段、为什么在悬停提示里。没有信号就不写。"""
     flagged = list((view.get("segment_risk") or {}).get("flagged") or [])
-    if not flagged:
-        return ""
-    lines = [i18n.tr("审校风险提示：{v0} 段带有风险信号", v0=len(flagged))]
-    for item in flagged[:3]:
-        number = int(item.get("segment_index") or 0) + 1
-        reasons = _list_separator().join(
-            _risk_reason_line(reason)
-            for reason in list(item.get("reasons") or [])[:3])
-        lines.append(f"{i18n.tr('第 {v0} 段', v0=number)} · {reasons}")
-    if len(flagged) > 3:
-        lines.append(i18n.tr("另有 {v0} 段", v0=len(flagged) - 3))
-    return "\n".join(lines)
+    return i18n.tr("审校风险提示：{v0} 段带有风险信号", v0=len(flagged)) if flagged else ""
 
 
 def _risk_tooltip(view: dict) -> str:
@@ -350,52 +336,6 @@ def _localized_task_copy(item: dict) -> dict:
         "重新运行此段审校，生成与当前译文一致的新结果。")}
 
 
-class ReadingTextBrowser(QTextBrowser):
-    """A bounded, content-sized reading column using the current Qt font metrics."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._fit_timer = QTimer(self)
-        self._fit_timer.setSingleShot(True)
-        self._fit_timer.timeout.connect(self._fit_document)
-        # The page owns the scrolling (#766): this browser never scrolls on its
-        # own, so it shows the whole body and grows inside the outer scroll area.
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.document().documentLayout().documentSizeChanged.connect(self._schedule_fit)
-        self.textChanged.connect(self._schedule_fit)
-        self._set_reading_width()
-
-    def _set_reading_width(self) -> None:
-        self.setMaximumWidth(max(1, self.fontMetrics().horizontalAdvance("n" * 82)))
-
-    def changeEvent(self, event) -> None:  # noqa: N802
-        super().changeEvent(event)
-        from PySide6.QtCore import QEvent
-        if event.type() in (QEvent.Type.FontChange, QEvent.Type.ApplicationFontChange):
-            self._set_reading_width()
-            self._schedule_fit()
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        self._schedule_fit()
-
-    def _schedule_fit(self, *_args) -> None:
-        if not self._fit_timer.isActive():
-            self._fit_timer.start(0)
-
-    def _fit_document(self) -> None:
-        """Match the document height exactly; the outer scroll area does the rest.
-
-        It used to cap itself at 420px and fix its height, which both hid long
-        bodies behind an inner scrollbar and pushed the whole page's
-        ``minimumSizeHint`` up (#766).
-        """
-        height = int(self.document().size().height() + 2 * self.frameWidth() + 12)
-        height = max(self.fontMetrics().lineSpacing() * 2, height)
-        if self.minimumHeight() != height or self.maximumHeight() != height:
-            self.setFixedHeight(height)
-
-
 class ReviewPanel(QWidget):
     """审校队列与详情。"""
 
@@ -426,10 +366,11 @@ class ReviewPanel(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("reviewPage")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._view: dict = {}
         self._items: list[dict] = []
         self._visible: list[dict] = []
-        self._row_records: list[dict] = []
         self._list_built = False
         self._list_dirty = False
         self._applied_signature = None
@@ -445,11 +386,8 @@ class ReviewPanel(QWidget):
         self._selected_audit_key = ""
         self._auto_by_key: dict[str, dict] = {}
         self._group_summaries: dict[str, dict] = {}
-        self._expanded = dict(GROUP_EXPANDED_BY_DEFAULT)
-        # #524/B1: which filter chip is active ("" = cleared: every group open).
-        self._filter_key = "must"
+        self._group = "must"            # 左栏现在看的是哪一组
         self._initialised = False
-        self._group_buttons: dict[str, QPushButton] = {}
         self._busy = False
         # 内嵌原页：另一份 PdfPanel 实例（翻译页那份挂在它自己的分栏里，带不动）。
         self._pdf_ok = False
@@ -459,257 +397,11 @@ class ReviewPanel(QWidget):
         self._state: dict = {}      # 任务状态：定位原文位置用（不每次重读）
         self._advance_hint = ""         # 处置成功后要去的下一项（窗口层消费）
 
-        def button(text: str, icon_name: str, token: str = "text-secondary",
-                   name: str = "", *, action: str = "", hint_label: str = "") -> QPushButton:
-            # 可省略按钮：审校页的动作按钮在长语言里比窗口的一半还宽（西语
-            # "Confirmar y volver a traducir"），用它的 sizeHint 当最小宽度会
-            # 把这页的布局最小宽度撑到 1000+（S3-04）。放得下全句、放不下省略
-            # 并保留完整悬停提示；排版仍按 sizeHint 折行（FlowRow）。
-            if action:
-                widget = components.KeyHintButton(text, action, label=hint_label or text)
-            else:
-                widget = style_module.ElideButton(text)
-            widget.setIcon(icons.icon(icon_name, 16, token))
-            widget.setIconSize(QSize(16, 16))
-            if name:
-                style_module.set_button(widget, name)
-            return widget
-
-        # ---- 顶部：就绪状态 + 筛选 ------------------------------------------
-        self.headline = QLabel("")
-        self.headline.setObjectName("reviewHeadline")
-        self.headline.setWordWrap(True)
-        self.headline.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.detail = QLabel("")
-        self.detail.setWordWrap(True)
-        self.detail.setProperty("role", "muted")
-        self.risk_hint = QLabel("")
-        self.risk_hint.setObjectName("reviewRiskHint")
-        self.risk_hint.setWordWrap(True)
-        self.risk_hint.setProperty("role", "muted")
-        self.risk_hint.setVisible(False)
-        self.review_all_button = button(i18n.tr('审校全部段落'), "shield-check")
-        self.review_all_button.clicked.connect(self.reviewAllRequested.emit)
-        self.concept_button = button(i18n.tr('概念决策'), "list")
-        self.concept_button.clicked.connect(self.conceptRequested.emit)
-        # clicked 只在用户操作时发出；apply() 同步勾选状态不会反过来写任务。
-        # #523：模式开关放进右上控制区，状态用文字写明，说明常驻可见。
-        from .triage_mode import TriageModeRow
-        self.triage_toggle = TriageModeRow()
-        self.triage_toggle.setObjectName("reviewTriageToggle")
-        self.triage_toggle.toggled.connect(
-            lambda checked: self.triageToggleRequested.emit(bool(checked)))
-        self.batch_unify_button = button(i18n.tr('批量统一译名（{v0}）', v0=0), "check-circle")
-        self.batch_unify_button.clicked.connect(self.batchUnifyRequested.emit)
-        batch_guidance = i18n.tr('一次预览并统一多条相同专名的译法；确认前不会改写译文。')
-        self.batch_unify_button.setToolTip(batch_guidance)
-        self.batch_unify_button.setAccessibleDescription(batch_guidance)
-        self.batch_unify_button.setVisible(False)
-        self.consistency_repair_button = button(
-            i18n.tr('一致性回修…'), "wrench")
-        self.consistency_repair_button.clicked.connect(
-            self.consistencyRepairRequested.emit)
-        repair_guidance = i18n.tr(
-            '逐段查看一致性回修建议；确认所选段落后才会改写译文。')
-        self.consistency_repair_button.setToolTip(repair_guidance)
-        self.consistency_repair_button.setAccessibleDescription(repair_guidance)
-        # 窄窗（<1000px）下证据检查器单独做成可切换面板，避免三栏把窗口撑出横向溢出。
-        self.evidence_toggle = button(i18n.tr('证据'), "info")
-        self.evidence_toggle.setCheckable(True)
-        self.evidence_toggle.setChecked(True)
-        self._inspector_collapsed = False
-        # #767: ``None`` = follow the content (a柱 holding only the same segment
-        # count the title already states folds away); True/False = the user has
-        # decided and that decision survives item changes and refreshes.
-        self._evidence_user_choice: bool | None = None
-        self._evidence_rich = False
-        self.evidence_toggle.clicked.connect(self._toggle_evidence)
-        # 标签复用左栏分组已有的、已翻译的词条，避免引入新 key 后在非中文界面
-        # 回落成中文。
-        self.overview = style_module.StatStrip([
-            ("must", i18n.tr(GROUP_LABELS["must"])),
-            ("suggested", i18n.tr(GROUP_LABELS["suggested"])),
-            ("auto", i18n.tr("自动处理")),
-            ("reference", i18n.tr(GROUP_LABELS["reference"])),
-        ])
-        self.toolbar = QFrame()
-        self.toolbar.setObjectName("qaToolbar")
-        top = QVBoxLayout(self.toolbar)
-        # #767: two control rows at 10/6 padding cost ~18px of reading height for
-        # nothing; the strip and the controls are one block, not two sections.
-        top.setContentsMargins(16, 8, 16, 6)
-        top.setSpacing(4)
-        top.addWidget(self.overview, 0)
-        # Readiness is independent of QA counts. Keep the secondary actions on
-        # the same row while allowing the status copy to wrap in long languages.
-        # 布局一律"先挂空、后填控件"：先填后挂会让 PySide 给每个条目留下
-        # QWidgetItem 包装器，面板销毁后残留（tests/qt_layout_item_wrapper_test.py）。
-        controls_row = QHBoxLayout()
-        controls_row.setSpacing(8)
-        top.addLayout(controls_row)
-        text_column = QVBoxLayout()
-        text_column.setSpacing(2)
-        controls_row.addLayout(text_column, 1)
-        text_column.addWidget(self.headline)
-        text_column.addWidget(self.detail)
-        text_column.addWidget(self.risk_hint)
-        # 顶栏那排按钮改成可折行的 FlowRow：四颗按钮在长语言里横排会把这页的
-        # 最小宽度撑到 1000+，窗口因此拒绝缩到 980 逻辑 px（S3-04）。折行后
-        # 最小宽度只取决于最宽的那一颗，按钮文字仍然完整。
-        controls_flow = components.FlowRow(spacing=8, fill=False)
-        controls_row.addLayout(controls_flow, 0)
-        for widget in (self.evidence_toggle, self.review_all_button,
-                       self.batch_unify_button, self.consistency_repair_button,
-                       self.concept_button):
-            controls_flow.addWidget(widget)
-        controls_row.addWidget(self.triage_toggle, 0)
-
-        # ---- 左：队列 --------------------------------------------------------
-        self.list = QListWidget()
-        self.list.setObjectName("reviewQueue")
-        self.list.setMinimumWidth(240)
-        # 队列项是两行纯文本，超出列宽就省略；开横向滚动条会让 RTL（阿拉伯语）
-        # 下的长行把列表撑出可视区，文字贴到窗口边缘。
-        self.list.setWordWrap(False)
-        self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.list.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.list.setAccessibleName(i18n.tr('审校队列'))
-        self.list.currentItemChanged.connect(self._current_changed)
-        self.empty_label = QLabel("")
-        self.empty_label.setWordWrap(True)
-        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_label.setProperty("role", "muted")
-
-        # ---- 区域 A：决策队列 -------------------------------------------------
-        # 用紧凑的分组筛选片 + 行式列表取代手风琴式大按钮；片可点，点某组就把
-        # 该组展开、其余收起（仍是同一个 self.list，行为与既有键盘导航一致）。
-        self.queue_heading = style_module.SectionLabel(i18n.tr('审校队列'))
-        self._filter_chips: dict[str, QPushButton] = {}
-        self.queue_area = QFrame()
-        self.queue_area.setObjectName("qaQueue")
-        queue_layout = QVBoxLayout(self.queue_area)
-        queue_layout.setContentsMargins(8, 0, 8, 8)
-        queue_layout.setSpacing(8)
-        queue_header = QFrame()
-        queue_header.setObjectName("qaPanelHeader")
-        queue_header.setMinimumHeight(48)
-        queue_header_layout = QHBoxLayout(queue_header)
-        queue_header_layout.setContentsMargins(8, 10, 8, 10)
-        queue_header_layout.addWidget(self.queue_heading)
-        queue_layout.addWidget(queue_header)
-        # #524: one row, inline counts, elided rather than wrapped.  A FlowRow
-        # here made four long translations stack into two rows and pushed the
-        # queue list down; FilterChipButton keeps every group visible on one line.
-        chip_row = QHBoxLayout()
-        chip_row.setContentsMargins(0, 0, 0, 0)
-        chip_row.setSpacing(4)
-        queue_layout.addLayout(chip_row)
-        for key in GROUP_ORDER:
-            chip = components.FilterChipButton()
-            chip.setSizePolicy(QSizePolicy.Policy.Expanding,
-                               QSizePolicy.Policy.Fixed)
-            chip.clicked.connect(
-                lambda checked=False, name=key: self._filter_clicked(name, checked))
-            chip_row.addWidget(chip, 0)
-            self._filter_chips[key] = chip
-        self._queue_filter = "all"
-        self.queue_filter = components.FilterChips([
-            ("all", i18n.tr("全部")),
-            (review_queues.MUST_REVIEW, i18n.tr("必审")),
-            (review_queues.SPOT_CHECK, i18n.tr("抽查")),
-            (review_queues.LOW_RISK, i18n.tr("低风险")),
-        ])
-        self.queue_filter.changed.connect(self._queue_filter_changed)
-        self.queue_filter.setAccessibleName(i18n.tr('审校队列筛选'))
-        self._queue_shortcuts: dict[str, QShortcut] = {}
-        for action, label in platform_ui.REVIEW_QUEUE_ACTIONS:
-            key = action.removeprefix("review_queue_")
-            key = "all" if key == "all" else (
-                review_queues.MUST_REVIEW if key == "must" else
-                review_queues.SPOT_CHECK if key == "spot" else review_queues.LOW_RISK)
-            chip_button = self.queue_filter.button(key)
-            hint = components.KeyHint.html(action)
-            if chip_button is not None:
-                chip_button.setAccessibleName(i18n.tr(label))
-                chip_button.setAccessibleDescription(
-                    i18n.tr('切换到{v0}队列', v0=i18n.tr(label)))
-                chip_button.setToolTip(
-                    i18n.tr('{v0}（{v1}）', v0=i18n.tr(label), v1=hint))
-            shortcut = QShortcut(platform_ui.shortcut(action), self)
-            shortcut.activated.connect(lambda k=key: self._select_queue(k))
-            self._queue_shortcuts[key] = shortcut
-        queue_layout.addWidget(self.queue_filter)
-        queue_layout.addWidget(self.list, 1)
-        queue_layout.addWidget(self.empty_label)
-        self.queue_area.setMinimumWidth(250)
-        self.queue_area.setMaximumWidth(600)
-
-        # ---- 右：详情 + 动作 -------------------------------------------------
-        self.item_title = QLabel("")
-        self.item_title.setObjectName("reviewItemTitle")
-        self.item_title.setWordWrap(True)
-        # Long unbroken titles (identifiers, URLs, long source tokens) must not
-        # become the page's minimum width: label layouts ignore a QLabel's
-        # unbreakable line when its horizontal policy is Ignored. Full text stays
-        # in the tooltip and accessible name.
-        self.item_title.setSizePolicy(QSizePolicy.Policy.Ignored,
-                                      QSizePolicy.Policy.Preferred)
-        self.item_chip = style_module.Chip("", "info")
-        self.item_body = ReadingTextBrowser()
-        self.item_body.setObjectName("reviewDetail")
-        self.item_body.setOpenExternalLinks(False)
-        self.item_body.setOpenLinks(False)
-        self.item_body.anchorClicked.connect(self._reading_link)
-        self.item_body.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                     QSizePolicy.Policy.Maximum)
-        self.item_body.setAccessibleName(i18n.tr('审校详情'))
-        # 区域 C：证据检查器（独立只读面，不与工作区共用一张大卡片）。
-        self.evidence_body = QTextBrowser()
-        self.evidence_body.setObjectName("reviewEvidence")
-        self.evidence_body.setOpenExternalLinks(False)
-        self.evidence_body.setAccessibleName(i18n.tr('证据'))
-        self.audit_hint = QLabel("")
-        self.audit_hint.setWordWrap(True)
-        self.audit_hint.setProperty("role", "muted")
-
-        self.note_edit = QLineEdit()
-        self.note_edit.setPlaceholderText(i18n.tr('处理说明（可选）：这次决定的依据'))
-        self.note_edit.setAccessibleName(i18n.tr('处理说明'))
-
-        self.source_confirm_box = style_module.CheckBox(
-            i18n.tr('我已回看 PDF 原页，确认这段是有效正文'))
-        self.source_confirm_box.toggled.connect(self._sync_buttons)
-        self.source_note_edit = QLineEdit()
-        self.source_note_edit.setPlaceholderText(
-            i18n.tr('原文核对依据，例如：原页正文清晰可读，且与前后句连续。'))
-        self.source_note_edit.setAccessibleName(i18n.tr('原文核对依据'))
-        self.source_note_edit.textChanged.connect(self._sync_buttons)
-        self.confirm_source_button = button(
-            i18n.tr('确认原文并重新翻译'), "check-circle", "text-on-accent", "primary")
-        self.confirm_source_button.clicked.connect(self._emit_confirm_source)
-
-        labels = dict(platform_ui.REVIEW_ACTIONS)
-        self.apply_button = button(
-            i18n.tr('暂存为候选'), "sliders", "text-on-accent", "primary",
-            action="review_apply", hint_label=i18n.tr(labels["review_apply"]))
-        self.apply_button.setToolTip(
-            i18n.tr('把建议译文暂存为候选并显示差异；采用后才会写入译文'))
-        self.apply_button.clicked.connect(self._emit_apply)
-        self.open_button = button(
-            i18n.tr('确认问题存在'), "alert",
-            action="review_open", hint_label=i18n.tr(labels["review_open"]))
-        self.open_button.setToolTip(
-            i18n.tr('问题是真的，但译文还没改：这一项保持待处理，仍会挡住交付'))
-        self.open_button.clicked.connect(
-            lambda: self._emit_resolve("confirmed_open"))
-        self.confirm_button = button(
-            i18n.tr('确认已解决'), "check", "text-on-accent", "primary",
-            action="review_confirm", hint_label=i18n.tr(labels["review_confirm"]))
-        self.confirm_button.setToolTip(
-            i18n.tr('当前译文已经满足这一项要求（不修改译文）'))
-        self.confirm_button.clicked.connect(
-            lambda: self._emit_resolve("human_fixed"))
+        # 证据默认收着；用户展开过就记住，换一项、刷新都不变（#767）。
+        self._evidence_open = False
+        self._explainer = None
+        self._explain_ticket = 0
+        self._explainFinished.connect(self._apply_explanation)
         # #897: 「确认已解决」不修改译文，却会结束一项阻断；单击即生效太容易误触。
         # 用内联二次确认（4 秒）而不是撤销：确认会直接写入核心人工记录，撤销需要
         # 反向撤销一条已提交的审计记录，容易让门禁与记录不一致；二次确认在提交前
@@ -720,266 +412,34 @@ class ReviewPanel(QWidget):
         self._confirm_timer.setSingleShot(True)
         self._confirm_timer.setInterval(4000)
         self._confirm_timer.timeout.connect(self._reset_confirm_arm)
-        self.preserve_button = button(
-            i18n.tr('保留当前译文'), "shield-check",
-            action="review_keep", hint_label=i18n.tr(labels["review_keep"]))
-        self.preserve_button.setToolTip(
-            i18n.tr('这次不改：驳回这一项或接受它的风险，并记录理由'))
-        self.preserve_button.clicked.connect(
-            lambda: self._emit_resolve("preserved"))
-        self.edit_button = button(
-            i18n.tr('修改译文'), "translate",
-            action="review_edit", hint_label=i18n.tr(labels["review_edit"]))
-        self.edit_button.clicked.connect(self._emit_edit)
-        self.next_button = button(
-            i18n.tr('下一项'), "chevron-right",
-            action="review_next", hint_label=i18n.tr(labels["review_next"]))
-        self.next_button.clicked.connect(lambda: self._advance_to_next_item())
-        self.review_button = button(i18n.tr('审校本段'), "shield-check")
-        self.review_button.clicked.connect(self._emit_review)
-        self.retranslate_button = button(i18n.tr('重译本段'), "refresh")
-        self.retranslate_button.clicked.connect(self._emit_retranslate)
-        # 风格类问题：把这条建议确认成项目风格规则，以后的任务也按它译。
-        # 这是人的决定，不是 AI 动作，所以不用星芒（F17）。
-        self.style_rule_button = button(i18n.tr('保存为项目风格规则…'), "sliders")
-        self.style_rule_button.clicked.connect(
-            lambda: self.styleRuleRequested.emit(self.selected_item() or {},
-                                                 self.note_edit.text().strip()))
-        self.hint = QLabel("")
-        self.hint.setWordWrap(True)
-        self.hint.setProperty("role", "muted")
-        # #524: keycaps live next to their own action buttons (single source:
-        # platform_ui.REVIEW_ACTIONS). ``shortcut_hint`` is kept as the action
-        # bar alias for compatibility with existing introspection/tests.
-        self._hint_cells: dict[str, components.KeyHint] = {
-            action: button.key_hint for action, button in (
-                ("review_next", self.next_button),
-                ("review_apply", self.apply_button),
-                ("review_open", self.open_button),
-                ("review_confirm", self.confirm_button),
-                ("review_keep", self.preserve_button),
-                ("review_edit", self.edit_button),
-            )
+
+        review_layout.build(self)
+        self._action_buttons = {
+            "review_previous": self.previous_button, "review_next": self.next_button,
+            "review_apply": self.apply_button, "review_open": self.open_button,
+            "review_confirm": self.confirm_button, "review_keep": self.preserve_button,
+            "review_edit": self.edit_button,
         }
-
-        # 动作按钮会折行：俄语/西语/阿拉伯语的按钮文字比中文长得多，固定一行会把
-        # 整页撑到 2600px 宽（默认窗口只有 1180px），右半列被裁掉。
-        self.audit_revoke_button = button(i18n.tr('撤销自动处理'), "refresh")
-        self.audit_revoke_button.setToolTip(i18n.tr(
-            '撤销这条自动处理结论；撤销会暂存撤回候选，仍需采用才会改正文。'))
-        self.audit_revoke_button.clicked.connect(self._emit_audit_revoke)
-        self.audit_revoke_button.setVisible(False)
-        # 名字译法不一：同一个部件（与「检查与修复」抽屉共用），代替逐段的动作行。
-        self.conflict = NameConflictWidget()
-        self.conflict.previewRequested.connect(self.entityPreviewRequested.emit)
-        self.conflict.repairRequested.connect(self.entityRepairRequested.emit)
-        self.conflict.acceptRequested.connect(self.entityAcceptRequested.emit)
-        self.conflict.locateRequested.connect(self._locate_segment)
-        self.conflict.setVisible(False)
-
-        # 原页：与翻译页同一个部件，收起后可用标题行里的「原页」再打开。
-        self.pdf = pdf_panel_module.PdfPanel()
-        self.pdf.setMinimumWidth(280)
-        self.pdf.closeRequested.connect(self._close_source)
-        self.pdf.setVisible(False)
-        self.source_button = button(i18n.tr('原页'), "eye")
-        self.source_button.setVisible(False)
-        self.source_button.clicked.connect(self._open_source)
-
-        workspace_header = QFrame()
-        workspace_header.setObjectName("qaPanelHeader")
-        workspace_header.setMinimumHeight(48)
-        title_row = QHBoxLayout(workspace_header)
-        title_row.setContentsMargins(0, 10, 0, 10)
-        title_row.addWidget(self.item_title, 1)
-        title_row.addWidget(self.source_button, 0, Qt.AlignmentFlag.AlignTop)
-        title_row.addWidget(self.item_chip, 0, Qt.AlignmentFlag.AlignTop)
-
-        self.action_bar = QFrame()
-        self.action_bar.setObjectName("qaActionBar")
-        action_layout = QVBoxLayout(self.action_bar)
-        action_layout.setContentsMargins(0, 12, 0, 12)
-        action_layout.setSpacing(8)
-        action_layout.addWidget(self.note_edit)
-        action_row = components.FlowRow(spacing=6, fill=False)
-        action_layout.addLayout(action_row)
-        for widget in (self.next_button, self.apply_button, self.edit_button,
-                       self.confirm_button, self.confirm_source_button,
-                       self.review_button, self.audit_revoke_button):
-            action_row.addWidget(widget)
-        alternative_row = components.FlowRow(spacing=6, fill=False)
-        action_layout.addLayout(alternative_row)
-        for widget in (self.open_button, self.preserve_button,
-                       self.retranslate_button, self.style_rule_button):
-            alternative_row.addWidget(widget)
-        action_layout.addWidget(self.hint)
-        self.shortcut_hint = self.action_bar
-        self.shortcut_hint.setAccessibleName(i18n.tr('键盘快捷键：{v0}', v0=' · '.join(
-            f"{i18n.tr(label)} ({self._hint_cells[action].text()})"
-            for action, label in platform_ui.REVIEW_ACTIONS)))
-
-        # ---- 区域 B：译文工作区（中间，视觉中心；右侧可并排原页）---------------
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        self.workspace_area = QFrame()
-        self.workspace_area.setObjectName("qaWorkspace")
-        workspace = QVBoxLayout(self.workspace_area)
-        workspace.setContentsMargins(16, 0, 16, 0)
-        workspace.setSpacing(0)
-        workspace.addWidget(workspace_header)
-        work_split = QHBoxLayout()
-        workspace.addLayout(work_split, 1)
-        work_split.setContentsMargins(0, 12, 0, 12)
-        work_split.setSpacing(14)
-        # 详情区纵向滚动（#766）：候选项与改动预览可以有任意长，都不再抬高整页
-        # 的最小高度——否则主窗口会被锁在笔记本屏幕之上，「确认」被顶出屏外。
-        # 动作栏在滚动区之外（见下面的 workspace.addWidget(self.action_bar)），
-        # 所以无论内容多长，「确认」都停在可视区底部。
-        content = QWidget()
-        content.setObjectName("qaReviewContent")
-        content_column = QVBoxLayout(content)
-        content_column.setContentsMargins(0, 0, 0, 0)
-        content_column.setSpacing(10)
-        content_column.addWidget(self.item_body, 0)
-        # 术语决定控件紧跟在文本之后：决定与它所影响的译文保持就近。
-        content_column.addWidget(self.conflict)
-        content_column.addWidget(self.source_confirm_box)
-        content_column.addWidget(self.source_note_edit)
-        content_column.addStretch(1)
-        self.content_scroll = QScrollArea()
-        self.content_scroll.setObjectName("qaReviewScroll")
-        self.content_scroll.setWidgetResizable(True)
-        self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.content_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.content_scroll.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        # The themed content canvas paints the space outside the reading column.
-        self.content_scroll.viewport().setAutoFillBackground(False)
-        self.content_scroll.setWidget(content)
-        work_split.addWidget(self.content_scroll, 2)
-        work_split.addWidget(self.pdf, 1)
-        workspace.addWidget(self.action_bar)
-
-        # ---- 区域 C：证据检查器（右侧，独立只读面）------------------------------
-        self.evidence_title = style_module.SectionLabel(i18n.tr('证据'))
-        self.evidence_area = QFrame()
-        self.evidence_area.setObjectName("qaEvidence")
-        evidence_layout = QVBoxLayout(self.evidence_area)
-        evidence_layout.setContentsMargins(12, 0, 12, 12)
-        evidence_layout.setSpacing(8)
-        evidence_header = QFrame()
-        evidence_header.setObjectName("qaPanelHeader")
-        evidence_header.setMinimumHeight(48)
-        evidence_header_layout = QHBoxLayout(evidence_header)
-        evidence_header_layout.setContentsMargins(4, 10, 4, 10)
-        evidence_header_layout.addWidget(self.evidence_title)
-        # #525：只在用户点击时才跑，绝不自动、绝不批量；结果只读展示。
-        # #594/CX-09: the full click->provider->result chain is not wired yet.
-        # Keep the core module and tests, but hide the入口 until it is complete.
-        self.ai_explain_button = button(i18n.tr('AI 解读'), "sparkles")
-        self.ai_explain_button.clicked.connect(self._explain_selected)
-        # #525: the entry is live again now that the click -> provider -> result
-        # chain exists (the panel still never calls a model itself: it asks the
-        # injected explainer, which the view layer wires to the review connection).
-        self.ai_explain_button.setToolTip(i18n.tr("只解释当前选中的问题，不改动译文"))
-        evidence_header_layout.addStretch(1)
-        evidence_header_layout.addWidget(self.ai_explain_button)
-        self._ai_explain_cache = None
-        self._explainer = None
-        self._explain_ticket = 0
-        self._explain_finished = self._explainFinished
-        self._explain_finished.connect(self._apply_explanation)
-        evidence_layout.addWidget(evidence_header)
-        evidence_layout.addWidget(self.evidence_body, 1)
-
-        # #525：只读解读结果。默认隐藏，点击后出现；失败时给原因与「重试」，
-        # 成功时可复制。它不写任务状态、不产生任何决定。
-        self.explain_area = QFrame()
-        self.explain_area.setObjectName("qaExplain")
-        explain_layout = QVBoxLayout(self.explain_area)
-        explain_layout.setContentsMargins(12, 8, 12, 8)
-        explain_layout.setSpacing(6)
-        self.explain_status = QLabel("")
-        self.explain_status.setWordWrap(True)
-        explain_layout.addWidget(self.explain_status)
-        self.explain_text = QTextBrowser()
-        self.explain_text.setOpenExternalLinks(False)
-        self.explain_text.setVisible(False)
-        explain_layout.addWidget(self.explain_text, 1)
-        explain_actions = QHBoxLayout()
-        explain_actions.setContentsMargins(0, 0, 0, 0)
-        # Attach before filling: a sub-layout that is added after its widgets
-        # produces parentless (stale) wrappers on some Qt versions.
-        explain_layout.addLayout(explain_actions)
-        self.explain_retry = button(i18n.tr('重试'), "refresh")
-        self.explain_retry.clicked.connect(lambda: self._explain_selected(force=True))
-        self.explain_retry.setVisible(False)
-        self.explain_copy = button(i18n.tr('复制'), "copy")
-        self.explain_copy.clicked.connect(self._copy_explanation)
-        self.explain_copy.setVisible(False)
-        explain_actions.addStretch(1)
-        explain_actions.addWidget(self.explain_copy)
-        explain_actions.addWidget(self.explain_retry)
-        self.explain_area.setVisible(False)
-        evidence_layout.addWidget(self.explain_area)
-        evidence_layout.addWidget(self.audit_hint)
-        self.evidence_area.setMinimumWidth(180)
-        self.evidence_area.setMaximumWidth(320)
-
-        # 队列与详情装在一个容器里：审校队列整个是空的时，它整体让位给一个空状态
-        # （设计审校 40 号 4.1：不再画五个 0 计数的筛选、一个空列表和一块空白详情）。
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        self.content = QWidget()
-        content_layout = QVBoxLayout(self.content)
-        content_layout.setContentsMargins(0, 0, 0, 0)
-        content_layout.setSpacing(12)
-        content_layout.addWidget(self.toolbar)
-        body = QHBoxLayout()
-        content_layout.addLayout(body, 1)
-        body.setSpacing(12)
-        body.addWidget(self.queue_area, 0)
-        body.addWidget(self.workspace_area, 2)
-        body.addWidget(self.evidence_area, 0)
-        self.empty_state = style_module.EmptyState(icon="shield-check", page=True,
-                                                   action=i18n.tr('审校全部段落'))
-        self.empty_state.actionTriggered.connect(self.reviewAllRequested.emit)
-        self.empty_state.setVisible(False)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-        layout.addWidget(self.content, 1)
-        layout.addWidget(self.empty_state, 1)
+        self._live: set[str] = set()
 
         # 键盘连续处理（issue #98）：看 → 决定 → 下一项不离开键盘。守卫只挂
         # 在快捷键上：焦点在文本输入里（正在写备注）时不触发；按钮点击不走
         # 这个守卫——全局焦点在段编辑器里时点按钮必须照常生效。
-        self._shortcut_buttons = {
-            "apply": self.apply_button, "open": self.open_button,
-            "confirm": self.confirm_button, "keep": self.preserve_button,
-            "edit": self.edit_button,
-        }
-
-        def handler(button):
+        def handler(action):
             def run():
-                if not self._typing() and not button.isHidden():
-                    button.click()
+                if action in self._live and not self._typing():
+                    self._action_buttons[action].click()
             return run
 
-        self._shortcut_handlers = {"next": self._goto_next_item}
-        self._shortcut_handlers.update({key: handler(button)
-                                        for key, button in self._shortcut_buttons.items()})
+        self._shortcut_handlers = {}
         self._shortcuts = {}
-        # C-59: bind by action ID, never by tuple order.
-        handler_by_action = {
-            "review_next": "next", "review_apply": "apply", "review_open": "open",
-            "review_confirm": "confirm", "review_keep": "keep", "review_edit": "edit",
-        }
-        for action in (a for a, _ in platform_ui.REVIEW_ACTIONS):
+        for action, _label in platform_ui.REVIEW_ACTIONS:
+            key = action.removeprefix("review_")
+            self._shortcut_handlers[key] = handler(action)
             shortcut = QShortcut(platform_ui.shortcut(action), self)
             shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            shortcut.activated.connect(self._shortcut_handlers[handler_by_action[action]])
-            self._shortcuts[handler_by_action[action]] = shortcut
+            shortcut.activated.connect(self._shortcut_handlers[key])
+            self._shortcuts[key] = shortcut
         app = QApplication.instance()
         if app is not None:
             app.focusChanged.connect(self._sync_shortcut_focus)
@@ -987,6 +447,10 @@ class ReviewPanel(QWidget):
 
         self._render_detail()
         self._sync_accessibility()
+
+    @staticmethod
+    def group_label(key: str) -> str:
+        return GROUP_LABELS[key]
 
     def _bind_tab_widget(self) -> None:
         if self._bound_tab is not None:
@@ -1071,25 +535,33 @@ class ReviewPanel(QWidget):
         处理说明按 Tab 会跳回上方的勾选框。这里按界面从上到下的阅读顺序重排；
         隐藏的控件由 Qt 自动跳过。
         """
-        for widget, action in ((self.apply_button, "review_apply"),
-                               (self.open_button, "review_open"),
-                               (self.confirm_button, "review_confirm"),
-                               (self.preserve_button, "review_keep"),
-                               (self.edit_button, "review_edit"),
-                               (self.next_button, "review_next")):
-            detail = widget.toolTip() or widget.text()
-            widget.setAccessibleDescription(
-                f"{detail} ({self._hint_cells[action].text()})")
-        self.list.setAccessibleDescription(self.shortcut_hint.accessibleName())
+        for action, widget in self._action_buttons.items():
+            detail = widget.accessibleName() or widget.toolTip() or widget.text()
+            if widget not in (self.previous_button, self.next_button):
+                detail = widget.toolTip() or widget.text()
+            widget.setAccessibleDescription(f"{detail} ({components.key_hint_text(action)})")
+        self.action_bar.setAccessibleName(i18n.tr('键盘快捷键：{v0}', v0=' · '.join(
+            f"{i18n.tr(label)} ({components.key_hint_text(action)})"
+            for action, label in platform_ui.REVIEW_ACTIONS)))
         self.setAccessibleName(i18n.tr('审校工作台'))
-        chain = (self.list, self.source_confirm_box, self.source_note_edit,
-                 self.note_edit, self.apply_button, self.open_button,
-                 self.confirm_button, self.preserve_button,
-                 self.confirm_source_button, self.review_button,
-                 self.edit_button, self.retranslate_button,
-                 self.style_rule_button)
+        chain = (*self.nav.values(), self.risk_filter.button, self.list, self.source_button,
+                 self.source_confirm_box, self.source_note_edit, self.evidence_toggle,
+                 self.ai_explain_button, self.explain_copy, self.explain_retry, self.note_edit,
+                 self.previous_button, self.next_button, self.action_bar.more_button,
+                 self.preserve_button, self.confirm_button, self.edit_button,
+                 self.review_button, self.audit_revoke_button, self.confirm_source_button,
+                 self.unify_button, self.apply_button)
         for current, following in zip(chain, chain[1:]):
             QWidget.setTabOrder(current, following)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        """翻到这一页时，原来的焦点跟着上一页消失，Qt 会随手给第一个控件：改给清单。"""
+        super().showEvent(event)
+        QTimer.singleShot(0, self, self._focus_queue)
+
+    def _focus_queue(self) -> None:
+        if QApplication.focusWidget() in self.nav.values() and self.list.isVisible():
+            self.list.setFocus(Qt.FocusReason.OtherFocusReason)
 
     # ================= 数据 =================
     def view(self) -> dict:
@@ -1102,6 +574,7 @@ class ReviewPanel(QWidget):
         if current and job_id != current:
             self.triage_toggle.clear_feedback()
             self._triage_feedback_state = None
+            self._initialised = False       # 换了任务：重新挑一组打开
         self._feedback_job = job_id
 
     def apply(self, view: dict, *, busy: bool = False) -> None:
@@ -1115,16 +588,13 @@ class ReviewPanel(QWidget):
         if self._view.get("job_id"):
             self.bind_job(str(self._view["job_id"]))
         self._busy = busy
-        self.concept_button.setEnabled(not busy)
-        # 批量统一按钮：有 ≥2 条符合默认勾选条件的未处理 entity_conflict 才显示。
+        for action in (self.concept_action, self.consistency_repair_action,
+                       self.batch_unify_action):
+            action.setEnabled(not busy)
+        # 批量统一：有 ≥2 条符合默认勾选条件的未处理 entity_conflict 才出现。
         from .batch_unify_dialog import should_default_check
         entities = list(self._view.get("entities") or [])
-        eligible_count = sum(1 for e in entities if should_default_check(e)[0])
-        self.batch_unify_button.setText(
-            i18n.tr('批量统一译名（{v0}）', v0=eligible_count))
-        self.batch_unify_button.setVisible(eligible_count >= 2)
-        self.batch_unify_button.setEnabled(not busy)
-        self.consistency_repair_button.setEnabled(not busy)
+        self.tools.set_batch(sum(1 for e in entities if should_default_check(e)[0]))
         self._items = list(self._view.get("queue_items") or [])
         self._handled = list(self._view.get("handled_items") or [])
         # #289: 审计列表。开关关闭时视图里没有 `auto_handled_items` 这个键，
@@ -1148,13 +618,10 @@ class ReviewPanel(QWidget):
         # 程序自己拥有、但可能被选中的审计记录在刷新后要重新解析：键还在就沿用。
         if self._selected_audit_key not in self._auto_by_key:
             self._selected_audit_key = ""
-        # RTL：整块面板按界面语言镜像（三栏的顺序、对齐、阅读方向都跟着走）。
-        _rtl = i18n.language().startswith("ar")
-        if bool(self.list.property("rtl")) != _rtl:
-            self.list.setProperty("rtl", _rtl)
-            style_module.repolish(self.list)
-        self.setLayoutDirection(
-            Qt.LayoutDirection.RightToLeft if _rtl else Qt.LayoutDirection.LeftToRight)
+        # RTL：整块面板按界面语言镜像（两栏的顺序、对齐、阅读方向都跟着走）。
+        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft
+                                if i18n.language().startswith("ar")
+                                else Qt.LayoutDirection.LeftToRight)
         self._group_summaries = {
             str(group.get("group_id") or ""): dict(group)
             for group in (self._view.get("finding_groups") or [])}
@@ -1164,38 +631,26 @@ class ReviewPanel(QWidget):
         # 显示前过一遍 tr_dynamic，外语界面才不会露中文。
         self.headline.setText(i18n.tr_dynamic(headline))
         self.detail.setText(detail)
+        self.headline.setVisible(bool(headline))
+        self.detail.setVisible(bool(detail))
         risk_text = _risk_summary_text(self._view)
         self.risk_hint.setText(risk_text)
         self.risk_hint.setToolTip(_risk_tooltip(self._view))
         self.risk_hint.setAccessibleName(risk_text)
         self.risk_hint.setVisible(bool(risk_text))
         counts = self._group_counts()
-        self._sync_overview(counts)
-        self._sync_filter_chips(counts)
         if not self._initialised:
-            # 第一次打开：有「必须处理」就只展开它；没有就把第一个非空组展开，
-            # 免得左栏看起来是空的。审计组永远不参与这个回退——它默认收起，
-            # 收起不等于看不见：组头计数与页脚的总数守恒都在。
+            # 第一次打开：有「必须处理」就看它；没有就看第一个有内容的组。
             self._initialised = True
-            if not counts.get("must"):
-                first = next((key for key in GROUP_ORDER
-                              if key != "auto" and counts.get(key)), "")
-                if first:
-                    self._expanded = {key: key == first for key in GROUP_ORDER}
-                elif 0 < int(counts.get("auto") or 0) <= AUDIT_AUTO_EXPAND_LIMIT:
-                    # 只有审计项时别让详情区空着：展开「已自动处理」，让这些记录
-                    # 仍然一眼可达（默认收起只为让步于人工队列，不是要把它们藏起来）。
-                    # 数量很大时仍保持收起，避免一打开就构建几百张卡片。
-                    self._expanded = {key: key == "auto" for key in GROUP_ORDER}
-        # 最后一项转入记录后保留其上下文，可以直接回到译文纠正误判。
+            self._group = next((key for key in GROUP_ORDER if counts.get(key)), "must")
+        # 这一组的最后一项刚处理完：去看建议；没有建议就跟着它去「已处理」，
+        # 可以直接回到译文纠正误判。
         if (previous_item and not previous_item.get("handled") and not counts.get("must")
                 and any(row.get("id") == self._selected_id for row in self._handled)):
-            if counts.get("suggested"):
-                self._expanded["suggested"] = True
-            else:
-                self._expanded["reference"] = True
-        active = [key for key in GROUP_ORDER if self._expanded.get(key)]
-        self._filter_key = active[0] if len(active) == 1 else ""
+            self._group = "suggested" if counts.get("suggested") else "reference"
+        if self._group == "auto" and not self._triage_on:
+            self._group = "must"
+        self._sync_nav(counts)
         if self._is_page_active():
             signature = _view_signature(self._view, busy=busy)
             if self._list_built and signature == self._applied_signature:
@@ -1207,9 +662,9 @@ class ReviewPanel(QWidget):
                 self._list_dirty = False
         else:
             self._list_dirty = True
-        self._sync_review_queues()
+        self.risk_filter.set_counts((self._view.get("review_queues") or {}).get("counts") or {})
         self._sync_empty(readiness)
-        self._sync_shortcut_hint()
+        self._sync_actions()
 
     def _item_kind(self, item: dict) -> str:
         """Which shortcut family applies to this item (#767)."""
@@ -1219,32 +674,35 @@ class ReviewPanel(QWidget):
             return "audit"
         return "conflict" if self._entity_for(item) else "finding"
 
-    def _sync_shortcut_hint(self) -> None:
-        """Show only the keycaps that act on the selected item (#767)."""
-        kind = self._item_kind(self.selected_item())
-        buttons = {
-            "review_next": self.next_button,
-            "review_apply": self.apply_button,
-            "review_open": self.open_button,
-            "review_confirm": self.confirm_button,
-            "review_keep": self.preserve_button,
-            "review_edit": self.edit_button,
-        }
-        next_available = (kind in _HINT_ACTION_SCOPES.get("review_next", ())
-                          and bool(self._next_item_id()))
-        self.next_button.setVisible(next_available)
-        hints = []
-        for action, cap in self._hint_cells.items():
-            button = buttons[action]
-            available = (next_available if action == "review_next" else
-                         (not button.isHidden() and button.isEnabled()))
-            visible = available and kind in _HINT_ACTION_SCOPES.get(action, ())
-            cap.setVisible(visible)
-            if visible:
-                hints.append(cap.text() + " " + button.text())
-        self.action_bar.setVisible(bool(hints) or not self.audit_revoke_button.isHidden())
-        self.list.setAccessibleDescription(" · ".join(hints))
+    def live_actions(self) -> list[str]:
+        """现在按键有反应的操作，按 ``REVIEW_ACTIONS`` 的顺序。"""
+        return [action for action, _label in platform_ui.REVIEW_ACTIONS if action in self._live]
+
+    def _sync_actions(self) -> None:
+        """底栏跟着选中的项走：能用的才亮、才接快捷键（#767）。"""
+        item = self.selected_item() or self._auto_by_key.get(self._selected_audit_key, {})
+        kind = self._item_kind(item)
+        self.action_bar.set_position(self.list.currentRow() if item else -1, self.list.count())
+        self._live = {
+            action for action, button in self._action_buttons.items()
+            if kind in _ACTION_SCOPES[action] and not button.isHidden() and button.isEnabled()}
+        for action, button in self._action_buttons.items():
+            cap = getattr(button, "key_hint", None)
+            if cap is not None:
+                cap.setVisible(action in self._live)
+        self.action_bar.setVisible(bool(item))
+        self.action_bar.arrange()
+        self.hint.setVisible(bool(self.hint.text()))
+        self.list.setAccessibleDescription(" · ".join(
+            f"{components.key_hint_text(action)} "
+            f"{self._action_buttons[action].text() or self._action_buttons[action].accessibleName()}"
+            for action in self.live_actions()))
         self._sync_shortcut_focus()
+
+    def has_primary(self) -> bool:
+        """底栏现在有没有实心按钮（顶栏的主按钮据此退成灰的）。"""
+        return (not self.content.isHidden() and not self.action_bar.isHidden()
+                and self.action_bar.primary() is not None) or not self.empty_state.isHidden()
 
     def _sync_empty(self, readiness: dict) -> None:
         """队列整个是空的：整页换成一个空状态，最多一个动作。
@@ -1256,6 +714,7 @@ class ReviewPanel(QWidget):
         self.content.setVisible(not empty)
         if not empty:
             self.empty_state.setVisible(False)
+            self.tools.sync()
             return
         status = str(readiness.get("status") or "")
         title, hint = _coverage_texts(self._view)
@@ -1269,6 +728,8 @@ class ReviewPanel(QWidget):
             bool(readiness.get("ready")) and bool(coverage_complete))
         self.empty_state.set_action("" if done else i18n.tr('审校全部段落'))
         self.empty_state.setEnabled(not self._busy)
+        self.empty_state.setVisible(True)
+        self.tools.sync()
 
     def _group_counts(self) -> dict:
         counts = self._view.get("group_counts") or {}
@@ -1280,56 +741,25 @@ class ReviewPanel(QWidget):
         result["auto"] = len(self._auto)
         return result
 
-    def _sync_overview(self, counts: dict) -> None:
-        """把分组计数投到顶部指标条。数字全部来自投影；分诊关闭时「已自动处理」
-        写「未启用」，不把停用的能力显示成 0。需要处理的非零值用危险色挑出来。"""
-        self.overview.set_value(
-            "must", int(counts.get("must") or 0),
-            emphasis="danger" if counts.get("must") else "default")
-        self.overview.set_value("suggested", int(counts.get("suggested") or 0))
-        # #767: with the feature off, "自动处理（审计） 未启用" said the same thing
-        # as the switch's own 「自动处理（实验）：关」 two rows below.  The cell (and
-        # its hairline separator) folds away instead of repeating it.
-        self._set_overview_cell_visible("auto", self._triage_on)
-        if self._triage_on:
-            self.overview.set_value("auto", int(counts.get("auto") or 0))
-        self.overview.set_value("reference", int(counts.get("reference") or 0))
+    def _sync_nav(self, counts: dict) -> None:
+        """左栏三行的数量全部来自投影；没打开自动处理时不显示那一行，免得多一个 0。"""
+        for key, item in self.nav.items():
+            item.set_count(int(counts.get(key) or 0))
+            item.setVisible(key != "auto" or self._triage_on)
+            item.setChecked(key == self._group)
 
-    def _set_overview_cell_visible(self, key: str, visible: bool) -> None:
-        """Hide one stat cell together with the separator in front of it."""
-        cell = self.overview.cell(key)
-        if cell is None:
-            return
-        layout = self.overview.layout()
-        if layout is None:
-            cell.setVisible(visible)
-            return
-        index = layout.indexOf(cell)
-        if index > 0:
-            item = layout.itemAt(index - 1)
-            separator = item.widget() if item is not None else None
-            if separator is not None and separator.objectName() == "statSeparator":
-                separator.setVisible(visible)
-        cell.setVisible(visible)
-
-    def _sync_review_queues(self) -> None:
-        routes = self._view.get("review_queues") or {}
-        counts = routes.get("counts") or {}
-        for key, label in (("all", "全部"), (review_queues.MUST_REVIEW, "必审"),
-                           (review_queues.SPOT_CHECK, "抽查"),
-                           (review_queues.LOW_RISK, "低风险")):
-            button = self.queue_filter.button(key)
-            if button is not None:
-                button.setText(f"{i18n.tr(label)} {int(counts.get(key) or 0)}")
-
-    def _queue_filter_changed(self, key: str) -> None:
-        self._queue_filter = key or "all"
+    def show_group(self, key: str) -> None:
+        """点左栏的一行：清单换成这一组。"""
+        self._group = key
+        self._sync_nav(self._group_counts())
         self._rebuild_list()
 
-    def _select_queue(self, key: str) -> None:
-        button = self.queue_filter.button(key)
-        if button is not None:
-            button.click()
+    def _risk_changed(self, _key: str) -> None:
+        """换了风险档位；开着的这一组里没有这一档时，去第一个有的组。"""
+        self._group = next((group for group in (self._group, *GROUP_ORDER) if self._rows(group)),
+                           self._group)
+        self._sync_nav(self._group_counts())
+        self._rebuild_list()
 
     def _group_of(self, item: dict) -> str:
         group = str(item.get("list_group") or "")
@@ -1352,254 +782,47 @@ class ReviewPanel(QWidget):
             item.get("segment_index") if isinstance(item.get("segment_index"), int) else 10**9,
             str(item.get("id") or "")))
 
-    def _list_specs(self) -> list[dict]:
-        queue_filter = getattr(self, "_queue_filter", "all")
-        items = [item for item in self._items
-                 if queue_filter == "all"
-                 or item.get("review_queue") == queue_filter]
-        handled = [] if queue_filter != "all" else self._handled
-        audit = [] if queue_filter != "all" else self._auto
-        buckets: dict[str, list[dict]] = {key: [] for key in GROUP_ORDER}
-        for item in items:
-            buckets[self._group_of(item)].append(item)
-        for item in handled:
-            buckets["reference"].append(item)
-        buckets["auto"] = list(audit)
-        for key, rows in buckets.items():
-            if key != "auto":
-                buckets[key] = self._sorted(rows)
-        specs: list[dict] = []
-        occurrences: dict[tuple[str, str], int] = {}
+    def _rows(self, group: str) -> list[dict]:
+        """清单里该有的项：左栏的这一组，再按风险分级筛一遍。"""
+        risk = self.risk_filter.value()
+        if group == "auto":
+            return list(self._auto) if risk == "all" else []
+        rows = [item for item in self._items if risk == "all" or item.get("review_queue") == risk]
+        if risk == "all":
+            rows += self._handled
+        return self._sorted([item for item in rows if self._group_of(item) == group])
 
-        def add_spec(kind: str, base_key: str, fingerprint: object, *,
-                     item: dict | None = None, group: str = "",
-                     count: int = 0, visible: bool = False,
-                     audit_key: str = "",
-                     payload: tuple[str, str] | None = None) -> None:
-            occurrence = occurrences.get((kind, base_key), 0)
-            occurrences[(kind, base_key)] = occurrence + 1
-            specs.append({
-                "kind": kind, "key": (kind, base_key, occurrence),
-                "fingerprint": fingerprint, "item": item, "group": group,
-                "count": count, "visible": visible, "audit_key": audit_key,
-                "payload": payload,
-            })
-
-        for key in GROUP_ORDER:
-            rows = buckets[key]
-            if not rows:
-                continue
-            header_fp = _stable_digest((
-                key, len(rows), bool(self._expanded[key]), i18n.language(),
-                self._view.get("triage_stats") if key == "auto" else None))
-            add_spec("header", key, header_fp, group=key, count=len(rows))
-            if not self._expanded[key]:
-                continue
-            for item in rows:
-                if key == "auto":
-                    record_key = str(item.get("triage_record_key") or "")
-                    add_spec("audit", record_key,
-                             _stable_digest((i18n.language(), item)),
-                             item=item, group=key, audit_key=record_key)
-                else:
-                    item_id = str(item.get("id") or "")
-                    text, accessible = self._card_payload(item)
-                    add_spec("card", item_id,
-                             (item_id, text, accessible),
-                             item=item, group=key, visible=True,
-                             payload=(text, accessible))
-        return specs
-
-    def _insert_spec_row(self, row: int, spec: dict) -> None:
-        if spec["kind"] == "header":
-            entry, button = self._add_group_header(
-                spec["group"], spec["count"], row=row)
-            record = {
-                "key": spec["key"], "kind": "header", "group": spec["group"],
-                "fingerprint": spec["fingerprint"], "item": entry,
-                "widget": button,
-            }
-        elif spec["kind"] == "audit":
-            entry, card = self._add_audit_card(spec["item"], row=row)
-            record = {
-                "key": spec["key"], "kind": "audit",
-                "audit_key": spec["audit_key"],
-                "fingerprint": spec["fingerprint"], "item": entry,
-                "widget": card,
-            }
-        else:
-            entry = self._add_card(
-                spec["item"], row=row, payload=spec.get("payload"))
-            record = {
-                "key": spec["key"], "kind": "card",
-                "fingerprint": spec["fingerprint"], "item": entry,
-                "widget": None,
-            }
-        self._row_records.insert(row, record)
-
-    def _remove_row(self, row: int) -> None:
-        record = self._row_records.pop(row)
-        item = record.get("item")
-        widget = record.get("widget")
-        if widget is not None:
-            try:
-                self.list.removeItemWidget(item)
-            except RuntimeError:
-                pass
-        self.list.takeItem(row)
-        if record.get("kind") == "header" \
-                and self._group_buttons.get(record.get("group")) is widget:
-            self._group_buttons.pop(record.get("group"), None)
-
-    def _update_group_header(self, record: dict, spec: dict) -> None:
-        button = record.get("widget")
-        if button is not None:
-            self._configure_group_header(button, spec["group"], spec["count"])
-            self._group_buttons[spec["group"]] = button
-        record["fingerprint"] = spec["fingerprint"]
-
-    def _update_card(self, record: dict, spec: dict) -> None:
-        text, accessible = spec["payload"]
-        entry = record["item"]
-        entry.setText(text)
-        entry.setToolTip(text)
-        entry.setData(Qt.ItemDataRole.UserRole, spec["item"].get("id"))
-        entry.setData(Qt.ItemDataRole.AccessibleTextRole, accessible)
-        record["fingerprint"] = spec["fingerprint"]
+    def _row_payload(self, item: dict, audit: bool) -> tuple[str, str]:
+        """清单里一行的（文字，读屏文字）；只有要显示的行才会来问。"""
+        return self._audit_payload(item) if audit else self._card_payload(item)
 
     def _rebuild_list(self) -> None:
-        specs = self._list_specs()
-        previous_selected = getattr(self, "_selected_id", "")
-        previous_audit = getattr(self, "_selected_audit_key", "")
+        """换清单。没变的行留在原地；每一行写什么等它露出来再算（#1009、W-120）。"""
+        rows = self._rows(self._group)
+        previous = (self._selected_id, self._selected_audit_key)
+        audit = self._group == "auto"
         was_blocked = self.list.signalsBlocked()
         self.list.blockSignals(True)
         try:
-            consistent = len(self._row_records) == self.list.count()
-            if consistent:
-                for position, record in enumerate(self._row_records):
-                    if record.get("item") is not self.list.item(position):
-                        consistent = False
-                        break
-            if not consistent:
-                self.list.clear()
-                self._group_buttons.clear()
-                self._row_records = []
-                for spec in specs:
-                    self._insert_spec_row(len(self._row_records), spec)
-            else:
-                wanted_keys = {spec["key"] for spec in specs}
-                for position in range(len(self._row_records) - 1, -1, -1):
-                    if self._row_records[position]["key"] not in wanted_keys:
-                        self._remove_row(position)
-                for position, spec in enumerate(specs):
-                    if position < len(self._row_records) \
-                            and self._row_records[position]["key"] == spec["key"]:
-                        record = self._row_records[position]
-                        if record["fingerprint"] != spec["fingerprint"]:
-                            if spec["kind"] == "header":
-                                self._update_group_header(record, spec)
-                            elif spec["kind"] == "card":
-                                self._update_card(record, spec)
-                            else:
-                                self._remove_row(position)
-                                self._insert_spec_row(position, spec)
-                        continue
-                    found = next(
-                        (candidate for candidate in range(
-                            position + 1, len(self._row_records))
-                         if self._row_records[candidate]["key"] == spec["key"]),
-                        None)
-                    if found is not None:
-                        self._remove_row(found)
-                    self._insert_spec_row(position, spec)
-                while len(self._row_records) > len(specs):
-                    self._remove_row(len(self._row_records) - 1)
-            self._visible = [spec["item"] for spec in specs if spec["visible"]]
-            wanted = previous_selected
-            row = next((position for position, item in enumerate(self._visible)
-                        if item.get("id") == wanted),
-                       0 if self._visible else -1)
-            audit_row = None
-            if previous_audit:
-                audit_row = next(
-                    (position for position, record in enumerate(self._row_records)
-                     if record.get("kind") == "audit"
-                     and record.get("audit_key") == previous_audit), None)
-            if audit_row is not None:
-                self.list.setCurrentRow(audit_row)
-                new_selected = ""
-                new_audit = previous_audit
-            else:
-                if self._visible:
-                    self.list.setCurrentRow(self._list_row(row))
-                else:
-                    self.list.setCurrentRow(-1)
-                new_selected = (str(self._visible[row].get("id"))
-                                if 0 <= row < len(self._visible) else "")
-                new_audit = ""
-            if new_selected != previous_selected or new_audit != previous_audit:
+            self.list.replace(rows, audit=audit)
+            self._visible = [] if audit else rows
+            row = max(self.list.row_of(previous[1] if audit else previous[0]), 0 if rows else -1)
+            self.list.setCurrentRow(row)
+            chosen = self.list.model().ids()[row] if row >= 0 else ""
+            self._selected_id = "" if audit else chosen
+            self._selected_audit_key = chosen if audit else ""
+            if (self._selected_id, self._selected_audit_key) != previous:
                 self._reset_explanation()
-            self._selected_id = new_selected
-            self._selected_audit_key = new_audit
         finally:
             self.list.blockSignals(was_blocked)
-        self.empty_label.setVisible(not self._visible and not (
-            self._expanded["auto"] and self._auto
-            and getattr(self, "_queue_filter", "all") == "all"))
+        self.count_label.setText(i18n.tr_n('共 {v0} 个问题', len(rows), v0=len(rows)) if rows else "")
+        self.list.setVisible(bool(rows))
+        self.empty_label.setVisible(not rows)
         self.empty_label.setText(
-            i18n.tr('这一队没有项目。')
-            if getattr(self, "_queue_filter", "all") != "all"
-            else i18n.tr('展开分组查看其中的项目。')
-            if self._items or self._handled or self._auto
+            i18n.tr('这一队没有项目。') if self._items or self._handled or self._auto
             else i18n.tr('审校队列是空的：没有需要人工处理的项目。'))
-        self._sync_filter_chips(self._group_counts())
         self._render_detail()
-        self._sync_shortcut_hint()
-
-    def _configure_group_header(self, button: QPushButton, key: str, count: int) -> None:
-        expanded = self._expanded[key]
-        label = i18n.tr(GROUP_LABELS[key])
-        text = f"{label} · {count}"
-        button.setText(text)
-        button.setAccessibleName(text)
-        button.setAccessibleDescription(
-            i18n.tr("已展开，按空格或回车收起") if expanded
-            else i18n.tr("已收起，按空格或回车展开"))
-        button.setChecked(expanded)
-        button.setIcon(icons.icon("chevron-down" if expanded else "chevron-right",
-                                  13, "text-muted"))
-        if key == "auto":
-            stats = self._view.get("triage_stats") or {}
-            buckets = stats.get("buckets") or {}
-            button.setAccessibleDescription(i18n.tr(
-                '必须处理 {v0} · 建议处理 {v1} · 参考 {v2} · 自动处理 {v3}，'
-                '合计等于本次投影的 {v4} 条发现。',
-                v0=int(buckets.get("must") or 0), v1=int(buckets.get("suggested") or 0),
-                v2=int(buckets.get("reference") or 0), v3=int(buckets.get("auto") or 0),
-                v4=int(stats.get("total_findings") or 0)))
-
-    def _add_group_header(self, key: str, count: int, *,
-                          row: int | None = None):
-        entry = QListWidgetItem()
-        entry.setFlags(Qt.ItemFlag.NoItemFlags)
-        entry.setSizeHint(QSize(0, 30))
-        button = QPushButton()
-        button.setObjectName("reviewGroupHeader")
-        button.setCheckable(True)
-        button.setIconSize(QSize(13, 13))
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        # Group headers are disclosure controls, not decoration: keyboard users
-        # must be able to collapse/expand them with Space/Enter (#102).
-        button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        button.clicked.connect(lambda _checked=False, name=key: self._toggle_group(name))
-        self._configure_group_header(button, key, count)
-        if row is None:
-            self.list.addItem(entry)
-        else:
-            self.list.insertItem(row, entry)
-        self.list.setItemWidget(entry, button)
-        self._group_buttons[key] = button
-        return entry, button
+        self._sync_actions()
 
     @staticmethod
     def _item_status(item: dict) -> str:
@@ -1613,57 +836,40 @@ class ReviewPanel(QWidget):
 
     def _card_payload(self, item: dict) -> tuple[str, str]:
         title = self._item_title(item)
-        label = self._item_status(item)
+        tags = [self._item_where(item)]
         decision = i18n.tr_dynamic(str(item.get("decision_label") or ""))
-        summary = _localized_finding_copy(item, "summary")
-        # 标题已经写了"审校未完成"，第二行就不再重复一遍同一个词。
-        tags = [value for value in (decision, label)
-                if value and value not in title]
-        # #767: 在「必须处理 / 建议 / 已处理」这三组里，分组本身就是严重度，
-        # 每条副标题再以「建议检查 · 」开头只是把真正有用的说明挤到右边界截断。
-        # 严重度在详情标题的芯片里仍然写着，不丢信息；审计组的标签是"谁按什么
-        # 依据处理的"，保留。
-        if self._group_of(item) in ("must", "suggested", "reference"):
-            tags = [value for value in tags if value != label]
+        if decision and decision not in title:
+            tags.append(decision)
         if self._triage_on and item.get("handled") and item.get("triage_actor_type"):
             # #289 D13: 人工决定与机器消解从此不同形——显示 actor_type，
             # 不显示 actor 字符串（"qa_triage" 不是人工决定）。
-            who = i18n.tr(_ACTOR_TYPE_LABELS.get(
-                str(item.get("triage_actor_type")),
-                str(item.get("triage_actor_type"))))
-            decided = i18n.tr_dynamic(str(_DISPOSITION_LABELS.get(
-                str(item.get("triage_disposition") or ""),
-                str(item.get("triage_disposition") or ""))))
-            tags.insert(0, f"{who} · {decided}" if decided else who)
-        if summary:
+            tags.append(self._who_decided(item))
+        # 严重度不写在行里：分组本身就是严重度（#767）。
+        summary = _localized_finding_copy(item, "summary")
+        if summary and summary not in title:
             tags.append(summary)
         if self._triage_on:
-            group_copy = self._finding_group_copy(item)
-            if group_copy:
-                # #289 D12: 已有的 finding_groups 分组结果第一次被渲染出来
-                # （只渲染，不改分组算法）——重复的数字/单位/标记问题不再是 N 行孤岛。
-                tags.append(group_copy)
-        second = " · ".join(dict.fromkeys(tags))
+            # #289 D12: 重复的数字/单位/标记问题写上出现几次，不再是 N 行孤岛。
+            tags.append(self._finding_group_copy(item))
+        second = " · ".join(dict.fromkeys(tag for tag in tags if tag))
         text = f"{title}\n{second}" if second else title
         return text, f"{title}. {second}".strip()
 
-    def _add_card(self, item: dict, *, row: int | None = None,
-                  payload: tuple[str, str] | None = None):
-        text, accessible = (payload if payload is not None
-                            else self._card_payload(item))
-        entry = QListWidgetItem(text)
-        entry.setData(Qt.ItemDataRole.UserRole, item.get("id"))
-        # 统一紧凑行高：两行摘要固定到 46px，队列看起来是整齐的一列而不是高度参差的卡片。
-        entry.setSizeHint(QSize(0, 46))
-        # 队列只有两行；完整问题放进悬停提示，读屏读同一份文本，不再显示
-        # 截断到 60 字却没有省略号的半句话。
-        entry.setToolTip(text)
-        entry.setData(Qt.ItemDataRole.AccessibleTextRole, accessible)
-        if row is None:
-            self.list.addItem(entry)
-        else:
-            self.list.insertItem(row, entry)
-        return entry
+    @staticmethod
+    def _who_decided(item: dict) -> str:
+        """「规则 · 证据核验安全」：谁产出的结论、结论是什么。"""
+        actor = str(item.get("triage_actor_type") or "")
+        disposition = str(item.get("triage_disposition") or "")
+        parts = (i18n.tr(_ACTOR_TYPE_LABELS.get(actor, actor)),
+                 i18n.tr_dynamic(str(_DISPOSITION_LABELS.get(disposition, disposition))))
+        return " · ".join(part for part in parts if part)
+
+    def _audit_payload(self, item: dict) -> tuple[str, str]:
+        """#289: 自动处理的一条记录；证据、前后译文和撤销都在右边。"""
+        title = self._item_title(item)
+        second = " · ".join(part for part in (self._item_where(item), self._who_decided(item))
+                            if part)
+        return f"{title}\n{second}", f"{title} · {second} · {i18n.tr('自动处理（审计）')}"
 
     def _finding_group_copy(self, item: dict) -> str:
         """一行分组摘要：类型 · token · 出现次数 · 影响段落数（数据来自 #101）。"""
@@ -1687,110 +893,12 @@ class ReviewPanel(QWidget):
                        v2=int(group.get("occurrence_count") or 0),
                        v3=int(group.get("segment_count") or 0))
 
-    def _add_audit_card(self, item: dict, *, row: int | None = None):
-        """#289: 审计列表里的一行——可展开看证据与快照，可撤销回人工队列。
-
-        复用仓库已有的可展开行原语 ``IssueCard``（「检查与修复」抽屉同款）。
-        这一行**不在** ``_visible`` 里：它不参与 N/A/C/K 键盘处置循环，
-        人工决定按钮也不会作用在它身上。撤销只发信号，面板不写状态。
-        """
-        record_key = str(item.get("triage_record_key") or "")
-        entry = QListWidgetItem()
-        # 没有 UserRole：导航（_list_row/_visible_index）仍会跳过这一行，
-        # 它不属于人工处置循环；但允许被选中，用于在右侧检查器里查看/撤销。
-        entry.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-        entry.setData(Qt.ItemDataRole.UserRole + 1, record_key)
-        card = IssueCard("info", collapsible=True, expanded=False)
-        card.setObjectName("qaAuditItem")
-        who = i18n.tr(_ACTOR_TYPE_LABELS.get(
-            str(item.get("triage_actor_type") or ""),
-            str(item.get("triage_actor_type") or "")))
-        disposition = i18n.tr_dynamic(str(_DISPOSITION_LABELS.get(
-            str(item.get("triage_disposition") or ""),
-            str(item.get("triage_disposition") or ""))))
-        card.set_title(self._item_title(item))
-        head = " · ".join(value for value in (who, disposition) if value)
-        detail_bits = []
-        if item.get("triage_candidate_id"):
-            detail_bits.append(i18n.tr('候选 {v0}', v0=str(item["triage_candidate_id"])))
-            detail_bits.append(i18n.tr('已提交') if item.get("triage_committed")
-                               else i18n.tr('未提交'))
-        card.set_summary(" · ".join([value for value in (head, " ".join(detail_bits))
-                                    if value]) or head)
-
-        sep = _colon()
-        for evidence in item.get("triage_evidence") or []:
-            line = QLabel(f"<b>{_escape(i18n.tr('证据'))}{sep}</b>"
-                          f"{_escape(str(evidence.get('kind') or ''))}"
-                          f" · {_escape(str(evidence.get('ref') or ''))}"
-                          f" · {_escape(str(evidence.get('detail') or ''))}")
-            line.setObjectName("qaAuditEvidence")
-            line.setWordWrap(True)
-            line.setProperty("role", "muted")
-            card.details_layout.addWidget(line)
-        snapshot = item.get("triage_snapshot") or {}
-        for label_key, text_key in (("当时原文", "source"), ("当时译文", "target")):
-            value = str(snapshot.get(text_key) or "")
-            if not value:
-                continue
-            line = QLabel(f"<b>{_escape(i18n.tr(label_key))}{sep}</b>"
-                          f"{_escape(value)}")
-            line.setObjectName("qaAuditSnapshot")
-            line.setWordWrap(True)
-            card.details_layout.addWidget(line)
-        summary_text = i18n.tr_dynamic(str(snapshot.get("summary") or ""))
-        if summary_text:
-            line = QLabel(f"<b>{_escape(i18n.tr('问题'))}{sep}</b>{_escape(summary_text)}")
-            line.setObjectName("qaAuditSnapshot")
-            line.setWordWrap(True)
-            line.setProperty("role", "muted")
-            card.details_layout.addWidget(line)
-
-        revoke = QPushButton(i18n.tr('撤销'))
-        style_module.set_button(revoke, "secondary", small=True)
-        revoke.setToolTip(i18n.tr('撤销这条自动处理结论；这一项回到人工队列。'))
-        revoke.clicked.connect(
-            lambda _checked=False, key=record_key: self.triageRevokeRequested.emit(key))
-        card.add_action(revoke)
-        card.finish_actions()
-
-        entry.setSizeHint(card.sizeHint())
-        card.toggle.toggled.connect(
-            lambda checked=False, c=card, e=entry: e.setSizeHint(c.sizeHint()))
-        accessible = " · ".join(value for value in
-                                (card.title.text(), head,
-                                 i18n.tr('自动处理（审计）')) if value)
-        entry.setData(Qt.ItemDataRole.AccessibleTextRole, accessible)
-        if row is None:
-            self.list.addItem(entry)
-        else:
-            self.list.insertItem(row, entry)
-        self.list.setItemWidget(entry, card)
-        return entry, card
-
-    def _list_row(self, visible_index: int) -> int:
-        """``_visible`` 里的位置 → 列表行（跳过组标题）。"""
-        seen = -1
-        for row in range(self.list.count()):
-            entry = self.list.item(row)
-            if entry.data(Qt.ItemDataRole.UserRole):
-                seen += 1
-                if seen == visible_index:
-                    return row
-        return max(0, self.list.count() - 1)
-
-    def _toggle_group(self, key: str) -> None:
-        self._expanded[key] = not self._expanded[key]
-        active = [name for name in GROUP_ORDER if self._expanded.get(name)]
-        self._filter_key = active[0] if len(active) == 1 else ""
-        self._rebuild_list()
-
-    def _current_changed(self, current, _previous) -> None:
-        # 人工处置项带 UserRole；审计行带 UserRole+1（record key）。两者分开：
-        # 选中审计记录只更新检查器，绝不进入人工决定循环。
+    def _current_changed(self, row: int) -> None:
+        # 人工处置项和审计行的标识分开放：选中审计记录只更新检查器，绝不进入人工决定循环。
         self._reset_confirm_arm()
-        action_id = str(current.data(Qt.ItemDataRole.UserRole) or "") if current else ""
-        audit_key = str(current.data(Qt.ItemDataRole.UserRole + 1) or "") if current else ""
+        current = self.list.item(row)
+        action_id = str(current.data(ITEM_ID_ROLE) or "") if current else ""
+        audit_key = str(current.data(AUDIT_KEY_ROLE) or "") if current else ""
         self._selected_id = action_id
         self._selected_audit_key = "" if action_id else audit_key
         self.note_edit.clear()
@@ -1800,7 +908,7 @@ class ReviewPanel(QWidget):
         # invalidate any in-flight request so a late reply cannot land here.
         self._reset_explanation()
         self._render_detail()
-        self._sync_shortcut_hint()
+        self._sync_actions()
 
     def selected_item(self) -> dict:
         return next((item for item in self._visible
@@ -1818,24 +926,41 @@ class ReviewPanel(QWidget):
         text, span = str(text or ""), str(span or "")
         if span and span in text:
             before, after = text.split(span, 1)
-            return f"{_escape(before)}<mark>{_escape(span)}</mark>{_escape(after)}"
+            return (f'{_escape(before)}<span style="background-color:{_colour("highlight-bg")};'
+                    f'color:{_colour("highlight-ink")}">{_escape(span)}</span>{_escape(after)}')
         return _escape(text)
 
     @staticmethod
     def _item_title(item: dict) -> str:
-        """名字译法不一按名字列一行，不写第一处出现的段号。"""
+        """问题是什么。名字和术语按名字列一行；是哪一段写在 :meth:`_item_where`。"""
         if item.get("term_card"):
             return _term_card_title(item)
         source = str(item.get("entity_source") or "")
         if source:
-            count = len(item.get("segment_indexes") or [])
-            title = i18n.tr('译名不一致 · {v0}', v0=source)
-            return title + (i18n.tr('（{v0} 处）', v0=count) if count > 1 else "")
+            return i18n.tr('译名不一致：{v0}', v0=source)
+        summary = _localized_finding_copy(item, "summary")
+        detail = i18n.tr_dynamic(str(item.get("identity_detail") or ""))
+        if str(item.get("kind") or "") in _REVIEW_TASK_KINDS:
+            return detail or summary
+        if summary and len(summary) <= TITLE_LIMIT:
+            return summary
+        # 模型写的长句子不当标题：标题写类别，整句在正文里。
+        return (i18n.tr_dynamic(str(item.get("category_label") or "")) or detail
+                or i18n.tr_dynamic(str(item.get("title") or "")))
+
+    @staticmethod
+    def _item_where(item: dict) -> str:
+        """「第 4 段等 6 段」「第 47 段 · “他”」。"""
         number = item.get("segment_number")
-        detail = str(item.get("identity_detail") or "")
-        if isinstance(number, int) and detail:
-            return f"{i18n.tr('第 {v0} 段', v0=number)} · {i18n.tr_dynamic(detail)}"
-        return i18n.tr_dynamic(str(item.get("title") or ""))
+        if not isinstance(number, int):
+            return ""
+        where = i18n.tr('第 {v0} 段', v0=number)
+        count = max(int(item.get("term_segment_total") or 0),
+                    len(item.get("segment_indexes") or []))
+        if count > 1:
+            return i18n.tr('第 {v0} 段等 {v1} 段', v0=number, v1=count)
+        span = str(item.get("identity_detail") or "")
+        return f"{where} · {span}" if span.startswith("“") else where
 
     def _entity_for(self, item: dict) -> dict:
         """名字译法不一的发现项对应的实体（抽屉里的同一份数据）；找不到就是空。"""
@@ -1853,11 +978,12 @@ class ReviewPanel(QWidget):
         sep = _colon()
         parts = []
         if source:
-            parts.append(f"<p><b>{_escape(i18n.tr('术语'))}{sep}</b>{_escape(source)}</p>")
-        parts.append(_decision_reference_html(target, previous, total))
+            parts.append(_GAP)
+            parts.append(_field(i18n.tr('术语') + sep, source))
+        parts.extend(_decision_reference_rows(target, previous, total))
         status = i18n.tr_dynamic(str(item.get("decision_label") or item.get("status_label") or ""))
         if status:
-            parts.append(f"<p><b>{_escape(i18n.tr('状态'))}{sep}</b>{_escape(status)}</p>")
+            parts.append(_field(i18n.tr('状态') + sep, status))
         shown = rows[:TERM_ROWS_SHOWN]
         if shown:
             parts.append(f"<p><b>{_escape(i18n.tr('影响段落'))}</b></p>")
@@ -1888,114 +1014,70 @@ class ReviewPanel(QWidget):
         if index in indexes:
             self._locate_segment(index)
 
-    def _translation_html(self, item: dict) -> str:
-        """工作区里把原文、当前译文、建议译文各画成独立区块（不是一整块灰）。"""
-        from folith.textual import text_direction
-        muted = style_module.html_color("text-secondary", over="bg-surface")
-        rule = style_module.html_color("border-subtle", over="bg-surface")
+    def _translation_html(self, item: dict, note: str = "") -> str:
+        """原文、当前译文、建议，各有一个小标题；``note`` 接在建议后面。"""
         blocks: list[str] = []
         for label, key, span_key in (("原文", "source", "source_span"),
-                                     ("当前译文", "target", "target_span"),
-                                     ("建议译文", "suggested_target", None)):
+                                     ("当前译文", "target", "target_span")):
             value = str(item.get(key) or "").strip()
             if not value:
                 if key != "target":
                     continue
                 value = i18n.tr('（未翻译）')
-            rtl = text_direction(value, None) == "rtl"
-            block = ' dir="rtl"' if rtl else ""
-            # The empty-target label is UI copy, not document text or evidence.
-            span = str(item.get(span_key) or "") if span_key and item.get(key) else ""
-            if blocks:
-                blocks.append(f'<hr style="color:{rule}; background-color:{rule}"/>')
-            blocks.append(
-                f"<p style=\"font-size:12px;font-weight:700;color:{muted};"
-                f"margin-bottom:2px\">{_escape(i18n.tr(label))}</p>"
-                f"<p{block} style=\"margin-top:0;line-height:145%\">"
-                f"{self._highlight(value, span)}</p>")
+            # 「（未翻译）」是界面文字，不是译文，不去里面找问题的位置。
+            span = str(item.get(span_key) or "") if item.get(key) else ""
+            blocks.append(self._block(label, self._highlight(value, span), value))
+        suggested = str(item.get("suggested_target") or "").strip()
+        if suggested:
+            html = self._suggestion_html(item, suggested)
+            if note:
+                html += f'&nbsp;&nbsp; <span style="color:{_colour("library-ink-2")}">{_escape(note)}</span>'
+            blocks.append(self._block("建议", html, suggested))
         return "".join(blocks)
 
-    def _evidence_html(self, item: dict, sep: str) -> tuple[str, bool]:
-        """证据检查器的内容：术语参考、已记录决定、分组摘要。空字符串表示没有。
+    def _suggestion_html(self, item: dict, suggested: str) -> str:
+        """只换掉一个词时写成「旧 → 新」；改得多就给整句。"""
+        target = str(item.get("target") or "").strip()
+        span = str(item.get("target_span") or "")
+        before, found, after = target.partition(span) if span else ("", "", "")
+        room = len(suggested) - len(before) - len(after)
+        if (found and span != target and room > 0 and suggested.startswith(before)
+                and suggested.endswith(after)):
+            new = suggested[len(before):len(before) + room]
+            muted = _colour("library-ink-2")
+            return (f'<span style="color:{muted}"><s>{_escape(span)}</s>&nbsp; → &nbsp;</span>'
+                    f"<b>{_escape(new)}</b>")
+        return _escape(suggested)
 
-        第二个返回值是「这栏有实质内容吗」（#767）：只有一行「影响段落：N 段」时，
-        标题里的「（N 处）」已经说过了，那栏就该收起来。
-        """
+    def _evidence_parts(self, item: dict) -> list[str]:
+        """「证据」一行点开后的内容，一条一段；没有就是空的。"""
+        sep = _colon()
         parts: list[str] = []
-        rich = False
-        total = 0
-        if item.get("entity_source"):
-            total = int(item.get("term_segment_total") or 0)
-            if total > 0:
-                parts.append(_decision_reference_html(
-                    str(item.get("term_frozen_target") or "").strip(),
-                    str(item.get("term_previous_target") or "").strip(), total))
+        if item.get("entity_source") and int(item.get("term_segment_total") or 0) > 0:
+            parts.extend(_decision_reference_rows(
+                str(item.get("term_frozen_target") or "").strip(),
+                str(item.get("term_previous_target") or "").strip(),
+                int(item.get("term_segment_total") or 0)))
         decision = i18n.tr_dynamic(str(item.get("decision_label") or ""))
         if decision:
-            parts.append(f"<p><b>{_escape(i18n.tr('已记录的决定'))}{sep}</b>"
-                         f"{_escape(decision)}</p>")
-            rich = True
+            parts.append(_field(i18n.tr('已记录的决定') + sep, decision))
         group_copy = self._finding_group_copy(item)
         if group_copy:
             parts.append(f"<p>{_escape(group_copy)}</p>")
-            rich = True
-        if len(parts) > 1:
-            rich = True
-        return "".join(parts), bool(rich or (parts and not total))
-
-    def _focus_group(self, key: str) -> None:
-        """点分组筛选片：只展开该组（其余收起），即按组过滤队列。"""
-        self._filter_key = key
-        self._expanded = {name: name == key for name in GROUP_ORDER}
-        self._rebuild_list()
-
-    def _filter_clicked(self, key: str, checked: bool) -> None:
-        """Filter chip click: selecting a group filters; clicking it again clears."""
-        if checked:
-            self._focus_group(key)
-        else:
-            self._clear_filter()
-
-    def _clear_filter(self) -> None:
-        """清除分组筛选：展开全部分组、复位 checked、队列回到全部 (#524/B1)."""
-        self._filter_key = ""
-        self._expanded = {name: True for name in GROUP_ORDER}
-        self._rebuild_list()
-
-    def _sync_filter_chips(self, counts: dict) -> None:
-        for key, chip in self._filter_chips.items():
-            chip.set_data(i18n.tr(GROUP_LABELS[key]), int(counts.get(key) or 0))
-            # 分诊关闭时没有「自动处理」这种能力：不显示这一片，避免出现一个
-            # 会误导的 0。其余分组始终显示。
-            chip.setVisible(not (key == "auto" and not self._triage_on))
-            active = self._filter_key == key
-            chip.setChecked(active)
-            if active:
-                hint = i18n.tr("再次点击清除筛选，显示全部分组")
-                chip.setToolTip(f"{chip.full_text()} · {hint}")
-                chip.setAccessibleDescription(hint)
-            else:
-                chip.setAccessibleDescription("")
+        for reason in (item.get("risk") or {}).get("reasons") or []:
+            parts.append(_field(i18n.tr('风险原因') + sep, _risk_reason_line(reason)))
+        return parts
 
     def _reset_explanation(self) -> None:
         """Forget the current explanation and invalidate anything in flight."""
-        self._explain_ticket = getattr(self, "_explain_ticket", 0) + 1
-        area = getattr(self, "explain_area", None)
-        if area is not None:
-            area.setVisible(False)
-        text = getattr(self, "explain_text", None)
-        if text is not None:
-            text.setPlainText("")
-            text.setVisible(False)
-        for name in ("explain_retry", "explain_copy", "explain_status"):
-            widget = getattr(self, name, None)
-            if widget is not None and name != "explain_status":
-                widget.setVisible(False)
-        if getattr(self, "explain_status", None) is not None:
-            self.explain_status.setText("")
-        button = getattr(self, "ai_explain_button", None)
-        if button is not None:
-            button.setEnabled(True)
+        self._explain_ticket += 1
+        self.explain_area.setVisible(False)
+        self.explain_text.setPlainText("")
+        for widget in (self.explain_text, self.explain_retry, self.explain_copy):
+            widget.setVisible(False)
+        self.explain_status.setText("")
+        self.ai_explain_button.setChecked(False)
+        self.ai_explain_button.setEnabled(True)
 
     def set_explainer(self, explainer) -> None:
         """Wire the read-only explainer (#525).
@@ -2006,6 +1088,13 @@ class ReviewPanel(QWidget):
         configuration.
         """
         self._explainer = explainer
+
+    def _explain_clicked(self, opened: bool) -> None:
+        """点开这一行才请求；再点一次只是收起，已有的解读不重新请求。"""
+        if opened and not self.explain_status.text():
+            self._explain_selected()
+            return
+        self.explain_area.setVisible(opened)
 
     def _explain_selected(self, *, force: bool = False) -> None:
         """#525：只在点击时请求只读解读；面板不调用模型、不写状态。"""
@@ -2036,8 +1125,12 @@ class ReviewPanel(QWidget):
 
         threading.Thread(target=work, name="folith-explain", daemon=True).start()
 
-    def _show_explain_loading(self) -> None:
+    def _open_explanation(self) -> None:
+        self.ai_explain_button.setChecked(True)
         self.explain_area.setVisible(True)
+
+    def _show_explain_loading(self) -> None:
+        self._open_explanation()
         self.explain_status.setText(i18n.tr("正在请求解读…"))
         self.explain_text.setVisible(False)
         self.explain_text.setPlainText("")
@@ -2046,7 +1139,7 @@ class ReviewPanel(QWidget):
         self.ai_explain_button.setEnabled(False)
 
     def _show_explain_message(self, message: str, *, retry: bool) -> None:
-        self.explain_area.setVisible(True)
+        self._open_explanation()
         self.explain_status.setText(message)
         self.explain_text.setVisible(False)
         self.explain_retry.setVisible(bool(retry))
@@ -2067,7 +1160,7 @@ class ReviewPanel(QWidget):
                     "模型没有返回内容。请重试；若仍为空，换一个模型或调高最大输出。"),
                     retry=True)
                 return
-            self.explain_area.setVisible(True)
+            self._open_explanation()
             base_status = (
                 i18n.tr("已缓存") if result.get("cached")
                 else i18n.tr("解读完成。只读，未改动译文。")
@@ -2110,66 +1203,43 @@ class ReviewPanel(QWidget):
             return
         QApplication.clipboard().setText(text)
 
-    def _toggle_evidence(self) -> None:
-        # #767: the switch always means "show me the inspector", and once the user
-        # has said so that choice is remembered across items and refreshes.
-        if self.width() >= 1000:
-            self._evidence_user_choice = not self._evidence_should_show()
-            self._inspector_collapsed = not bool(self._evidence_user_choice)
-            self._apply_narrow_evidence(getattr(self, "_narrow_evidence", False))
-        else:
-            self._apply_narrow_evidence(not getattr(self, "_narrow_evidence", False))
+    def _evidence_clicked(self, opened: bool) -> None:
+        """用户展开过证据，就一直展开到用户收起为止（#767）。"""
+        self._evidence_open = opened
+        self.evidence_area.setVisible(opened)
 
-    def _apply_narrow_evidence(self, show_evidence: bool) -> None:
-        """窄窗下证据检查器与译文工作区互斥显示，避免三栏把窗口撑出横向溢出。"""
-        self._narrow_evidence = bool(show_evidence)
-        if self.width() >= 1000:
-            self.workspace_area.setVisible(True)
-            self._apply_evidence_visibility()
-            return
-        self.workspace_area.setVisible(not show_evidence)
-        self.evidence_area.setVisible(show_evidence)
-        self.evidence_toggle.setChecked(show_evidence)
-        self.evidence_toggle.setText(
-            i18n.tr('证据'))
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
-        super().resizeEvent(event)
-        if not hasattr(self, "workspace_area"):
-            return
-        self._apply_narrow_evidence(getattr(self, "_narrow_evidence", False))
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
-        """证据栏不参与整页的最小宽度（S3-04）。
-
-        180/280 px 是证据栏的**显示**宽度。把它算进布局最小宽度时，西语/俄语的
-        审校页最小宽度到 1229/1331，窗口永远缩不到 980 逻辑 px。证据栏在窄窗下
-        本来就可折叠/与译文工作区互斥切换（``_apply_narrow_evidence``），因此
-        这里把它从最小宽度里扣掉：窗口先缩到 980，随之而来的 resizeEvent 再把
-        它收成可切换面板；宽窗下它仍按 sizeHint/最大宽度拿到 200–320 px。
-        """
-        hint = super().minimumSizeHint()
-        area = getattr(self, "evidence_area", None)
-        if area is not None and area.isVisibleTo(self):
-            hint.setWidth(max(0, hint.width() - area.minimumSizeHint().width()))
-        return hint
-
-    def _block(self, label: str, value: str) -> str:
-        """Work-area 里一个独立文本块（标签 + 正文），原文/译文各自成块。"""
+    def _block(self, label: str, html: str, text: str) -> str:
+        """一块正文：小标题 + 内容；``text`` 只用来判断书写方向。"""
         from folith.textual import text_direction
-        muted = style_module.html_color("text-secondary", over="bg-surface")
-        rtl = text_direction(value, None) == "rtl"
-        attr = ' dir="rtl"' if rtl else ""
-        return (f"<p style=\"font-size:11px;font-weight:700;color:{muted};"
-                f"margin-bottom:2px\">{_escape(i18n.tr(label))}</p>"
-                f"<p{attr} style=\"margin-top:0\">{_escape(value)}</p>")
+        attr = ' dir="rtl"' if text_direction(text, None) == "rtl" else ""
+        return (f'<p style="font-size:{theme_module.FONT_SIZES["label"]}px;'
+                f'color:{_colour("library-ink-2")};margin:0 0 4px 0">{_escape(i18n.tr(label))}</p>'
+                f'<p{attr} style="margin:0 0 24px 0;line-height:150%">{html}</p>')
 
     def _set_item_title(self, text: str) -> None:
         """Set the detail title without letting an unbroken token widen the page."""
         title = str(text or "")
+        # QLabel 按文字的方向对齐；标题要跟着界面方向，和下面几行同一条边。
+        self.item_title.setAlignment(
+            Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter
+            | (Qt.AlignmentFlag.AlignRight if self.isRightToLeft() else Qt.AlignmentFlag.AlignLeft))
         self.item_title.setText(title)
         self.item_title.setToolTip(title)
         self.item_title.setAccessibleName(title)
+
+    def _set_meta(self, item: dict) -> None:
+        """标题下面一行：在哪一段、影响几段、现在是什么状态。"""
+        parts = [i18n.tr('第 {v0} 段', v0=item["segment_number"])
+                 if isinstance(item.get("segment_number"), int) else ""]
+        count = max(int(item.get("term_segment_total") or 0),
+                    len(item.get("segment_indexes") or []))
+        if count > 1:
+            parts.append(i18n.tr('影响 {v0} 段', v0=count))
+        parts.append(self._who_decided(item) if item.get("triage_record_key")
+                     else self._item_status(item))
+        text = " · ".join(part for part in parts if part and part != self.item_title.text())
+        self.item_meta.setText(text)
+        self.item_meta.setAccessibleName(text)
 
     def _render_audit(self) -> None:
         """审计检查器：选中一条自动处理记录，填充译文工作区与证据检查器。
@@ -2183,23 +1253,18 @@ class ReviewPanel(QWidget):
             self._render_detail_empty()
             return
         self._selected_id = ""
-        self.evidence_area.setMinimumWidth(280)
-        self.evidence_area.setMaximumWidth(320)
         self._set_item_title(self._item_title(item) or i18n.tr('自动处理'))
         disposition_name = i18n.tr_dynamic(str(_DISPOSITION_LABELS.get(
             str(item.get("triage_disposition") or ""),
             str(item.get("triage_disposition") or ""))))
-        self.item_chip.setText(disposition_name or i18n.tr('自动处理'))
-        self.item_chip.set_tone("info")
-        self.item_chip.setVisible(True)
-        for widget in (self.item_title, self.item_chip, self.item_body,
-                       self.evidence_body):
-            widget.setVisible(True)
+        self._set_meta(item)
         # 审计记录不是人工决定项：隐藏全部人工处置按钮，只留撤销。
         self._set_actions(source=False, task=False, decision=False,
                           suggestion=False, edit=False)
-        self.audit_revoke_button.setVisible(not self._busy)
-        self._sync_shortcut_hint()
+        self.audit_revoke_button.setVisible(True)
+        self.audit_revoke_button.setEnabled(not self._busy)
+        self.unify_button.setVisible(False)
+        self.ai_explain_button.setVisible(False)
         self.hint.setText(i18n.tr(
             '这是自动处理记录，仅供查看与撤销；不会作为人工决定项。'))
         self.conflict.setVisible(False)
@@ -2211,8 +1276,7 @@ class ReviewPanel(QWidget):
         after = str(item.get("triage_after_target") or "")
         current = str(item.get("target") or "")
         candidate_status = str(item.get("triage_candidate_status") or "")
-        parts = [f"<p><b>{_escape(i18n.tr('自动处理'))}{sep}</b>"
-                 f"{_escape(disposition_name)}</p>"]
+        parts = [_field(i18n.tr('自动处理') + sep, disposition_name)]
         if disposition == "verified_safe":
             # 证据核验安全：没有改动译文，也不该假装有 before/after。
             parts.append(f"<p>{_escape(i18n.tr('未修改译文（证据核验安全）'))}</p>")
@@ -2229,48 +1293,30 @@ class ReviewPanel(QWidget):
                 status = i18n.tr('已提交但已被修改')
             # 状态紧跟在处置之后、置于最上方：它是审计最关键的一句，不能被
             # 正文滚动区裁到下面看不见。
-            parts.append(f"<p><b>{_escape(i18n.tr('状态'))}{sep}</b>"
-                         f"{_escape(status)}</p>")
+            parts.append(_field(i18n.tr('状态') + sep, status))
         source = str(snap.get("source") or "")
         if source:
-            parts.append(self._block("原文", source))
+            parts.append(self._block("原文", _escape(source), source))
         if disposition != "verified_safe":
-            if before:
-                parts.append(self._block("处理前译文", before))
-            if after:
-                parts.append(self._block("处理后译文", after))
-            if current:
-                parts.append(self._block("当前译文", current))
+            for label, text in (("处理前译文", before), ("处理后译文", after),
+                                ("当前译文", current)):
+                if text:
+                    parts.append(self._block(label, _escape(text), text))
         self.item_body.setHtml("".join(parts))
-        # 审计要完整展示前/后/当前/状态：给正文更大的最小高度（普通短内容仍是自适应）。
-        evidence_lines = []
+        evidence = []
         for entry in item.get("triage_evidence") or []:
-            if not isinstance(entry, dict):
-                continue
-            detail = str(entry.get("detail") or "")
-            line = (f"<p><b>{_escape(i18n.tr('证据'))}{sep}</b>"
-                    f"{_escape(str(entry.get('kind') or ''))} · "
-                    f"{_escape(str(entry.get('ref') or ''))}")
-            if detail:
-                line += f" · {_escape(detail)}"
-            evidence_lines.append(line + "</p>")
-        who = i18n.tr(_ACTOR_TYPE_LABELS.get(
-            str(item.get("triage_actor_type") or ""),
-            str(item.get("triage_actor_type") or "")))
-        evidence_lines.append(f"<p><b>{_escape(i18n.tr('处置'))}{sep}</b>"
-                              f"{_escape(disposition_name)} · {_escape(who)}</p>")
+            if isinstance(entry, dict):
+                evidence.append(_field(i18n.tr('证据') + sep, " · ".join(
+                    str(entry.get(key)) for key in ("kind", "ref", "detail") if entry.get(key))))
         if item.get("triage_candidate_id"):
             state = i18n.tr('已提交') if committed else i18n.tr('未提交')
-            evidence_lines.append(f"<p><b>{_escape(i18n.tr('候选'))}{sep}</b>"
-                                  f"{_escape(str(item['triage_candidate_id']))} · "
-                                  f"{_escape(state)}</p>")
+            evidence.append(_field(i18n.tr('候选') + sep,
+                                   f"{item['triage_candidate_id']} · {state}"))
         if snap.get("summary"):
-            evidence_lines.append(f"<p><b>{_escape(i18n.tr('问题'))}{sep}</b>"
-                                  f"{_escape(str(snap['summary']))}</p>")
-        self._set_evidence("".join(evidence_lines))
-        self.audit_hint.setText("")
-        # 审计记录没有对应的可定位原文面板。
-        self._sync_source()
+            evidence.append(_field(i18n.tr('问题') + sep, str(snap["summary"])))
+        # 看审计记录就是来看依据的：直接展开。
+        self._set_evidence(evidence, opened=True)
+        self._sync_source()         # 审计记录没有对应的可定位原文
 
     def _emit_audit_revoke(self) -> None:
         if self._busy or not self._selected_audit_key:
@@ -2279,136 +1325,85 @@ class ReviewPanel(QWidget):
 
     def _render_detail_empty(self) -> None:
         self._set_item_title("")
+        self.item_meta.setText("")
         self.item_body.setHtml("")
-        self._set_evidence("")
-        self.audit_hint.setText("")
+        self._set_evidence([])
         self._selected_id = ""
         self._selected_audit_key = ""
-        self.audit_revoke_button.setVisible(False)
         self._set_actions(source=False, task=False, decision=False,
                           suggestion=False, edit=False)
         self.hint.setText("")
-        self.conflict.setVisible(False)
         self._sync_source()
 
     def _render_detail(self) -> None:
         self.selectionChanged.emit()
         if self._selected_audit_key:
+            self.content_scroll.widget().setVisible(True)
             self._render_audit()
             return
-        self.audit_revoke_button.setVisible(False)
         item = self.selected_item()
-        has = bool(item)
-        for widget in (self.item_title, self.item_chip, self.item_body,
-                       self.evidence_body):
-            widget.setVisible(has)
-        if not has:
-            self._set_item_title("")
-            self.item_body.setHtml("")
-            self._set_evidence("")
-            self.audit_hint.setText("")
-            self._set_actions(source=False, task=False, decision=False,
-                              suggestion=False, edit=False)
-            self.hint.setText("")
-            self.conflict.setVisible(False)
-            self._sync_source()
-            return
-        self._set_item_title(self._item_title(item))
-        chip_text = self._item_status(item)
-        self.item_chip.setText(chip_text)
-        tone = _SEVERITY_TONE.get(str(item.get("severity")), "info")
-        self.item_chip.set_tone("muted" if item.get("handled") else tone)
-        # 没有严重度文字的项不留一个只有颜色、没有字的芯片（颜色不是唯一信号）。
-        self.item_chip.setVisible(bool(chip_text))
-        if item.get("term_card"):
-            # 术语卡的重点是「哪些段还在用旧译法」，不是某一段的问题描述。
-            self.item_body.setHtml(self._term_html(item))
-            _evidence, _rich = self._evidence_html(item, _colon())
-            self._set_evidence(_evidence, rich=_rich)
-            self.audit_hint.setText("")
-            self._sync_source()
-            self._sync_buttons()
-            return
-        sep = _colon()
-        task_item = str(item.get("kind") or "") in _REVIEW_TASK_KINDS
-        task_copy = _localized_task_copy(item) if task_item else {}
-        # 工作区：问题 → 原文 / 当前译文 / 建议译文（各自独立的区块）。
-        problem_parts: list[str] = []
-        for label, key in (("问题", "summary"), ("原因", "reason"),
-                           ("说明", "explanation"), ("建议", "recommendation")):
-            value = str(item.get(key) or "").strip()
-            if value:
-                # 程序自有的确定性文案以中文为 i18n key，走 tr_dynamic 命中即本地化；
-                # 模型/文档文本查不到 key，原样保留（不会被改写）。
-                override = task_copy.get(key) if task_item else ""
-                value = override or i18n.tr_dynamic(value)
-            if value and not any(value in part for part in problem_parts):
-                muted = style_module.html_color("text-secondary", over="bg-surface")
-                problem_parts.append(
-                    f'<p style="font-size:12px;color:{muted};margin:4px 0;line-height:140%">'
-                    f"<b>{_escape(i18n.tr(label))}{sep}</b>{_escape(value)}</p>")
-        item_risk = item.get("risk") or {}
-        risk_reasons = list(item_risk.get("reasons") or [])
-        if risk_reasons:
-            muted = style_module.html_color("text-secondary", over="bg-surface")
-            reason_lines = "<br/>".join(
-                _escape(_risk_reason_line(reason)) for reason in risk_reasons)
-            problem_parts.append(
-                f'<p style="font-size:12px;color:{muted};margin:4px 0;line-height:140%">'
-                f"<b>{_escape(i18n.tr('风险原因'))}{sep}</b>{reason_lines}</p>")
-        # Keep the concise finding first, then prioritize bilingual reading;
-        # the complete explanation remains available below it in the same view.
-        summary = problem_parts[:1]
-        details = problem_parts[1:]
-        staged = (item.get("triage_candidate_id") and not item.get("triage_committed")
-                  and item.get("triage_candidate_status") == "pending")
-        if staged:
-            summary.append(self._block("状态", i18n.tr('仅暂存未采用')))
-        self.item_body.setHtml("".join(summary) + self._translation_html(item)
-                               + "".join(details))
-        # 证据检查器：术语参考 / 已记录决定 / 分组摘要；空则给说明，不留白。
-        _evidence, _rich = self._evidence_html(item, sep)
-        self._set_evidence(_evidence, rich=_rich)
-        self.audit_hint.setText("")
-        summary_a11y = _localized_finding_copy(item, "summary")
-        self.item_body.setAccessibleDescription(
-            " · ".join(value for value in (self._item_title(item), chip_text,
-                                          summary_a11y)
-                       if value))
+        self.content_scroll.widget().setVisible(bool(item))
+        self.audit_revoke_button.setVisible(False)
+        self.ai_explain_button.setVisible(bool(item))
         entity = self._entity_for(item)
         if entity:
             self.conflict.set_entity(entity, busy=self._busy)
         self.conflict.setVisible(bool(entity))
+        self.unify_button.setVisible(bool(entity))
+        if not item:
+            self._render_detail_empty()
+            return
+        self._set_item_title(self._item_title(item))
+        self._set_meta(item)
+        # 术语卡的重点是「哪些段还在用旧译法」，不是某一段的问题描述。
+        self.item_body.setHtml(self._term_html(item) if item.get("term_card")
+                               else self._finding_html(item, bool(entity)))
+        self._set_evidence(self._evidence_parts(item))
+        self.item_body.setAccessibleDescription(" · ".join(
+            value for value in (self.item_title.text(), self.item_meta.text(),
+                                _localized_finding_copy(item, "summary")) if value))
         self._sync_buttons()
         self._sync_source()
 
-    def _set_evidence(self, html: str, *, rich: bool = True) -> None:
-        """An empty inspector remains discoverable but gives reading space back.
+    def _finding_html(self, item: dict, entity: bool) -> str:
+        """问题（标题没写全时）→ 原文 / 当前译文 / 建议 → 原因和说明。"""
+        sep = _colon()
+        task_copy = _localized_task_copy(item)
+        parts: list[tuple] = []
+        said = [self.item_title.text()]
+        for label, key in (("问题", "summary"), ("原因", "reason"),
+                           ("说明", "explanation"), ("建议", "recommendation")):
+            # 程序自有的确定性文案以中文为 i18n key，走 tr_dynamic 命中即本地化；
+            # 模型/文档文本查不到 key，原样保留（不会被改写）。
+            raw = str(item.get(key) or "").strip()
+            value = (task_copy.get(key) or i18n.tr_dynamic(raw)) if raw else ""
+            if value and not any(value in text for text in said):
+                said.append(value)
+                parts.append((key, _field(i18n.tr(label) + sep, value), value))
+        # 只换一个词、理由也只有一句时，理由跟在「旧 → 新」后面，不另起一段。
+        note = next((value for key, _html, value in parts if key == "reason"), "")
+        if len(note) > NOTE_LIMIT or "<s>" not in self._suggestion_html(
+                item, str(item.get("suggested_target") or "").strip()):
+            note = ""
+        parts = [(key, html) for key, html, _value in parts if not (note and key == "reason")]
+        lead = "".join(html for key, html in parts if key == "summary")
+        rest = "".join(html for key, html in parts if key != "summary")
+        if (item.get("triage_candidate_id") and not item.get("triage_committed")
+                and item.get("triage_candidate_status") == "pending"):
+            lead += _field(i18n.tr('状态') + sep, i18n.tr('仅暂存未采用'))
+        if lead:
+            lead += _GAP
+        tail = self._block("建议", "", "") if entity else ""
+        return lead + self._translation_html(item, note) + rest + tail
 
-        ``rich`` is False when the only content is the same short segment count
-        the item title already shows: then the rail costs ~25% of the window to
-        repeat one line (#767), so it folds away until the user opens it.
-        """
-        populated = bool(html.strip())
-        self.evidence_area.setMinimumWidth(280 if populated else 180)
-        self.evidence_area.setMaximumWidth(320 if populated else 200)
-        self.evidence_body.setHtml(html or f"<p>{_escape(i18n.tr('此项目没有额外证据。'))}</p>")
-        self._evidence_rich = bool(rich and populated)
-        self._apply_evidence_visibility()
-
-    def _evidence_should_show(self) -> bool:
-        """The user's own choice wins; otherwise follow the content."""
-        if self._evidence_user_choice is not None:
-            return bool(self._evidence_user_choice)
-        return bool(self._evidence_rich or (self._pdf_ok and not self._pdf_closed))
-
-    def _apply_evidence_visibility(self) -> None:
-        if not hasattr(self, "evidence_area") or self.width() < 1000:
-            return  # 窄窗由 _apply_narrow_evidence 的互斥逻辑负责
-        show = self._evidence_should_show()
-        self.evidence_area.setVisible(show)
-        self.evidence_toggle.setChecked(show)
-        self.evidence_toggle.setText(i18n.tr('证据'))
+    def _set_evidence(self, parts: list[str], *, opened: bool = False) -> None:
+        """没有证据就没有这一行；有几条写在行末，点开才看。"""
+        self.evidence_toggle.setVisible(bool(parts))
+        self.evidence_toggle.set_value(i18n.tr_n('{v0} 条', len(parts), v0=len(parts)))
+        shown = bool(parts) and (opened or self._evidence_open)
+        self.evidence_toggle.setChecked(shown)
+        self.evidence_body.setHtml("".join(parts))
+        self.evidence_area.setVisible(shown)
 
     # ================= 原页 =================
     def set_pdf_job(self, job_id: str, state: dict | None = None) -> None:
@@ -2492,22 +1487,20 @@ class ReviewPanel(QWidget):
         self.note_edit.setVisible(decision or suggestion)
         item = self.selected_item() or {}
         self.style_rule_button.setVisible(str(item.get("category") or "") == "style")
-        if not (decision or suggestion or edit or task):
-            self._sync_shortcut_hint()
 
-    def _set_button_kind(self, button, kind: str, cache: str) -> None:
-        """只在层级真的变了时重新 polish（备注框每次输入都会走一遍这里）。"""
-        if getattr(self, cache, "") == kind:
+    @staticmethod
+    def _set_kind(button, kind: str) -> None:
+        """只在层级真的变了时重新 polish（说明框每次输入都会走一遍这里）。"""
+        if button.property("kind") == kind:
             return
-        style_module.set_button(button, kind)
-        icon_name = {"_apply_kind": "sparkles", "_edit_kind": "translate",
-                     "_confirm_kind": "check", "_review_kind": "shield-check",
-                     "_source_kind": "check-circle"}.get(cache)
-        if icon_name:
-            button.setIcon(icons.icon(icon_name, 16,
-                                     "text-on-accent" if kind == "primary"
-                                     else "text-secondary"))
-        setattr(self, cache, kind)
+        style_module.set_button(button, kind, large=True)
+        if button.property("iconName"):
+            style_module.set_button_icon(button, button.property("iconName"))
+
+    def _sync_unify(self) -> None:
+        """底栏的「统一 N 段译名」就是译名选择里的「确认」。"""
+        self.unify_button.setText(self.conflict.confirm_text())
+        self.unify_button.setEnabled(self.conflict.confirm_button.isEnabled())
 
     def _sync_buttons(self, *_args) -> None:
         item = self.selected_item()
@@ -2518,6 +1511,8 @@ class ReviewPanel(QWidget):
                               suggestion=False, edit=False)
             self.style_rule_button.setVisible(False)
             self.hint.setText("")
+            self._sync_unify()
+            self._sync_actions()
             return
         kind = str(item.get("kind") or "")
         index = item.get("segment_index")
@@ -2526,12 +1521,12 @@ class ReviewPanel(QWidget):
             self._set_actions(source=False, task=has_segment, decision=False,
                               suggestion=False, edit=has_segment)
             self.review_button.setText(i18n.tr("重新审校本段"))
-            self._set_button_kind(self.review_button, "secondary", "_review_kind")
-            self._set_button_kind(self.edit_button, "secondary", "_edit_kind")
+            self._set_kind(self.review_button, "secondary")
+            self._set_kind(self.edit_button, "secondary")
             for button in (self.edit_button, self.review_button, self.retranslate_button):
                 button.setEnabled(not self._busy)
             self.hint.setText("")
-            self._sync_shortcut_hint()
+            self._sync_actions()
             return
         task = kind in _REVIEW_TASK_KINDS
         source = (not task) and self._is_source_item(item)
@@ -2561,21 +1556,14 @@ class ReviewPanel(QWidget):
                         and (self._group_of(item) == "must" or not target_text
                              or completion_finding or staged or not decidable
                              or item.get("category") == "style"))
-        self._set_button_kind(
-            self.apply_button, "primary" if suggestion and not informational else "secondary", "_apply_kind")
-        self._set_button_kind(
-            self.edit_button, "primary" if edit_primary else "secondary", "_edit_kind")
-        self._set_button_kind(
-            self.confirm_button,
-            "primary" if (decision and not informational and not suggestion
-                          and not edit_primary and not term_conflict)
-            else "secondary", "_confirm_kind")
-        self._set_button_kind(self.review_button,
-                              "primary" if task and has_segment and not informational else "secondary",
-                              "_review_kind")
-        self._set_button_kind(self.confirm_source_button,
-                              "primary" if source and not informational else "secondary",
-                              "_source_kind")
+        for button, primary in (
+                (self.apply_button, suggestion and not informational),
+                (self.edit_button, edit_primary),
+                (self.confirm_button, decision and not informational and not suggestion
+                 and not edit_primary and not term_conflict),
+                (self.review_button, task and has_segment and not informational),
+                (self.confirm_source_button, source and not informational)):
+            self._set_kind(button, "primary" if primary else "secondary")
         if task:
             self.review_button.setText(i18n.tr({
                 "failed": "重试审校本段", "stale": "重新审校本段",
@@ -2593,7 +1581,6 @@ class ReviewPanel(QWidget):
             enabled and source and has_segment
             and self.source_confirm_box.isChecked()
             and bool(self.source_note_edit.text().strip()))
-        self._sync_shortcut_hint()
         if source:
             self.hint.setText(i18n.tr(
                 '这段在 OCR 清洗前后都疑似残片。请先回看 PDF 原页确认它确实是正文；'
@@ -2615,10 +1602,10 @@ class ReviewPanel(QWidget):
             self.hint.setText(i18n.tr('确认已解决或保留当前译文会结束此项，不会修改译文。'))
         else:
             self.hint.setText("")
+        self._sync_actions()
 
     def shortcut_handlers(self) -> dict:
-        """测试 / 调用方用：键位 → 动作。N=下一项 A=暂存建议 O=确认问题存在
-        C=确认已解决 K=保留当前译文 E=修改译文。"""
+        """测试 / 调用方用：操作 → 按下快捷键时做的事。"""
         return dict(self._shortcut_handlers)
 
     def _typing(self) -> bool:
@@ -2631,34 +1618,16 @@ class ReviewPanel(QWidget):
         # Disable it while typing so letters reach the editor in the first place.
         enabled = not self._typing()
         for key, shortcut in self._shortcuts.items():
-            shortcut.setEnabled(enabled and not self._hint_cells["review_" + key].isHidden())
+            shortcut.setEnabled(enabled and "review_" + key in self._live)
 
-    def _visible_index(self) -> int:
-        """当前列表行在 ``_visible`` 里的下标；分组标题行不算（返回 -1）。"""
-        row = self.list.currentRow()
-        seen = -1
-        for position in range(self.list.count()):
-            if self.list.item(position).data(Qt.ItemDataRole.UserRole):
-                seen += 1
-                if position == row:
-                    return seen
-        return -1
-
-    def _advance_to_next_item(self) -> None:
-        index = self._visible_index()
-        if 0 <= index + 1 < len(self._visible):
-            self.list.setCurrentRow(self._list_row(index + 1))
-
-    def _goto_next_item(self) -> None:
-        if self._typing():
-            return
-        self._advance_to_next_item()
+    def _step(self, by: int) -> None:
+        row = self.list.currentRow() + by
+        if 0 <= row < self.list.count():
+            self.list.setCurrentRow(row)
 
     def _next_item_id(self) -> str:
-        index = self._visible_index()
-        if 0 <= index + 1 < len(self._visible):
-            return str(self._visible[index + 1].get("id") or "")
-        return ""
+        row = self.list.currentRow() + 1
+        return str(self._visible[row].get("id") or "") if 0 < row < len(self._visible) else ""
 
     def consume_advance_hint(self) -> bool:
         """窗口层在**动作成功**后调用：前进到处置前记下的下一项。
@@ -2673,7 +1642,7 @@ class ReviewPanel(QWidget):
         """Keep the screen-reader description and live announcement in step (#897)."""
         detail = self.confirm_button.toolTip() or self.confirm_button.text()
         self.confirm_button.setAccessibleDescription(
-            f"{detail} ({self._hint_cells['review_confirm'].text()})")
+            f"{detail} ({components.key_hint_text('review_confirm')})")
         if armed:
             self.hint.setAccessibleName(message)
             self.hint.setAccessibleDescription(message)
@@ -2702,6 +1671,7 @@ class ReviewPanel(QWidget):
         self.confirm_button.setToolTip(
             i18n.tr('再点一次才会记录；确认不会修改译文。'))
         self.hint.setText(prompt)
+        self.hint.setVisible(True)
         self._sync_confirm_accessibility(armed=True, message=prompt)
         self._confirm_timer.start()
 
@@ -2719,6 +1689,7 @@ class ReviewPanel(QWidget):
             i18n.tr('当前译文已经满足这一项要求（不修改译文）'))
         if self._confirm_hint_before is not None:
             self.hint.setText(self._confirm_hint_before)
+            self.hint.setVisible(bool(self._confirm_hint_before))
             self._confirm_hint_before = None
         self._sync_confirm_accessibility(armed=False)
 
@@ -2774,21 +1745,17 @@ class ReviewPanel(QWidget):
 
     # 测试辅助
     def select_item_id(self, item_id: str) -> bool:
-        for attempt in range(2):
-            for position, item in enumerate(self._visible):
-                if item.get("id") == item_id:
-                    self.list.setCurrentRow(self._list_row(position))
-                    return True
-            # 目标不在展开的组里（例如跳到一条仅供参考的项）：展开它所在的组再找。
-            if attempt:
-                break
-            target = next((item for item in list(self._items) + list(self._handled)
+        """选中一项；它在别的组、或者被风险筛选挡住时，先换过去再选。"""
+        for _attempt in range(2):
+            row = self.list.row_of(item_id) if self._visible else -1
+            if row >= 0:
+                self.list.setCurrentRow(row)
+                return True
+            target = next((item for item in [*self._items, *self._handled]
                            if item.get("id") == item_id), None)
             if target is None:
-                break
-            key = self._group_of(target)
-            if self._expanded.get(key):
-                break
-            self._expanded[key] = True
-            self._rebuild_list()
+                return False
+            self._selected_id = item_id
+            self.risk_filter.choose("all")
+            self.show_group(self._group_of(target))
         return False

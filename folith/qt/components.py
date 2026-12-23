@@ -495,6 +495,7 @@ class KeyHintButton(style_module.ElideButton):
         if self._keycap_padding_px == padding:
             return
         self._keycap_padding_px = padding
+        # 从右到左时 Qt 自己把这段留白换到左边；键帽跟过去就行（``_place_key_hint``）。
         self.setStyleSheet(f"QPushButton {{ padding-right: {padding}px; }}")
 
     def sizeHint(self):  # noqa: N802 - Qt naming
@@ -516,7 +517,8 @@ class KeyHintButton(style_module.ElideButton):
     def _place_key_hint(self) -> None:
         hint = self.key_hint
         hint.adjustSize()
-        hint.move(max(0, self.width() - hint.width() - self._KEYCAP_GAP),
+        end = self.width() - hint.width() - self._KEYCAP_GAP
+        hint.move(self._KEYCAP_GAP if self.isRightToLeft() else max(0, end),
                   max(0, (self.height() - hint.height()) // 2))
         hint.raise_()
 
@@ -528,11 +530,17 @@ class KeyHintButton(style_module.ElideButton):
         super().showEvent(event)
         self._place_key_hint()
 
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().changeEvent(event)
+        if event.type() == event.Type.LayoutDirectionChange and hasattr(self, "key_hint"):
+            self._place_key_hint()
+
 
 class SearchBar(QLineEdit):
     """搜索框：前置放大镜、右侧快捷键提示（⌘K），聚焦或有内容时提示自动收起。"""
 
-    def __init__(self, placeholder: str = "", *, shortcut_scope: QWidget | None = None,
+    def __init__(self, placeholder: str = "", *, action: str = "search",
+                 shortcut_scope: QWidget | None = None,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("searchBar")
@@ -540,11 +548,11 @@ class SearchBar(QLineEdit):
         self.setClearButtonEnabled(True)
         self.addAction(icons.icon("search", 16, "text-muted"),
                        QLineEdit.ActionPosition.LeadingPosition)
-        self.hint = KeyHint("search", placeholder, self)
+        self.hint = KeyHint(action, placeholder, self)
         self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.textChanged.connect(self._sync_hint)
         # Qt 的 "Ctrl" 在 macOS 上就是 ⌘。
-        self._shortcut = QShortcut(platform_ui.shortcut("search"), shortcut_scope or self)
+        self._shortcut = QShortcut(platform_ui.shortcut(action), shortcut_scope or self)
         self._shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         self._shortcut.activated.connect(self.focus_and_select)
         self._sync_hint()
@@ -2515,7 +2523,7 @@ class Popover(QFrame):
         return super().close()
 
     def open_at(self, anchor: QWidget, *, align: str = "right", tether: bool = False,
-                flush: str = "") -> bool:
+                flush: bool = False) -> bool:
         """Show below ``anchor`` (above it near the screen bottom), clamped to its screen.
 
         ``align="right"`` lines up the right edges (toolbar buttons); ``"left"`` lines up
@@ -2525,6 +2533,9 @@ class Popover(QFrame):
         ``tether=True``: no gap — the popover grows out of the anchor's bottom edge.  The
         anchor gets ``tethered=true`` (QSS fills it with the popover's surface and squares
         its bottom corners) so the two read as one shape, and the popover unfolds downwards.
+
+        ``flush=True`` (with ``tether``): the popover's trailing edge — right in LTR, left in
+        RTL — always runs straight down from the anchor's, so it grows into the window.
         """
         if not popup_guard.is_foreground() or not popup_guard.owner_available(anchor):
             if self.isVisible():
@@ -2562,13 +2573,18 @@ class Popover(QFrame):
             # 对齐（画成一条直线，见 _tether_path），而不是把颈部夹窄。
             pad, reach = 9, theme_module.RADIUS["md"] + self.TETHER_FILLET
             tab_left, tab_right = origin.x() + inset, origin.x() + anchor.width() - inset
-            if flush == "right":
-                # 固定样式：卡片右边与上半截右边对齐成一条直线（顶栏最右的 ⓘ）。
+            rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+            if flush and rtl:
+                x = round(tab_left - pad)
+            elif flush:
+                # 固定样式：卡片末端与上半截末端对齐成一条直线（顶栏末端的 ⓘ）。
                 x = round(tab_right - target.width() + pad)
             elif tab_right > x + target.width() - pad - reach:
                 x = round(tab_right - target.width() + pad)
             elif tab_left < x + pad + reach:
                 x = round(tab_left - pad)
+            if screen is not None:      # 挪过以后仍要留在屏幕里（投影留白可以出去）
+                x = max(area.left() - pad, min(x, area.right() + 1 - target.width() + pad))
             target.moveLeft(x)
             self._neck = (tab_left - x, tab_right - x)
         # 从锚点那一侧滑出来：在锚点上方展开时，往上滑。

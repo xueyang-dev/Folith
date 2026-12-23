@@ -46,7 +46,8 @@ def _qt_sources() -> str:
         for name in ("views.py", "window.py", "dialogs.py", "theme.py",
                      "adapter.py", "prompts.py", "delivery_panel.py",
                      "library_view.py", "library_sidebar.py",
-                     "delivery_header.py", "file_tiles.py"))
+                     "delivery_header.py", "file_tiles.py",
+                     "workbench_header.py", "workbench_inspector.py", "review_layout.py"))
 
 
 def test_every_label_the_kit_references_exists():

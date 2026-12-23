@@ -943,6 +943,14 @@ def outline_mapping(job_id: str, state: dict, payload: dict | None = None) -> di
 
 
 
+def outline_pending_nodes(outline: dict, state: dict, mapping: dict) -> frozenset[str]:
+    """Outline nodes whose segments exist in the plan but are not translated yet."""
+    from folith import outline_anchor
+
+    return outline_anchor.pending_nodes(outline or {}, state or {}, mapping or {})
+
+
+
 def analyze_outline_recovery(job_id: str, config: Any, expected_fingerprint: str) -> dict:
     """Run one bounded, explicit model request and persist only validated candidates."""
     from folith import outline_anchor, outline_corrections, outline_recovery
@@ -6490,6 +6498,7 @@ __all__ = [
     'new_workbench_model',
     'normalize_ocr_backend',
     'outline_mapping',
+    'outline_pending_nodes',
     'outline_revision',
     'outline_structure_signature',
     'pause_job',

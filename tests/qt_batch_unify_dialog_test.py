@@ -419,6 +419,7 @@ class TestBatchUnifySignalChain:
         from PySide6.QtCore import SIGNAL
         window = client["window"]
         panel = window.workbench.review_panel
+        panel.tools.set_shown(True)     # 这几项只在审校页的「···」里
         count = panel.receivers(SIGNAL("batchUnifyRequested()"))
         assert count >= 1, (
             f"batchUnifyRequested 应至少有 1 个接收者，实际 {count}"
@@ -432,6 +433,7 @@ class TestBatchUnifySignalChain:
         """
         window = client["window"]
         panel = window.workbench.review_panel
+        panel.tools.set_shown(True)     # 这几项只在审校页的「···」里
         # 构造含两条满足默认勾选条件的实体（Emily 人名变体 + Ella 人名变体）的视图。
         entities = [
             {"source": "Emily", "observed_targets": ["艾米丽", "艾米莉"],
@@ -444,8 +446,8 @@ class TestBatchUnifySignalChain:
         qt_app.processEvents()
         # isVisible() 要求整个 widget 层级可见（批量统一按钮在未激活页签时为 False）；
         # 这里只检查按钮自身的 setVisible(True/False) 状态（即 !isHidden()）。
-        assert not panel.batch_unify_button.isHidden(), \
-            "batch_unify_button 在有2条符合条件的实体时应可见"
+        assert panel.batch_unify_action.isVisible(), \
+            "batch_unify_action 在有2条符合条件的实体时应可见"
 
     def test_button_not_visible_when_one_eligible(self, client, qt_app):
         """只有1条满足条件时按钮不可见（需要≥2条）。
@@ -454,6 +456,7 @@ class TestBatchUnifySignalChain:
         """
         window = client["window"]
         panel = window.workbench.review_panel
+        panel.tools.set_shown(True)     # 这几项只在审校页的「···」里
         entities = [
             {"source": "Emily", "observed_targets": ["艾米丽", "艾米莉"],
              "preferred_target": "艾米丽"},
@@ -461,8 +464,8 @@ class TestBatchUnifySignalChain:
         view = {"queue_items": [], "entities": entities, "readiness": {}}
         panel.apply(view, busy=False)
         qt_app.processEvents()
-        assert panel.batch_unify_button.isHidden(), \
-            "只有1条符合条件时 batch_unify_button 不应可见"
+        assert not panel.batch_unify_action.isVisible(), \
+            "只有1条符合条件时 batch_unify_action 不应可见"
 
     def test_button_visible_via_real_job_e2e(self, client, qt_app):
         """通过真实任务状态（磁盘 IO + 完整 adapter 管线）验证按钮可见。
@@ -505,9 +508,10 @@ class TestBatchUnifySignalChain:
 
         # panel.apply 经真实 view 渲染（非手写 dict）
         panel = window.workbench.review_panel
+        panel.tools.set_shown(True)
         panel.apply(view, busy=False)
         qt_app.processEvents()
 
-        assert not panel.batch_unify_button.isHidden(), (
-            "batch_unify_button 在有 2 条符合条件的实体（真实任务状态）时应可见"
+        assert panel.batch_unify_action.isVisible(), (
+            "batch_unify_action 在有 2 条符合条件的实体（真实任务状态）时应可见"
         )

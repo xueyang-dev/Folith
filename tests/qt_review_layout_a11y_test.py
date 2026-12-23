@@ -26,7 +26,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QColor, QPalette  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from folith.qt import components, flow_layout, i18n, style  # noqa: E402
+from folith.qt import i18n, style  # noqa: E402
 from folith.qt.review_panel import ReviewPanel  # noqa: E402
 
 LANGS = ("zh-CN", "en", "es", "ru", "ar", "de", "fr")
@@ -108,7 +108,7 @@ def _panel(*items):
 @pytest.mark.parametrize("theme", ("light", "dark"))
 def test_review_scroll_background_matches_workspace_with_contrasting_palette(qt_app, theme):
     style.apply_theme(qt_app, theme)
-    workspace_color = style.qcolor(style.theme_module.qa_surface_tokens(theme)["qa-workspace"])
+    workspace_color = style.qcolor(style.theme_module.tokens(theme)["bg-library"])
     # A platform palette can differ from the app's themed surfaces.
     palette = qt_app.palette()
     fallback = QColor("#1c1c1e" if theme == "light" else "#fafafa")
@@ -135,23 +135,29 @@ def test_review_scroll_background_matches_workspace_with_contrasting_palette(qt_
 
 
 @pytest.mark.parametrize("lang", ["zh-CN", "ar"])
-def test_review_panels_keep_gutters_and_inset_dividers(qt_app, lang):
+def test_review_panes_meet_without_gaps_and_text_keeps_its_margins(qt_app, lang):
+    """两块平面直接相接，没有卡片之间的缝；留白在里面，正文、证据、底栏同一条边。"""
     i18n.set_language(lang)
     panel = _panel(_item(decision_label="确认已解决"))
     try:
-        if not panel.evidence_area.isVisible():
-            panel.evidence_toggle.click()
+        panel.evidence_toggle.click()
         qt_app.processEvents()
-        areas = sorted([panel.queue_area, panel.workspace_area, panel.evidence_area],
-                       key=lambda area: area.x())
-        gap = areas[0].y() - panel.toolbar.geometry().bottom() - 1
-        assert gap > 0
-        for left, right in zip(areas, areas[1:]):
-            assert left.y() == right.y() and left.height() == right.height()
-            assert right.x() - left.geometry().right() - 1 == gap
-        for child in (panel.list, panel.action_bar, panel.evidence_body):
-            assert child.x() > 0
-            assert child.geometry().right() < child.parentWidget().width() - 1
+        left, right = sorted((panel.queue_area, panel.workspace_area), key=lambda area: area.x())
+        assert left.x() == 0 and right.x() == left.geometry().right() + 1
+        assert right.geometry().right() == panel.width() - 1
+        assert left.y() == right.y() == 0
+        rtl = lang == "ar"
+
+        def lead(widget) -> int:
+            """离这一栏起始边多远（从右到左时是右边）。"""
+            area = panel.workspace_area
+            x = widget.mapTo(area, widget.rect().topLeft()).x()
+            return area.width() - x - widget.width() if rtl else x
+
+        edges = {lead(widget) for widget in (
+            panel.item_body, panel.evidence_toggle, panel.ai_explain_button, panel.note_edit)}
+        assert len(edges) == 1 and edges.pop() >= 24
+        assert panel.list.x() > 0 and panel.list.geometry().right() < panel.queue_area.width() - 1
     finally:
         panel.close()
 
@@ -163,10 +169,9 @@ def test_panel_fits_the_default_window_in_every_ui_language(qt_app, lang):
     try:
         # 默认窗口 1180px；门槛留一点余量，确认长语言不再把最小宽度撑出去。
         assert panel.minimumSizeHint().width() <= WIDTH_LIMIT
-        # 左栏的组标题只有一行高，长语言也不会把面板撑宽。
-        group = panel._group_of(panel._items[0])
-        assert panel._group_buttons[group].height() <= 40
-        assert panel.list.minimumWidth() <= 300
+        # 左栏的行只有一行高，长语言也不会把面板撑宽。
+        assert all(row.height() <= 40 for row in panel.nav.values())
+        assert panel.queue_area.width() <= 300
         # 两个主按钮不能同时是实心主行动。
         assert [button for button in (panel.apply_button, panel.open_button,
                                       panel.confirm_button)
@@ -185,12 +190,33 @@ def test_style_finding_without_suggestion_prioritizes_edit(qt_app):
         panel.close()
 
 
-def test_action_row_uses_the_shared_wrapping_layout(qt_app):
-    assert components.FlowRow is flow_layout.FlowRow
+@pytest.mark.parametrize("lang", LANGS)
+def test_action_bar_moves_spare_actions_into_the_menu_instead_of_squeezing(qt_app, lang):
+    """底栏只有一行：窄的时候「确认已解决」「保留当前译文」先进「···」，回宽了再出来。"""
+    i18n.set_language(lang)
     panel = _panel(_item())
+    bar = panel.action_bar
+    spare = (panel.confirm_button, panel.preserve_button)
     try:
-        rows = panel.findChildren(flow_layout.FlowRow)
-        assert any(row.indexOf(panel.apply_button) >= 0 for row in rows)
+        panel.resize(1700, 760)
+        QApplication.processEvents()
+        assert not any(bar.overflow.holds(button) for button in spare)
+        assert all(button.width() >= button.sizeHint().width() for button in spare)
+        order = [bar._row.indexOf(button) for button in (
+            panel.preserve_button, panel.confirm_button, panel.edit_button, panel.apply_button)]
+        assert order == sorted(order) and order[-1] == bar._row.count() - 1, "实心按钮在最末端"
+        panel.resize(760, 760)
+        QApplication.processEvents()
+        assert all(bar.overflow.holds(button) for button in spare)
+        assert panel.apply_button.isVisible(), "实心按钮一直在外面"
+        bar.overflow.sync()
+        listed = [action.text().split("\t")[0] for action in bar.more_button.menu().actions()
+                  if action.isVisible()]
+        assert {button.text() for button in spare} <= set(listed)
+        assert {"review_confirm", "review_keep"} <= set(panel.live_actions()), "快捷键照旧"
+        panel.resize(1700, 760)
+        QApplication.processEvents()
+        assert not any(bar.overflow.holds(button) for button in spare)
     finally:
         panel.close()
 
@@ -234,7 +260,7 @@ def test_queue_keeps_the_full_problem_and_offers_it_as_a_tooltip(qt_app):
         assert len(item["summary"]) > 60
         assert item["summary"] in entry.toolTip()
         accessible = entry.data(Qt.ItemDataRole.AccessibleTextRole)
-        assert entry.text().startswith("第 4 段 · ")
+        assert "\n第 4 段" in entry.text()
         assert item["summary"] in accessible
     finally:
         panel.close()
@@ -281,24 +307,23 @@ def test_tab_order_follows_the_reading_order(qt_app):
             chain.append(widget)
         positions = [chain.index(target) for target in (
             panel.source_confirm_box, panel.source_note_edit, panel.note_edit,
-            panel.apply_button, panel.preserve_button)]
+            panel.previous_button, panel.next_button, panel.preserve_button,
+            panel.edit_button, panel.apply_button)]
         assert positions == sorted(positions)
     finally:
         panel.close()
 
 
-def test_keyboard_shortcut_hint_lists_every_binding(qt_app):
-    from folith.qt import components, platform_ui
+def test_action_bar_announces_every_binding(qt_app):
+    from folith.qt import platform_ui
 
     panel = _panel(_item())
     try:
-        caps = panel.shortcut_hint.findChildren(components.KeyHint)
-        assert len(caps) == 6
-        for action in ("review_next", "review_apply", "review_open",
-                       "review_confirm", "review_keep", "review_edit"):
-            assert platform_ui.shortcut_text(action) in [cap.text() for cap in caps]
+        name = panel.action_bar.accessibleName()
+        for action, _label in platform_ui.REVIEW_ACTIONS:
+            assert platform_ui.shortcut_text(action) in name
         assert set(panel.shortcut_handlers()) >= {
-            "next", "apply", "open", "confirm", "keep", "edit"}
+            "previous", "next", "apply", "open", "confirm", "keep", "edit"}
     finally:
         panel.close()
 
@@ -322,9 +347,9 @@ def test_english_filter_and_segment_frame_are_translated(qt_app):
     i18n.set_language("en")
     panel = _panel(_item())
     try:
-        labels = [button.text() for button in panel._group_buttons.values()]
+        labels = [row.text() for row in panel.nav.values()]
         assert any(label.startswith("Suggestion") for label in labels)
-        assert _first_card_text(panel).startswith("Segment 4 · ")
+        assert "\nSegment 4" in _first_card_text(panel)
     finally:
         panel.close()
 
@@ -450,17 +475,34 @@ def test_default_chinese_coverage_copy_is_byte_identical_to_core(qt_app):
             panel.close()
 
 
-def test_overview_labels_remain_readable_after_resize(qt_app):
-    from PySide6.QtWidgets import QLabel
+@pytest.mark.parametrize("lang", ["de", "ar"])
+def test_the_source_confirmation_wraps_instead_of_being_cut_off(qt_app, lang):
+    """要人确认的整句话在窄窗口里换行；不许撑出横向滚动，也不许裁掉半句。"""
+    i18n.set_language(lang)
+    panel = _panel(_item(finding_type="source_quality_gate"))
+    try:
+        panel.resize(720, 800)
+        for _ in range(4):
+            qt_app.processEvents()
+        box = panel.source_confirm_box
+        assert box.isVisible() and ("\n" in box.text() or lang == "ar"), "德语这句一行放不下"
+        assert " ".join(box.text().split()) == " ".join(box.accessibleName().split())
+        assert box.width() >= box.sizeHint().width() and box.height() >= box.sizeHint().height()
+        assert panel.content_scroll.horizontalScrollBar().maximum() == 0
+        box.setChecked(True)
+        assert box.isChecked()
+    finally:
+        panel.close()
 
+
+def test_group_rows_remain_readable_after_resize(qt_app):
     panel = _panel(_item())
     try:
         for width in (980, 1440):
             panel.resize(width, 800)
             qt_app.processEvents()
-            for key in ("must", "suggested", "auto", "reference"):
-                label = panel.overview.cell(key).findChild(QLabel, "statLabel")
-                assert label.text() == label.fullText()
-                assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
+            for key in ("must", "suggested", "reference"):
+                row = panel.nav[key]
+                assert row.text() and row.width() >= row.sizeHint().width()
     finally:
         panel.close()

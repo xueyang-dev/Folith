@@ -4457,7 +4457,9 @@ def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypa
     window.refresh_workbench()
     assert row_builds == ["rows"], row_builds
     assert bench.segment_row_text(1, 2) == "未提交的修改"
-    assert bench.segment_row_text(1, 0).startswith(("●", "⚠"))
+    from folith.qt.workbench_grid import MARK_ROLE
+
+    assert bench._segment_model.index(1, 0).data(MARK_ROLE) == "edit"
     assert changes == [(1, 1)]
 
     # 主题变了 → 整张网格按新主题重画。

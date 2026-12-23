@@ -97,6 +97,9 @@ def client(tmp_path, monkeypatch):
     app.processEvents()
     from folith.qt.selftest import open_job_and_wait
     open_job_and_wait(window, "toggle-window")
+    # 开关是审校页「···」菜单里的一行，和用户一样先到审校页。
+    window.workbench.show_page("review")
+    app.processEvents()
     yield {"window": window, "core": core, "app": app,
            "panel": window.workbench.review_panel}
 

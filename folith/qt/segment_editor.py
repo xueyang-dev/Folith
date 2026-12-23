@@ -13,11 +13,12 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRect, Qt, Signal
-from PySide6.QtGui import QBrush, QFontMetrics, QKeySequence, QTextCursor, QTextOption
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import (QFontMetrics, QKeySequence, QPainter, QPen, QTextCursor, QTextDocument,
+                           QTextOption)
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QLabel, QPlainTextEdit, QStyleOptionViewItem,
+    QHBoxLayout, QLabel, QPlainTextDocumentLayout, QPlainTextEdit, QStyleOptionViewItem,
     QTableView, QVBoxLayout, QWidget,
 )
 
@@ -30,6 +31,7 @@ from . import components
 from . import i18n
 from . import style as style_module
 from . import theme as theme_module
+from . import workbench_grid
 from .flow_layout import FlowRow
 
 
@@ -61,14 +63,12 @@ def cell_direction(text: str, language: str | None = None) -> Qt.LayoutDirection
             else Qt.LayoutDirection.LeftToRight)
 
 #: 普通行的高度（与表格默认行高一致）。
-ROW_HEIGHT = 26
+ROW_HEIGHT = workbench_grid.ROW_HEIGHT
 #: 展开行里，编辑框下面那一条（未保存提示与保存按钮）的**最小**高度。
 #: 实际高度按列宽动态计算：按钮折行后保存条会变高（见 InlineSegmentEditor.footer_height）。
 FOOTER_HEIGHT = 32
 #: 编辑框最少显示的行数：短句也要一眼看出"这里可以写"。
 MIN_EDITOR_LINES = 2
-#: 单元格内边距。
-CELL_PAD = 6
 
 
 def set_text_direction(edit, direction: Qt.LayoutDirection) -> None:
@@ -95,6 +95,49 @@ def set_text_direction(edit, direction: Qt.LayoutDirection) -> None:
 UNDO_HISTORY_LIMIT = 200
 
 
+class _ReadingLayout(QPlainTextDocumentLayout):
+    """让纯文本框按阅读行距（拉丁 1.5 / 中文 1.7，F6）排，和表格里画的字逐行对齐。
+
+    ``QPlainTextEdit`` 不理会块格式里的行高，所以选中一段时文字会往上收。Qt 画字、算光标、
+    点选位置之前都会先问 :meth:`blockBoundingRect`，在这里把每一行挪到
+    :func:`folith.qt.style.reading_layout` 会给的位置。
+    """
+
+    def __init__(self, document: QTextDocument) -> None:
+        super().__init__(document)
+        self._ratio = style_module.reading_line_height("")
+        document.contentsChanged.connect(self._measure)
+
+    def _measure(self) -> None:
+        self._ratio = style_module.reading_line_height(self.document().toPlainText())
+
+    def blockBoundingRect(self, block):  # noqa: N802 - Qt 命名
+        rect = super().blockBoundingRect(block)
+        if not block.isValid() or not block.isVisible():
+            return rect
+        layout, step = block.layout(), self._ratio * _font_pixels(self.document().defaultFont())
+        y = 0.0
+        for number in range(layout.lineCount()):
+            line = layout.lineAt(number)
+            if abs(line.y() - y) > 0.01:
+                line.setPosition(QPointF(line.x(), y))
+            y += max(step, line.height())
+        rect.setHeight(y)
+        return rect
+
+
+def use_reading_layout(edit: QPlainTextEdit) -> None:
+    """给 ``edit`` 换上按阅读行距排、没有边距的文档。"""
+    document = QTextDocument(edit)
+    document.setDefaultFont(edit.font())
+    layout = _ReadingLayout(document)
+    document.setDocumentLayout(layout)
+    document.setDocumentMargin(0)
+    edit.setDocument(document)
+    # Qt 只拿指针；Python 这边的对象要和编辑框活得一样久，否则一重排就访问已释放的内存。
+    edit._reading_document = (document, layout)
+
+
 class _TargetEdit(QPlainTextEdit):
     """译文编辑框：⌘↩ 交给工作台（保存并进入下一段），Esc 把焦点还给表格。
 
@@ -107,6 +150,7 @@ class _TargetEdit(QPlainTextEdit):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        use_reading_layout(self)
         self._undo_history: list[str] = []
         self._redo_history: list[str] = []
         self._tracked_text = ""
@@ -115,14 +159,8 @@ class _TargetEdit(QPlainTextEdit):
         self.document().contentsChanged.connect(self._record_text_change)
 
     def setPlainText(self, text: str) -> None:  # noqa: N802 - Qt 命名
-        """设文字时同时套上阅读行距（拉丁 1.5 / 中文 1.7，F6）。
-
-        必须在 setPlainText **之后**设块格式：它会把已有块格式重置掉。
-        程序化装载（切换段落、后台译文到达）是新基线，不当成可撤销的用户编辑。
-        """
+        """程序化装载（切换段落、后台译文到达）是新基线，不当成可撤销的用户编辑。"""
         super().setPlainText(text)
-        style_module.set_reading_line_height(
-            self.document(), style_module.reading_line_height(text))
         if not self._restoring:
             self._undo_history.clear()
             self._redo_history.clear()
@@ -169,8 +207,6 @@ class _TargetEdit(QPlainTextEdit):
         self._restoring = True
         try:
             super().setPlainText(text)
-            style_module.set_reading_line_height(
-                self.document(), style_module.reading_line_height(text))
         finally:
             self._restoring = False
         self._tracked_text = text
@@ -223,6 +259,43 @@ class _TargetEdit(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
+class _EditorFrame(QWidget):
+    """编辑框的圆角框：白底，有焦点时是 1.5px 强调色，没焦点时是浅一档的线。
+
+    样式表画不出 1.5px 的边，也算不准里面的字该落在哪，所以自己画。
+    """
+
+    LINE = 1.5
+
+    def __init__(self, edit: QPlainTextEdit) -> None:
+        super().__init__()
+        self.edit = edit
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(workbench_grid.TEXT_LEAD, workbench_grid.EDITOR_PAD_Y,
+                                  workbench_grid.TEXT_LEAD, workbench_grid.EDITOR_PAD_Y)
+        layout.addWidget(edit)
+        edit.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 命名
+        if event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            self.update()
+        return super().eventFilter(watched, event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self.edit.setFocus(Qt.FocusReason.MouseFocusReason)      # 点在留白上也是点编辑框
+        super().mousePressEvent(event)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
+        tokens = theme_module.tokens(style_module.current_theme())
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        inset = self.LINE / 2
+        painter.setPen(QPen(theme_module.qcolor(
+            tokens["accent" if self.edit.hasFocus() else "accent-border"]), self.LINE))
+        painter.setBrush(theme_module.qcolor(tokens["bg-library"]))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset), 8, 8)
+
+
 class InlineSegmentEditor(QWidget):
     """浮在表格视口上的编辑框 + 按需出现的保存条。"""
 
@@ -272,7 +345,9 @@ class InlineSegmentEditor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.edit, 1)
+        self.edit.setFrameShape(QPlainTextEdit.Shape.NoFrame)
+        self.frame = _EditorFrame(self.edit)
+        layout.addWidget(self.frame, 1)
         layout.addWidget(self.footer)
         self.footer.setVisible(False)
         self.hide()
@@ -280,6 +355,7 @@ class InlineSegmentEditor(QWidget):
         # 展开行的原文：只读、可选中（选中一个词即可「加入术语库」）。与编辑框同为
         # 视口上的浮层，由工作台按原文格摆放；表格本身在这一格不再画字。
         self.source_view = QPlainTextEdit(table.viewport())
+        use_reading_layout(self.source_view)
         self.source_view.setObjectName("inlineSource")
         self.source_view.setReadOnly(True)
         self.source_view.setFrameShape(QPlainTextEdit.Shape.NoFrame)
@@ -291,10 +367,6 @@ class InlineSegmentEditor(QWidget):
     def set_source(self, text: str) -> None:
         if self.source_view.toPlainText() != (text or ""):
             self.source_view.setPlainText(text or "")
-            # 原文栏与译文栏用同一套阅读行距，两栏基线才对得齐（F6）。
-            style_module.set_reading_line_height(
-                self.source_view.document(),
-                style_module.reading_line_height(text))
 
     def hide_all(self) -> None:
         if self.isHidden() and self.source_view.isHidden():
@@ -345,39 +417,30 @@ class InlineSegmentEditor(QWidget):
         self._sync_footer_height()
 
     def editor_height(self, width: int) -> int:
-        """编辑框按内容需要的高度（不含保存条）：用与编辑框相同的排版算一遍。
+        """圆角框按内容需要的高度（不含保存条）；``width`` 是框里文字的宽度。
 
-        行距走阅读口径（拉丁 1.5 / 中文 1.7，F6）：以前量的是字体的天然行距（1.2/1.4），
-        编辑框会比里面排出来的字矮，短句尤其明显。
+        行距走阅读口径（拉丁 1.5 / 中文 1.7，F6），与表格里同一段字排出来一样高。
         """
         text = self.edit.toPlainText() or " "
-        # 外壳的内边距与边框（见 style.py 的 QPlainTextEdit#targetEdit）。
-        chrome = 2 * (theme_module.SPACE["sm"] + 1)
-        inner_width = max(40, width - chrome)
-        measured = reading_height(text, self.edit.font(), inner_width)
+        measured = reading_height(text, self.edit.font(), width)
         ratio = style_module.reading_line_height(text)
-        pixels = _font_pixels(self.edit.font())
-        minimum = MIN_EDITOR_LINES * max(1, math.ceil(pixels * ratio))
-        return int(max(measured, minimum)) + chrome + 2
+        minimum = MIN_EDITOR_LINES * max(1, math.ceil(_font_pixels(self.edit.font()) * ratio))
+        return int(max(measured, minimum)) + 2 * workbench_grid.EDITOR_PAD_Y
 
 
-class WorkbenchRowDelegate(style_module.RowDelegate):
-    """在 :class:`RowDelegate` 之上：当前展开的那一行，原文整段换行、顶部对齐。"""
+class WorkbenchRowDelegate(workbench_grid.GridDelegate):
+    """在 :class:`~folith.qt.workbench_grid.GridDelegate` 之上：书写方向、全文定位的标记。"""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        # F6：网格正文的阅读行距绘制（style.RowDelegate.reading_text）默认**关闭**。
-        # 已实现并验证（术语高亮与字同源，偏差 <0.01px），但在整轮窗口测试里观察到
-        # 累积性的不稳定（长时间运行后偶发段错误）；为避免把风险带进 0.8.1，
-        # 这一层留作下一轮的 opt-in：`self.set_reading_text(True)` 即可开启，
-        # 同时行高测量要换成 style.reading_text_height()。当前行距生效范围见
-        # 编辑框（_TargetEdit.setPlainText）与阅读字体设置页。
-        self.active_row = -1
-        self.saved: dict[int, float] = {}
         #: 全文定位中的术语（term_highlight.Occurrences）；None 表示没有。
         self.focus = None
         self.source_language: str = ""
         self.target_language: str = ""
+
+    def direction_of(self, text: str, column: int) -> Qt.LayoutDirection:
+        lang = {1: self.source_language, 2: self.target_language}.get(column)
+        return cell_direction(text, lang)
 
     def paint(self, painter, option, index) -> None:  # noqa: N802 - Qt 命名
         super().paint(painter, option, index)
@@ -388,8 +451,8 @@ class WorkbenchRowDelegate(style_module.RowDelegate):
         position = bisect_left(found.positions, row)
         if position == len(found.positions) or found.positions[position] != row:
             return
-        if row == self.active_row and column == 1:
-            return  # 原文由浮层显示，浮层自己标注（见 WorkbenchView._decorate_current_row）
+        if row == self.active_row:
+            return  # 由浮层显示，浮层自己标注（见 WorkbenchView._decorate_current_row）
         from . import term_highlight
 
         text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
@@ -407,24 +470,20 @@ class WorkbenchRowDelegate(style_module.RowDelegate):
 
     def initStyleOption(self, option, index) -> None:  # noqa: N802 - Qt 命名
         super().initStyleOption(option, index)
-        if index.row() == self.active_row and index.column() == 1:
-            # 原文由可选中的浮层显示（见 InlineSegmentEditor.source_view），这里不画字。
+        column = index.column()
+        if index.row() == self.active_row and column in (1, 2):
+            # 原文、译文由浮层显示（见 InlineSegmentEditor），这里不画字。
             option.text = ""
             return
-        # 每一行都整段换行、顶部对齐（行高按较长的一方自适应，见 WorkbenchView）。
+        # 每一行都整段换行、顶部对齐（行高按较长的一方自适应）。译成阿拉伯语等从右往左的
+        # 语言时这一格按 RTL 排：右对齐、标点与括号随之镜像（试用反馈图 5）。
         option.features |= QStyleOptionViewItem.ViewItemFeature.WrapText
-        # 译成阿拉伯语等从右往左的语言：这一格按 RTL 排（右对齐、标点与括号随之镜像），
-        # 不是左对齐的 LTR 段落（试用反馈图 5）。AlignLeft 在 RTL 方向下会被翻成右对齐。
-        lang = self.source_language if index.column() == 1 else (
-            self.target_language if index.column() == 2 else None)
-        option.direction = cell_direction(str(option.text or ""), lang)
+        if column == 0:
+            option.direction = self._view.layoutDirection() if self._view else option.direction
+        else:
+            option.direction = self.direction_of(str(option.text or ""), column)
         option.displayAlignment = (Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         option.textElideMode = Qt.TextElideMode.ElideNone
-        share = self.saved.get(index.data(Qt.ItemDataRole.UserRole), 0.0)
-        if share:
-            colour = theme_module.qcolor(theme_module.tokens(style_module.current_theme())["success-soft"])
-            colour.setAlphaF(share)
-            option.backgroundBrush = QBrush(colour)
 
 
 def _font_pixels(font) -> float:
@@ -492,15 +551,6 @@ def _wrapped_height(text: str, metrics, width: int, pixels: int = 0) -> int:
     return lines * metrics.lineSpacing()
 
 
-def source_height(table: QAbstractItemView, text: str, width: int) -> int:
-    """原文在展开行里整段换行所需的高度。
-
-    与译文编辑框同一口径（阅读行距 1.5 / 1.7，F6）：两栏用不同的行距量高度，
-    展开行里就会一边松一边紧，基线对不齐。
-    """
-    return reading_height(text, table.font(), max(40, width - 2 * CELL_PAD - 10)) + 2 * CELL_PAD + 12
-
-
 def install_repositioning(table: QTableView, callback) -> None:
     """表格滚动、列宽变化、视口改变大小时重新摆放编辑框。"""
     table.verticalScrollBar().valueChanged.connect(lambda _value: callback())
@@ -521,5 +571,5 @@ def install_repositioning(table: QTableView, callback) -> None:
 
 __all__ = [
     "FOOTER_HEIGHT", "cell_direction", "set_text_direction", "InlineSegmentEditor", "ROW_HEIGHT", "WorkbenchRowDelegate",
-    "install_repositioning", "source_height",
+    "install_repositioning",
 ]

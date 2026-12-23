@@ -1,13 +1,12 @@
 """Opt-in Living Editorial Studio: Panoramic Office <-> Full Folith CAT Workbench."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QGridLayout, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .. import adapter, components, i18n, icons, stage, style, theme
+from .. import adapter, components, i18n, stage, style, theme
 from .chapter_map import ChapterMap
 from .editorial_desk import EditorialDesk
 from .inspector import LiveInspector
@@ -15,38 +14,22 @@ from .member import Member
 from .stage_adapter import build_stage_projection
 from .scene import StudioStage
 
-#: Fixed horizontal chrome of one Member seat (plaque padding, avatar, status
-#: dot and text margins).  ``Member`` paints the label in the remaining width;
-#: compacting must use the same budget so a narrow platform font does not flip
-#: the summary bar state right at a resize boundary (Linux 980px flake, OC-318).
-_MEMBER_TEXT_RESERVED = 72
-
 
 class _CompactBar(QWidget):
-    """Compact 5-member wooden desk strip shown when inspecting inside the CAT Workbench layer."""
+    """工作台顶栏里的五位成员：占步骤条的位置，放不下时收成一个下拉按钮。"""
 
     def __init__(self, desk: StudioDesk) -> None:
-        super().__init__(desk)
+        super().__init__()
         self.desk = desk
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(Member.HEIGHT)
         self.row = QHBoxLayout(self)
         self.row.setContentsMargins(0, 0, 0, 0)
-        self.row.setSpacing(0)
+        self.row.setSpacing(theme.SPACE["xs"])
 
     @property
     def members(self):
         return self.desk.members
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        if not self.desk.summary.isHidden():
-            return
-        tokens = theme.tokens(style.current_theme())
-        p = QPainter(self)
-        bg = theme.qcolor(tokens["bg-surface-subtle"])
-        p.fillRect(self.rect(), bg)
-        p.fillRect(0, 0, self.width(), 1, theme.qcolor(tokens["border-hairline"]))
-        p.fillRect(0, self.height() - 1, self.width(), 1, theme.qcolor(tokens["border-divider"]))
-        p.end()
 
 
 class StudioDesk(QWidget):
@@ -82,13 +65,15 @@ class StudioDesk(QWidget):
         self._panorama_narrow: bool | None = None
         outer.addWidget(self.panorama_host, 1)
 
-        # ---- Layer B: Compact 5-member strip (for Workbench layer) -------------
+        # ---- Layer B: the five members take the place of the step bar -----------
         self.bar = _CompactBar(self)
-        outer.addWidget(self.bar, 0)
+        self.header = bench.header
+        self.header.middle.layout().insertWidget(0, self.bar)
+        self.bar.hide()
 
         self.members: dict[str, Member] = {}
         self.summary = QPushButton(self.bar)
-        self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        style.set_button(self.summary, "secondary")
         self.menu = QMenu(self.summary)
         self.summary.setMenu(self.menu)
         components.enable_menu_enter(self.summary)
@@ -100,7 +85,7 @@ class StudioDesk(QWidget):
             member = Member(role, template, self.bar)
             member.present("—")
             self.members[role] = member
-            self.bar.row.addWidget(member, 1)
+            self.bar.row.addWidget(member)
             member.clicked.connect(lambda checked=False, key=role: self.visit(key))
             action = self.menu.addAction(member.text())
             action.setCheckable(True)
@@ -109,17 +94,15 @@ class StudioDesk(QWidget):
         self.bar.row.addWidget(self.summary)
 
         # ---- Shared top-bar navigation & workbench layer controls --------------
-        self.back_to_office = QPushButton(i18n.tr("返回编辑部"))
-        self.back_to_office.setIcon(icons.icon("chevron-left", 14, "text-secondary"))
-        style.set_button(self.back_to_office, "secondary", small=True)
+        # 返回箭头只有一个：在工作台里它回到编辑部，在编辑部里才回任务列表。
+        self.back_to_office = self.header.add_back(i18n.tr("返回编辑部"))
         self.back_to_office.clicked.connect(self.show_panorama)
         self.back_to_office.hide()
 
         self.edit = QPushButton(i18n.tr("编辑当前段"))
         style.set_button(self.edit, "secondary", small=True)
         self.edit.clicked.connect(self.edit_current)
-        header = bench.header_actions_bar.parentWidget().layout()
-        header.insertWidget(header.indexOf(bench.header_actions_bar), self.edit)
+        self.header.insert_tool(self.edit)
 
         self.editorial = EditorialDesk(self)
         self.rail = style.Surface(bench, elevation="flat")
@@ -141,17 +124,19 @@ class StudioDesk(QWidget):
         self.combo.setAccessibleName(i18n.tr("章节"))
         self.combo.setModel(self.chapters.model())
         self.expand = QPushButton(i18n.tr("章节"))
-        self.tools = QPushButton(i18n.tr("段落工具"))
-        self.tools.setCheckable(True)
-        header.insertWidget(header.indexOf(self.edit), self.tools)
-        for widget in (self.back_to_office, self.expand, self.combo):
-            bench.stage_bar.layout().insertWidget(1, widget)
-        for widget in (self.expand, self.tools):
-            style.set_button(widget, "secondary", small=True)
+        style.set_button(self.expand, "secondary", small=True)
+        # 右侧默认就是段落工具；按下这个图标换成总编桌。
+        self.desk_toggle = self.header.add_tool("book-open", i18n.tr("总编桌"))
+        self.desk_toggle.setCheckable(True)
+        # 章节跟着表格走：窄窗口没有左侧章节栏时，放在「全部段落」旁边。
+        for widget in (self.expand, self.combo):
+            bench.toolbar_bar.layout().insertWidget(
+                bench.toolbar_bar.layout().indexOf(bench.filter_button) + 1, widget)
 
         collapse.clicked.connect(lambda: self.collapse(True))
         self.expand.clicked.connect(lambda: self.collapse(False))
-        self.tools.toggled.connect(self.toggle_tools)
+        self.desk_toggle.toggled.connect(self.toggle_desk)
+        self.header.roomChanged.connect(self._fit)
         self.chapters.clicked.connect(lambda idx: self.jump(idx.row()))
         self.chapters.enteredChapter.connect(self.jump)
         self.combo.activated.connect(self.jump)
@@ -173,15 +158,6 @@ class StudioDesk(QWidget):
         bench.tabs.currentChanged.connect(self.follow)
         bench.segment_list.selectionModel().currentRowChanged.connect(self.sync_edit)
 
-        self.filter = style.ComboBox()
-        self.filter.setAccessibleName(i18n.tr("筛选"))
-        self.filter.setFixedWidth(104)
-        for i, (name, button) in enumerate(bench.status_buttons.items()):
-            self.filter.addItem(button.text(), name)
-            button.toggled.connect(lambda on, slot=i: on and self.filter.setCurrentIndex(slot))
-        self.filter.activated.connect(lambda i: bench.set_status_filter(self.filter.itemData(i)))
-        bench.toolbar_bar.layout().insertWidget(1, self.filter)
-
         previous = bench.details_button
         for button in (*self.members.values(), self.summary, self.chapters, bench.search_edit):
             QWidget.setTabOrder(previous, button)
@@ -190,6 +166,10 @@ class StudioDesk(QWidget):
     # ---- Layer switching (Living Studio Panorama <-> Full CAT Workbench) ---
     def in_panorama(self) -> bool:
         return self.enabled and self._panorama and self.bench.task_started()
+
+    def owns_primary(self) -> bool:
+        """全景和总编桌各有自己的主按钮，那时顶栏的按钮退成灰的。"""
+        return self.in_panorama() or (self.enabled and not self.editorial.isHidden())
 
     def show_panorama(self) -> None:
         """Close manuscript and smoothly return to the Living Editorial Studio panorama."""
@@ -261,24 +241,13 @@ class StudioDesk(QWidget):
         self.enabled = self._initial = enabled
         self._panorama = enabled
         self.bench.stage_bar.track.setVisible(not enabled)
-        self.filter.setVisible(enabled)
         b = self.bench
-        style.set_button(b.start_button, "secondary" if enabled else "primary")
-        b.start_button.setIcon(icons.icon("play", 16, "text-secondary" if enabled else "text-on-accent"))
         b.tabs.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored if enabled
                              else QSizePolicy.Policy.Preferred)
-        b.status_segments.setVisible(not enabled)
-        b.search_edit.setMinimumWidth(128 if enabled else 200)
-        for button in (b.find_replace_button, b.concordance_button, b.terms_button,
-                       b.outline_button, b.scope_button):
-            if not button.toolTip():
-                button.setToolTip(button.text())
-            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if enabled
-                                      else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.edit.hide()
         self.revision = None
         self._model_rows = None
-        self.tools.setChecked(False)
+        self.desk_toggle.setChecked(False)
         self._last_panorama = None
         self.stage.reset_task()
         self.setVisible(enabled)
@@ -294,10 +263,10 @@ class StudioDesk(QWidget):
         self.collapsed = value
         self.arrange()
 
-    def toggle_tools(self, checked: bool) -> None:
-        self.tools.setText(i18n.tr("返回总编桌") if checked else i18n.tr("段落工具"))
+    def toggle_desk(self, _checked: bool) -> None:
         self.arrange()
         self.bench._layout_translation_columns()
+        self.bench._sync_stage_action()
 
     def _layout_panorama(self, narrow: bool) -> None:
         if self._panorama_narrow == narrow:
@@ -347,9 +316,9 @@ class StudioDesk(QWidget):
             self.editorial.hide()
             self.combo.hide()
             self.expand.hide()
-            self.tools.hide()
+            self.desk_toggle.hide()
             self.edit.hide()
-            self.back_to_office.hide()
+            self.header.show_back(None)
             return
 
         # Workbench layer (or Classic Workbench when self.enabled is False)
@@ -358,19 +327,22 @@ class StudioDesk(QWidget):
         b._body.setStretchFactor(self, 0)
         b._body.setStretchFactor(b.workspace_grid, 1)
         b.tabs.show()
-        self.back_to_office.setVisible(active)
+        self.header.show_back(self.back_to_office if active else None)
+        # 成员在顶栏里，这一格只剩全景用。
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(0)
 
         translation = b.current_page_id() == "translate"
         narrow = width <= 980 or (not translation and width < 1240)
-        tools = translation and self.tools.isChecked()
-        self.tools.setVisible(active and translation and bool(b._all_rows))
+        desk = self.desk_toggle.isChecked()
+        self.desk_toggle.setVisible(active and bool(b._all_rows))
         single_chapter = self.chapters.model().rowCount() <= 1
         # Keep >= 660 px for the central CAT editor & toolbar: collapse the 224 px chapter rail
         # into the top-bar dropdown whenever width < 1280 or the book has only a single scope.
         drawer = (
             narrow or width < 1280 or single_chapter
             or (not translation and width < 1400)
-            or (translation and b.left_open()) or tools
+            or (translation and (b.left_open() or not desk))
         )
         self.combo.setVisible(active and drawer and not single_chapter)
         self.expand.setVisible(active and not drawer and self.collapsed)
@@ -380,7 +352,7 @@ class StudioDesk(QWidget):
             grid.removeWidget(self.editorial)
             grid.addWidget(self.editorial, 1 if narrow else 0, 1 if narrow else 2)
             self.editorial.arrange(narrow)
-        self.editorial.setVisible(active and not tools)
+        self.editorial.setVisible(active and desk)
         if self.enabled:
             self._fit()
 
@@ -606,13 +578,12 @@ class StudioDesk(QWidget):
         self._refresh_panorama()
 
     def _fit(self) -> None:
-        if self.in_panorama():
+        if not self.enabled or self.in_panorama():
             return
-        seat = max(1, self.width() // len(self.members))
-        compact = any(
-            button.fontMetrics().horizontalAdvance(button.text())
-            + _MEMBER_TEXT_RESERVED > seat
-            for button in self.members.values())
+        room = self.header.middle_room()
+        seats = [member.sizeHint().width() for member in self.members.values()]
+        width = sum(seats) + self.bar.row.spacing() * (len(seats) - 1)
+        compact = width > room
         for button in self.members.values():
             button.setVisible(not compact)
         self.summary.setVisible(compact)
@@ -622,16 +593,9 @@ class StudioDesk(QWidget):
             label = review.text() if review.attention else current.text()
             if self.summary.text() != label:
                 self.summary.setText(label)
-            height = 36
-        elif self.width() <= 940:
-            height = 48
-        else:
-            height = 54 if self.width() >= 1320 else 50
-        if self.bar.height() != height:
-            self.bar.setFixedHeight(height)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        if self.height() != height:
-            self.setFixedHeight(height)
+            width = min(self.summary.sizeHint().width(), max(1, room))
+        if self.bar.width() != width:
+            self.bar.setFixedWidth(width)
 
     def _stop_animations(self) -> None:
         stage = getattr(self, "stage", None)

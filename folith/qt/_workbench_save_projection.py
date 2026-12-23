@@ -10,7 +10,7 @@ import dataclasses
 import time
 from typing import Any
 
-from . import adapter, i18n
+from . import adapter, i18n, workbench_footer
 from . import _save_timing
 
 
@@ -120,6 +120,9 @@ def _apply_save_status(view, text: str) -> None:
     if getattr(view, "_save_status", "") == text:
         return
     view._save_status = text
+    workbench_footer.sync_save_state(view)      # 翻译页的底栏写着保存状态
+    if text and view.current_page_id() == "translate":
+        return                                  # 底栏已经说了，顶栏不用动，也不用重画
     if text:
         view.run_status.setVisible(True)
         view.run_status.set_state(tone=view.run_status.track.tone() or "idle",

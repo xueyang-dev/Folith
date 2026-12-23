@@ -51,7 +51,7 @@ def test_status_tones_resolve_in_every_theme():
 def test_cards_have_no_outline_in_the_stylesheet(name):
     qss = style.build_qss(name)
     for object_name in ("card", "headerCard", "sectionCard", "settingsGroup", "continueCard",
-                        "gridCard", "metricCard"):
+                        "metricCard"):
         rules = re.findall(r"QFrame#%s\b[^{]*\{([^}]*)\}" % object_name, qss)
         assert rules, object_name
         for body in rules:

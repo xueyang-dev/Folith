@@ -116,5 +116,5 @@ def test_review_button_drives_save_preview_select_apply_and_reopen(client, monke
         return QDialog.DialogCode.Rejected
 
     monkeypatch.setattr(concept_dialog.ConceptDecisionDialog, 'exec', drive)
-    window.workbench.review_panel.concept_button.click()
+    window.workbench.review_panel.concept_action.trigger()
     assert _pump(client['app'], 25, lambda: bool(done))

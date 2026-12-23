@@ -273,6 +273,7 @@ def _review_item(**overrides) -> dict:
         "source": "A long source sentence.", "target": "一段很长的译文。",
         "suggested_target": "更自然的建议译文。",
         "source_span": "", "target_span": "", "finding_type": "check",
+        "decision_label": "确认已解决",
     }
     base.update(overrides)
     return base
@@ -293,7 +294,7 @@ def _select_first_review_card(panel: ReviewPanel) -> None:
     # 工作台打开任务时已经 apply 过一次空视图，_initialised 已置位：分组不会
     # 像全新面板那样自动展开。逐组展开，直到第一张卡片出现。
     for key in GROUP_ORDER:
-        panel._focus_group(key)
+        panel.show_group(key)
         for row in range(panel.list.count()):
             if panel.list.item(row).data(Qt.ItemDataRole.UserRole):
                 panel.list.setCurrentRow(row)
@@ -301,8 +302,8 @@ def _select_first_review_card(panel: ReviewPanel) -> None:
     raise AssertionError("审校队列里没有卡片")
 
 
-def test_review_panel_can_be_980_wide_and_toggles_evidence(app, language):
-    """审校页自身能到 980：证据栏与译文工作区互斥切换。"""
+def test_review_panel_can_be_980_wide_with_evidence_open(app, language):
+    """审校页自身能到 980：证据在正文下面展开，两样同时看得见。"""
     panel = ReviewPanel()
     panel.resize(FULL_WINDOW, 900)
     panel.apply(_review_view(_review_item()))
@@ -321,7 +322,7 @@ def test_review_panel_can_be_980_wide_and_toggles_evidence(app, language):
         panel.evidence_toggle.click()
         _pump()
         assert panel.evidence_area.isVisibleTo(panel)
-        assert not panel.workspace_area.isVisibleTo(panel)
+        assert panel.workspace_area.isVisibleTo(panel)
     finally:
         panel.close()
         panel.deleteLater()
@@ -329,7 +330,7 @@ def test_review_panel_can_be_980_wide_and_toggles_evidence(app, language):
 
 
 def test_main_window_reaches_980_logical_px_on_the_review_page(tmp_path, monkeypatch, app):
-    """真实 MainWindow：审校页窗口最小宽度 ≤ 980，且 980 下证据面板可切换。"""
+    """真实 MainWindow：审校页窗口最小宽度 ≤ 980，且 980 下证据能展开。"""
     from folith.desktop import paths as desktop_paths
     from folith.qt import preferences, window as window_module
     from folith.qt.selftest import open_job_and_wait
@@ -374,12 +375,12 @@ def test_main_window_reaches_980_logical_px_on_the_review_page(tmp_path, monkeyp
         window.resize(980, 860)
         _pump(0.3)
         assert window.width() == 980, "窗口被夹到 %d，980 不可达" % window.width()
-        assert not panel.evidence_area.isVisibleTo(panel), "窄窗应默认收起证据栏"
+        assert not panel.evidence_area.isVisibleTo(panel), "证据默认收着"
         assert panel.workspace_area.isVisibleTo(panel)
         panel.evidence_toggle.click()
         _pump()
         assert panel.evidence_area.isVisibleTo(panel), "证据面板切换后应可见"
-        assert not panel.workspace_area.isVisibleTo(panel)
+        assert panel.workspace_area.isVisibleTo(panel)
         assert window.width() == 980, "证据栏切换不应把窗口撑宽"
     finally:
         window.timer.stop()

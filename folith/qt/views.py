@@ -15,17 +15,16 @@ from __future__ import annotations
 
 import dataclasses
 import time
+from types import SimpleNamespace
 from bisect import bisect_left
 from collections import OrderedDict, defaultdict
 
 from PySide6.QtCore import (QEvent, QItemSelection, QItemSelectionModel,
-                            QRect, QSize, QTimer, Qt, Signal)
+                            QSize, QTimer, Qt, Signal)
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
-    QGridLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidgetItem,
-    QMenu, QPlainTextEdit,
+    QHBoxLayout, QHeaderView, QLabel, QListWidgetItem, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableView, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
@@ -37,6 +36,7 @@ from ._workbench_projection_ui import (ProjectionDeferred as _ProjectionDeferred
                                         projection_tasks as _projection_tasks)
 from ._workbench_review_render import render_review as _render_review_page
 from . import adapter, locate_guard, render_guard
+from folith.application import workspace as _workspace
 from folith.application.delivery_plan import planned_outputs
 from folith.engine import tm_snapshot
 from folith.workbench_rows import DOMAINS as _DOMAIN_NAMES
@@ -50,6 +50,7 @@ from .delivery_page import DeliveryPage
 from .activity_panel import ActivityPanel
 from .cases_panel import CasesPanel
 from .followup_panel import FollowupPanel
+from .library_text import book_title
 from .outline_panel import OutlinePanel, reason_text as outline_reason_text
 from .pdf_panel import PdfPanel
 from .qa_panel import QAPanel
@@ -60,7 +61,6 @@ from .source_panel import SourcePanel
 from .terms_panel import TermsPanel
 from .setup_panel import TaskSetupPanel
 from .task_details_panel import TaskDetailsPanel
-from .stagebar import StageBar
 from . import stage as stage_model
 from . import status_voice
 from . import style as style_module
@@ -70,11 +70,11 @@ from .terminology_conflicts import (TERMINOLOGY_CONFLICT_KINDS,
                                     terminology_conflict_kind,
                                     terminology_conflict_label)
 from . import theme as theme_module
-from . import segment_assist, segment_lock_ui
-from . import note_save
+from . import segment_lock_ui
 from . import segment_editor
-from . import tm_propagation
+from . import workbench_footer, workbench_grid, workbench_inspector, workbench_toolbar
 from .segment_table import SegmentTableModel
+from .workbench_header import WorkbenchHeader
 from .style import Card
 
 DRAFT_AUTOSAVE_MS = 1500
@@ -357,7 +357,7 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
     return "running", _titled(latest or note)
 
 
-from .status_widgets import (CheckStatusButton, ClickableLabel,
+from .status_widgets import (CheckStatusButton, ClickableLabel,  # noqa: E402,F401
                              RoundTab, RunStatusGroup)
 
 # 任务库页在 library_view；窗口、脚本和测试一直从这里取这些名字。
@@ -388,7 +388,7 @@ class WorkbenchView(QWidget):
 
     #: 检查器的默认宽度；双击它左侧的分割条回到这个宽度。
     #: 右栏（检查器 / 检查与修复）的默认宽度：两者共用一个宽度，切换时网格不跳（模板 B）。
-    INSPECTOR_WIDTH = 360
+    INSPECTOR_WIDTH = workbench_inspector.WIDTH
     #: 文档结构面板上次是开还是关（客户端偏好，不写进任务目录）。
     OUTLINE_OPEN_KEY = "workspace/outline_open"
 
@@ -589,329 +589,41 @@ class WorkbenchView(QWidget):
         self._autosave.setInterval(DRAFT_AUTOSAVE_MS)
         self._autosave.timeout.connect(self.flush_draft)
 
-        # ---- 头部：两行 ------------------------------------------------------
-        #   第一行 = 身份与运行：返回 / 文件名 / 状态 / 运行说明 / 进度 / 动作
-        #   第二行 = 阶段步骤条（准备 → 翻译 → 审校 → 交付）
-        # 原来第二行是三个事实芯片（进度 / 审校 / 必须处理），它们各自用不同口径回答
-        # "现在怎么样"，互相对不上；这些事实现在是步骤条上每一步的一句状态，
-        # 全部来自 `stage.stage_view` 这一个出处。
-        # Golden Gate 统一工具栏：返回是一枚圆形按钮（文案作为提示与无障碍名称）。
-        self.back_button = QToolButton()
-        self.back_button.setObjectName("roundButton")
-        self.back_button.setText(i18n.tr('任务列表'))
-        self.back_button.setToolTip(i18n.tr('任务列表'))
-        self.back_button.setAccessibleName(i18n.tr('任务列表'))
-        self.back_button.setIcon(icons.icon("chevron-left", 16, "text-primary"))
-        self.back_button.setIconSize(QSize(16, 16))
-        self.back_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.back_button.clicked.connect(self.backRequested.emit)
-        # 文件名与运行时说明都用**可省略**标签：长文件名不能再把进度条和运行控制
-        # 挤出可视区（旧版是普通 QLabel，sizeHint 就是整串文字的宽度）。
-        self.title_label = style_module.ElideLabel("—")
-        self.title_label.setObjectName("workbenchTitle")
-        # 只给下限、**不给上限**：ElideLabel 是 Ignored 宽度策略，若再加上限，
-        # 布局把剩下的余量分不到它头上，就会回流给返回按钮和状态芯片（实测两者
-        # 被撑到 281px，像两个巨大的空按钮）。
-        self.title_label.setMinimumWidth(120)
-
-        def _icon_button(button: QPushButton, name: str, token: str = "text-secondary"):
-            button.setIcon(icons.icon(name, 16, token))
-            button.setIconSize(QSize(16, 16))
-            return button
-
-        self.start_button = _icon_button(QPushButton(i18n.tr('开始翻译')), "play", "text-on-accent")
-        style_module.set_button(self.start_button, "primary")
-        self.pause_button = _icon_button(QPushButton(i18n.tr('暂停')), "pause")
-        for button, signal in ((self.start_button, self.startRequested),
-                               (self.pause_button, self.pauseRequested)):
-            button.clicked.connect(signal.emit)
-        # #763: 破坏性的「取消任务」不再和「暂停」同形并排（误触风险），低频的
-        # 「重试当前步骤」一起收进顶栏的「更多」菜单；快捷键仍在「任务」菜单里。
-        self.cancel_action = QAction(icons.icon("stop", 16, "danger"),
-                                     i18n.tr('取消任务'), self)
-        self.cancel_action.setToolTip(
-            i18n.tr('停止当前任务；已完成的进度会保留，可以稍后继续'))
-        self.cancel_action.triggered.connect(self.cancelRequested.emit)
-        self.retry_action = QAction(icons.icon("refresh", 16, "text-secondary"),
-                                    i18n.tr('重试当前步骤'), self)
-        self.retry_action.setToolTip(i18n.tr('重新执行失败的步骤'))
-        self.retry_action.triggered.connect(self.retryRequested.emit)
-
-        # 审校动作：`review_selected_button` 跟当前选区绑定，留在筛选条；
-        # "审校全部段落"不再是头部常驻按钮，而是审校阶段由步骤条推荐的下一步。
-        self.review_selected_button = _icon_button(QPushButton(i18n.tr('审校所选段落')), "shield-check")
-        self.review_selected_button.setEnabled(False)
-        self.review_selected_button.clicked.connect(
-            lambda: self.reviewSelectedRequested.emit(self.selected_indexes()))
-
-        # 推荐的下一步：随阶段变化（重试失败的审校 / 处理问题 / 冻结并交付）。
-        # ElideButton：外语文案放不下时省略（"…"）并把完整文字放进悬停提示，
-        # 普通 QPushButton 只会把字裁掉（俄语实测少半句、数字看不见）。
-        self.stage_action_button = _icon_button(style_module.ElideButton(""), "arrow-right",
-                                                "text-on-accent")
-        style_module.set_button(self.stage_action_button, "primary")
-        # F1：这是顶栏里最宽的按钮，文案带数字（「继续处理 1 个必须处理的问题」），
-        # 它的 minimumSizeHint 直接决定工作台——进而窗口——的最小宽度，会把首页
-        # 也一起撑宽（俄语 1418px）。给一个上限，放不下时按钮自己省略（有完整提示）。
-        self.stage_action_button.setMaximumWidth(240)
-        self.stage_action_button.clicked.connect(self._run_stage_action)
-        self.stage_action_button.setVisible(False)
+        # ---- 顶栏：一行（见 workbench_header）--------------------------------
+        header = self.header = WorkbenchHeader()
+        self.back_button, self.title_label = header.back_button, header.title_label
+        self.stage_bar, self.run_status = header.stage_bar, header.run_status
+        self.progress, self.status_label = header.progress, header.run_status.line
+        self.privacy_badge = header.privacy_badge
+        self.check_button, self.check_tab = header.check_button, header.check_tab
+        self.details_button, self.details_tab = header.details_button, header.details_tab
+        self.header_more_button, self.header_more_menu = (
+            header.header_more_button, header.header_more_menu)
+        self.cancel_action, self.retry_action = header.cancel_action, header.retry_action
+        self.header_actions_bar, self.start_button = header.header_actions_bar, header.start_button
+        self.pause_button, self.stage_action_button = header.pause_button, header.stage_action_button
+        for signal, slot in (
+                (self.back_button.clicked, self.backRequested.emit),
+                (self.stage_bar.pageRequested, self.show_page),
+                (self.stage_bar.artifactRequested, self.revealRequested.emit),
+                (self.run_status.clicked, self.open_activity),
+                (header.activity_action.triggered, self.open_activity),
+                (self.privacy_badge.clicked, self.privacyBadgeClicked.emit),
+                (self.check_button.clicked, self._toggle_followup_drawer),
+                (self.details_button.clicked, self.open_details),
+                (self.start_button.clicked, self.startRequested.emit),
+                (self.pause_button.clicked, self.pauseRequested.emit),
+                (self.cancel_action.triggered, self.cancelRequested.emit),
+                (self.retry_action.triggered, self.retryRequested.emit),
+                (self.stage_action_button.clicked, self._run_stage_action)):
+            signal.connect(slot)
         self._stage_action: dict | None = None
-
-        # 运行状态组（进度 + 百分比 + 状态说明，点开运行记录）与「检查与修复」图标。
-        # `progress` 仍指向那根进度条（QProgressBar 同名接口），`status_label`
-        # 是状态组里那行说明：原先在左上角文件名下面，与进度隔着整个顶栏。
-        self.run_status = RunStatusGroup()
-        self.run_status.clicked.connect(self.open_activity)
-        self.progress = self.run_status.track
-        self.status_label = self.run_status.line
         # 正在进行的一次性操作（审校、交付、导出…），按任务记：顶栏状态组显示它，
         # 不再弹「请稍候」框。值是 {"message", "done", "total", "progress_text"}。
         self._operations: dict[str, dict] = {}
-        self.check_button = CheckStatusButton()
-        self.check_button.clicked.connect(self._toggle_followup_drawer)
-        self.details_button = QToolButton()
-        self.details_button.setObjectName("roundButton")
-        self.details_button.setIcon(icons.icon("info", 16, "text-secondary"))
-        self.details_button.setIconSize(QSize(16, 16))
-        self.details_button.setToolTip(i18n.tr('任务详情'))
-        self.details_button.setAccessibleName(i18n.tr('任务详情'))
-        self.details_button.clicked.connect(self.open_details)
-        # 任务详情：顶栏最右的 ⓘ（「更多」菜单撤掉了，2026-10-17 试用反馈）。任务开始后出现。
-        self.details_button.setVisible(False)
-        # 「检查与修复」图标：任务开始后常驻（有待处理项变色、带数字）。外面一圈留白，
-        # 展开卡片时那一圈画成「凸」字上半截。
-        self.check_tab = RoundTab(self.check_button)
-        self.check_tab.setVisible(False)
-        self.details_tab = RoundTab(self.details_button)
-        self.details_tab.setVisible(False)
-
-        # 运行控制单独放进一个零边距容器：全部隐藏时整组收掉，不留空槽位。
-        #
-        # F1（2026-11-04 审校）：顶栏这一组按钮是**整个窗口最小宽度的唯一成因**。
-        # 四个按钮横排时俄语界面把窗口撑到 1451px（1920×1080@150% 只有 1280）。
-        # 换成可折行的 FlowRow：放不下就折到第二行，最小宽度降到 874/1072/1123/1149，
-        # 四种语言都 ≤1280。交付页的四个按钮早就是这么排的（F1 证据见
-        # docs/ui-overhaul/10-f1-width-evidence.md）。
-        self.header_actions_bar = QWidget()
-        self.header_actions_bar.setContentsMargins(0, 0, 0, 0)
-        run_controls = components.FlowRow(self.header_actions_bar,
-                                          spacing=theme_module.SPACE["sm"], fill=False)
-        run_controls.setContentsMargins(0, 0, 0, 0)
-        for button in (self.start_button, self.pause_button, self.stage_action_button):
-            run_controls.addWidget(button)
-
-        identity_box = QWidget()
-        identity = QVBoxLayout(identity_box)
-        identity.setContentsMargins(0, 0, 0, 0)
-        identity.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        # The title elides; it must not keep the entire workbench above a
-        # narrow desktop width after the stage hints and run status compact.
-        identity_box.setMinimumWidth(120)
-        identity_box.setMaximumWidth(360)
-
-        self.stage_bar = StageBar()
-        self.stage_bar.pageRequested.connect(self.show_page)
-        self.stage_bar.artifactRequested.connect(self.revealRequested.emit)
-
-        header_card = QFrame()
-        header_card.setObjectName("unifiedToolbar")
-        # 顶栏的空白处（文件名、按钮之间）也能拖动窗口，像 macOS 的统一工具栏。
-        self._header_drag = components.WindowDragArea(header_card)
-        header_layout = QHBoxLayout(header_card)
-        header_layout.setContentsMargins(theme_module.SPACE["lg"], theme_module.SPACE["sm"],
-                                         theme_module.SPACE["lg"], theme_module.SPACE["sm"])
-        header_layout.setSpacing(theme_module.SPACE["md"])
-        header_layout.addWidget(self.back_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        header_layout.addWidget(identity_box, 1)
-        header_layout.addWidget(self.stage_bar, 2)
-        # 状态组带一个 stretch：顶栏宽度不够时 Qt 先压缩没有 stretch 的项，之前
-        # 它会被一路压到最小宽度 144——"Noch 9 offene Probleme" 只剩一截。给它一份
-        # 分配权重后，它与步骤条一起承担压缩，1440 宽下能拿到自己需要的宽度；
-        # 真放不下时由 StatusLineLabel 用省略号收尾。
-        header_layout.addWidget(self.run_status, 1, Qt.AlignmentFlag.AlignVCenter)
-        from .privacy_widgets import PrivacyBadge
-        self.privacy_badge = PrivacyBadge()
-        self.privacy_badge.setVisible(False)
-        self.privacy_badge.clicked.connect(self.privacyBadgeClicked.emit)
-        header_layout.addWidget(self.privacy_badge, 0, Qt.AlignmentFlag.AlignVCenter)
-        header_layout.addWidget(self.check_tab, 0, Qt.AlignmentFlag.AlignVCenter)
-        header_layout.addWidget(self.header_actions_bar, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.header_more_button = QToolButton()
-        self.header_more_button.setText(i18n.tr('更多'))
-        # "更多 ⌄": the chevron is the affordance that this is a menu, not a
-        # plain label (the text alone read like a link in the UI review).
-        self.header_more_button.setIcon(
-            icons.icon("chevron-down", 16, "text-secondary"))
-        self.header_more_button.setIconSize(QSize(14, 14))
-        self.header_more_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.header_more_button.setPopupMode(
-            QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.header_more_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.header_more_button.setAccessibleName(i18n.tr('更多'))
-        self.header_more_button.setToolTip(i18n.tr('更多任务操作'))
-        style_module.set_button(self.header_more_button, "plain", small=True)
-        self.header_more_menu = QMenu(self.header_more_button)
-        self.header_more_menu.addAction(self.cancel_action)
-        self.header_more_menu.addAction(self.retry_action)
-        self.header_more_button.setMenu(self.header_more_menu)
-        # W-84: Space opened this menu but Enter did not; open on both keys with
-        # one shared implementation (macOS and Windows get the same contract).
-        components.enable_menu_enter(self.header_more_button)
-        self.header_more_button.setVisible(False)
-        header_layout.addWidget(self.header_more_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        header_layout.addWidget(self.details_tab, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # ---- 翻译标签页 ----------------------------------------------------
-        self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText(i18n.tr('搜索原文、译文或段号…'))
-        # #765: the placeholder is short enough to fit 1280 px in every
-        # language; the full wording stays reachable.
-        self.search_edit.setToolTip(i18n.tr('搜索原文或译文，或输入段号'))
-        self.search_edit.setAccessibleName(i18n.tr('搜索原文、译文或段号'))
-        self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.textChanged.connect(self._filters_changed)
-
-        self.search_edit.addAction(
-            icons.icon("search", 16, "text-muted"),
-            QLineEdit.ActionPosition.LeadingPosition)
-        self.search_edit.setObjectName("searchField")
-
-        self.status_segments = style_module.SegmentedControl(
-            [(name, i18n.tr(name)) for name in STATUS_FILTER_VALUES])
-        self.status_segments.changed.connect(self.set_status_filter)
-        self.status_buttons: dict[str, QPushButton] = {
-            name: self.status_segments.button(name) for name in STATUS_FILTER_VALUES}
-
-        # 筛选收进一个菜单：六个条件同时放在工具条上放不下，也读不过来。
-        # 勾选多个时取交集（"含项目术语"且"原文质量问题"……）。
-        self.filter_button = QToolButton()
-        self.filter_button.setObjectName("toolbarButton")
-        self.filter_button.setText(i18n.tr('筛选'))
-        self.filter_button.setIcon(icons.icon("filter", 16, "text-secondary"))
-        self.filter_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.filter_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.filter_menu = QMenu(self.filter_button)
-        self.filter_actions: dict[str, QAction] = {}
-        for key, label in (("edited", '只看人工修改'), ("issues", '只看必须处理'),
-                           ("terms", '含项目术语'), ("tm", '使用了翻译记忆'),
-                           ("source_quality", '原文质量问题'), ("term_issues", '术语问题'),
-                           ("notes", '有批注')):
-            action = self.filter_menu.addAction(i18n.tr(label))
-            action.setCheckable(True)
-            action.toggled.connect(self._filters_changed)
-            self.filter_actions[key] = action
-        self.filter_menu.addSeparator()
-        clear = self.filter_menu.addAction(i18n.tr('清除全部筛选'))
-        clear.triggered.connect(self.clear_filters)
-        self.filter_button.setMenu(self.filter_menu)
-        self.only_edited_box = self.filter_actions["edited"]
-        self.only_issues_box = self.filter_actions["issues"]
-
-        toolbar = QHBoxLayout()
-        # 零边距：`QWidget()` 包装体的默认布局边距（macOS 上约 9–12px × 上下）
-        # 会让这一条带子凭空高 24px —— 表格因此要往下挪一整行的距离。
-        toolbar.setContentsMargins(0, 0, 0, 0)
-        toolbar.setSpacing(theme_module.SPACE["sm"])
-        # 搜索框给一个下限：窄窗时它是被压得最狠的控件，压到 164px 连"搜索原文或
-        # 译文"的占位文字都读不全。余量先由右侧的弹性占位让，再由它自己收。
-        # #765: the placeholder is now short enough to fit 184 px in every
-        # language; keeping the field at 200 px leaves the filter chips on one row.
-        self.search_edit.setMinimumWidth(200)
-        toolbar.addWidget(self.search_edit, 1)
-        toolbar.addWidget(self.status_segments)
-        # 「筛选」是一组新的开关，与左侧的状态分段控件之间给一组间距离（12px），
-        # 组内仍是 8px —— 三种控件挤在一起时，组边界是唯一的分组线索。
-        toolbar.addSpacing(theme_module.SPACE["xs"])
-        toolbar.addWidget(self.filter_button)
-        self.find_replace_button = QToolButton()
-        self.find_replace_button.setObjectName("toolbarButton")
-        self.find_replace_button.setText(i18n.tr('查找替换…'))
-        self.find_replace_button.setIcon(icons.icon("search", 16, "text-secondary"))
-        self.find_replace_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.find_replace_button.clicked.connect(self._request_find_replace)
-        toolbar.addWidget(self.find_replace_button)
-        # 语料检索（#149）：绑定与提示同源 platform_ui，右侧左栏展开。
-        self.concordance_button = QToolButton()
-        self.concordance_button.setObjectName("toolbarButton")
-        self.concordance_button.setCheckable(True)
-        self.concordance_button.setText(i18n.tr('语料检索'))
-        self.concordance_button.setIcon(icons.icon("book-open", 16, "text-secondary"))
-        self.concordance_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.concordance_button.setAccessibleName(i18n.tr('语料检索'))
-        self.concordance_button.setToolTip(
-            i18n.tr('在项目 TM 与任务中检索双语语料（{v0}）',
-                    v0=components.KeyHint.html("concordance")))
-        self.concordance_button.clicked.connect(
-            lambda checked: self.set_concordance_open(checked))
-        toolbar.addWidget(self.concordance_button)
-        # 术语：在左侧展开术语表（和 PDF 原页同一个位置、同样宽），不再是整页。
-        # 原页不在这里另放按钮：检查器的「原位置」就是它的入口（⌘⌥P 照旧）。
-        self.terms_button = QToolButton()
-        self.terms_button.setObjectName("toolbarButton")
-        self.terms_button.setCheckable(True)
-        self.terms_button.setText(i18n.tr('术语'))
-        self.terms_button.setIcon(icons.icon("file-sheet", 16, "text-secondary"))
-        self.terms_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.terms_button.setToolTip(i18n.tr('在左侧展开本任务的术语表'))
-        self.terms_button.clicked.connect(lambda checked: self.set_terms_open(checked))
-        self.terms_button.setVisible(False)
-        toolbar.addWidget(self.terms_button)
-        # 文档结构：与术语同一个位置、同一种开关；任务有大纲结构时才出现。
-        self.outline_button = QToolButton()
-        self.outline_button.setObjectName("toolbarButton")
-        self.outline_button.setCheckable(True)
-        # #765: the segment panel already has 段落结构; naming this one
-        # 结构 made two identical buttons on the same screen.
-        self.outline_button.setText(i18n.tr('文档结构'))
-        self.outline_button.setIcon(icons.icon("list", 16, "text-secondary"))
-        self.outline_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.outline_button.setToolTip(i18n.tr(
-            '在左侧展开文档结构（{v0}）', v0=components.KeyHint.html("outline")))
-        self.outline_button.clicked.connect(lambda checked: self.set_outline_open(checked))
-        self.outline_button.setVisible(False)
-        toolbar.addWidget(self.outline_button)
-        # 翻译范围：译前按页/章/节批量排除（issue #28）。它作用于整份文档，
-        # 所以放在文档级工具条上，而不是作用于选中段的右侧操作栏。
-        self.scope_button = QToolButton()
-        self.scope_button.setObjectName("toolbarButton")
-        self.scope_button.setText(i18n.tr('翻译范围…'))
-        self.scope_button.setIcon(icons.icon("eye-off", 16, "text-secondary"))
-        self.scope_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.scope_button.setToolTip(
-            i18n.tr('按页、章或节排除不需要翻译的内容：排除不产生模型调用，原文保留、随时可恢复'))
-        self.scope_button.clicked.connect(self.scopeRequested.emit)
-        self.scope_button.setVisible(False)
-        toolbar.addWidget(self.scope_button)
-        toolbar.addStretch(1)
-        # ⚠️ Qt 布局坑（macOS + QSS 主题实测）：QHBoxLayout 给 QLabel / QCheckBox
-        # 分配的槽位比控件自身的 sizeHint **窄**（复选框 110→99、"筛选"标签 24→22），
-        # 于是两颗复选框互相压住 3px —— "只看人工修改"的末字被下一颗的方框盖住。
-        # WA_LayoutUsesWidgetRect 让布局按控件整框分配，实测 shortfall 11px → 0。
-        # 只挂在这一条工具条上：设置页的复选框在竖排布局里，改全局会动那里已校准的高度。
-        # 未提交修改必须看得见："切换段落 / 筛选 / 任务都不丢稿"的承诺在这里兑现。
-        self.drafts_banner = QWidget()
-        self.drafts_banner.setObjectName("draftsBanner")
-        self.drafts_banner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        banner = QHBoxLayout(self.drafts_banner)
-        banner.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
-                                  theme_module.SPACE["md"], theme_module.SPACE["xs"])
-        self.drafts_label = QLabel("")
-        self.save_all_drafts_button = QPushButton(i18n.tr('全部保存'))
-        self.save_all_drafts_button.clicked.connect(self._save_all_drafts)
-        self.discard_all_drafts_button = QPushButton(i18n.tr('全部丢弃'))
-        style_module.set_button(self.discard_all_drafts_button, "plain")
-        self.discard_all_drafts_button.clicked.connect(self._discard_all_drafts)
-        banner.addWidget(self.drafts_label, 1)
-        banner.addWidget(self.discard_all_drafts_button)
-        banner.addWidget(self.save_all_drafts_button)
-        self.drafts_banner.setVisible(False)
-        self.toolbar_bar = QWidget()
-        self.toolbar_bar.setContentsMargins(0, 0, 0, 0)
-        self.toolbar_bar.setLayout(toolbar)
+        workbench_toolbar.build(self)
 
         self.segment_list = QTableView(self)
         self.segment_list.setObjectName("segmentGrid")
@@ -929,15 +641,16 @@ class WorkbenchView(QWidget):
         self.segment_list.setWordWrap(True)
         self.row_delegate = segment_editor.WorkbenchRowDelegate(self.segment_list)
         self.segment_list.setItemDelegate(self.row_delegate)
+        self.segment_list.setFrameShape(QFrame.Shape.NoFrame)
+        self.segment_list.setHorizontalHeader(workbench_grid.GridHeader(self.segment_list))
         self.segment_list.verticalHeader().setVisible(False)
-        self.segment_list.verticalHeader().setDefaultSectionSize(26)
-        self.segment_list.horizontalHeader().setHighlightSections(False)
+        self.segment_list.verticalHeader().setDefaultSectionSize(workbench_grid.ROW_HEIGHT)
         # #764: the 原文 / 译文 headers follow the reading edge — left in LTR,
         # right in RTL.  The segment-number column keeps its own centred look.
         self._apply_header_alignment()
         self.segment_list.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeMode.Fixed)
-        self.segment_list.setColumnWidth(0, 64)
+        self.segment_list.setColumnWidth(0, workbench_grid.NUMBER_WIDTH)
         self.segment_list.horizontalHeader().setSectionResizeMode(
             1, QHeaderView.ResizeMode.Stretch)
         self.segment_list.horizontalHeader().setSectionResizeMode(
@@ -978,436 +691,42 @@ class WorkbenchView(QWidget):
         self._height_resize.timeout.connect(lambda: self._schedule_row_heights(reset=True))
         self.segment_list.horizontalHeader().sectionResized.connect(self._columns_resized)
 
-        # ---- 右侧检查器 ----------------------------------------------------
-        # 检查器标题下的状态：圆点 + 同色文字（与任务卡、设置同一种状态样子）。
-        self.segment_status = components.StatusLabel(i18n.tr('尚未选择段落'), "idle", wrap=True)
-        self.fact_state = QLabel("—")
-        self.fact_review = QLabel("—")
-        self.fact_source = QLabel("—")
-        self.fact_terms = QLabel("—")
-        self.fact_excluded = QLabel("—")
-        for label in (self.fact_state, self.fact_review, self.fact_source,
-                      self.fact_terms, self.fact_excluded):
-            label.setWordWrap(True)
-
-        self.prev_button = _icon_button(QPushButton(i18n.tr('上一段')), "chevron-left")
-        self.next_button = _icon_button(QPushButton(i18n.tr('下一段')), "chevron-right")
-        self.prev_button.clicked.connect(lambda: self._step(-1))
-        self.next_button.clicked.connect(lambda: self._step(1))
-        # 保存条的三个按钮交给 FlowRow 折行（S3-01）：1280 逻辑 px 下英文
-        # "Discard changes / Save and next" 各占一行，文字完整；极端窄窗里单颗
-        # 按钮仍宽于整列时才会被裁，这类窗口已低于本任务的目标宽度。
-        self.discard_draft_button = QPushButton(i18n.tr('放弃修改'))
-        style_module.set_button(self.discard_draft_button, "plain")
-        self.discard_draft_button.setToolTip(
-            i18n.tr('删除这段未提交的草稿，编辑器回到当前已提交的译文'))
-        self.discard_draft_button.clicked.connect(
-            lambda: self.discardDraftRequested.emit(self._current_index))
-        self.copy_source_button = _icon_button(QPushButton(i18n.tr('复制原文到译文')), "copy", "text-secondary")
-        style_module.set_button(self.copy_source_button, "plain")
-        self.copy_source_button.clicked.connect(self._copy_source_to_target)
-        self.save_next_button = components.KeyHintButton(i18n.tr('保存并下一段'), "save_next")
-        self.save_next_button.setToolTip(i18n.tr('保存这一段并进入下一个待处理的段（{v0}）', v0=components.KeyHint.html("save_next")))
-        self.save_next_button.clicked.connect(self.save_and_next)
-        self.submit_button = components.KeyHintButton(i18n.tr('保存'), "save")
-        self.submit_button.setToolTip(i18n.tr('保存并提交这一段（{v0}）', v0=components.KeyHint.html("save")))
-        style_module.set_button(self.submit_button, "primary")
-        self.submit_button.clicked.connect(self._submit)
-        self.retranslate_button = _icon_button(QPushButton(i18n.tr('重译本段')), "sparkles", "text-secondary")
-        self.retranslate_button.setToolTip(i18n.tr('只重译这一段，并刷新它的审校状态'))
-        self.retranslate_button.clicked.connect(
-            lambda: self.retranslateRequested.emit(self._current_index))
-        self.exclude_button = _icon_button(QPushButton(i18n.tr('排除本段')), "eye-off", "text-secondary")
-        self.exclude_button.setToolTip(
-            i18n.tr('排除后本段从工作台移出，不进入译文与交付；原文与当前译文完整保留，可在「交付」页的已排除清单里恢复'))
-        self.exclude_button.clicked.connect(
-            lambda: self.excludeRequested.emit(self._current_index))
-        self.restore_button = _icon_button(QPushButton(i18n.tr('恢复原译')), "refresh", "text-secondary")
-        self.restore_button.setToolTip(i18n.tr('撤销这一段的人工修改，回到修改之前的译文；该段需要重新审校'))
-        self.restore_button.clicked.connect(
-            lambda: self.restoreRequested.emit(self._current_index))
-        self.restore_button.setVisible(False)
-        self.structure_button = _icon_button(QPushButton(i18n.tr('段落结构…')), "list", "text-secondary")
-        self.structure_button.setToolTip(
-            i18n.tr('改正原文、拆分、合并、插入或删除空段；可撤销最近一次结构操作'))
-        self.structure_menu = QMenu(self.structure_button)
-        self._structure_actions: dict[str, QAction] = {}
-        for key, label in (("source_edit", '修改原文…'), ("split", '拆分本段…'),
-                           ("merge", '与下一段合并…'), ("insert", '在其后插入空段'),
-                           ("delete", '删除空段')):
-            action = self.structure_menu.addAction(i18n.tr(label))
-            action.triggered.connect(
-                lambda _checked=False, op=key:
-                self.structureRequested.emit(op, self._current_index))
-            self._structure_actions[key] = action
-        self.structure_menu.addSeparator()
-        self.undo_structure_action = self.structure_menu.addAction(i18n.tr('撤销上一次结构操作'))
-        self.undo_structure_action.triggered.connect(
-            lambda _checked=False: self.structureRequested.emit("undo", self._current_index))
-        self.structure_button.setMenu(self.structure_menu)
-        self.view_source_button = _icon_button(QPushButton(i18n.tr('查看原位置')), "eye", "text-secondary")
-        self.view_source_button.setToolTip(i18n.tr('在 PDF 原页里定位并高亮这一段'))
-        self.view_source_button.clicked.connect(
-            lambda: self.show_source_location(self._current_index))
-        self.view_source_button.setVisible(False)
-        self.review_button = _icon_button(QPushButton(i18n.tr('审校本段')), "shield-check", "text-secondary")
-        self.review_button.clicked.connect(
-            lambda: self.reviewCurrentRequested.emit(self._current_index))
-
-
-        # 编辑框下面那一条：只在改过之后出现（未保存 / 放弃 / 保存并下一段 / 保存）。
-        self.target_edit = self.inline_editor.edit
-        self.target_edit.textChanged.connect(self._text_changed)
-        self.target_edit.commitAndNext.connect(self._commit_and_next)
-        self.target_edit.escaped.connect(self.segment_list.setFocus)
-        for button in (self.discard_draft_button, self.save_next_button, self.submit_button):
-            self.inline_editor.add_footer_button(button)
-
-        # 段落事实：与设置页同一套"标签在左、值在右"的小表（此前是右对齐标签列，
-        # 中文两字标签会浮在中间，值列起点还随标签长度跳）。
-        facts = QGridLayout()
-        facts.setContentsMargins(0, 0, 0, 0)
-        facts.setHorizontalSpacing(theme_module.SPACE["lg"])
-        facts.setVerticalSpacing(theme_module.SPACE["xs"])
-        for row_index, (name, value) in enumerate((
-                (i18n.tr("状态"), self.fact_state), (i18n.tr("审校"), self.fact_review),
-                (i18n.tr("来源"), self.fact_source), (i18n.tr("相关术语"), self.fact_terms))):
-            facts.addWidget(style_module.field_label(name), row_index, 0,
-                            Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-            facts.addWidget(value, row_index, 1)
-        facts.setColumnStretch(1, 1)
-
-        # ---- 右侧操作栏 ------------------------------------------------------
-        # 译文只在中间改；右栏回答"对选中的段落能做什么、它现在怎么样"。按钮作用于
-        # 表格里选中的行：选一行时是这一段的全部操作，选多行时只留能批量做的（审校）。
-        for button in (self.review_button, self.review_selected_button, self.retranslate_button,
-                       self.copy_source_button, self.restore_button, self.exclude_button,
-                       self.structure_button, self.view_source_button):
-            style_module.set_button(button, "secondary")
-            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        style_module.set_button(self.review_button, "secondary")
-        self.review_button.setIcon(icons.icon("shield-check", 16, "accent"))
-        style_module.set_button(self.exclude_button, "danger")
-        self.exclude_button.setIcon(icons.icon("eye-off", 16, "danger"))
-        # 「AI 点评」挨着「审校本段」，并用一句话说清两者的区别：审校会改变审校
-        # 状态，点评只给建议（此前它是"需要注意"里一个蓝色链接，名字和审校分不清）。
-        self.analyze_button = _icon_button(QPushButton(i18n.tr('AI 点评本段')), "sparkles", "text-secondary")
-        style_module.set_button(self.analyze_button, "secondary")
-        self.analyze_button.setToolTip(
-            i18n.tr('让模型指出这一段值得注意的翻译取舍（最多 3 条，一次模型调用）；只给建议，不改变审校状态'))
-        self.analyze_button.clicked.connect(self._request_analysis)
-        self.review_hint = QLabel(i18n.tr('审校会更新这一段的审校状态；点评只给建议。'))
-        self.review_hint.setObjectName("hint")
-        self.review_hint.setWordWrap(True)
-        self.analyze_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-        self.selection_title = QLabel(i18n.tr('尚未选择段落'))
-        self.selection_title.setObjectName("cardTitle")
-
-        # 看 → 查 → 改 → 记：译者处理一段的顺序（见 segment_assist）。
-        self.attention_list = segment_assist.AttentionList()
-        self.attention_list.preserveRequested.connect(
-            lambda item: self.findingResolveRequested.emit(
-                [str(item.get("finding_id") or "")], adapter.RESOLVE_PRESERVED,
-                "工作台：保留当前译文"))
-        self.attention_list.acceptRequested.connect(
-            lambda item: self.suggestionApplyRequested.emit(item, "工作台：采用建议译文"))
-        self.attention_list.locateRequested.connect(self._locate_decision)
-        self.attention_list.analyzeRequested.connect(self._request_analysis)
+        # ---- 右侧栏 --------------------------------------------------------
         self._analyzing_index = -1
-        self.term_list = segment_assist.TermList()
-        self.term_list.insertRequested.connect(self._insert_into_target)
-        self.term_list.hovered.connect(self._hover_term)
-        self.term_list.activated.connect(self.focus_term)
-        self.term_list.editRequested.connect(self.termEditRequested.emit)
         self._hover = None
         self._decision_marks: dict = {}    # 决策痕迹的高亮（叠在术语标注之上）
         self._term_focus = None            # term_highlight.Occurrences
         self._term_counts: dict[str, int] = {}
         self._term_count_key: tuple = ()
-        self.term_add_button = _icon_button(QPushButton(i18n.tr('加入术语库…')), "plus",
-                                            "text-secondary")
-        self.term_add_button.setToolTip(
-            i18n.tr('先在原文或译文里选中词语，再点这里；也可以直接填写'))
-        self.term_add_button.clicked.connect(self._request_term_add)
-        self.context_view = segment_assist.ContextView()
-        self.context_view.jumpRequested.connect(self.select_segment)
-        self.note_box = segment_assist.NoteBox()
-        self.note_box.saveRequested.connect(self._save_note)
         self._notes: dict[str, dict] = {}
-        self._note_saver = note_save.NoteSaveController(self)
-        self.tm_box = segment_assist.TMCandidateBox()
-        self.tm_box.insertRequested.connect(self._insert_tm_candidate)
-        self.candidate_box = segment_assist.CandidateBox()
-        self.candidate_box.adoptRequested.connect(self.candidateAdoptRequested.emit)
-        self.candidate_box.discardRequested.connect(self.candidateDiscardRequested.emit)
-        self.ask_box = segment_assist.AskAgentBox()
-        self.ask_box.askRequested.connect(
-            lambda question: self.askAgentRequested.emit(self._current_index, question))
-        for button in (self.term_add_button,):
-            style_module.set_button(button, "secondary")
-            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-        inspector = Card()
-        inspector_layout = QVBoxLayout(inspector)
-        inspector_layout.setContentsMargins(theme_module.SPACE["lg"], theme_module.SPACE["md"],
-                                            theme_module.SPACE["lg"], theme_module.SPACE["md"])
-        inspector_layout.setSpacing(theme_module.SPACE["sm"])
-        # 标题 + 上一段 / 下一段：窄栏或长语言里按钮折到标题下面一行，而不是被挤出去。
-        title_row = components.FlowRow(spacing=theme_module.SPACE["xs"])
-        inspector_layout.addLayout(title_row)
-        self.selection_title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        nav_pair = QWidget()
-        nav_pair.setObjectName("transparent")
-        nav = QHBoxLayout(nav_pair)
-        nav.setContentsMargins(0, 0, 0, 0)
-        nav.setSpacing(theme_module.SPACE["xs"])
-        nav.addWidget(self.prev_button, 1)
-        nav.addWidget(self.next_button, 1)
-        title_row.addWidget(self.selection_title)
-        title_row.addWidget(nav_pair)  # 上一段 / 下一段 总是挨在一起，要折就一起折
-        inspector_layout.addWidget(self.segment_status)
-        self.segment_status.setWordWrap(True)
-        self.segment_status.setMinimumHeight(self.segment_status.fontMetrics().lineSpacing() * 2)
-
-        # 操作固定在上方；数量会变的注意事项、术语与前后文在下方有界滚动，
-        # 切换段落不再把操作按钮推走（P4 验证切片；无问题时仍隐藏注意标题）。
-        def tool(button: QPushButton, label: str, tip: str, kind: str = "secondary") -> QPushButton:
-            button.setText(label)
-            style_module.set_button(button, kind, small=True)
-            button.setToolTip(tip)
-            button.setAccessibleName(tip.split("：")[0].split("（")[0])
-            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            return button
-
-        for button, tip in ((self.copy_source_button, i18n.tr('复制原文到译文')),
-                            (self.restore_button, self.restore_button.toolTip()),
-                            (self.structure_button, self.structure_button.toolTip()),
-                            (self.view_source_button, self.view_source_button.toolTip()),
-                            (self.exclude_button, self.exclude_button.toolTip())):
-            label = {self.copy_source_button: i18n.tr('复制原文'),
-                     self.restore_button: i18n.tr('恢复原译'),
-                     # #765: the toolbar's structural button now reads 文档结构;
-                     # this one must say what it structures.
-                     self.structure_button: i18n.tr('段落结构'),
-                     self.view_source_button: i18n.tr('原位置'),
-                     self.exclude_button: i18n.tr('排除')}[button]
-            full = {self.copy_source_button: i18n.tr('复制原文到译文'),
-                    self.restore_button: i18n.tr('恢复原译'),
-                    self.structure_button: i18n.tr('段落结构…'),
-                    self.view_source_button: i18n.tr('查看原位置'),
-                    self.exclude_button: i18n.tr('排除本段')}[button]
-            tool(button, label, f"{full}：{tip}" if tip and tip != full else full,
-                 "danger" if button is self.exclude_button else "secondary")
-        tool(self.review_button, i18n.tr('审校'),
-             i18n.tr('审校本段：正式审校这一段，会更新它的审校状态'))
-        tool(self.review_selected_button, i18n.tr('审校所选'),
-             i18n.tr('审校所选段落'))
-        tool(self.analyze_button, i18n.tr('点评'), self.analyze_button.toolTip())
-        tool(self.retranslate_button, i18n.tr('重译'),
-             i18n.tr('重译本段：只重译这一段，并刷新它的审校状态'))
-
-        # 一个共用输入框：写一句要求点「重译」，或者问一个问题点「提问」。
-        self.assist_input = QLineEdit()
-        # 空状态就是说明书：告诉用户可以先选中一句再直接打字（见 eventFilter）。
-        self.assist_input.setPlaceholderText(i18n.tr('选中一句，直接输入问题或重译要求…'))
-        self.assist_input.setToolTip(i18n.tr('选中一句后直接输入问题或重译要求'))
-        self.assist_input.setAccessibleName(i18n.tr('AI 指令输入'))
-        self.assist_retranslate = QPushButton(i18n.tr('按要求重译'))
-        self.assist_ask = QPushButton(i18n.tr('提问'))
-        for button in (self.assist_retranslate, self.assist_ask):
-            style_module.set_button(button, "secondary", small=True)
-
-        def send_suggestion() -> None:
-            text = self.assist_input.text().strip()
-            if text:
-                # 生成的是一个持久化候选；预览与采用在右栏的候选卡片里完成。
-                self.suggestRequested.emit(self._current_index, text)
-
-        def send_question() -> None:
-            text = self.assist_input.text().strip()
-            if text:
-                self.ask_box.input.setText(text)
-                self.ask_box._ask()
-
-        self.assist_retranslate.clicked.connect(send_suggestion)
-        self.assist_ask.clicked.connect(send_question)
-        self.assist_input.returnPressed.connect(send_suggestion)
-        self.ask_box.input.setVisible(False)
-        self.ask_box.button.setVisible(False)
-
-        def add_button_row(layout, *widgets) -> None:
-            # 放得下就一行等分铺满，放不下就折行：操作台永远不会把按钮挤出右边。
-            row = components.FlowRow()
-            layout.addLayout(row)
-            for widget in widgets:
-                widget.setSizePolicy(QSizePolicy.Policy.Expanding, widget.sizePolicy().verticalPolicy())
-                row.addWidget(widget)
-
-        # 只对单独一段有意义的部分：选多段时整组收起。
-        self.single_segment_section = QWidget()
-        single = QVBoxLayout(self.single_segment_section)
-        single.setContentsMargins(0, 0, 0, 0)
-        single.setSpacing(theme_module.SPACE["sm"])
-        self.attention_label = style_module.SectionLabel(i18n.tr('需要注意'))
-        self.attention_label.setObjectName("attentionHeading")
-        self.segment_ops_section = QWidget()
-        ops = QVBoxLayout(self.segment_ops_section)
-        ops.setContentsMargins(0, 0, 0, 0)
-        ops.setSpacing(theme_module.SPACE["xs"])
-        ops.addWidget(style_module.SectionLabel(i18n.tr('段落操作')))
-        # F12：常驻动作只留三四个。「排除」是不可逆操作里最重的一个，原来又常驻、
-        # 又用危险色、窄窗时独占一整行；收进「更多」菜单（确认框仍然会拦一次）。
-        self.segment_more_button = QToolButton()
-        # #765: it used to be unstyled blue text next to three outlined capsules.
-        self.segment_more_button.setObjectName("segmentMore")
-        self.segment_more_button.setText(i18n.tr('更多'))
-        self.segment_more_button.setIcon(icons.icon("chevron-down", 14, "text-secondary"))
-        self.segment_more_button.setIconSize(QSize(14, 14))
-        self.segment_more_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.segment_more_button.setPopupMode(
-            QToolButton.ToolButtonPopupMode.InstantPopup)
-        more_menu = QMenu(self.segment_more_button)
-        exclude_action = more_menu.addAction(icons.icon("eye-off", 16, "danger"),
-                                             i18n.tr('排除本段…'))
-        exclude_action.setToolTip(self.exclude_button.toolTip())
-        exclude_action.triggered.connect(self.exclude_button.click)
-        # 旧的 exclude_button 只保留成"动作的宿主"（测试与既有调用点仍然点它），
-        # 它不再挂在任何布局里：一旦被 show 就会变成顶层窗口，所以由菜单动作负责
-        # 启用态与文案，按钮本身永远隐藏。
-        self.exclude_action = exclude_action
-        # 按钮本身挂到工作台上并永久隐藏：它不再属于任何布局，但必须有一个 QObject
-        # 父级，否则会变成顶层窗口（既会被 conftest 的"无父窗口"守门抓，也会在
-        # 销毁顺序上出问题）。
-        self.exclude_button.setParent(self)
-        self.exclude_button.setVisible(False)
-        self.segment_more_button.setMenu(more_menu)
-        segment_lock_ui.install(self)
-        components.enable_menu_enter(self.segment_more_button)
-        self.segment_more_button.setToolTip(i18n.tr('更多段落操作'))
-        tm_propagation.install(self)
-        add_button_row(ops, self.copy_source_button, self.restore_button,
-                       self.structure_button, self.view_source_button,
-                       self.segment_more_button)
-        single.addWidget(self.segment_ops_section)
-        inspector_layout.addWidget(self.single_segment_section)
-
-        inspector_layout.addWidget(style_module.SectionLabel(i18n.tr('AI 操作')))
-        add_button_row(inspector_layout, self.review_button, self.review_selected_button,
-                       self.analyze_button, self.retranslate_button)
-        # #765: the input owns a full row.  Sharing one FlowRow with the two
-        # buttons left it ~150 px wide, so the placeholder and any real
-        # instruction were both cut off.
-        self.assist_row = QWidget()
-        assist = QVBoxLayout(self.assist_row)
-        assist.setContentsMargins(0, 0, 0, 0)
-        assist.setSpacing(theme_module.SPACE["xs"])
-        assist.addWidget(self.assist_input)
-        assist_actions = QHBoxLayout()
-        assist_actions.setContentsMargins(0, 0, 0, 0)
-        assist.addLayout(assist_actions)          # attach before filling
-        assist_actions.addStretch(1)               # right-aligned
-        assist_actions.addWidget(self.assist_retranslate)
-        assist_actions.addWidget(self.assist_ask)
-        self.assist_input.setMinimumWidth(160)
-        self.assist_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        inspector_layout.addWidget(self.assist_row)
-        # The two result boxes share one zero-spacing holder: empty, they take no room.
-        results = QWidget()
-        results_layout = QVBoxLayout(results)
-        results_layout.setContentsMargins(0, 0, 0, 0)
-        results_layout.setSpacing(0)
-        results_layout.addWidget(self.candidate_box)
-        results_layout.addWidget(self.ask_box)
-        inspector_layout.addWidget(results)
-
-        self.segment_extra_section = QScrollArea()
-        self.segment_extra_section.setObjectName("segmentReferences")
-        self.segment_extra_section.setWidgetResizable(True)
-        self.segment_extra_section.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.segment_extra_section.viewport().setAutoFillBackground(False)
-        self.segment_extra_section.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        # 填满操作按钮下方的剩余高度（随窗口伸缩），不再固定 360 px：大屏不浪费，
-        # 外层滚动只在窗口矮到装不下最小高度时才出现，平时只有这一层滚动。
-        self.segment_extra_section.setMinimumHeight(180)
-        self.segment_extra_section.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                                 QSizePolicy.Policy.Expanding)
-        self.segment_extra_section.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.segment_extra_section.setAccessibleName(" / ".join(
-            i18n.tr(label) for label in ('需要注意', '术语', '翻译记忆', '前后文', '批注')))
-        self.segment_extra_section.setAccessibleDescription(
-            i18n.tr('滚动查看本段的注意事项、术语、翻译记忆、前后文和批注。'))
-        references = QWidget()
-        references.setObjectName("segmentReferencesBody")
-        references.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        # The scroll area must grow its content instead of squeezing reference
-        # widgets below their natural heights (which clips term button text).
-        for widget in (self.attention_list, self.term_list, self.context_view, self.note_box):
-            widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        extra = QVBoxLayout(references)
-        extra.setContentsMargins(0, 0, 0, 0)
-        extra.setSpacing(theme_module.SPACE["sm"])
-        extra.addWidget(self.attention_label)
-        extra.addWidget(self.attention_list)
-        self.term_heading = style_module.SectionLabel(i18n.tr('术语'))
-        extra.addWidget(self.term_heading)
-        extra.addWidget(self.term_list)
-        extra.addWidget(self.term_add_button)
-        extra.addWidget(self.tm_box)
-        # 前后文：平时网格里相邻的行就是前后文（整段显示之后这一节是重复的）；
-        # 只有筛选 / 搜索让相邻行不再相邻时才出现。
-        self.context_heading = style_module.SectionLabel(i18n.tr('原文中的前后文'))
-        extra.addWidget(self.context_heading)
-        extra.addWidget(self.context_view)
-        extra.addWidget(style_module.SectionLabel(i18n.tr('批注')))
-        extra.addWidget(self.note_box)
-        extra.addStretch(1)
-        self.segment_extra_section.setWidget(references)
-        # setWidget() enables autoFillBackground on its child. Its Base palette
-        # stays light on macOS even in our dark theme, obscuring pale text.
-        references.setAutoFillBackground(False)
-        # 「段落事实」只是把顶上那行状态再说一遍：来源并进状态行，这一节不再单独占位。
-        inspector_layout.addWidget(self.segment_extra_section, 1)
-        self.review_hint.setVisible(False)
-        self.multi_hint = QLabel(i18n.tr('按住 {v0} 或 {v1} 点选可以多选；批量操作会作用于所有选中的段落。', v0=platform_ui.modifier_text(Qt.KeyboardModifier.ShiftModifier), v1=platform_ui.modifier_text(Qt.KeyboardModifier.ControlModifier)))
-        self.multi_hint.setObjectName("hint")
-        self.multi_hint.setWordWrap(True)
-        self.multi_hint.setVisible(False)
-        inspector_layout.addWidget(self.multi_hint)
-        # 多选时参考区隐藏，由这段弹性空白把内容顶到上方；单选时剩余高度都给参考区。
-        inspector_layout.addStretch(0)
-
-        # 检查器的内容比小屏更高（实测 minimumSizeHint ≈609pt）：直接塞进 splitter 会把主窗口的
-        # 最小高度顶到 902pt——在 1440×900 的 Mac 上（可用高度约 875pt）窗口装不下，窗口底部的
-        # 动作栏（打开任务/删除任务/提交）会被挤出屏幕，等于主流程不可用。套一层无边框滚动区后，
-        # 窗口可以缩进屏幕内，检查器内部滚动，控件仍然全部可达（见 R63 证据）。
-        inspector_scroll = QScrollArea()
-        inspector_scroll.setWidgetResizable(True)
-        inspector_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        inspector_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        inspector_scroll.viewport().setAutoFillBackground(False)
-        inspector_scroll.setWidget(inspector)
-        components.scroll_fade(inspector_scroll)
+        self.target_edit = self.inline_editor.edit      # 右侧栏的菜单要把快捷键挂在它上面
+        inspector_scroll = workbench_inspector.build(self)
+        self.target_edit.textChanged.connect(self._text_changed)
+        self.target_edit.commitAndNext.connect(self._commit_and_next)
+        self.target_edit.escaped.connect(self.segment_list.setFocus)
+        self._build_editor_footer()
 
         # 拖拽有 4px 死区、Esc 撤销、双击把那一栏恢复默认宽度；原页拖得太窄就收起。
         translation_split = components.ResizeSplitter(Qt.Orientation.Horizontal, self)
         self.right_panel = components.PanelSlot(inspector_scroll)
         self._inspector_width = self.INSPECTOR_WIDTH
-        # 段落表放在一张卡片上（E 层次 v2）：表格本身透明，卡片给出圆角面和投影，
-        # 与右侧检查器同一层级，不再是"一块带发丝线的白板 + 一块阴影卡"两种材质。
-        self.grid_card = style_module.Surface(object_name="gridCard")
+        # 左边一整栏是白底：工具栏、表格、底栏同宽，右侧栏从顶栏下面直接开始。
+        self.grid_card = QWidget()
+        self.grid_card.setObjectName("gridCard")
+        self.grid_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         grid_layout = QVBoxLayout(self.grid_card)
-        grid_layout.setContentsMargins(0, theme_module.SPACE["xs"], 0, theme_module.SPACE["xs"])
+        grid_layout.setContentsMargins(0, 0, 0, 0)
         grid_layout.setSpacing(0)
-        grid_layout.addWidget(self.segment_list)
+        grid_layout.addWidget(self.toolbar_bar)
+        grid_layout.addWidget(self._build_term_focus_bar())
+        grid_layout.addWidget(self.drafts_banner)
+        grid_layout.addWidget(self.segment_list, 1)
+        self.word_bar = workbench_footer.build(self)
+        grid_layout.addWidget(self.word_bar)
         translation_split.addWidget(self.grid_card)
         translation_split.addWidget(self.right_panel)
         translation_split.setStretchFactor(0, 1)
         translation_split.setStretchFactor(1, 0)
-        # 检查器 400（原 460）：它是**编辑当前一段**的面板，不该比段落列表还宽。
-        # 旧值下窗口缩到 940 宽时 splitter 给出 [455, 460] —— 右侧比左侧还宽，
-        # 而左侧正是用户要扫的段落表。列表给一个最小宽度，保证它先拿到空间。
         translation_split.setSizes([860, self.INSPECTOR_WIDTH])
         self.grid_card.setMinimumWidth(360)
         self.translation_split = translation_split
@@ -1419,32 +738,9 @@ class WorkbenchView(QWidget):
 
         translation_page = QWidget()
         translation_layout = QVBoxLayout(translation_page)
-        translation_layout.setContentsMargins(0, 8, 0, 0)
-        translation_layout.setSpacing(8)
-        translation_layout.addWidget(self.toolbar_bar)
-        translation_layout.addWidget(self._build_term_focus_bar())
-        translation_layout.addWidget(self.drafts_banner)
+        translation_layout.setContentsMargins(0, 0, 0, 0)
+        translation_layout.setSpacing(0)
         translation_layout.addWidget(self.translation_split, 1)
-        # 字数统计：底栏一行（整份进度 + 当前段 / 所选段），点「详情」看分项。
-        self.word_bar = QWidget()
-        word_layout = QHBoxLayout(self.word_bar)
-        word_layout.setContentsMargins(theme_module.SPACE["xs"], 0, 0, 0)
-        word_layout.setSpacing(theme_module.SPACE["md"])
-        # 字数只有一处：底栏左边这一行本身可点，点开浮窗看分项与当前段 / 所选段
-        # （acceptance-feedback 第 4 条：去掉右下角的「字数统计…」与右侧那行）。
-        self.word_total_label = ClickableLabel("")
-        self.word_total_label.setObjectName("wordTotal")
-        self.word_total_label.setToolTip(i18n.tr('字数统计'))
-        self.word_total_label.clicked.connect(self._show_word_count)
-        self.word_selection_label = QLabel("")
-        self.word_selection_label.setObjectName("hint")
-        self.word_selection_label.setWordWrap(True)
-        word_layout.addWidget(self.word_total_label)
-        self.word_pending_label = QLabel()
-        self.word_pending_label.setObjectName("hint")
-        word_layout.addWidget(self.word_pending_label)
-        word_layout.addStretch(1)
-        translation_layout.addWidget(self.word_bar)
         self._word_count_key: tuple = ()
         self._word_count = None
         # 没有段落时正文只放一段说明：空表格 + 空检查器看起来像加载失败，
@@ -1540,6 +836,9 @@ class WorkbenchView(QWidget):
         # 但它自己的标签栏不显示——导航由头部的阶段步骤条承担（见 `show_page`）。
         self.tabs = QTabWidget()
         self.tabs.tabBar().setVisible(False)
+        # macOS 样式给标签容器的外框留 6px：布局会让它往上盖住顶栏的底边线。
+        self.tabs.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
+        self.tabs.setDocumentMode(True)
         self.tabs.setIconSize(QSize(16, 16))
         # QTabWidget takes the widest hidden page's minimumSizeHint (the review
         # panel), even when that page is not active. Let the surrounding layout
@@ -1600,6 +899,7 @@ class WorkbenchView(QWidget):
         self.terms_panel.conflictsRequested.connect(self._open_terminology_conflicts)
         self.terms_panel.mergeRequested.connect(self.terminologyMergeRequested.emit)
         self.review_panel = ReviewPanel()
+        self.review_panel.tools.install(self.header)
         self.review_panel.selectionChanged.connect(self._sync_stage_action)
         self.review_panel.styleRuleRequested.connect(self.styleRuleRequested.emit)
         self.review_panel.resolveRequested.connect(self.findingResolveRequested.emit)
@@ -1815,10 +1115,10 @@ class WorkbenchView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(header_card)
+        layout.addWidget(header)
         body = self._body = QVBoxLayout()
         layout.addLayout(body, 1)
-        body.setSpacing(10)
+        body.setSpacing(0)
         body.addWidget(self.terms_gate)
         body.addWidget(self.tabs, 1)
         self._sync_page_margins()
@@ -1839,6 +1139,24 @@ class WorkbenchView(QWidget):
             i18n.tr('插入 TM 建议（{v0}）', v0=components.KeyHint.html("tm_insert")))
         self.tm_insert_action.triggered.connect(self._insert_top_tm_candidate)
         self.target_edit.addAction(self.tm_insert_action)
+
+    def _build_editor_footer(self) -> None:
+        """编辑框下面那一条：只在改过之后出现（放弃 / 保存并下一段 / 保存）。"""
+        self.discard_draft_button = QPushButton(i18n.tr('放弃修改'))
+        style_module.set_button(self.discard_draft_button, "plain")
+        self.discard_draft_button.setToolTip(
+            i18n.tr('删除这段未提交的草稿，编辑器回到当前已提交的译文'))
+        self.discard_draft_button.clicked.connect(
+            lambda: self.discardDraftRequested.emit(self._current_index))
+        self.save_next_button = components.KeyHintButton(i18n.tr('保存并下一段'), "save_next")
+        self.save_next_button.setToolTip(i18n.tr('保存这一段并进入下一个待处理的段（{v0}）', v0=components.KeyHint.html("save_next")))
+        self.save_next_button.clicked.connect(self.save_and_next)
+        self.submit_button = components.KeyHintButton(i18n.tr('保存'), "save")
+        self.submit_button.setToolTip(i18n.tr('保存并提交这一段（{v0}）', v0=components.KeyHint.html("save")))
+        style_module.set_button(self.submit_button, "primary")
+        self.submit_button.clicked.connect(self._submit)
+        for button in (self.discard_draft_button, self.save_next_button, self.submit_button):
+            self.inline_editor.add_footer_button(button)
 
     # ================= 数据 =================
     def _update_offscreen_hint(self, *_args) -> None:
@@ -1940,7 +1258,8 @@ class WorkbenchView(QWidget):
         self._pending_saved = {}
         self._save_errors, self._saved_ack, self._save_status = {}, None, ""
         self._selected_key = None
-        self.title_label.setText(str(state.get("filename") or job_id))
+        self.title_label.setText(book_title(SimpleNamespace(filename=state.get("filename"), job_id=job_id)))
+        self.title_label.setToolTip(str(state.get("filename") or job_id))
         # 注意：这里**不**先 setRowCount(0)。清空再重建会让可访问性树经历
         # "全部行消失 → 重新出现"两次变更；macOS 27 上外部辅助功能客户端
         # （AI Computer Use / AX 扫描）正在遍历时，Qt 的 Cocoa 桥会踩到失效对象
@@ -2009,7 +1328,8 @@ class WorkbenchView(QWidget):
             return                      # same object: nothing derived changed
         self._state = state
         self._selection_version += 1
-        self._findings_by_segment = self._index_segment_records(state.get("findings")); self._segment_model.set_qa_marks(qa_row_marker.segment_qa_counts(state.get("findings")))
+        self._findings_by_segment = self._index_segment_records(state.get("findings"))
+        self._sync_qa_marks(state)
 
         self._source_flags_by_segment = self._index_segment_records(
             (state.get("source_quality_gate") or {}).get("flags"))
@@ -2021,6 +1341,14 @@ class WorkbenchView(QWidget):
         self._blocking_cached = None
         self._blocking_items_cached = None
         self._blocking_state_version = None
+
+    def _sync_qa_marks(self, state: dict) -> None:
+        """问题写在译文下面，多了少了一行字，行高跟着重量。"""
+        findings = state.get("findings")
+        changed = self._segment_model.set_qa_marks(
+            qa_row_marker.segment_qa_counts(findings), qa_row_marker.segment_qa_notes(findings))
+        if changed:
+            self._schedule_row_heights(positions=changed)
 
     @staticmethod
     def _index_segment_records(records) -> dict[int, list[dict]]:
@@ -2104,7 +1432,7 @@ class WorkbenchView(QWidget):
             self._grid_source = (rows, state, job_id, grid_key)
         # 翻译范围入口跟着工作列表走：只要段落已提取（译前或运行中）就可以
         # 选择范围；还没有段落时按钮隐藏，避免点开一个空对话框。
-        self.scope_button.setVisible(bool(self._all_rows))
+        self.toolbar_more_button.setVisible(bool(self._all_rows))
         if defer_projections:
             self._render_runtime()
             self._render_stage()
@@ -2302,8 +1630,8 @@ class WorkbenchView(QWidget):
         self._sync_inspector_min()
 
     def _sync_page_margins(self) -> None:
-        """交付页铺满到窗口边、底栏通栏；其余几页还是四周留白。"""
-        full = self.tabs.currentWidget() is self._pages["deliver"]
+        """翻译、审校、交付铺满到窗口边；其余几页还是四周留白。"""
+        full = self.current_page_id() in ("translate", "review", "deliver")
         self._body.setContentsMargins(*((0, 0, 0, 0) if full else (20, 12, 20, 12)))
 
     def show_page(self, page_id: str) -> None:
@@ -2390,9 +1718,9 @@ class WorkbenchView(QWidget):
         if self.details_tab.isVisible():
             # 与检查与修复同一种「凸」字卡片：从 ⓘ 下面长出来，约半个窗口高。
             self.details_popover.set_popup_size(QSize(520, self.popover_height()))
-            # 固定成右侧对齐成一条直线的样式，不随右边有没有空间变来变去（试用反馈）。
+            # 固定成末端对齐成一条直线的样式，不随右边有没有空间变来变去（试用反馈）。
             self.details_popover.open_at(self.details_tab, align="center", tether=True,
-                                         flush="right")
+                                         flush=True)
         else:
             self.details_popover.open_at(self)
         self._details_key = ()
@@ -2964,7 +2292,7 @@ class WorkbenchView(QWidget):
             self._set_left_panel("outline", True)
         # Re-enable the workbench scope button if rows are present (#28).
         if self._all_rows:
-            self.scope_button.setVisible(True)
+            self.toolbar_more_button.setVisible(True)
 
     def _render_outline(self) -> None:
         """Refresh the outline panel from the persisted sidecar (#186/#187).
@@ -3007,7 +2335,8 @@ class WorkbenchView(QWidget):
         self.outline_panel.set_outline(
             outline, self._outline_mapping,
             invalidated=str((self._outline_payload or {}).get("invalidated") or ""),
-            corrections_dropped=int((self._outline_payload or {}).get("corrections_dropped") or 0))
+            corrections_dropped=int((self._outline_payload or {}).get("corrections_dropped") or 0),
+            waiting=_workspace.outline_pending_nodes(outline, self._state, self._outline_mapping))
         self._sync_outline_highlight()
 
     def _outline_correction(self, operation: str, node_id: str) -> None:
@@ -3031,6 +2360,9 @@ class WorkbenchView(QWidget):
         first = entry.get("first_segment_index")
         if entry.get("state") not in ("resolved", "partial") \
                 or not isinstance(first, int):
+            if self.outline_panel.waiting(node_id):
+                self.set_task_notice(i18n.tr('「{v0}」还没译到，译到这一章以后就能跳过去。', v0=title))
+                return
             suffix, _detail = outline_reason_text(entry.get("reason") or "")
             self.set_task_notice(i18n.tr(
                 '「{v0}」不可跳转：{v1}', v0=title,
@@ -3061,8 +2393,7 @@ class WorkbenchView(QWidget):
         self.search_edit.blockSignals(False)
         self._search = ""
         self._status_filter = "全部"
-        for key, button in self.status_buttons.items():
-            button.setChecked(key == self._status_filter)
+        self.status_actions[self._status_filter].setChecked(True)
         for action in self.filter_actions.values():
             action.blockSignals(True)
             action.setChecked(False)
@@ -3199,7 +2530,7 @@ class WorkbenchView(QWidget):
         side = 0
         minimum = self._sync_inspector_min()
         if self.studio and self.studio.enabled:
-            side = minimum if self.studio.tools.isChecked() else 0
+            side = 0 if self.studio.desk_toggle.isChecked() else max(self._inspector_width, minimum)
         elif drawer_open or not (source and self.width() < INSPECTOR_YIELD_WIDTH):
             side = max(self._inspector_width, minimum)
         pdf = 0
@@ -3235,6 +2566,7 @@ class WorkbenchView(QWidget):
 
     def _sync_stage_page(self) -> None:
         self.stage_bar.set_active_page(self.current_page_id())
+        self.review_panel.tools.set_shown(self.current_page_id() == "review")
         if self.studio is not None: self.studio.sync_selection()
         self._sync_stage_action()
         # CX-96: the hint belongs to the translate table only; the review page has
@@ -3254,13 +2586,14 @@ class WorkbenchView(QWidget):
         on_its_page = bool(action) and action.get("kind") == "deliver" and on_deliver
         # 有阻断项时交付页的「去处理 N 个必须处理的问题」才是主位；头部再放一个
         # 「继续处理 N 个…」就是两个蓝色主按钮说同一件事（2026-11-04 复审）。
-        if (action and action.get("kind") == "handle_finding"
-                and self.current_page_id() == "review"
-                and self.review_panel.selected_item().get("id") == action.get("item_id")):
+        # 审校页左边就是必须处理的清单，「审校全部段落」也在顶栏：不再各放一个主按钮。
+        if (action and action.get("kind") in ("handle_finding", "review_all")
+                and self.current_page_id() == "review"):
             on_its_page = True
         if on_deliver and not self.fix_button.isHidden():
             on_its_page = True
-        self.stage_action_button.setVisible(bool(action) and not on_its_page and not (self.studio and self.studio.enabled))
+        self.stage_action_button.setVisible(bool(action) and not on_its_page
+                                            and not (self.studio and self.studio.in_panorama()))
         if action:
             label = str(action.get("label") or "")
             self.stage_action_button.setText(label)
@@ -3813,8 +3146,7 @@ class WorkbenchView(QWidget):
     # ================= 过滤（复用核心语义） =================
     def set_status_filter(self, name: str) -> None:
         self._status_filter = name if name in STATUS_FILTER_VALUES else "全部"
-        for key, button in self.status_buttons.items():
-            button.setChecked(key == self._status_filter)
+        self.status_actions[self._status_filter].setChecked(True)
         self._filters_changed()
 
     def set_search(self, text: str) -> None:
@@ -3825,15 +3157,12 @@ class WorkbenchView(QWidget):
         self._search = self.search_edit.text()
         self._only_edited = self.only_edited_box.isChecked()
         self._only_issues = self.only_issues_box.isChecked()
-        active = sum(action.isChecked() for action in self.filter_actions.values())
-        self.filter_button.setText(i18n.tr('筛选 · {v0}', v0=active) if active
-                                   else i18n.tr('筛选'))
-        # 筛过的列表一眼就能认出来：按钮整颗高亮，不只是菜单里打勾。
-        self.filter_button.setProperty("active", "true" if active else "false")
-        style_module.repolish(self.filter_button)
+        workbench_toolbar.sync_filter(self, self._status_filter)
         self._render_segments()
 
     def clear_filters(self) -> None:
+        self._status_filter = "全部"
+        self.status_actions["全部"].setChecked(True)
         for action in self.filter_actions.values():
             action.blockSignals(True)
             action.setChecked(False)
@@ -4109,7 +3438,7 @@ class WorkbenchView(QWidget):
             return
         self.word_bar.setVisible(True)
         self.word_total_label.setText(prefix + i18n.tr(
-            '原文 {v0} 词 · 已译 {v1}% · 已检查 {v2}%',
+            '原文 {v0} 词 · 已译 {v1}% · 已审校 {v2}%',
             v0=f"{count.total.words:,}", v1=count.percent(count.translated),
             v2=count.percent(count.reviewed)))
 
@@ -4157,13 +3486,14 @@ class WorkbenchView(QWidget):
         popover.open_at(self.word_total_label)
 
     def _sync_drafts_banner(self) -> None:
-        count = sum(1 for row in self._all_rows if row.has_draft)
+        count = self._draft_count = sum(1 for row in self._all_rows if row.has_draft)
         stale = sum(1 for row in self._all_rows if row.has_draft and row.stale_draft)
         text = i18n.tr('有 {v0} 段未保存的修改。', v0=count)
         if stale:
             text += i18n.tr('其中 {v0} 段基于旧译文，「全部保存」会跳过它们。', v0=stale)
         self.drafts_label.setText(text)
         self.drafts_banner.setVisible(count > 0)
+        workbench_footer.sync_save_state(self)
 
     def _save_all_drafts(self) -> None:
         self.flush_draft()
@@ -4250,7 +3580,7 @@ class WorkbenchView(QWidget):
             if notice:
                 self.run_status.set_state(tone="idle", line=notice[1],
                                           line_tone="failed" if notice[2] else None)
-            save_status = getattr(self, "_save_status", "")
+            save_status = "" if self.current_page_id() == "translate" else self._save_status
             if save_status and not (notice and notice[2]):
                 self.run_status.setVisible(True)
                 self.run_status.set_state(tone="running", line=save_status, quiet=True)
@@ -4297,7 +3627,7 @@ class WorkbenchView(QWidget):
             tone, line = status_voice.finished_run_line(task_copy, tone, line)
         # 跑完了就不要进度条：没有阶段进度时它停在 0，和下面的"已完成"自相矛盾；
         # 有进度时它是一根满条，也只是把"已完成"再说一遍。文字行仍可点开运行记录。
-        progress_visible = tone != "done" and not run_finished and not (self.studio and self.studio.enabled)
+        progress_visible = tone != "done" and not run_finished and not (self.studio and self.studio.in_panorama())
         self.run_status.track.setVisible(progress_visible)
         self.run_status.percent.setVisible(progress_visible)
         # 运行头显示这条任务实际在用的连接（服务商 · 模型，以及哪些角色在用它），
@@ -4331,10 +3661,10 @@ class WorkbenchView(QWidget):
             self.run_status.setToolTip(line_full or stage_title)
         else:
             self.run_status.set_state(tone=tone, line=line)
-        # 任务开始后运行状态一直在：跑完了只剩「已完成 · N 分钟」一行（没有进度条），
-        # 它也是运行记录唯一的入口（「更多」菜单撤掉了）。
+        # 跑完以后主按钮已经说了下一步，顶栏不再重复一句状态（完整的话仍在 `run_status`
+        # 里，读屏和运行记录照旧）；运行、暂停、出错和一次操作的结果才占这个位置。
         notice = self._live_task_notice(runtime)
-        self.run_status.setVisible(True)
+        self.run_status.setVisible(bool(notice) or not run_finished)
 
         # 按钮可见性一律跟随核心的运行视图契约，不再自己猜标签：
         # * `available_actions` 是核心给出的可执行动作（resume/retry/cancel/…）；
@@ -4360,7 +3690,7 @@ class WorkbenchView(QWidget):
         if notice:
             self.run_status.set_state(tone=tone, line=notice[1],
                                       line_tone="failed" if notice[2] else None)
-        save_status = getattr(self, "_save_status", "")
+        save_status = "" if self.current_page_id() == "translate" else self._save_status
         if save_status and not (notice and notice[2]):
             self.run_status.set_state(tone=tone, line=save_status, quiet=True)
         self._sync_header_actions()
@@ -4436,15 +3766,18 @@ class WorkbenchView(QWidget):
     def _sync_header_actions(self) -> None:
         """运行控制整组收掉：没有可执行动作时不留一条空槽位。
 
-        #763：「取消任务 / 重试当前步骤」只在「更多」菜单里出现；菜单本身也只在
-        至少有一项可用时出现，顶栏不会留一个空按钮。
+        #763：「取消任务 / 重试当前步骤」只在「更多」菜单里出现；菜单里还有运行记录，
+        所以任务开始后一直在。
         """
         controls = (self.start_button, self.pause_button, self.stage_action_button)
         self.header_actions_bar.setVisible(
             any(not button.isHidden() for button in controls))
-        more_actions = (self.cancel_action, self.retry_action)
-        self.header_more_button.setVisible(
-            any(action.isVisible() for action in more_actions))
+        self.header_more_button.setVisible(self._task_started())
+        banner = getattr(self, "approval_banner", None)
+        self.header.sync_emphasis(secondary=bool(self.studio and self.studio.owns_primary())
+                                  or (banner is not None and not banner.isHidden())
+                                  or (self.current_page_id() == "review"
+                                      and self.review_panel.has_primary()))
 
     def _render_delivery(self, *, force: bool = False) -> None:
         """刷新交付面板：有节流，但**绝不显示上一个任务的内容**。
@@ -4949,6 +4282,7 @@ class WorkbenchView(QWidget):
         if not self._sync_inline_footer():
             self._place_inline_editor()
         self._autosave.start() if self._dirty else self._autosave.stop()
+        workbench_footer.sync_save_state(self)
 
     # ---- 就地编辑：当前行展开、编辑框跟随 ----------------------------------
     def _activate_position(self, position: int) -> None:
@@ -4970,39 +4304,21 @@ class WorkbenchView(QWidget):
     def _natural_height(self, position: int) -> int:
         """第 ``position`` 行全部展开时需要的高度（按当前列宽，结果有缓存）。"""
         if not (0 <= position < len(self._rows)):
-            return segment_editor.ROW_HEIGHT
+            return workbench_grid.ROW_HEIGHT
         row = self._rows[position]
         table = self.segment_list
-        source = str(row.source or "")
-        target = str((row.draft_text if row.has_draft else row.target) or "") or i18n.tr('（未翻译）')
-        widths = (table.columnWidth(1), table.columnWidth(2))
-        key = (source, target, widths, table.font().key())
+        issue = self._segment_model.issue(row) is not None
+        key = (row.source, row.draft_text if row.has_draft else row.target, issue,
+               table.columnWidth(1), table.columnWidth(2), table.font().key())
         cached = self._height_cache.get(key)
         if cached is not None:
             self._height_cache.move_to_end(key)
-        else:
-            # 网格行高按字体天然行距量（与网格绘制同口径）。展开那一行的编辑框
-            # 自己用阅读行距（F6），高度由 _place_inline_editor 单独算。
-            metrics = table.fontMetrics()
-            tallest = 0
-            for text, width in ((source, widths[0]), (target, widths[1])):
-                inner = max(40, width - 2 * segment_editor.CELL_PAD - 10)
-                rect = metrics.boundingRect(
-                    QRect(0, 0, inner, 100000),
-                    int(Qt.TextFlag.TextWordWrap), text or " ")
-                # 与阅读行距那边同一口径：Linux 字体回退会把整段中文当长词只量一行。
-                # 也只在"只量到一行"时复核，避免给几千行加逐字成本。
-                height = rect.height()
-                if height <= metrics.lineSpacing() and metrics.horizontalAdvance(text) > inner:
-                    height = max(height, segment_editor._wrapped_height(
-                        text or " ", metrics, inner,
-                        segment_editor._font_pixels(table.font())))
-                tallest = max(tallest, height)
-            cached = max(segment_editor.ROW_HEIGHT, tallest + 2 * segment_editor.CELL_PAD + 4)
-            self._height_cache[key] = cached
-            if len(self._height_cache) > 512:
-                self._height_cache.popitem(last=False)
-        return cached
+            return cached
+        height = self._height_cache[key] = workbench_grid.natural_height(
+            table, self.row_delegate, row, i18n.tr('（未翻译）'), issue)
+        if len(self._height_cache) > 512:
+            self._height_cache.popitem(last=False)
+        return height
 
     def _on_grid_geometry(self) -> None:
         self._place_inline_editor(visible_only=True)
@@ -5096,47 +4412,21 @@ class WorkbenchView(QWidget):
             if y >= table.viewport().height() or y + table.rowHeight(position) <= 0:
                 open_deferral.hide_inline_editor(self)
                 return
-        source_width = table.columnWidth(1)
-        target_width = table.columnWidth(2)
         # 先让译文浮层跟上数据，再按它算高度：反过来行高会按旧文本定死，
         # 后台译进来的长段落就被截断（#166）。
         self._sync_inline_target(position)
-        footer = (editor.footer_height(max(1, target_width - 8))
-                  if editor.footer.isVisibleTo(editor) else 0)
-        cap = max(160, int(table.viewport().height() * 0.6))
-        # 再把编辑框自己的文档高度算进来：它是 Qt 真实排版出来的结果，不受字体回退
-        # 与逐字量宽的影响（Linux 上曾出现译文变长、行高不动：60 > 60）。
-        document = editor.edit.document()
-        document_height = int(document.documentLayout().documentSize().height() or 0)
-        wanted = max(segment_editor.source_height(table, self._rows[position].source,
-                                                  source_width),
-                     editor.editor_height(target_width - 8) + footer + 8,
-                     document_height + footer + 8,
-                     # 编辑态的高度不能低于该行非编辑态的自然高度，否则展开行反而
-                     # 比其它行矮、长译文的最后几行被裁掉（Linux CI 的 60 > 60）。
-                     self._natural_height(position),
-                     segment_editor.ROW_HEIGHT)
-        height = min(wanted, cap)
-        if table.rowHeight(position) != height:
-            table.setRowHeight(position, height)
-        rect = table.visualRect(table.model().index(position, 2))
-        if not rect.isValid() or rect.bottom() < 0 or rect.top() > table.viewport().height():
+        row = self._rows[position]
+        if editor.source_view.toPlainText() != (row.source or ""):
+            editor.set_source(row.source)
+            self._decorate_current_row()   # 浮层换了原文：术语标注跟着重排
+        # 编辑态不低于非编辑态的自然高度，否则展开的一行反而比其它行矮。
+        if not workbench_grid.place_editor(
+                table, self.row_delegate, editor, position, row,
+                self._natural_height(position), self._segment_model.issue(row) is not None):
             open_deferral.hide_inline_editor(self)
             return
-        editor.setGeometry(rect.adjusted(4, 4, -4, -4))
-        source_rect = table.visualRect(table.model().index(position, 1))
-        if editor.source_view.toPlainText() != (self._rows[position].source or ""):
-            editor.set_source(self._rows[position].source)
-            self._decorate_current_row()   # 浮层换了原文：术语标注跟着重排
-        editor.source_view.setGeometry(source_rect.adjusted(
-            segment_editor.CELL_PAD + 1, 2, -2, -2))
-        from folith.textual import text_direction
-
-        segment_editor.set_text_direction(
-            editor.source_view, Qt.LayoutDirection.RightToLeft
-            if text_direction(self._rows[position].source,
-                              self._state.get("source_lang")) == "rtl"
-            else Qt.LayoutDirection.LeftToRight)
+        segment_editor.set_text_direction(editor.source_view, segment_editor.cell_direction(
+            row.source, self._state.get("source_lang")))
         if not editor.source_view.isVisible():
             editor.source_view.show()
             editor.source_view.raise_()
@@ -5353,7 +4643,6 @@ class WorkbenchView(QWidget):
         self.review_button.setVisible(not multiple)
         self.analyze_button.setVisible(not multiple)
         self.single_segment_section.setVisible(not multiple)
-        self.segment_ops_section.setVisible(not multiple)
         self.segment_extra_section.setVisible(not multiple)
         self.assist_row.setVisible(not multiple)
         self.ask_box.setVisible(not multiple)

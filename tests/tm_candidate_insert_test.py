@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from folith import translation_candidates as candidates  # noqa: E402
 from folith import workbench_rows  # noqa: E402
 from folith.qt import adapter, i18n, platform_ui, views  # noqa: E402
+from folith.qt.workbench_grid import MARK_ROLE  # noqa: E402
 
 
 def _docx(texts):
@@ -117,9 +118,13 @@ def test_cards_show_score_kind_conflict_and_truncation(bench):
         "score": 85, "kind": "fuzzy", "target": "近似译文",
         "context_conflict": True, "provenance": "tmx_import",
     }], truncated=True)
-    texts = [label.text() for label in view.tm_box.findChildren(type(view.tm_box.empty_label))]
+    labels = view.tm_box.findChildren(type(view.tm_box.empty_label))
+    texts = [label.text() for label in labels]
     assert any("85%" in text for text in texts)
-    assert any(i18n.tr("模糊匹配") in text for text in texts)
+    # 匹配类型和来源写在匹配度的悬停提示里，读屏读得到同一句。
+    assert any(i18n.tr("模糊匹配") in label.toolTip()
+               and i18n.tr("模糊匹配") in (label.accessibleName() + label.accessibleDescription())
+               for label in labels)
     assert any(i18n.tr("上下文不符，请人工确认") in text for text in texts)
     assert view.tm_box.truncated_label.isVisibleTo(view)
 
@@ -332,9 +337,9 @@ def test_readonly_row_is_marked_and_editor_is_read_only(bench):
     view._select_only(0)
     _pump(app)
     assert view.target_edit.isReadOnly()
-    marker = view._segment_model.data(view._segment_model.index(0, 0),
-                                      Qt.ItemDataRole.DisplayRole)
-    assert "🔒" in marker
+    cell = view._segment_model.index(0, 0)
+    assert cell.data(MARK_ROLE) == "lock"
+    assert "已锁定" in cell.data(Qt.ItemDataRole.AccessibleDescriptionRole)
     assert adapter.segment_rows(job_id)[0].readonly is True
     assert adapter._pair_status(state["pairs"][0]) == "已锁定"
 

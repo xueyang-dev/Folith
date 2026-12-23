@@ -257,10 +257,10 @@ def _assert_workbench_colors(bench, expected):
     from folith.qt import theme
 
     tokens = theme.tokens(expected)
-    for row, token in ((0, "text-primary"), (1, "text-muted"),
-                       (2, "text-secondary"), (3, "text-primary")):
+    for row, token in ((0, "library-ink"), (1, "library-ink-3"),
+                       (2, "library-ink-2"), (3, "library-ink")):
         assert bench.segment_list.model().index(row, 2).data(Qt.ItemDataRole.ForegroundRole).color() == theme.qcolor(tokens[token])
-    assert bench.segment_list.model().index(0, 0).data(Qt.ItemDataRole.ForegroundRole).color() == theme.qcolor(tokens["accent"])
+    assert bench.segment_list.model().index(0, 0).data(Qt.ItemDataRole.ForegroundRole).color() == theme.qcolor(tokens["library-ink-3"])
 
 
 @pytest.mark.parametrize("system", ["light", "dark"])
@@ -322,7 +322,7 @@ def test_large_workbench_recolors_model_roles_on_demand(client):
     _choose(client["window"], "dark")
     _assert_workbench_colors(bench, "dark")
     assert bench.segment_list.model().index(359, 2).data(Qt.ItemDataRole.ForegroundRole).color() == theme.qcolor(
-        theme.tokens("dark")["text-primary"])
+        theme.tokens("dark")["library-ink"])
 
 
 @pytest.mark.parametrize("enabled", [False, True], ids=["privacy-off", "privacy-on"])

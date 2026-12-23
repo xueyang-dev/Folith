@@ -62,6 +62,10 @@ def variant_groups(item: dict) -> list[dict]:
     return groups
 
 
+#: 单选框圆圈连描边的宽度（见 style.py 的 ``QRadioButton::indicator``）。
+_RADIO_WIDTH = 18
+
+
 def segment_links(indexes: list[int]) -> str:
     """「第 3、5 段」，段号可点（``seg:<索引>``）。"""
     shown = [index for index in indexes[:8] if index >= 0]
@@ -78,8 +82,10 @@ class NameConflictWidget(QWidget):
     repairRequested = Signal(str, str, list)        # source, target, preview
     acceptRequested = Signal(str)                   # source
     locateRequested = Signal(int)                   # 段索引
+    #: 「确认」会做什么、能不能点变了（按钮画在别处时跟着换字）。
+    confirmChanged = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, confirm_inside: bool = True) -> None:
         super().__init__(parent)
         self._item: dict = {}
         self._options: list[dict] = []
@@ -94,7 +100,7 @@ class NameConflictWidget(QWidget):
         self.group.idToggled.connect(self._selection_changed)
         self.options_layout = QVBoxLayout()
         self.options_layout.setContentsMargins(0, 0, 0, 0)
-        self.options_layout.setSpacing(theme_module.SPACE["xs"])
+        self.options_layout.setSpacing(theme_module.SPACE["sm"])
         self.custom_edit = QLineEdit()
         self.custom_edit.setPlaceholderText(i18n.tr('统一使用的译名'))
         self.custom_edit.textChanged.connect(self._custom_changed)
@@ -131,6 +137,7 @@ class NameConflictWidget(QWidget):
         column.addLayout(actions)
         actions.addWidget(self.confirm_button)
         actions.addStretch(1)
+        self.confirm_button.setVisible(confirm_inside)
         self._rows: list[QWidget] = []
 
     # ================= 数据 =================
@@ -218,17 +225,25 @@ class NameConflictWidget(QWidget):
             links.setTextFormat(Qt.TextFormat.RichText)
             links.setObjectName("issueEvidence")
             links.setWordWrap(True)
-            links.setContentsMargins(theme_module.SPACE["lg"], 0, 0, 0)
             links.linkActivated.connect(self._link)
-            layout.addWidget(links)
+            self._indented(layout, links)
         elif kind == KEEP:
             note = QLabel(i18n.tr('确认这些译法在各自的段落里都是对的，不再提示。'))
             note.setProperty("role", "muted")
             note.setWordWrap(True)
-            note.setContentsMargins(theme_module.SPACE["lg"], 0, 0, 0)
-            layout.addWidget(note)
+            self._indented(layout, note)
         self._rows.append(row)
         return row
+
+    @staticmethod
+    def _indented(layout: QVBoxLayout, widget: QWidget) -> None:
+        """选项下面的说明与选项文字对齐；用占位而不是边距，从右到左时会跟着换边。"""
+        layout.addSpacing(theme_module.SPACE["xxs"])
+        line = QHBoxLayout()
+        layout.addLayout(line)
+        line.setSpacing(0)
+        line.addSpacing(_RADIO_WIDTH + theme_module.SPACE["sm"])
+        line.addWidget(widget, 1)
 
     # ================= 选择 =================
     def selected_option(self) -> dict:
@@ -384,6 +399,14 @@ class NameConflictWidget(QWidget):
         else:
             ready = any(not change.get("readonly") for change in self._preview)
         self.confirm_button.setEnabled(ready and not self._busy)
+        self.confirmChanged.emit()
+
+    def confirm_text(self) -> str:
+        """把结果写在按钮上：「统一 6 段译名」；选了保持原样就写保持原样。"""
+        if self.selected_option().get("kind") == KEEP:
+            return i18n.tr('保持原样')
+        count = sum(1 for change in self._preview if not change.get("readonly"))
+        return i18n.tr_n('统一 {v0} 段译名', count, v0=count) if count else i18n.tr('确认')
 
     def set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)

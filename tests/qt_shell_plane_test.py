@@ -101,9 +101,8 @@ def test_coming_back_does_not_widen_the_window(window, app):  # noqa: F811
     """工作台的最小宽度比任务库大：返回时不能拿「侧栏 + 工作台的最小宽度」把窗口撑开。"""
     main = window["window"]
     _show(main, main.workbench)
-    main.workbench.run_status.setMinimumWidth(500)      # 一条很长的状态
-    app.processEvents()
     need = main.workbench.minimumSizeHint().width()
+    assert need > main.home.minimumSizeHint().width()
     main.resize(need + 20, 800)
     app.processEvents()
     main.sheet.minimumSizeHint()    # 用一会儿总会走到：外壳的布局记住了工作台的下限

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication
 
 from folith.qt import adapter, qa_row_marker, style, views
 from folith.qt.segment_table import SegmentTableModel
+from folith.qt.workbench_grid import ISSUE_ROLE
 from folith.workbench_rows import WorkbenchRow
 
 
@@ -41,6 +42,16 @@ def _state(findings=(), segments=6) -> dict:
     }
 
 
+def _issue(model, row):
+    """译文下面那一句：有问题的段落用文字说出来，不靠段号旁边的符号或颜色。"""
+    issue = model.data(model.index(row, 2), ISSUE_ROLE)
+    return issue[0] if issue else ""
+
+
+def _issue_colour(model, row):
+    return model.data(model.index(row, 2), ISSUE_ROLE)[1]
+
+
 def test_projection_counts_only_unresolved_actionable_and_blocking():
     findings = [
         {"segment_index": 1, "severity": "blocking"},
@@ -60,15 +71,16 @@ def test_model_marks_marker_description_and_header(qapp):
     model.replace_rows("job", rows, {}, {})
     changed = model.set_qa_marks({1: 2, 3: 1})
     assert changed == [1, 3]
-    assert "⚠ 2" in model.data(model.index(1, 0), Qt.ItemDataRole.DisplayRole)
-    assert "⚠ 4" in model.data(model.index(3, 0), Qt.ItemDataRole.DisplayRole)
+    assert "有 QA 告警" in _issue(model, 1)
+    assert "有 QA 告警" in _issue(model, 3)
     assert model.data(model.index(0, 0), Qt.ItemDataRole.DisplayRole) == "1"
     description = model.headerData(1, Qt.Orientation.Vertical, Qt.ItemDataRole.AccessibleDescriptionRole)
     assert "有 QA 告警（2 项）" in description
     assert "有 QA 告警" in model.data(model.index(1, 0), Qt.ItemDataRole.AccessibleDescriptionRole)
-    # glyph + words, not colour only; warning tone is the theme token
-    color = model.data(model.index(1, 0), Qt.ItemDataRole.ForegroundRole)
-    assert color.color() == style.qcolor(style.theme_module.tokens("light")["warning"])
+    # words first; the tone is a theme token on top of them.  The number itself stays plain.
+    assert _issue_colour(model, 1) == "library-warn"
+    assert _issue(model, 0) == ""
+    assert model.data(model.index(1, 0), Qt.ItemDataRole.DisplayRole) == "2"
 
 
 def test_marker_updates_notify_only_affected_rows(qapp):
@@ -96,7 +108,7 @@ def test_incremental_projection_applies_qa_marks(qapp):
     try:
         view.apply("job-qa", state_a, adapter.segment_rows("job-qa", state_a), {}, [])
         model = view._segment_model
-        assert "⚠" in model.data(model.index(1, 0), Qt.ItemDataRole.DisplayRole)
+        assert "有 QA 告警" in _issue(model, 1)
         state_b = dict(state_a)
         state_b["findings"] = [
             {"segment_index": 4, "severity": "blocking"},
@@ -106,8 +118,8 @@ def test_incremental_projection_applies_qa_marks(qapp):
         model.dataChanged.connect(lambda first, last, roles=None: emitted.append(
             (first.row(), last.row())))
         view.apply_projection("job-qa", state_b, {}, [])
-        assert "⚠ 5" in model.data(model.index(4, 0), Qt.ItemDataRole.DisplayRole)
-        assert "⚠" not in model.data(model.index(1, 0), Qt.ItemDataRole.DisplayRole)
+        assert "有 QA 告警" in _issue(model, 4)
+        assert _issue(model, 1) == ""
         assert emitted, "the incremental path must notify the changed rows"
         assert all(first in (1, 4) and last in (1, 4) for first, last in emitted)
     finally:
@@ -126,8 +138,8 @@ def test_full_snapshot_apply_notifies_changed_rows(qapp):
             lambda first, last, roles=None: emitted.append((first.row(), last.row())))
         view.apply("job-qa", state_b, adapter.segment_rows("job-qa", state_b), {}, [])
         model = view._segment_model
-        assert "⚠ 6" in model.data(model.index(5, 0), Qt.ItemDataRole.DisplayRole)
-        assert "⚠" not in model.data(model.index(2, 0), Qt.ItemDataRole.DisplayRole)
+        assert "有 QA 告警" in _issue(model, 5)
+        assert _issue(model, 2) == ""
         assert emitted, "full-snapshot path must notify the QA marker change"
         assert all(first in (2, 5) and last in (2, 5) for first, last in emitted)
     finally:
@@ -144,21 +156,19 @@ def test_ten_thousand_rows_incremental_marker_stays_fast(qapp):
     elapsed = time.perf_counter() - started
     assert changed == [10, 5000, 9000]
     assert elapsed < 0.5, f"incremental QA marker took {elapsed:.3f}s on 10k rows"
-    assert "⚠ 5001" in model.data(model.index(5000, 0), Qt.ItemDataRole.DisplayRole)
+    assert "有 QA 告警" in _issue(model, 5000)
 
 
 def test_marker_is_readable_in_both_themes(qapp):
-    """The glyph always carries the meaning; the token keeps contrast in dark."""
+    """The words always carry the meaning; the token exists in dark too."""
     model = SegmentTableModel(("序号", "原文", "译文"))
     model.replace_rows("job", [_row(0), _row(1)], {}, {})
     style.apply_theme(qapp, "dark")
     try:
         model.refresh_appearance()
         model.set_qa_marks({0: 1})
-        color = model.data(model.index(0, 0), Qt.ItemDataRole.ForegroundRole)
-        tokens = style.theme_module.tokens("dark")
-        assert color.color() == style.qcolor(tokens["warning"])
-        assert "⚠ 1" in model.data(model.index(0, 0), Qt.ItemDataRole.DisplayRole)
+        assert _issue_colour(model, 0) in style.theme_module.tokens("dark")
+        assert "有 QA 告警" in _issue(model, 0)
         assert "有 QA 告警" in model.headerData(
             0, Qt.Orientation.Vertical, Qt.ItemDataRole.AccessibleDescriptionRole)
     finally:
@@ -177,7 +187,7 @@ def test_appending_a_row_builds_its_header_description(qapp):
         "job", [_row(index) for index in range(13)], {}, {})
     assert moved is False and changed == []
     assert headers and any(first <= 12 <= last for first, last in headers), headers
-    assert "⚠ 13" in model.data(model.index(12, 0), Qt.ItemDataRole.DisplayRole)
+    assert "有 QA 告警" in _issue(model, 12)
     assert "有 QA 告警（1 项）" in model.headerData(
         12, Qt.Orientation.Vertical, Qt.ItemDataRole.AccessibleDescriptionRole)
 
@@ -251,6 +261,6 @@ def test_full_poll_append_row_with_new_blocking_finding(full_poll_client):
         app.processEvents()
         time.sleep(0.02)
     assert model.rowCount() == 13
-    assert "⚠ 13" in model.data(model.index(12, 0), Qt.ItemDataRole.DisplayRole)
+    assert _issue(model, 12) == "译文疑似截断"
     assert "有 QA 告警（1 项）" in model.headerData(
         12, Qt.Orientation.Vertical, Qt.ItemDataRole.AccessibleDescriptionRole)

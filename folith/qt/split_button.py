@@ -8,6 +8,15 @@ from . import components, icons
 from . import style as style_module
 
 
+def mirror_halves(owner: QWidget, halves) -> None:
+    """从右往左的界面里两半互换位置，圆角也跟着换边。"""
+    mirrored = "true" if owner.isRightToLeft() else "false"
+    for button in halves:
+        if button.property("mirrored") != mirrored:
+            button.setProperty("mirrored", mirrored)
+            style_module.repolish(button)
+
+
 class SplitButton(QWidget):
     """``main`` 和 ``arrow`` 是两个真按钮：各有自己的焦点、提示和无障碍名称。"""
 
@@ -53,9 +62,4 @@ class SplitButton(QWidget):
             self._mirror()
 
     def _mirror(self) -> None:
-        """从右往左的界面里两半互换位置，圆角也跟着换边。"""
-        mirrored = "true" if self.isRightToLeft() else "false"
-        for button in (self.main, self.arrow):
-            if button.property("mirrored") != mirrored:
-                button.setProperty("mirrored", mirrored)
-                style_module.repolish(button)
+        mirror_halves(self, (self.main, self.arrow))

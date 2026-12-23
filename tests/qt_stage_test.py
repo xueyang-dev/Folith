@@ -430,7 +430,7 @@ def _painted_columns(button, monkeypatch, scale=4):
     # 高亮换成纯绿、勾换成黑：高亮和白底混出来的边缘像素绿色分量都是满的，内容则不是。
     real = stagebar.theme_module.tokens
     monkeypatch.setattr(stagebar.theme_module, "tokens", lambda theme: {
-        **real(theme), "accent-soft": "#00ff00", "success": "#000000"})
+        **real(theme), "library-field": "#00ff00", "library-ink-2": "#000000"})
     image = QImage(button.size() * scale, QImage.Format.Format_RGB32)
     image.setDevicePixelRatio(scale)
     image.fill(0xFFFFFF)
@@ -446,9 +446,9 @@ def _painted_columns(button, monkeypatch, scale=4):
 @pytest.mark.parametrize("rtl", [False, True], ids=["ltr", "rtl"])
 @pytest.mark.parametrize("state, hint, squeezed", [
     (stage.DONE, "", False), (stage.CURRENT, "", False), (stage.ATTENTION, "", False),
-    (stage.DONE, "22 段未完成", False), (stage.ATTENTION, "22 段未完成", False),
-    (stage.DONE, "22 段未完成", True), (stage.CURRENT, "22 段未完成", True),
-], ids=["check", "plain", "bang", "check-hint", "bang-hint", "check-squeezed", "plain-squeezed"])
+    (stage.SKIPPED, "22 段未完成", False), (stage.ATTENTION, "22 段未完成", False),
+    (stage.ATTENTION, "22 段未完成", True), (stage.SKIPPED, "22 段未完成", True),
+], ids=["check", "plain", "bang", "plain-hint", "bang-hint", "bang-squeezed", "plain-squeezed"])
 def test_highlight_wraps_everything_with_equal_padding(qapp, monkeypatch, state, hint, squeezed, rtl):
     """高亮包住「勾/叹号 + 文字 + 提示」，左右留白相等；提示被挤掉时不留空底。"""
     from PySide6.QtCore import Qt
@@ -464,13 +464,16 @@ def test_highlight_wraps_everything_with_equal_padding(qapp, monkeypatch, state,
                   button.HEIGHT)
     geometry = button.content_geometry()
     assert (geometry.hint is not None) is (bool(hint) and not squeezed)
-    assert (geometry.marker is not None) is (state != stage.CURRENT)
+    assert (geometry.marker is not None) is (state in (stage.DONE, stage.ATTENTION))
 
     left, right, first, last = _painted_columns(button, monkeypatch)
     # 字形和图标自带一点边距，所以量出来的留白允许比 PAD 多一点、两侧差一点。
     before, after = first - left, right - last
-    assert button.PAD - 1 <= before <= button.PAD + 3, (left, first)
-    assert button.PAD - 1 <= after <= button.PAD + 3, (last, right)
+    assert before >= button.PAD - 1 and after >= button.PAD - 1, (left, first, last, right)
+    assert abs(before - after) <= 4, (before, after)
+    # 四步一样宽：短标签居中；内容撑满以后留白就是 PAD，不留空底。
+    if right - left > button.WIDTH + 1:
+        assert max(before, after) <= button.PAD + 3, (before, after)
     # 从阅读方向的起点贴着控件边开始。
     assert (button.width() - right if rtl else left) <= 0.5
     button.deleteLater()

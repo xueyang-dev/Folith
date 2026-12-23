@@ -7,7 +7,7 @@ import time
 
 from qt_client_window_test import client, qt_app  # noqa: F401
 from qt_workbench_poll_test import _book_job
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from folith.qt import preferences
@@ -140,13 +140,20 @@ def test_layout_and_reduced_motion(client, monkeypatch):
     translate = desk.members["translate"]
     review = desk.members["review"]
     assert not review.fraction and "未启用" in review.accessibleDescription()
-    for width, height in ((1440, 54), (1180, 50), (980, 48)):
+    # 五位成员在顶栏里，占步骤条的位置：不再多一条横带，顶栏高度也不随宽度变。
+    assert b.header.isAncestorOf(desk.bar) and desk.height() == 0
+    heights = set()
+    for width in (1440, 1180, 980):
         window.resize(width, 800)
         app.processEvents()
         assert window.width() == width
-        assert desk.height() == height
-        assert not desk.grab().isNull()
-    desk.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        heights.add(b.header.height())
+        assert b.header.rect().contains(
+            desk.bar.geometry().translated(desk.bar.parentWidget().mapTo(b.header, QPoint(0, 0))))
+        assert not desk.bar.grab().isNull()
+    assert len(heights) == 1
+    window.resize(1440, 800)
+    desk.bar.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
     app.processEvents()
     assert desk.members["details"].x() > desk.members["deliver"].x()
     assert portrait("terms", 60, 2, "dark").devicePixelRatio() == 2
@@ -161,7 +168,11 @@ def test_layout_and_reduced_motion(client, monkeypatch):
     b.apply_runtime({"status": "running", "progress_total": 123456789,
                      "progress_completed": 12345678})
     app.processEvents()
-    assert desk.summary.isVisible() and desk.height() == 36
+    monkeypatch.setattr(b.header, "middle_room", lambda: 260)   # 顶栏中间只剩这么宽
+    desk._fit()
+    app.processEvents()
+    assert desk.summary.isVisible() and desk.members["translate"].isHidden()
+    assert desk.bar.width() <= 260
     assert len(desk.menu.actions()) == 5
     desk.actions["translate"].trigger()
     assert translate.isChecked() and b.current_page_id() == "translate"
@@ -223,11 +234,12 @@ def test_chapter_navigation_and_tools_preserve_the_editor(client, monkeypatch):
     assert b.current_index() == 6
     assert studio.editorial.chapter.fullText() == "结尾"
     assert client["core"].load_translation_drafts(b.job_id)["u2"]["text"] == "草稿"
-    assert studio.edit.isHidden() and b.right_panel.isHidden()
-    studio.tools.click()
-    assert b.right_panel.isVisible() and studio.editorial.isHidden()
-    studio.tools.click()
+    # 右侧默认是段落工具；按下「总编桌」才换过去，再按一次回来。
+    assert studio.edit.isHidden() and b.right_panel.isVisible() and studio.editorial.isHidden()
+    studio.desk_toggle.click()
     assert b.right_panel.isHidden() and studio.editorial.isVisible()
+    studio.desk_toggle.click()
+    assert b.right_panel.isVisible() and studio.editorial.isHidden()
     assert not calls
 
 
@@ -247,10 +259,13 @@ def test_studio_navigation_and_responsive_layout(client, monkeypatch):
     b.update_outline(outline, mapping)
     s.enter_workbench()
     window = client["window"]
+    window.resize(1440, 873)
+    client["app"].processEvents()
     assert s.back_to_office.isVisible()
+    s.desk_toggle.click()
     for direction, key in ((Qt.LayoutDirection.LeftToRight, Qt.Key.Key_Right),
                            (Qt.LayoutDirection.RightToLeft, Qt.Key.Key_Left)):
-        s.setLayoutDirection(direction)
+        s.bar.setLayoutDirection(direction)
         s.members["deliver"].setFocus()
         QTest.keyClick(s.members["deliver"], key)
         assert s.members["details"].hasFocus()
@@ -524,6 +539,7 @@ def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):
     desk = b.studio.editorial
     window = client["window"]
     window.resize(1440, 873)
+    b.studio.desk_toggle.click()
     client["app"].processEvents()
     assert desk.top_rule.isVisible() and desk.footer_rule.isVisible()
     assert desk.preview.isVisible() and desk.reason.isHidden()

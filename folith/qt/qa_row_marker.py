@@ -1,4 +1,4 @@
-"""Row-level QA warning marker for the workbench translation table (#780).
+"""Row-level QA warning for the workbench translation table (#780).
 
 The marker follows the review queue's definition of "needs attention":
 
@@ -21,10 +21,6 @@ from . import i18n
 #: it in diagnostics without importing review internals.
 QA_MARKER_SEVERITIES = frozenset({"actionable", "blocking"})
 
-#: The visual glyph.  Always paired with words in the tooltip/accessible
-#: description: colour and glyph are never the only carriers.
-QA_MARKER_GLYPH = "⚠"
-
 
 def segment_qa_counts(findings: Iterable[Any] | None) -> dict[int, int]:
     """Map segment index -> unresolved actionable/blocking finding count."""
@@ -43,8 +39,29 @@ def segment_qa_counts(findings: Iterable[Any] | None) -> dict[int, int]:
     return counts
 
 
-def marker_text(count: int) -> str:
-    return QA_MARKER_GLYPH if int(count or 0) > 0 else ""
+def segment_qa_notes(findings: Iterable[Any] | None) -> dict[int, tuple[str, str]]:
+    """Map segment index -> (summary, severity) of its most severe open finding.
+
+    Only the words differ from :func:`segment_qa_counts`: the same findings
+    count.  A finding without a summary keeps an empty string, so the caller
+    falls back to :func:`description`.
+    """
+    notes: dict[int, tuple[str, str]] = {}
+    for finding in findings or ():
+        if not isinstance(finding, Mapping) or finding.get("resolved"):
+            continue
+        severity = str(finding.get("severity") or "")
+        index = finding.get("segment_index")
+        if (severity not in QA_MARKER_SEVERITIES or isinstance(index, bool)
+                or not isinstance(index, int)):
+            continue
+        current = notes.get(index)
+        if current is None or (severity == "blocking" and current[1] != "blocking"):
+            # tr_dynamic only translates exact catalog entries; text written by
+            # the model is shown as it is.
+            summary = i18n.tr_dynamic(str(finding.get("summary") or finding.get("reason") or ""))
+            notes[index] = (" ".join(summary.split()), severity)
+    return notes
 
 
 def description(count: int) -> str:

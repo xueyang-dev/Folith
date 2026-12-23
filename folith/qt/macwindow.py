@@ -1,4 +1,4 @@
-"""macOS 原生窗口的两处小调整（Qt 没有对应的 API）。
+"""macOS 原生窗口的几处小调整（Qt 没有对应的 API）。
 
 只用 ``ctypes`` 调 Objective-C 运行时（打包里没有 pyobjc，见 :mod:`folith.qt.motion`）。
 任何一步失败都静默放弃：窗口照常可用，只是少了这点行为。
@@ -98,3 +98,63 @@ def configure_title_bar(window, sync_safe_area) -> None:
     if handle is not None:
         handle.safeAreaMarginsChanged.connect(lambda *_: sync_safe_area())
     sync_safe_area()
+
+
+#: 红绿灯右边留到内容的距离，和它们之间的间隔差不多宽。
+_BUTTONS_END_GAP = 16
+#: 系统原来的标题栏高度（NSWindow 指针 → 高度）：离开工作台时放回去。
+_BUTTON_HOME: dict[int, float] = {}
+
+
+class _Rect(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_double) for name in ("x", "y", "width", "height")]
+
+
+class _Point(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_double) for name in ("x", "y")]
+
+
+def align_window_buttons(widget: QWidget, height: int) -> int:
+    """红绿灯在高 ``height`` 的一行里垂直居中；返回它们占到的宽度（没有时为 0）。
+
+    只移动系统按钮和装着它们的标题栏容器，不换、不重画。系统在改变窗口大小、换标题、
+    切换前后台时会把它们放回原处，所以这些时候要再调一次。``height`` 为 0 表示放回原处。
+    全屏时按钮不在窗口里，不动。
+    """
+    handle = ns_window(widget)
+    if handle is None or widget.window().isFullScreen():
+        return 0
+    objc, window = handle
+
+    def frame(view) -> _Rect:
+        return _send(objc, view, b"frame", _Rect)
+
+    try:
+        buttons = [_send(objc, window, b"standardWindowButton:", ctypes.c_void_p, kind,
+                         argtypes=(ctypes.c_ulong,)) for kind in range(3)]
+        if not all(buttons):
+            return 0
+        container = _send(objc, _send(objc, buttons[0], b"superview"), b"superview")
+        outer = _send(objc, container, b"superview") if container else None
+        if not outer:
+            return 0
+        bar, button = frame(container), frame(buttons[0])
+        if window not in _BUTTON_HOME:
+            if not height:
+                return 0
+            _BUTTON_HOME[window] = bar.height
+        target = float(height) if height else _BUTTON_HOME.pop(window)
+        if bar.height != target:
+            top = frame(outer).height - target
+            _send(objc, container, b"setFrame:", None, _Rect(bar.x, top, bar.width, target),
+                  argtypes=(_Rect,))
+        y = round((target - button.height) / 2)
+        for item in buttons:
+            place = frame(item)
+            if place.y != y:
+                _send(objc, item, b"setFrameOrigin:", None, _Point(place.x, y),
+                      argtypes=(_Point,))
+        last = frame(buttons[-1])
+        return round(last.x + last.width) + _BUTTONS_END_GAP
+    except Exception:  # noqa: BLE001 - 摆不动就留在系统原来的位置
+        return 0
