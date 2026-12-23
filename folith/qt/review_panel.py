@@ -557,7 +557,7 @@ class ReviewPanel(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         """翻到这一页时，原来的焦点跟着上一页消失，Qt 会随手给第一个控件：改给清单。"""
         super().showEvent(event)
-        QTimer.singleShot(0, self._focus_queue)
+        QTimer.singleShot(0, self, self._focus_queue)
 
     def _focus_queue(self) -> None:
         if QApplication.focusWidget() in self.nav.values() and self.list.isVisible():

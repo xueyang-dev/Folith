@@ -728,7 +728,7 @@ class ReviewTools(QObject):
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
         if watched is self._header and event.type() == QEvent.Type.Resize:
-            QTimer.singleShot(0, self.sync)
+            QTimer.singleShot(0, self, self.sync)
         return super().eventFilter(watched, event)
 
     def set_batch(self, count: int) -> None:
