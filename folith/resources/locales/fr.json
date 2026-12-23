@@ -242,7 +242,7 @@
   "进入下一步时自动分析文档；关闭后不会触发画像调用。": "Analysez automatiquement le document à l’étape suivante. La désactivation de cette option empêche l’appel du modèle de profil de document.",
   "已复用画像结果 · 进入下一步时不会重复分析": "Profil de document réutilisé · Aucune analyse répétée à l'étape suivante",
   "可选 · 保持术语与专名一致": "Facultatif · Gardez les termes et les noms propres cohérents",
-  "上一步": "Dos",
+  "上一步": "Retour",
   "查看模板结构与格式契约": "Afficher la structure du modèle et le contrat de formatage",
   "模板哈希：{v0} · 模板章节、标题层级、前后置部分与 DOCX 样式将作为报告约束。": "Hachage du modèle : {v0} · Les chapitres du modèle, les niveaux de titre, les pages avant et arrière et les styles DOCX limitent le rapport.",
   "已导入 {v0} · {v1} 条来源": "Sources {v0} · {v1} importées",
