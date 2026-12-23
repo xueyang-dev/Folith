@@ -480,7 +480,8 @@ def _start_job_impl(
         core.save_job_state(job_id, state)
         # This command is only reached by the user's own Start / Continue
         # (desktop and CLI); engine relaunches go to the core directly.
-        _proposal_producer.resubmit_rejected(job_id)
+        if _proposal_producer.enabled(state):
+            _proposal_producer.resubmit_rejected(job_id)
         kwargs = contract.to_pipeline_kwargs()
         from folith.model_connections import auxiliary_pipeline_kwargs
         from folith.role_resolution import auxiliary_kwargs_from_explicit

@@ -467,6 +467,39 @@ def test_switch_on_without_extracted_terms_never_wedges_the_task(
     assert result["p2_done"] is True
 
 
+@pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru", "ar", "fr", "de"])
+def test_approval_hint_is_never_clipped(data_env, qt_app, _restore_i18n, code):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from folith.qt import i18n, style
+    from folith.qt.setup_panel import TaskSetupPanel
+
+    i18n.set_language(code)
+    i18n._catalog.cache_clear()
+    direction = qt_app.layoutDirection()
+    qt_app.setLayoutDirection(
+        Qt.RightToLeft if code == "ar" else Qt.LeftToRight)
+    style.apply_theme(qt_app, "light")
+    job_id = _new_task(data_env)
+    panel = TaskSetupPanel()
+    try:
+        panel.set_choices(adapter.setup_choices())
+        panel.load(adapter.task_setup_view(adapter.EngineConfig(), job_id))
+        panel.resize(1440, 900)
+        panel.show()
+        panel.approval_box.setChecked(True)
+        hint = panel.approval_row.hint_label
+        for width in (1440, 720, 1440):
+            panel.resize(width, 900)
+            # The scroll area settles wrapped heights in a later pass.
+            QTest.qWait(100)
+            assert hint.height() >= hint.heightForWidth(hint.width()), width
+    finally:
+        panel.close()
+        qt_app.setLayoutDirection(direction)
+
+
 def _order(job_id):
     return core.load_job_state(job_id)["book_bible_approval"]["work_order"]
 
@@ -530,3 +563,28 @@ def test_the_start_command_resubmits_a_rejected_order(data_env, monkeypatch):
     cmd.resume_job(job_id, SettingsSources(explicit={}))
     assert _order(job_id)["status"] == "pending_approval"
     assert _order(job_id)["version"] == 2
+
+
+def test_retry_after_a_failed_resubmit_records_the_rejection_once(
+        data_env, monkeypatch):
+    job_id = "approval-rejected-retry"
+    core.save_job_state(job_id, _producer_state())
+    _run(job_id, monkeypatch, auto_term=False, extracted=[])
+    _decide(operations.reject_book_bible_approval, job_id)
+    first = _order(job_id)
+    submit = operations.submit_book_bible_approval
+
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(operations, "submit_book_bible_approval", _boom)
+    with pytest.raises(OSError):
+        producer.resubmit_rejected(job_id)
+    monkeypatch.setattr(operations, "submit_book_bible_approval", submit)
+    assert producer.resubmit_rejected(job_id) is True
+
+    state = core.load_job_state(job_id)
+    assert [row["version"] for row in state["book_bible_rejections"]] == [
+        first["version"]]
+    assert _order(job_id)["version"] == first["version"] + 1
+    assert _order(job_id)["status"] == "pending_approval"

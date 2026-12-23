@@ -801,8 +801,13 @@ def resubmit_rejected(job_id: str, *, actor: str = "user") -> bool:
         proposals = _collect_proposals(state) or [
             dict(row) for row in payload.get("proposals") or []
             if row.get("proposal_id") in rejected_ids]
-        state.setdefault(REJECTIONS_KEY, []).append(copy.deepcopy(dict(order)))
-        core.save_job_state(job_id, state)
+        # A retry after a failed submit must not record the same order twice.
+        history = state.setdefault(REJECTIONS_KEY, [])
+        key = (order.get("order_id"), order.get("version"))
+        if all((row.get("order_id"), row.get("version")) != key
+               for row in history):
+            history.append(copy.deepcopy(dict(order)))
+            core.save_job_state(job_id, state)
         from .application import operations  # noqa: PLC0415
 
         return bool(operations.submit_book_bible_approval(
