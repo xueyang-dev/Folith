@@ -30,6 +30,7 @@ from folith.application.settings import (
     resolve_effective_settings,
 )
 from folith.application.task_setup import PANEL_STATE_KEYS, apply_approval_switch
+from folith import book_bible_proposal_producer as _proposal_producer
 
 
 class ApplicationError(RuntimeError):
@@ -477,6 +478,9 @@ def _start_job_impl(
                     "源文件尚未保存完成（或为空），无法开始翻译；请稍后重试，"
                     "或重新导入这份文档。")
         core.save_job_state(job_id, state)
+        # This command is only reached by the user's own Start / Continue
+        # (desktop and CLI); engine relaunches go to the core directly.
+        _proposal_producer.resubmit_rejected(job_id)
         kwargs = contract.to_pipeline_kwargs()
         from folith.model_connections import auxiliary_pipeline_kwargs
         from folith.role_resolution import auxiliary_kwargs_from_explicit

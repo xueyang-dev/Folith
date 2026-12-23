@@ -717,6 +717,14 @@ def produce(job_id: str, state: MutableMapping[str, Any], *,
                 "proposals": [], "warnings": [], "submitted": False,
                 "order_id": str((existing_wo or {}).get("order_id") or ""),
                 "version": (existing_wo or {}).get("version")}
+    if existing_status == "rejected":
+        # Only the user asking to start again may send it back for approval
+        # (:func:`resubmit_rejected`); a run or a recovery never does.
+        _sync_approval_state(state, job_id)
+        return {"changed": False, "reason": "rejected",
+                "proposals": [], "warnings": [], "submitted": False,
+                "order_id": str((existing_wo or {}).get("order_id") or ""),
+                "version": (existing_wo or {}).get("version")}
     all_proposals = _collect_proposals(state, paragraphs=paragraphs)
     if existing_wo is not None and existing_status in {
             "pending_approval", "approved", "rejected", "proposed"} \
@@ -768,6 +776,37 @@ def produce(job_id: str, state: MutableMapping[str, Any], *,
 
 
 produce_proposals = produce
+
+
+#: Work orders the user rejected, kept when a newer one replaces them.
+REJECTIONS_KEY = "book_bible_rejections"
+
+
+def resubmit_rejected(job_id: str, *, actor: str = "user") -> bool:
+    """The user pressed Start / Continue on a rejected task: ask again.
+
+    Submits a new pending order (next version) even when nothing changed.  The
+    check and the submit share one transaction, so two clicks make one order.
+    """
+    core = _core()
+    with core.job_state_mutation_lock(job_id):
+        state = core.load_job_state(job_id)
+        if not state or not enabled(state):
+            return False
+        payload = _approval_state.read_book_bible_approval(state).payload
+        order = (payload or {}).get("work_order") or {}
+        if str(order.get("status") or "").lower() != "rejected":
+            return False
+        rejected_ids = set(order.get("proposal_ids") or ())
+        proposals = _collect_proposals(state) or [
+            dict(row) for row in payload.get("proposals") or []
+            if row.get("proposal_id") in rejected_ids]
+        state.setdefault(REJECTIONS_KEY, []).append(copy.deepcopy(dict(order)))
+        core.save_job_state(job_id, state)
+        from .application import operations  # noqa: PLC0415
+
+        return bool(operations.submit_book_bible_approval(
+            job_id, proposals, actor=actor).get("changed"))
 
 
 def produce_if_enabled(job_id: str, state: MutableMapping[str, Any], *,

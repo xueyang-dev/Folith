@@ -187,6 +187,26 @@ class ToggleRow(QWidget):
         super().mouseReleaseEvent(event)
 
 
+class SwitchRow(components.FormRow):
+    """A form row with a switch and a wrapping hint; the whole row toggles it."""
+
+    def __init__(self, title: str, hint: str, box: QCheckBox,
+                 parent: QWidget | None = None) -> None:
+        box.setText("")
+        box.setAccessibleName(title)
+        box.setCursor(Qt.CursorShape.PointingHandCursor)
+        super().__init__(title, box, hint=hint, parent=parent)
+        self._box = box
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self.rect().contains(event.position().toPoint())):
+            self._box.toggle()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class ElidedLabel(QLabel):
     """单行文案：宽度不够时**省略**，而不是把字切掉。
 
@@ -520,7 +540,7 @@ class TaskSetupPanel(QWidget):
         self.doc_section = self._build_document_section()
         group.add_row(self.doc_section)
         self.approval_box = components.Switch()
-        self.approval_row = ToggleRow(
+        self.approval_row = SwitchRow(
             i18n.tr('开工前先审批全书设定集'),
             i18n.tr('只对这个任务生效。抽完术语后先停下，等你批准全书设定集再开始翻译。'),
             self.approval_box)

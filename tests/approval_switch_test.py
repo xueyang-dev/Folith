@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import threading
 import json
 import os
 import sys
@@ -325,14 +326,14 @@ def test_switch_off_keeps_pipeline_on_existing_path(data_env, monkeypatch):
 def test_setup_panel_has_default_off_approval_switch_and_round_trips(
         data_env, qt_app):
     from folith.qt import i18n
-    from folith.qt.setup_panel import TaskSetupPanel, ToggleRow
+    from folith.qt.setup_panel import SwitchRow, TaskSetupPanel
 
     job_id = _new_task(data_env)
     panel = TaskSetupPanel()
     panel.set_choices(adapter.setup_choices())
     panel.load(adapter.task_setup_view(adapter.EngineConfig(), job_id))
     try:
-        assert isinstance(panel.approval_row, ToggleRow)
+        assert isinstance(panel.approval_row, SwitchRow)
         assert panel.approval_box.isChecked() is False
         assert panel.approval_box.accessibleName() == i18n.tr(TITLE)
         assert panel.payload()["book_bible_approval_enabled"] is False
@@ -466,21 +467,66 @@ def test_switch_on_without_extracted_terms_never_wedges_the_task(
     assert result["p2_done"] is True
 
 
-def test_reject_currently_leaves_no_way_to_start(data_env, monkeypatch):
-    """Records today's dead end after "reject"; pending a decision."""
-    job_id = "approval-rejected"
-    core.save_job_state(job_id, _producer_state())
-    _run(job_id, monkeypatch, auto_term=False, extracted=[])
-    order = core.load_job_state(job_id)["book_bible_approval"]["work_order"]
-    operations.reject_book_bible_approval(
+def _order(job_id):
+    return core.load_job_state(job_id)["book_bible_approval"]["work_order"]
+
+
+def _decide(operation, job_id):
+    order = _order(job_id)
+    return operation(
         job_id, expected_version=int(order["version"]),
         proposal_hash=str(order.get("proposal_hash") or ""),
         source_signature=str(order.get("source_signature") or ""),
         actor="chief_editor", confirmed=True, source=operations.SOURCE_CLI)
+
+
+def test_rejected_order_is_sent_again_only_when_the_user_continues(
+        data_env, monkeypatch):
+    job_id = "approval-rejected"
+    core.save_job_state(job_id, _producer_state())
+    _run(job_id, monkeypatch, auto_term=False, extracted=[])
+    _decide(operations.reject_book_bible_approval, job_id)
+    first = _order(job_id)
+
+    # A background run, a restart or a recovery reaches the pipeline directly.
     again = _run(job_id, monkeypatch, auto_term=False, extracted=[])
-    print("AFTER REJECT", again.status,
-          core.load_job_state(job_id)["book_bible_approval"]["work_order"]["status"])
-    with pytest.raises(cmd.ApplicationError):
-        cmd.apply_task_setup(job_id, SettingsSources(explicit={
-            "book_bible_approval_enabled": False, "target_lang": "English",
-        }), target_lang="English")
+    assert again.status == "work_order_rejected"
+    assert _order(job_id)["version"] == first["version"]
+    assert core.load_job_state(job_id)["p2_done"] is False
+
+    # Two clicks on Continue at once make exactly one new order.
+    results = []
+    clicks = [threading.Thread(
+        target=lambda: results.append(producer.resubmit_rejected(job_id)))
+        for _ in range(2)]
+    for click in clicks:
+        click.start()
+    for click in clicks:
+        click.join(30)
+    assert sorted(results) == [False, True]
+    state = core.load_job_state(job_id)
+    assert _order(job_id)["status"] == "pending_approval"
+    assert _order(job_id)["version"] == first["version"] + 1
+    assert [row["version"] for row in state["book_bible_rejections"]] == [
+        first["version"]]
+    assert state["book_bible_rejections"][0]["status"] == "rejected"
+    # Not approved yet: still no translation.
+    waiting = _run(job_id, monkeypatch, auto_term=False, extracted=[])
+    assert waiting.status == "pending_chief_approval"
+
+    _decide(operations.approve_book_bible_approval, job_id)
+    assert _run(job_id, monkeypatch, auto_term=False, extracted=[])["p2_done"]
+
+
+def test_the_start_command_resubmits_a_rejected_order(data_env, monkeypatch):
+    job_id = "approval-rejected-command"
+    core.save_job_state(job_id, _producer_state())
+    _run(job_id, monkeypatch, auto_term=False, extracted=[])
+    _decide(operations.reject_book_bible_approval, job_id)
+    launched = []
+    monkeypatch.setattr(core, "resume_job",
+                        lambda *a, **kw: launched.append(a) or True)
+    monkeypatch.setattr(core, "load_source", lambda _job: b"x")
+    cmd.resume_job(job_id, SettingsSources(explicit={}))
+    assert _order(job_id)["status"] == "pending_approval"
+    assert _order(job_id)["version"] == 2
