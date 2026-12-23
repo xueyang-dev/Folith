@@ -417,7 +417,7 @@ QLabel#styleSample {{
     background: {t['bg-surface-sunken']}; border-radius: {r['sm']}px;
     padding: {sp['sm']}px {sp['md']}px; font-size: {f['label']}px; color: {t['text-primary']};
 }}
-QSlider::groove:horizontal {{ height: 4px; background: {t['bg-surface-sunken']}; border-radius: 2px; }}
+QSlider::groove:horizontal {{ height: 4px; background: {t['border-strong']}; border-radius: 2px; }}
 QSlider::sub-page:horizontal {{ background: {t['accent']}; border-radius: 2px; }}
 QSlider::sub-page:horizontal:disabled {{ background: {t['border-strong']}; }}
 QSlider::handle:horizontal {{

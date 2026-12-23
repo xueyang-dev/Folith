@@ -41,6 +41,7 @@ from folith.application import (
 )
 from folith.application import commands as _commands
 from folith.application import read_models as _read_models
+from folith.application import batch_size as _batch_size
 from folith.application import task_setup as _task_setup
 from folith.application.settings import (
     DEFAULT_STYLE_RULES as _DEFAULT_STYLE_RULES,
@@ -1356,7 +1357,7 @@ def task_details(config: EngineConfig, job_id: str,
         ("译后自动审校", _yes(strategy.get("enable_review"))),
         ("严格术语治理", _yes(strategy.get("strict_terminology_governance"))),
         ("并发", strategy.get("translation_concurrency")),
-        ("批次", strategy.get("batch_profile")),
+        ("批次", _batch_size.custom_chars(strategy.get("batch_profile")) or strategy.get("batch_profile")),
         ("翻译理论", setup.get("translation_theory")),
         ("补充风格约束", setup.get("style_rules")),
     ])
