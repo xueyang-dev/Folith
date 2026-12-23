@@ -440,13 +440,16 @@ def _pattern_morph_spans(pattern: "re.Pattern[str]", term: str, text: str,
                          ) -> List[Tuple[int, int]]:
     """按最长/精确优先过滤：变体命中若正是其他术语的精确词形则跳过。"""
     term_key = str(term or "").strip().casefold()
-    exact = ({str(form).strip().casefold() for form in exact_forms or ()
-              if str(form or "").strip()} if exact_forms else set())
+    exact = None
     spans: List[Tuple[int, int]] = []
     for match in pattern.finditer(text):
         matched_key = match.group(0).casefold()
-        if exact and matched_key != term_key and matched_key in exact:
-            continue
+        if matched_key != term_key:
+            if exact is None:
+                exact = ({str(form).strip().casefold() for form in exact_forms or ()
+                          if str(form or "").strip()} if exact_forms else set())
+            if matched_key in exact:
+                continue
         spans.append((match.start(), match.end()))
     return spans
 
@@ -2571,6 +2574,48 @@ class _SegmentMatcher:
             hits.update(hit_term for _start, _end, hit_term in kept_word)
         return frozenset(hits)
 
+    def raw_matching_terms(self, text: str) -> frozenset:
+        """返回该段出现的全部词形（不做最长/大小写/连字符过滤的候选超集）。"""
+        hits: set = set()
+        if not text:
+            return frozenset()
+        n = len(text)
+        plain_root = self._plain_root
+        word_root = self._word_root
+        has_plain = bool(plain_root.children)
+        has_word = bool(word_root.children)
+        transitions, _ = self._memo()
+        for i in range(n):
+            if has_plain:
+                active = [plain_root]
+                for j in range(i, n):
+                    next_active = []
+                    for node in active:
+                        children, ends = self._step(node, text[j], word=False,
+                                                    transitions=transitions)
+                        if ends:
+                            hits.update(ends)
+                        next_active.extend(children)
+                    if not next_active:
+                        break
+                    active = next_active
+            if (not has_word or text[i].isspace()
+                    or (i > 0 and _is_word_char(text[i - 1]))):
+                continue
+            active = [word_root]
+            for j in range(i, n):
+                next_active = []
+                for node in active:
+                    children, ends = self._step(node, text[j], word=True,
+                                                transitions=transitions)
+                    if ends and (j + 1 >= n or not _is_word_char(text[j + 1])):
+                        hits.update(ends)
+                    next_active.extend(children)
+                if not next_active:
+                    break
+                active = next_active
+        return frozenset(hits)
+
 
 #: 与 `compiled_glossary` 一样按内容修订号键控；只缓存派生结构，不缓存条目。
 _MATCHER_CACHE: "OrderedDict[str, _SegmentMatcher]" = OrderedDict()
@@ -2676,6 +2721,35 @@ def reset_segment_matcher_cache() -> None:
     with _MATCHER_CACHE_LOCK:
         _MATCHER_CACHE.clear()
         _MATCHER_STATS.update(builds=0, hits=0, evictions=0)
+
+
+def source_hit_entry_indexes(
+        entries: Sequence[Mapping[str, Any]],
+        texts: Sequence[str],
+        matcher: Optional["CompiledGlossary"] = None,
+        *,
+        coverage_entries: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> List[frozenset]:
+    """逐段返回命中的条目下标集合；候选由一次合并扫描找出后再精确核验。"""
+    entry_list = list(entries)
+    compiled = matcher if matcher is not None \
+        else compiled_glossary(entry_list)
+    scan = segment_matcher(entry_list)
+    owners: Dict[str, List[int]] = {}
+    for index, entry in enumerate(entry_list):
+        for form in matching_source_forms(entry):
+            owners.setdefault(form, []).append(index)
+    results: List[frozenset] = []
+    for text in texts:
+        value = str(text or "")
+        candidates: set = set()
+        for form in scan.raw_matching_terms(value):
+            candidates.update(owners.get(form, ()))
+        results.append(frozenset(
+            index for index in candidates
+            if entry_source_hit(entry_list[index], value, compiled,
+                                entries=coverage_entries)))
+    return results
 
 
 # ---------------- 相关术语选择 ----------------
@@ -3602,6 +3676,7 @@ def check_glossary_compliance(
     concept_decisions: Any = None,
     state: Any = None,
     concept_section_id: Optional[str] = None,
+    _source_hit_indices: Optional[Iterable[int]] = None,
 ) -> List[Dict[str, Any]]:
     """锁定术语的确定性合规检查（基于 entry_id + segment_id）。
 
@@ -3629,13 +3704,21 @@ def check_glossary_compliance(
     section_id = concept_section_id
     if not section_id and isinstance(section_profile, Mapping):
         section_id = str(section_profile.get("section_id") or "")
-    for e in normalized:
+    hit_indices = (None if _source_hit_indices is None
+                   else frozenset(_source_hit_indices))
+    for entry_index, e in enumerate(normalized):
+        if hit_indices is not None and entry_index not in hit_indices:
+            continue
         if e["status"] != "locked":
             continue
         if not _scope_applies(e, segment_id, section_profile):
             continue
+        if hit_indices is not None:
+            source_hit = True
+        else:
+            source_hit = entry_source_hit(e, src, matcher, entries=normalized)
         if e["behavior"] == "preserve":
-            if not entry_source_hit(e, src, matcher, entries=normalized):
+            if not source_hit:
                 continue
             forms = source_forms(e)
             matched_forms = [form for form in forms if matcher.matches(form, src)]
@@ -3676,8 +3759,6 @@ def check_glossary_compliance(
                     preferred = decision.get("preferred_target")
             # 作品名级词条（书名号译名）按大小写精确匹配，避免把同形普通词
             # 当成作品名报违规（见 is_work_title_entry）。
-            source_hit = entry_source_hit(e, src, matcher,
-                                          entries=normalized)
             if source_hit and preferred \
                     and not preferred_present(e, preferred, src, tgt,
                                               matcher, preferred_owners):
@@ -3791,6 +3872,7 @@ def detect_glossary_conflicts(
     *,
     concept_decisions: Any = None,
     state: Any = None,
+    _source_hits: Optional[Sequence[Iterable[int]]] = None,
 ) -> List[Dict[str, Any]]:
     """跨段扫描：同一术语在同一范围内出现多种译法时报告冲突。
 
@@ -3806,7 +3888,8 @@ def detect_glossary_conflicts(
     preferred_owners = preferred_owner_index(normalized)
     concept = _concept_input(concept_decisions, state)
     section_doc = {"sections": sections} if sections else None
-    for e in normalized:
+    hit_rows = None if _source_hits is None else _source_hits
+    for entry_index, e in enumerate(normalized):
         status = e["status"]
         if e["behavior"] != "translate" or status not in ("locked", "provisional"):
             continue
@@ -3830,7 +3913,10 @@ def detect_glossary_conflicts(
             if not isinstance(p, Mapping):
                 continue
             src, tgt = str(p.get("source") or ""), str(p.get("target") or "")
-            if not entry_source_hit(e, src, matcher, entries=normalized):
+            if hit_rows is not None:
+                if i >= len(hit_rows) or entry_index not in hit_rows[i]:
+                    continue
+            elif not entry_source_hit(e, src, matcher, entries=normalized):
                 continue
             if not tgt.strip():
                 continue

@@ -1622,19 +1622,43 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
     detected = {}
     selected = None if indexes is None else set(indexes)
     pairs = list(state.get('pairs') or [])
+    safe_sources = [
+        "" if _c.is_excluded(pair) else str(pair.get('source') or '')
+        for pair in pairs
+    ]
+    full_hits = None
+    selected_hit_by_index = {}
+    if selected is None:
+        full_hits = terminology.source_hit_entry_indexes(
+            entries, safe_sources, matcher, coverage_entries=entries)
+    else:
+        selected_indexes = [
+            index for index, pair in enumerate(pairs)
+            if index in selected
+            and not _c.is_excluded(pair)
+            and str(pair.get('target') or '').strip()
+        ]
+        if selected_indexes:
+            selected_hits = terminology.source_hit_entry_indexes(
+                entries, [safe_sources[index] for index in selected_indexes],
+                matcher, coverage_entries=entries)
+            selected_hit_by_index = dict(zip(selected_indexes, selected_hits))
     for index, pair in enumerate(pairs):
         if selected is not None and index not in selected:
             continue
         target = str(pair.get('target') or '')
         if _c.is_excluded(pair) or not target.strip():
             continue
+        hit_indices = (full_hits[index] if full_hits is not None
+                       else selected_hit_by_index[index])
         section = section_for_segment(profile, index)
         for item in terminology.check_glossary_compliance(
                 str(pair.get('source') or ''), target, entries, segment_id=index,
                 section_profile={'section_id': section} if section else None,
                 entries=entries, matcher=matcher,
                 target_lang=state_target_lang(state),
-                concept_decisions=state.get("concept_decisions")):
+                concept_decisions=state.get("concept_decisions"),
+                _source_hit_indices=hit_indices):
             item['segment_index'] = index
             detected[delivery.finding_id(item)] = item
     # #863：同一源术语多种译法也要在人工修订/重验后同步（不只在翻译阶段扫描）。
@@ -1649,15 +1673,29 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
         selected_sources = [
             str(pairs[index].get('source') or '') for index in selected
             if 0 <= index < len(pairs)]
-        conflict_entries = [
-            entry for entry in entries
-            if any(terminology.entry_source_hit(entry, source, matcher)
-                   for source in selected_sources)]
+        if selected_sources:
+            selection_hits = terminology.source_hit_entry_indexes(
+                entries, selected_sources, matcher, coverage_entries=None)
+            conflict_entries = [
+                entry for entry_index, entry in enumerate(entries)
+                if any(entry_index in hits for hits in selection_hits)]
+        else:
+            conflict_entries = []
     conflict_ids = {entry['id'] for entry in conflict_entries}
     sections = profile.get('sections') or []
+    if full_hits is not None:
+        detect_hits = full_hits
+    elif conflict_entries:
+        detect_hits = terminology.source_hit_entry_indexes(
+            conflict_entries, safe_sources,
+            terminology.compiled_glossary(conflict_entries),
+            coverage_entries=conflict_entries)
+    else:
+        detect_hits = [frozenset() for _ in pairs]
     for item in terminology.detect_glossary_conflicts(
             safe_pairs, conflict_entries, sections=sections or None,
-            concept_decisions=state.get("concept_decisions")):
+            concept_decisions=state.get("concept_decisions"),
+            _source_hits=detect_hits):
         index = item.get('segment_id')
         item['segment_index'] = index
         detected[delivery.finding_id(item)] = item
@@ -1756,13 +1794,40 @@ def _refresh_ai_term_conflicts(state, *, reopen=False):
     return changed
 
 
+def _first_entry_match_segments(entries, pairs):
+    """返回每个条目首次命中的非排除段下标（与 ``entry_matches`` 无 matcher 等价）。"""
+    from folith import terminology
+    scanner = terminology.segment_matcher(entries)
+    owners = {}
+    for entry in entries:
+        for form in terminology.matching_source_forms(entry):
+            owners.setdefault(form, []).append(entry)
+    remaining = {id(entry): entry for entry in entries}
+    first = {}
+    for index, pair in enumerate(pairs):
+        if not remaining:
+            break
+        if _c.is_excluded(pair):
+            continue
+        source = str(pair.get('source') or '')
+        candidates = {
+            id(entry) for form in scanner.raw_matching_terms(source)
+            for entry in owners.get(form, ()) if id(entry) in remaining}
+        for key in candidates:
+            entry = remaining[key]
+            if terminology.entry_matches(entry, source):
+                first[entry['id']] = index
+                del remaining[key]
+    return first
+
+
 def _refresh_duplicate_term_conflicts(state, *, reopen=False):
     """Record possible duplicate sources with different decisions as evidence, not proof."""
-    from folith import delivery, terminology
+    from folith import delivery
     from folith.workspace_presentation import terminology_duplicates
     entries = normalize_glossary(state.get('glossary') or [])
     by_id = {e['id']: e for e in entries}
-    detected = {}
+    pending = []
     for candidate in terminology_duplicates(entries):
         left = by_id.get(candidate['left_id'])
         right = by_id.get(candidate['right_id'])
@@ -1775,8 +1840,19 @@ def _refresh_duplicate_term_conflicts(state, *, reopen=False):
             continue
         identity = json.dumps(sorted((e['id'], e['preferred']) for e in (left, right)), ensure_ascii=False)
         fid = 'term-duplicate-conflict:' + identity
-        segment = next((i for i, pair in enumerate(state.get('pairs') or [])
-                        if not _c.is_excluded(pair) and any(terminology.entry_matches(e, str(pair.get('source') or '')) for e in (left, right))), None)
+        pending.append((candidate, left, right, fid))
+    first_match = _first_entry_match_segments(
+        list(by_id.values()), state.get('pairs') or []) if pending else {}
+    detected = {}
+    for candidate, left, right, fid in pending:
+        left_segment = first_match.get(left['id'])
+        right_segment = first_match.get(right['id'])
+        if left_segment is None:
+            segment = right_segment
+        elif right_segment is None:
+            segment = left_segment
+        else:
+            segment = min(left_segment, right_segment)
         classification = ('规范化后相同' if candidate['kind'] == 'normalized'
                           else '推测相似，仅供人工确认')
         detected[fid] = {
