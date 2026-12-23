@@ -227,7 +227,6 @@ def test_three_processes_lose_no_count_and_keep_a_raised_cap(task):
 
 def test_a_process_that_never_saw_the_counter_still_counts(task, monkeypatch):
     usage_caps.set_caps(JOB, max_calls=5)
-    monkeypatch.setattr(usage_caps, "_CAPPED_FILES", set())  # a fresh process
     real = usage_caps.atomic_file.stat_shared
     gaps = [FileNotFoundError()]  # another process is replacing the file
 
@@ -239,6 +238,43 @@ def test_a_process_that_never_saw_the_counter_still_counts(task, monkeypatch):
     monkeypatch.setattr(usage_caps.atomic_file, "stat_shared", vanishing)
     assert usage_caps.reserve(JOB) is not None
     assert usage_caps.status(JOB)["calls"] == 1
+
+
+_BLIND_WORKER = """
+import random, sys, pathlib
+import core
+from folith import usage_caps
+core.OUTPUT_DIR = pathlib.Path(sys.argv[1])
+real = usage_caps.atomic_file.stat_shared
+def flaky(path):
+    if random.random() < 0.4:
+        raise FileNotFoundError(path)
+    return real(path)
+usage_caps.atomic_file.stat_shared = flaky
+granted = 0
+for _ in range(100):
+    try:
+        estimate = usage_caps.reserve(sys.argv[2], prompt_chars=40)
+    except usage_caps.UsageCapReachedError:
+        break
+    granted += estimate is not None
+    usage_caps.settle(sys.argv[2], estimate, 10)
+print(granted)
+"""
+
+
+def test_processes_that_never_set_the_cap_stop_exactly_at_it(task):
+    usage_caps.set_caps(JOB, max_calls=60)
+    root = str(Path(__file__).resolve().parents[1])
+    workers = [subprocess.Popen(
+        [sys.executable, "-c", _BLIND_WORKER, str(task), JOB], cwd=root,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(3)]
+    granted = 0
+    for worker in workers:
+        output, errors = worker.communicate(timeout=120)
+        assert worker.returncode == 0, errors[-2000:]
+        granted += int(output.split()[-1])
+    assert (granted, usage_caps.status(JOB)["calls"]) == (60, 60)
 
 
 @pytest.mark.parametrize("content", ["[]", "{}", "not json"])
@@ -409,8 +445,8 @@ def test_reserve_still_counts_when_the_counter_is_briefly_missing(
         tmp_path, monkeypatch):
     counter = tmp_path / usage_caps.COUNTER_FILE
     counter.write_text('{"max_calls": 2, "calls": 0, "tokens": 0}', encoding="utf-8")
+    counter.with_name(usage_caps.LOCK_FILE).touch()  # left by the first write
     monkeypatch.setattr(usage_caps, "_path", lambda _job_id: counter)
-    monkeypatch.setattr(usage_caps, "_CAPPED_FILES", {str(counter)})
     real = usage_caps.atomic_file.stat_shared
     misses = []
 
