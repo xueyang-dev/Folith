@@ -1406,6 +1406,8 @@
   "已记录的术语审校问题": "Erfasste Terminologie-Prüfprobleme",
   "已记录的术语审校问题 · {v0}": "Erfasste Terminologie-Prüfprobleme · {v0}",
   "已识别 {v0}/{v1} 页": "{v0}/{v1} Seiten erkannt",
+  "已译 {v1}%": "{v1} % übersetzt",
+  "已译 {v1}% · 已审校 {v2}%": "{v1} % übersetzt · {v2} % überprüft",
   "已请求取消；正在等待当前步骤结束。": "Abbruch angefordert; es wird auf das Ende des aktuellen Schritts gewartet.",
   "已请求暂停；当前操作结束后暂停。": "Pause angefordert; wird nach Abschluss des aktuellen Vorgangs pausiert.",
   "已请求暂停；当前操作结束后暂停。关闭或退出应用后仍可继续。": "Pause angefordert; wird nach Abschluss des aktuellen Vorgangs pausiert. Nach dem Schließen oder Beenden der App kann fortgesetzt werden.",

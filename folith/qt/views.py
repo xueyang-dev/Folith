@@ -3437,10 +3437,11 @@ class WorkbenchView(QWidget):
             self.word_bar.setVisible(bool(prefix))
             return
         self.word_bar.setVisible(True)
-        self.word_total_label.setText(prefix + i18n.tr(
-            '原文 {v0} 词 · 已译 {v1}% · 已审校 {v2}%',
-            v0=f"{count.total.words:,}", v1=count.percent(count.translated),
-            v2=count.percent(count.reviewed)))
+        done = {"v1": count.percent(count.translated), "v2": count.percent(count.reviewed)}
+        self.word_total_label.setText(
+            prefix + i18n.tr('原文 {v0} 词 · 已译 {v1}% · 已审校 {v2}%',
+                             v0=f"{count.total.words:,}", **done),
+            i18n.tr('已译 {v1}% · 已审校 {v2}%', **done), i18n.tr('已译 {v1}%', v1=done["v1"]))
 
     def _sync_selection_count(self) -> None:
         """当前段（或所选多段）的词数：原文 → 译文。"""

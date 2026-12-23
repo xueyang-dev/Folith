@@ -1406,6 +1406,8 @@
   "已记录的术语审校问题": "Problèmes de révision terminologique enregistrés",
   "已记录的术语审校问题 · {v0}": "Problèmes de révision terminologique enregistrés · {v0}",
   "已识别 {v0}/{v1} 页": "{v0}/{v1} pages reconnues",
+  "已译 {v1}%": "{v1} % traduit",
+  "已译 {v1}% · 已审校 {v2}%": "{v1} % traduit · {v2} % révisé",
   "已请求取消；正在等待当前步骤结束。": "Annulation demandée ; en attente de la fin de l'étape actuelle.",
   "已请求暂停；当前操作结束后暂停。": "Pause demandée ; mise en pause après l'opération en cours.",
   "已请求暂停；当前操作结束后暂停。关闭或退出应用后仍可继续。": "Pause demandée ; mise en pause après l’opération en cours. Vous pouvez toujours reprendre après avoir fermé ou quitté l’application.",

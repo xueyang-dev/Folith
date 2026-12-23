@@ -66,6 +66,10 @@ class WorkbenchHeader(QFrame):
     TITLE_WIDTH = 230
     #: 整个工作台的下限：再窄，原文、译文和右侧栏就没法一起用了。
     MIN_WIDTH = 720
+    #: 主按钮至少留这么宽，才读得出要做什么；再放不下，步骤先让位。
+    ACTION_ROOM = 120
+    #: 书名至少留这么宽；步骤已经让位、仍放不下主按钮时用后一个。
+    TITLE_ROOM = (96, 64)
     #: 宽度变了，中段能放多宽要重新算。
     roomChanged = Signal()
 
@@ -82,7 +86,7 @@ class WorkbenchHeader(QFrame):
         self.title_label = style_module.ElideLabel("—")
         self.title_label.setObjectName("workbenchTitle")
         self.title_label.set_edge("start")
-        self.title_label.setMinimumWidth(96)
+        self.title_label.setMinimumWidth(self.TITLE_ROOM[0])
         self.title_label.setMaximumWidth(self.TITLE_WIDTH)
         self._backs = [self.back_button]
         self.lead = QWidget()
@@ -237,20 +241,40 @@ class WorkbenchHeader(QFrame):
         # 边距是物理的左右，从右到左的界面里不镜像；红绿灯也一直在左边。
         self.layout().setContentsMargins(max(side, inset), 0, side, 0)
 
+    def _tail_floor(self) -> int:
+        """右段至少要多宽：主按钮按 ``ACTION_ROOM`` 算，其余按完整宽度算。"""
+        need = self._tail_need()
+        for button in (self.start_button, self.stage_action_button):
+            if not button.isHidden():
+                hint = min(button.sizeHint().width(), button.maximumWidth())
+                need -= max(0, hint - self.ACTION_ROOM)
+        return need
+
+    def _tail_need(self) -> int:
+        need = self.tail.sizeHint().width()
+        if not self.run_status.isHidden():
+            need -= self.run_status.sizeHint().width() - self.run_status.minimumSizeHint().width()
+        return need
+
     def _share_room(self) -> None:
         """右段放不下、左边又有空位时，步骤往左让一点，好让主按钮把话说完。
 
         运行状态的文字一直在变，只按它的下限算，步骤才不会跟着进度晃动。
         """
         row, margins = self.layout(), self.layout().contentsMargins()
-        room = (self.width() - margins.left() - margins.right() - 2 * row.spacing()
-                - self.middle.sizeHint().width())
+        room = self.width() - margins.left() - margins.right() - 2 * row.spacing()
+        beside, floor, tight = self.back_button.sizeHint().width() + theme_module.SPACE["sm"], 0, False
+        if not self.stage_bar.isHidden():        # 翻译社的成员按自己的规则收起
+            floor = self._tail_floor()
+            tight = room - self.stage_bar.full_width() - beside - self.TITLE_ROOM[0] < floor
+        self.stage_bar.set_tight(tight)
+        self.title_label.setMinimumWidth(self.TITLE_ROOM[tight])
+        least = beside + self.TITLE_ROOM[tight]
+        room -= self.middle.sizeHint().width()
         if room <= 0:
             return
-        need = self.tail.sizeHint().width()
-        if not self.run_status.isHidden():
-            need -= self.run_status.sizeHint().width() - self.run_status.minimumSizeHint().width()
-        tail = max(room // 2, min(need, room - self.lead.sizeHint().width()))
+        tail = max(room // 2, min(self._tail_need(), room - self.lead.sizeHint().width()),
+                   min(floor, room - least))
         shares = (1, 1) if tail <= room // 2 else (room - tail, tail)
         if (row.stretch(0), row.stretch(2)) != shares:
             row.setStretch(0, shares[0])
