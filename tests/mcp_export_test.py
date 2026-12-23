@@ -228,7 +228,8 @@ def test_export_review_copy_rejects_path_arguments_and_missing_folder(env):
     assert str(env["tmp_path"]) not in rendered
 
 
-def test_export_folder_symlink_readonly_and_deleted_are_rejected(env, tmp_path):
+def test_export_folder_symlink_readonly_and_deleted_are_rejected(
+        env, tmp_path, monkeypatch):
     data_dir = env["data_dir"]
     job_id = env["job_id"]
     project_id = env["project"]["project_id"]
@@ -237,29 +238,42 @@ def test_export_folder_symlink_readonly_and_deleted_are_rejected(env, tmp_path):
     real = tmp_path / "real-target"
     real.mkdir()
     link = tmp_path / "linked-export"
-    link.symlink_to(real, target_is_directory=True)
-    _grant(data_dir, project_id, link)
-    is_error, payload, raw = _call(srv, "export_review_copy",
-                                   {"task_id": job_id})
-    assert is_error is True and payload["error"]["code"] == "export_not_ready"
-    assert list(real.iterdir()) == []
-    assert str(tmp_path) not in json.dumps(raw, ensure_ascii=False)
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        link = None  # Windows without the symlink privilege: skip this case only.
+    if link is not None:
+        _grant(data_dir, project_id, link)
+        is_error, payload, raw = _call(srv, "export_review_copy",
+                                       {"task_id": job_id})
+        assert is_error is True and payload["error"]["code"] == "export_not_ready"
+        assert list(real.iterdir()) == []
+        assert str(tmp_path) not in json.dumps(raw, ensure_ascii=False)
 
-    # Windows ignores chmod on directories, so there is nothing to refuse there.
-    if sys.platform != "win32":
-        readonly = tmp_path / "readonly-export"
-        readonly.mkdir()
-        readonly.chmod(0o555)
-        try:
-            _grant(data_dir, project_id, readonly)
-            is_error, payload, raw = _call(srv, "export_review_copy",
-                                           {"task_id": job_id}, 2)
-            assert is_error is True
-            assert payload["error"]["code"] == "export_not_ready"
-            assert list(readonly.iterdir()) == []
-            assert str(tmp_path) not in json.dumps(raw, ensure_ascii=False)
-        finally:
-            readonly.chmod(0o755)
+    # A folder that refuses a write after the first file (chmod cannot build
+    # this on Windows, so the refusal is injected into the real write).
+    readonly = tmp_path / "readonly-export"
+    readonly.mkdir()
+    _grant(data_dir, project_id, readonly)
+    write_bytes, written = Path.write_bytes, []
+
+    def refuse(path, data):
+        if readonly in path.parents:
+            written.append(path)
+            if len(written) > 1:
+                raise PermissionError(13, "denied", str(path))
+        return write_bytes(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", refuse)
+        is_error, payload, raw = _call(srv, "export_review_copy",
+                                       {"task_id": job_id}, 2)
+    assert len(written) == 2
+    assert is_error is True and payload["error"]["code"] == "export_not_ready"
+    assert list(readonly.iterdir()) == []
+    assert str(tmp_path) not in json.dumps(raw, ensure_ascii=False)
+    last = call_log.read_calls(data_dir, tool="export_review_copy", limit=1)[0]
+    assert last["result_code"] == "export_not_ready"
 
     gone = tmp_path / "deleted-export"
     gone.mkdir()

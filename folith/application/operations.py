@@ -847,9 +847,12 @@ def export_review_copy(job_id: str, data_dir: Any, *, export_dir: Any,
                 prefix=".review-export-", dir=str(base)))
         except OSError as exc:
             raise fail("导出文件夹不可用：无法创建导出目录。") from exc
-        exported = _cli_run._export_job_impl(
-            str(job_id), Path(data_dir), working=True, snapshot=None,
-            output_dir=str(stage_dir), dry_run=False, formats=None)
+        try:
+            exported = _cli_run._export_job_impl(
+                str(job_id), Path(data_dir), working=True, snapshot=None,
+                output_dir=str(stage_dir), dry_run=False, formats=None)
+        except OSError as exc:  # e.g. the folder refused a write part-way
+            raise fail("导出文件夹不可用：无法写入导出文件。") from exc
         if os.name != "nt":
             try:
                 # A fixed mode: os.umask is process-wide and MCP runs threads.

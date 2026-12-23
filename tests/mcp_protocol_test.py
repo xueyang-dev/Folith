@@ -534,6 +534,24 @@ def test_large_reply_on_nonblocking_stdout_socket_is_complete(tmp_path):
     assert b"xxxx" not in stderr
 
 
+def test_large_reply_over_plain_pipes_is_complete(tmp_path):
+    big = "x" * 5_000_000
+    data_dir, _project_id = _seed_project_dir(tmp_path, big)
+    line = json.dumps(_modern_request(
+        1, "tools/call",
+        params={"name": "list_projects", "arguments": {}})) + "\n"
+    done = subprocess.run(
+        [sys.executable, "-m", "folith.mcp"], input=line.encode("utf-8"),
+        capture_output=True, cwd=str(ROOT), timeout=60,
+        env=_env({"FOLITH_OUTPUT_DIR": str(data_dir),
+                  "FOLITH_DESKTOP_DATA_DIR": str(data_dir)}))
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout.endswith(b"\n")
+    response = json.loads(done.stdout.decode("utf-8"))
+    payload = json.loads(response["result"]["content"][0]["text"])
+    assert payload["projects"][0]["name"] == big
+
+
 def test_write_message_retries_none_and_partial_raw_writes():
     from folith.mcp import server
 
