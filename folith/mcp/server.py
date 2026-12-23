@@ -313,7 +313,7 @@ class MCPServer:
             if isinstance(raw, str) and raw.strip():
                 return None, raw.strip()
             return None, None
-        if tool.access_kind == "project_optional":
+        if tool.access_kind in ("project_optional", "project"):
             raw = arguments.get("project_id")
             if not isinstance(raw, str) or not raw.strip():
                 raw = arguments.get("project")

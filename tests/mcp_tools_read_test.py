@@ -30,6 +30,7 @@ STAMP = "2026-12-23T00:00:00+00:00"
 TOOL_NAMES = [
     "list_projects", "list_tasks", "get_task_status",
     "get_segments", "get_findings",
+    "lookup_terms", "search_memory", "get_style_guide",
 ]
 
 
@@ -518,10 +519,14 @@ def test_all_registered_tools_pass_through_guarded_tool_call(data_dir, monkeypat
         ("get_task_status", {"task_id": "guard-job"}),
         ("get_segments", {"task_id": "guard-job"}),
         ("get_findings", {"task_id": "guard-job"}),
+        ("lookup_terms", {"project_id": project["project_id"]}),
+        ("search_memory", {"project_id": project["project_id"],
+                           "query": "Hello"}),
+        ("get_style_guide", {"project_id": project["project_id"]}),
     ):
         is_error, payload, _ = _call(srv, name, arguments)
         assert is_error is False, (name, payload)
-    assert len(calls) == 5
+    assert len(calls) == 8
     source = (ROOT / "folith" / "mcp" / "tools_read.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     forbidden_calls = {

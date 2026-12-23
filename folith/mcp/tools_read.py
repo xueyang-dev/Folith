@@ -1,4 +1,5 @@
-"""Read-only MCP tools for projects, tasks, segments and review findings (#485).
+"""Read-only MCP tools for projects, tasks, segments, findings and reference
+assets (glossary terms, translation memory, style guide) (#485).
 
 The functions here are pure handlers: they validate arguments, call the
 existing application read projections, and return plain JSON-serialisable
@@ -17,6 +18,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 MAX_PAGE_SIZE = 100
 DEFAULT_PAGE_SIZE = 100
 MAX_TASK_LIMIT = 500
+DEFAULT_TERM_LIMIT = 100
+MAX_TERM_LIMIT = 200
+DEFAULT_MEMORY_LIMIT = 500
+MAX_MEMORY_LIMIT = 500
+DEFAULT_STYLE_LIMIT = 100
+MAX_STYLE_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -67,6 +74,25 @@ def _optional_project_id(arguments: Mapping[str, Any]) -> str:
     if len(normalized) > 1:
         raise _invalid("project_id 与 project 指向不同项目。")
     return next(iter(normalized))
+
+
+def _required_project_id(arguments: Mapping[str, Any]) -> str:
+    if not any(name in arguments for name in ("project_id", "project")):
+        raise _invalid("缺少必填参数 project_id。")
+    value = _optional_project_id(arguments)
+    if not value:
+        raise _invalid("project_id 必须是非空字符串。")
+    return value
+
+
+def _query_limit(arguments: Mapping[str, Any], *, default: int,
+                 maximum: int) -> int:
+    if "limit" not in arguments:
+        return min(default, maximum)
+    limit = _int_value(arguments.get("limit"), "limit")
+    if limit < 1:
+        raise _invalid("limit 必须是正整数。")
+    return min(limit, maximum)
 
 
 def _optional_string(arguments: Mapping[str, Any], names: Sequence[str], *,
@@ -387,6 +413,87 @@ def get_findings(data_dir: Path, arguments: Dict[str, Any],
     return result
 
 
+def lookup_terms(data_dir: Path, arguments: Dict[str, Any],
+                 allowed_project_ids: Tuple[str, ...],
+                 grant_project_id: str = "") -> Dict[str, Any]:
+    """Search one authorized project's glossary without bulk export."""
+    _check_keys(arguments, {
+        "project_id", "project", "query", "keyword",
+        "source_lang", "target_lang", "limit",
+    })
+    project_ref = _required_project_id(arguments)
+    project_id = grant_project_id or project_ref
+    query = _optional_string(arguments, ("query", "keyword"), field="query")
+    source_lang = _optional_string(
+        arguments, ("source_lang",), field="source_lang")
+    target_lang = _optional_string(
+        arguments, ("target_lang",), field="target_lang")
+    limit = _query_limit(
+        arguments, default=DEFAULT_TERM_LIMIT, maximum=MAX_TERM_LIMIT)
+
+    from folith.application import operations  # noqa: PLC0415
+
+    return operations.lookup_project_terms(
+        Path(data_dir), project=project_id, query=query,
+        source_lang=source_lang, target_lang=target_lang,
+        limit=limit, source=operations.SOURCE_MCP)
+
+
+def search_memory(data_dir: Path, arguments: Dict[str, Any],
+                  allowed_project_ids: Tuple[str, ...],
+                  grant_project_id: str = "") -> Dict[str, Any]:
+    """Search one authorized project's reviewed translation memory (capped)."""
+    _check_keys(arguments, {
+        "project_id", "project", "query", "keyword",
+        "direction", "sort", "source_lang", "target_lang", "limit",
+    })
+    project_ref = _required_project_id(arguments)
+    project_id = grant_project_id or project_ref
+    query = _optional_string(arguments, ("query", "keyword"), field="query")
+    direction = _optional_string(
+        arguments, ("direction",), field="direction") or "source"
+    sort = _optional_string(arguments, ("sort",), field="sort") or "relevance"
+    source_lang = _optional_string(
+        arguments, ("source_lang",), field="source_lang")
+    target_lang = _optional_string(
+        arguments, ("target_lang",), field="target_lang")
+    limit = _query_limit(
+        arguments, default=DEFAULT_MEMORY_LIMIT, maximum=MAX_MEMORY_LIMIT)
+
+    from folith.application import operations  # noqa: PLC0415
+
+    return operations.lookup_project_tm(
+        Path(data_dir), project=project_id, query=query,
+        direction=direction, sort=sort,
+        source_lang=source_lang, target_lang=target_lang,
+        limit=limit, source=operations.SOURCE_MCP)
+
+
+def get_style_guide(data_dir: Path, arguments: Dict[str, Any],
+                    allowed_project_ids: Tuple[str, ...],
+                    grant_project_id: str = "") -> Dict[str, Any]:
+    """Read one authorized project's structured style guide and rules (capped)."""
+    _check_keys(arguments, {
+        "project_id", "project", "query", "keyword",
+        "source_lang", "target_lang", "limit",
+    })
+    project_ref = _required_project_id(arguments)
+    project_id = grant_project_id or project_ref
+    query = _optional_string(arguments, ("query", "keyword"), field="query")
+    source_lang = _optional_string(
+        arguments, ("source_lang",), field="source_lang")
+    target_lang = _optional_string(
+        arguments, ("target_lang",), field="target_lang")
+    limit = _query_limit(
+        arguments, default=DEFAULT_STYLE_LIMIT, maximum=MAX_STYLE_LIMIT)
+
+    from folith.application.cli_project_queries import style_show_view  # noqa: PLC0415
+
+    return style_show_view(
+        Path(data_dir), project=project_id, query=query,
+        source_lang=source_lang, target_lang=target_lang, limit=limit)
+
+
 def _definition(name: str, title: str, description: str,
                 properties: Optional[Mapping[str, Any]] = None,
                 required: Sequence[str] = ()) -> Dict[str, Any]:
@@ -408,6 +515,14 @@ def _definition(name: str, title: str, description: str,
 _TASK_ID_PROPERTY = {
     "type": "string",
     "description": "Task (job) ID returned by list_tasks.",
+}
+_PROJECT_ID_PROPERTY = {
+    "type": "string",
+    "description": "Project ID returned by list_projects and allowed for this Agent.",
+}
+_QUERY_PROPERTY = {
+    "type": "string",
+    "description": "Optional keyword filter.",
 }
 _PAGINATION_PROPERTIES = {
     "cursor": {
@@ -523,6 +638,105 @@ READ_TOOLS: Tuple[ReadTool, ...] = (
         handler=get_findings,
         access_kind="task",
     ),
+    ReadTool(
+        name="lookup_terms",
+        definition=_definition(
+            "lookup_terms", "Lookup terms",
+            "Search a project's glossary/terms with status and origin. "
+            "Read-only; keyword and language filters are optional and each "
+            "call is capped (no whole-library export).",
+            {
+                "project_id": _PROJECT_ID_PROPERTY,
+                "query": _QUERY_PROPERTY,
+                "source_lang": {
+                    "type": "string",
+                    "description": "Optional source language filter.",
+                },
+                "target_lang": {
+                    "type": "string",
+                    "description": "Optional target language filter.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_TERM_LIMIT,
+                    "description": f"Maximum entries (default {DEFAULT_TERM_LIMIT}, max {MAX_TERM_LIMIT}).",
+                },
+            },
+            required=("project_id",),
+        ),
+        handler=lookup_terms,
+        access_kind="project",
+    ),
+    ReadTool(
+        name="search_memory",
+        definition=_definition(
+            "search_memory", "Search translation memory",
+            "Search a project's reviewed translation memory (the same "
+            "concordance engine as the workbench). Read-only; each call is "
+            "capped (no whole-library export).",
+            {
+                "project_id": _PROJECT_ID_PROPERTY,
+                "query": _QUERY_PROPERTY,
+                "direction": {
+                    "type": "string",
+                    "enum": ["source", "target", "both"],
+                    "description": "Search side: source, target or both.",
+                },
+                "sort": {
+                    "type": "string",
+                    "enum": ["relevance", "time"],
+                    "description": "Sort by relevance or time.",
+                },
+                "source_lang": {
+                    "type": "string",
+                    "description": "Optional source language filter.",
+                },
+                "target_lang": {
+                    "type": "string",
+                    "description": "Optional target language filter.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_MEMORY_LIMIT,
+                    "description": f"Maximum results (default {DEFAULT_MEMORY_LIMIT}, max {MAX_MEMORY_LIMIT}).",
+                },
+            },
+            required=("project_id",),
+        ),
+        handler=search_memory,
+        access_kind="project",
+    ),
+    ReadTool(
+        name="get_style_guide",
+        definition=_definition(
+            "get_style_guide", "Get style guide",
+            "Read a project's structured style guide and confirmed style "
+            "rules (optionally filtered). Read-only; each call is capped.",
+            {
+                "project_id": _PROJECT_ID_PROPERTY,
+                "query": _QUERY_PROPERTY,
+                "source_lang": {
+                    "type": "string",
+                    "description": "Optional source language filter.",
+                },
+                "target_lang": {
+                    "type": "string",
+                    "description": "Optional target language filter.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_STYLE_LIMIT,
+                    "description": f"Maximum style rules (default {DEFAULT_STYLE_LIMIT}, max {MAX_STYLE_LIMIT}).",
+                },
+            },
+            required=("project_id",),
+        ),
+        handler=get_style_guide,
+        access_kind="project",
+    ),
 )
 
 
@@ -532,14 +746,23 @@ def tool_definitions() -> List[Dict[str, Any]]:
 
 
 __all__ = [
+    "DEFAULT_MEMORY_LIMIT",
     "DEFAULT_PAGE_SIZE",
+    "DEFAULT_STYLE_LIMIT",
+    "DEFAULT_TERM_LIMIT",
+    "MAX_MEMORY_LIMIT",
     "MAX_PAGE_SIZE",
+    "MAX_STYLE_LIMIT",
+    "MAX_TERM_LIMIT",
     "READ_TOOLS",
     "ReadTool",
     "get_findings",
     "get_segments",
+    "get_style_guide",
     "get_task_status",
     "list_projects",
     "list_tasks",
+    "lookup_terms",
+    "search_memory",
     "tool_definitions",
 ]

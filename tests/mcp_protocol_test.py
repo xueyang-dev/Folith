@@ -81,6 +81,7 @@ def _seed_project_dir(tmp_path: Path, name: str = "协议测试项目") -> tuple
 TOOL_NAMES = [
     "list_projects", "list_tasks", "get_task_status",
     "get_segments", "get_findings",
+    "lookup_terms", "search_memory", "get_style_guide",
 ]
 
 

@@ -338,6 +338,7 @@ def test_tool_modules_are_pure_and_service_registry_owns_the_guard():
     assert [tool.name for tool in tools_read.READ_TOOLS] == [
         "list_projects", "list_tasks", "get_task_status",
         "get_segments", "get_findings",
+        "lookup_terms", "search_memory", "get_style_guide",
     ]
 
 
