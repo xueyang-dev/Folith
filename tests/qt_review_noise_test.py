@@ -188,8 +188,8 @@ def test_the_queue_focus_ring_stays_off_the_whole_column():
     """#767: an accent-coloured border around the list reads as "the whole column
     is selected"; focus is drawn on the selected row by the delegate instead."""
     sheet = style.build_qss(style.current_theme())
-    assert "QListWidget#reviewQueue:focus" in sheet
-    focus_rule = sheet.split("QListWidget#reviewQueue:focus", 1)[1].split("}", 1)[0]
+    assert "QListView#reviewQueue:focus" in sheet
+    focus_rule = sheet.split("QListView#reviewQueue:focus", 1)[1].split("}", 1)[0]
     from folith.qt import theme as theme_module
     accent = theme_module.tokens(style.current_theme())["accent"]
     assert accent not in focus_rule, "焦点框不该再用强调色，否则整列都像被选中"

@@ -12,7 +12,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QFont, QFontMetrics, QPainter, QPen, QShortcut, QTextLayout
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea, QSizePolicy,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
     QStyle, QStyledItemDelegate, QTextBrowser, QVBoxLayout, QWidget, QWidgetAction,
 )
 
@@ -23,6 +23,7 @@ from . import style as style_module
 from . import theme as theme_module
 from .library_sidebar import NavItem
 from .name_conflict import NameConflictWidget
+from .review_queue_list import QueueList
 from .split_button import mirror_halves
 from .workbench_toolbar import MirrorMenu, menu_button, text_menu_button
 
@@ -197,14 +198,11 @@ def _sidebar(panel) -> QFrame:
     heading.addWidget(panel.risk_filter.button)
     column.addSpacing(theme_module.SPACE["xs"])
 
-    panel.list = QListWidget()
+    panel.list = QueueList(panel._row_payload)
     panel.list.setObjectName("reviewQueue")
     panel.list.setItemDelegate(QueueDelegate(panel.list))
-    panel.list.setMouseTracking(True)
-    panel.list.setUniformItemSizes(True)
-    panel.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     panel.list.setAccessibleName(i18n.tr('审校队列'))
-    panel.list.currentItemChanged.connect(panel._current_changed)
+    panel.list.currentRowChanged.connect(panel._current_changed)
     column.addWidget(panel.list, 1)
     panel.empty_label = _status_line("reviewEmpty")
     panel.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)

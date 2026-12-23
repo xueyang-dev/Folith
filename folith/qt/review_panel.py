@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import marshal
 import threading
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
@@ -28,7 +29,7 @@ except ImportError:  # pragma: no cover - selected by the installed PySide6
     QAccessible = None
     QAccessibleAnnouncementEvent = None
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QLineEdit, QListWidgetItem, QPlainTextEdit, QTabWidget, QTextEdit,
+    QApplication, QComboBox, QLineEdit, QPlainTextEdit, QTabWidget, QTextEdit,
     QWidget,
 )
 
@@ -37,6 +38,7 @@ from . import platform_ui
 from . import review_layout
 from . import style as style_module
 from . import theme as theme_module
+from .review_queue_list import AUDIT_KEY_ROLE, ITEM_ID_ROLE
 from folith import segment_risk as _segment_risk
 
 #: 左栏分组（xueyang-dev/Folith#102），一次看一组。「自动处理（审计）」（#289）只在
@@ -114,12 +116,16 @@ def _escape(text: object) -> str:
 
 
 def _stable_digest(value: object) -> str:
+    """内容摘要，只在本进程里比较。上万项时 marshal 比 JSON 快几倍；它不认的类型才退回 JSON。"""
     try:
-        raw = json.dumps(value, sort_keys=True, ensure_ascii=False,
-                         separators=(",", ":"), default=repr)
-    except (TypeError, ValueError):
-        raw = repr(value)
-    return hashlib.blake2s(raw.encode("utf-8"), digest_size=16).hexdigest()
+        raw = marshal.dumps(value, 2)       # 2：不写对象引用，同样的内容一定得到同样的字节
+    except ValueError:
+        try:
+            raw = json.dumps(value, sort_keys=True, ensure_ascii=False,
+                             separators=(",", ":"), default=repr).encode("utf-8")
+        except (TypeError, ValueError):
+            raw = repr(value).encode("utf-8", "replace")
+    return hashlib.blake2b(raw, digest_size=16).hexdigest()
 
 
 def view_content_digest(view: dict) -> str:
@@ -365,7 +371,6 @@ class ReviewPanel(QWidget):
         self._view: dict = {}
         self._items: list[dict] = []
         self._visible: list[dict] = []
-        self._row_records: list[dict] = []
         self._list_built = False
         self._list_dirty = False
         self._applied_signature = None
@@ -787,80 +792,32 @@ class ReviewPanel(QWidget):
             rows += self._handled
         return self._sorted([item for item in rows if self._group_of(item) == group])
 
-    def _list_specs(self) -> list[dict]:
-        specs, seen = [], {}
-        audit = self._group == "auto"
-        for item in self._rows(self._group):
-            key = str(item.get("triage_record_key" if audit else "id") or "")
-            seen[key] = seen.get(key, 0) + 1
-            text, accessible = self._audit_payload(item) if audit else self._card_payload(item)
-            specs.append({"key": (audit, key, seen[key]), "id": key, "audit": audit, "item": item,
-                          "fingerprint": (key, text, accessible)})
-        return specs
-
-    def _insert_spec_row(self, row: int, spec: dict) -> None:
-        entry = QListWidgetItem()
-        # 两种标识分开放：审计记录只能查看和撤销，不进入人工处理的循环。
-        entry.setData(Qt.ItemDataRole.UserRole + (1 if spec["audit"] else 0), spec["id"])
-        record = {"key": spec["key"], "item": entry}
-        self._fill_row(record, spec)
-        self.list.insertItem(row, entry)
-        self._row_records.insert(row, record)
-
-    @staticmethod
-    def _fill_row(record: dict, spec: dict) -> None:
-        # 一行放不下就省略：完整的话在悬停提示里，读屏读同一份。
-        _key, text, accessible = spec["fingerprint"]
-        record["fingerprint"] = spec["fingerprint"]
-        record["item"].setText(text)
-        record["item"].setToolTip(text)
-        record["item"].setData(Qt.ItemDataRole.AccessibleTextRole, accessible)
-
-    def _remove_row(self, row: int) -> None:
-        self._row_records.pop(row)
-        self.list.takeItem(row)
+    def _row_payload(self, item: dict, audit: bool) -> tuple[str, str]:
+        """清单里一行的（文字，读屏文字）；只有要显示的行才会来问。"""
+        return self._audit_payload(item) if audit else self._card_payload(item)
 
     def _rebuild_list(self) -> None:
-        """只改变了的行：整本书有几千项，每次保存都重建会卡住界面（#1009）。"""
-        specs = self._list_specs()
+        """换清单。没变的行留在原地；每一行写什么等它露出来再算（#1009、W-120）。"""
+        rows = self._rows(self._group)
         previous = (self._selected_id, self._selected_audit_key)
+        audit = self._group == "auto"
         was_blocked = self.list.signalsBlocked()
         self.list.blockSignals(True)
         try:
-            wanted = {spec["key"] for spec in specs}
-            kept = sum(record["key"] in wanted for record in self._row_records)
-            if len(self._row_records) != self.list.count() or not kept:
-                self.list.clear()
-                self._row_records = []
-            for row in range(len(self._row_records) - 1, -1, -1):
-                if self._row_records[row]["key"] not in wanted:
-                    self._remove_row(row)
-            for row, spec in enumerate(specs):
-                if row < len(self._row_records) and self._row_records[row]["key"] == spec["key"]:
-                    if self._row_records[row]["fingerprint"] != spec["fingerprint"]:
-                        self._fill_row(self._row_records[row], spec)
-                    continue
-                found = next((at for at in range(row + 1, len(self._row_records))
-                              if self._row_records[at]["key"] == spec["key"]), None)
-                if found is not None:
-                    self._remove_row(found)
-                self._insert_spec_row(row, spec)
-            audit = self._group == "auto"
-            self._visible = [] if audit else [spec["item"] for spec in specs]
-            selected = previous[1] if audit else previous[0]
-            row = next((at for at, spec in enumerate(specs) if spec["id"] == selected),
-                       0 if specs else -1)
+            self.list.replace(rows, audit=audit)
+            self._visible = [] if audit else rows
+            row = max(self.list.row_of(previous[1] if audit else previous[0]), 0 if rows else -1)
             self.list.setCurrentRow(row)
-            chosen = specs[row]["id"] if row >= 0 else ""
+            chosen = self.list.model().ids()[row] if row >= 0 else ""
             self._selected_id = "" if audit else chosen
             self._selected_audit_key = chosen if audit else ""
             if (self._selected_id, self._selected_audit_key) != previous:
                 self._reset_explanation()
         finally:
             self.list.blockSignals(was_blocked)
-        self.count_label.setText(i18n.tr_n('共 {v0} 个问题', len(specs), v0=len(specs)) if specs else "")
-        self.list.setVisible(bool(specs))
-        self.empty_label.setVisible(not specs)
+        self.count_label.setText(i18n.tr_n('共 {v0} 个问题', len(rows), v0=len(rows)) if rows else "")
+        self.list.setVisible(bool(rows))
+        self.empty_label.setVisible(not rows)
         self.empty_label.setText(
             i18n.tr('这一队没有项目。') if self._items or self._handled or self._auto
             else i18n.tr('审校队列是空的：没有需要人工处理的项目。'))
@@ -936,12 +893,12 @@ class ReviewPanel(QWidget):
                        v2=int(group.get("occurrence_count") or 0),
                        v3=int(group.get("segment_count") or 0))
 
-    def _current_changed(self, current, _previous) -> None:
-        # 人工处置项带 UserRole；审计行带 UserRole+1（record key）。两者分开：
-        # 选中审计记录只更新检查器，绝不进入人工决定循环。
+    def _current_changed(self, row: int) -> None:
+        # 人工处置项和审计行的标识分开放：选中审计记录只更新检查器，绝不进入人工决定循环。
         self._reset_confirm_arm()
-        action_id = str(current.data(Qt.ItemDataRole.UserRole) or "") if current else ""
-        audit_key = str(current.data(Qt.ItemDataRole.UserRole + 1) or "") if current else ""
+        current = self.list.item(row)
+        action_id = str(current.data(ITEM_ID_ROLE) or "") if current else ""
+        audit_key = str(current.data(AUDIT_KEY_ROLE) or "") if current else ""
         self._selected_id = action_id
         self._selected_audit_key = "" if action_id else audit_key
         self.note_edit.clear()
@@ -1790,8 +1747,7 @@ class ReviewPanel(QWidget):
     def select_item_id(self, item_id: str) -> bool:
         """选中一项；它在别的组、或者被风险筛选挡住时，先换过去再选。"""
         for _attempt in range(2):
-            row = next((at for at, item in enumerate(self._visible)
-                        if item.get("id") == item_id), -1)
+            row = self.list.row_of(item_id) if self._visible else -1
             if row >= 0:
                 self.list.setCurrentRow(row)
                 return True

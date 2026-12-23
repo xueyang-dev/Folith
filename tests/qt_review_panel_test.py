@@ -911,8 +911,7 @@ def test_review_panel_skips_list_rebuild_when_view_signature_unchanged(panel):
     panel.select_item_id("finding:1")
     assert panel.selected_item().get("id") == "finding:1"
     group = panel._group
-    rows_before = [panel.list.item(index)
-                   for index in range(panel.list.count())]
+    rows_before = _list_snapshot(panel)
     rebuilt = []
     original = panel._rebuild_list
 
@@ -923,8 +922,7 @@ def test_review_panel_skips_list_rebuild_when_view_signature_unchanged(panel):
     panel._rebuild_list = counting_rebuild
     panel.apply(copy.deepcopy(view))
     assert rebuilt == []
-    assert [panel.list.item(index)
-            for index in range(panel.list.count())] == rows_before
+    assert _list_snapshot(panel) == rows_before
     assert panel.selected_item().get("id") == "finding:1"
     assert panel._group == group
 
@@ -979,12 +977,15 @@ def test_review_panel_incremental_update_matches_full_rebuild(panel):
         view = changed
 
 
-def test_review_panel_changed_view_only_recreates_changed_cards(panel):
+def test_review_panel_changed_view_only_changes_that_row(panel):
     import copy
     view = _scale_view([_scale_item(index) for index in range(12)])
     panel.apply(view)
-    before = [panel.list.item(index) for index in range(panel.list.count())]
-    before_text = [entry.text() for entry in before]
+    before = [panel.list.item(index).text() for index in range(panel.list.count())]
+    moved = []
+    for signal in (panel.list.model().rowsInserted, panel.list.model().rowsRemoved,
+                   panel.list.model().modelReset):
+        signal.connect(lambda *args: moved.append(args))
     changed = copy.deepcopy(view)
     changed["queue_items"][4]["summary"] = "只改这一条"
     panel.apply(changed)
@@ -992,16 +993,14 @@ def test_review_panel_changed_view_only_recreates_changed_cards(panel):
     assert len(before) == len(after)
     changed_rows = [
         position for position, (old_text, new_text)
-        in enumerate(zip(before_text, [entry.text() for entry in after]))
+        in enumerate(zip(before, [entry.text() for entry in after]))
         if old_text != new_text]
-    # Only the card row for finding:4 changes; all other rows and their
-    # QListWidgetItem objects stay untouched.
+    # Only the text for finding:4 changes; no row is inserted, removed or rebuilt.
+    assert moved == []
     assert len(changed_rows) == 1, changed_rows
     row = changed_rows[0]
     assert "finding:4" in str(after[row].data(256))
     assert "只改这一条" in after[row].text()
-    assert all(old is new for position, (old, new) in enumerate(zip(before, after))
-               if position != row)
 
 
 def test_review_panel_defers_hidden_build_and_flushes_on_return(qtbot_free_app):

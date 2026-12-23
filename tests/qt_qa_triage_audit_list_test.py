@@ -340,7 +340,7 @@ def _panel_snapshot(view: dict) -> list:
     rows = []
     for position in range(panel.list.count()):
         entry = panel.list.item(position)
-        widget = panel.list.itemWidget(entry)
+        widget = panel.list.indexWidget(panel.list.model().index(position))
         rows.append({
             "text": entry.text(),
             "widget": type(widget).__name__ if widget is not None else "",

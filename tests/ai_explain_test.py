@@ -447,7 +447,7 @@ def test_leaving_the_current_group_invalidates_the_explanation():
     panel._visible = [{"id": "f3"}]
     panel._selected_id = "f1"
     panel.list.blockSignals(True)
-    panel.list.clear()
+    panel.list.replace([])
     panel.list.blockSignals(False)
     # emulate the tail of _rebuild_list by calling it through the real path
     panel._view = {"items": [], "handled": [], "auto": []}

@@ -190,7 +190,7 @@ def _review(t: dict) -> str:
 QFrame#qaQueue {{ background: {t['bg-shell']}; border: none; }}
 QWidget#reviewPage, QFrame#qaWorkspace, QWidget#qaReviewContent {{ background: {t['bg-library']}; border: none; }}
 /* 清单的每一行由 review_layout.QueueDelegate 画，样式表只负责不再多画一层。 */
-QListWidget#reviewQueue, QListWidget#reviewQueue:focus {{
+QListView#reviewQueue, QListView#reviewQueue:focus {{
     background: transparent; border: none; outline: none; padding: 0;
 }}
 QLabel#reviewCount, QLabel#reviewCoverage, QLabel#reviewEmpty {{

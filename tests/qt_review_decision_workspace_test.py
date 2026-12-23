@@ -106,7 +106,7 @@ def test_large_collapsed_group_does_not_build_a_widget_per_finding(qapp):
     assert panel.list.count() == 1, panel.list.count()
     panel.show_group("suggested")
     assert panel.list.count() == 2000
-    assert all(panel.list.itemWidget(panel.list.item(row)) is None for row in range(2000))
+    assert all(panel.list.indexWidget(panel.list.model().index(row)) is None for row in range(2000))
 
 
 def _finding(fid, severity="actionable", group="suggested", **extra):
@@ -168,7 +168,7 @@ def test_large_audit_only_task_builds_no_widget_per_record(qapp):
                       group_counts={"must": 0, "suggested": 0,
                                     "reference": 0, "auto": 500}))
     assert panel.nav["auto"].count() == 500
-    assert all(panel.list.itemWidget(panel.list.item(row)) is None
+    assert all(panel.list.indexWidget(panel.list.model().index(row)) is None
                for row in range(panel.list.count()))
 
 
