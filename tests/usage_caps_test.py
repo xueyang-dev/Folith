@@ -1,6 +1,10 @@
 """Per-task usage caps (#468): the gate, the pause, and resuming."""
+import subprocess
+import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -115,9 +119,11 @@ def test_requests_without_a_ledger_are_still_capped(task):
         sent.append(1)
         return "ok"
 
-    assert usage_caps.capped(fake, JOB) is fake  # no cap: nothing changes
-    usage_caps.set_caps(JOB, max_calls=1)
-    call = usage_caps.capped(fake, JOB)
+    call = usage_caps.capped(fake, JOB)  # wrapped before any cap exists
+    call("p", "k", "m", "s", "u")
+    assert not (core.job_dir(JOB) / usage_caps.COUNTER_FILE).exists()
+    sent.clear()
+    usage_caps.set_caps(JOB, max_calls=1)  # set while the stage is running
     core._RUNTIME_CTX.job_id = None  # a pool thread has no task bound
     call("p", "k", "m", "s", "u")
     with pytest.raises(usage_caps.UsageCapReachedError):
@@ -138,10 +144,94 @@ def test_direct_review_is_counted_in_the_ledger_and_capped(task, monkeypatch):
             call(provider, "k", "m", "s", "u")
 
 
+def test_annotation_requests_are_capped(task, monkeypatch):
+    sent = []
+    monkeypatch.setattr(core, "call_llm", lambda *a, **kw: sent.append(1) or "[]")
+    usage_caps.set_caps(JOB, max_calls=1)
+    pairs = [{"source": "A sentence.", "target": "一句。"}]
+    provider = next(iter(core.PROVIDERS))
+    core.annotate_batch(pairs, "简体中文", provider, "k", "m")
+    with pytest.raises(usage_caps.UsageCapReachedError):
+        core.annotate_batch(pairs, "简体中文", provider, "k", "m")
+    assert len(sent) == 1
+
+
 def _with_review(job_id):
     state = core.load_job_state(job_id)
     state.update(enable_review=True, review_mode="always", enable_understanding=True)
     core.save_job_state(job_id, state)
+
+
+_WORKER = """
+import os, sys, time, pathlib
+import core
+from folith import usage_caps
+core.OUTPUT_DIR = pathlib.Path(sys.argv[1])
+while not os.path.exists(sys.argv[2]):
+    time.sleep(0.005)
+for _ in range(150):
+    usage_caps.settle(sys.argv[3], usage_caps.reserve(sys.argv[3], prompt_chars=40), 10)
+"""
+
+
+def test_three_processes_lose_no_count_and_keep_a_raised_cap(task):
+    usage_caps.set_caps(JOB, max_calls=100000)
+    go = task / "go"
+    root = str(Path(__file__).resolve().parents[1])
+    workers = [subprocess.Popen(
+        [sys.executable, "-c", _WORKER, str(task), str(go), JOB], cwd=root,
+        stderr=subprocess.PIPE) for _ in range(3)]
+    go.write_text("")
+    time.sleep(0.3)
+    usage_caps.set_caps(JOB, max_calls=200000)  # raised while they are counting
+    for worker in workers:
+        _, errors = worker.communicate(timeout=120)
+        assert worker.returncode == 0, errors.decode("utf-8", "replace")[-2000:]
+    data = usage_caps.status(JOB)
+    assert (data["calls"], data["tokens"], data["max_calls"]) == (450, 4500, 200000)
+    assert not list(core.job_dir(JOB).glob("*.tmp"))
+
+
+@pytest.mark.parametrize("content", ["[]", "{}", "not json"])
+def test_a_damaged_counter_stops_requests_until_the_cap_is_set_again(task, content):
+    usage_caps.set_caps(JOB, max_calls=5)
+    (core.job_dir(JOB) / usage_caps.COUNTER_FILE).write_text(content, "utf-8")
+    with pytest.raises(usage_caps.UsageCapReachedError):
+        usage_caps.reserve(JOB)
+    usage_caps.set_caps(JOB, max_calls=5)
+    assert usage_caps.reserve(JOB) is not None
+
+
+def test_a_lost_counter_is_rebuilt_from_the_state(task):
+    state = core.load_job_state(JOB)
+    state["llm_usage"] = {"calls": 3, "total_tokens": 50}
+    core.save_job_state(JOB, state)
+    usage_caps.set_caps(JOB, max_calls=3)
+    (core.job_dir(JOB) / usage_caps.COUNTER_FILE).unlink()
+    with pytest.raises(usage_caps.UsageCapReachedError):
+        usage_caps.capped(lambda *a, **kw: "ok", JOB)("p", "k", "m", "s", "u")
+    assert usage_caps.status(JOB)["calls"] == 3
+
+
+def test_the_file_wins_over_a_stale_state_and_a_removed_cap_stays_removed(
+        task, monkeypatch):
+    usage_caps.set_caps(JOB, max_calls=3)
+    with monkeypatch.context() as patch:
+        patch.setattr(usage_caps, "_mutate_state", lambda *a: False)  # task busy
+        assert usage_caps.set_caps(JOB) is False
+    assert core.load_job_state(JOB)["usage_caps"]["max_calls"] == 3
+    usage_caps.align(JOB)
+    assert "usage_caps" not in core.load_job_state(JOB)
+    assert usage_caps.status(JOB) is None
+
+
+def test_a_cap_stop_leaves_nothing_behind_for_the_next_failure(task):
+    from folith import workflow_errors
+
+    with pytest.raises(usage_caps.UsageCapReachedError):
+        workflow_errors.raise_if_fatal(usage_caps.UsageCapReachedError("cap"), JOB)
+    usage_caps.set_caps(JOB, max_calls=9)
+    assert workflow_errors.failure(JOB) is None
 
 
 @pytest.mark.parametrize("engine_child", [False, True])

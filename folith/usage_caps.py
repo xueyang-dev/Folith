@@ -11,20 +11,25 @@ retry is inside one request and is not counted separately.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
-import threading
+import tempfile
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Dict, Optional
 
+from folith import store_lock
 from folith import usage as _usage
+from folith.storage import atomic_file
 from folith.workflow_errors import WorkflowStopped
 
 
 COUNTER_FILE = "usage_caps.json"
+LOCK_FILE = ".usage_caps.lock"
 REASON = "usage_cap_reached"
 WARN_AT = 0.8
-_LOCK = threading.RLock()
+_CORRUPT = "用量上限记录已损坏；请重新设置上限后继续。"
 
 
 class UsageCapReachedError(WorkflowStopped):
@@ -37,7 +42,18 @@ def _path(job_id: str):
     return core.job_dir(job_id) / COUNTER_FILE
 
 
+def _locked(job_id: str):
+    """The counter's own lock, across processes (engine child and desktop).
+
+    Deliberately not the job state lock: a long state transaction must not
+    hold up requests, and the other way round.
+    """
+    return store_lock.mutation_lock(
+        _path(job_id).with_name(LOCK_FILE), purpose="本任务的用量记录")
+
+
 def _read(job_id: str) -> Optional[Dict[str, Any]]:
+    """The counter file, or ``None`` when there is none."""
     try:
         with open(_path(job_id), encoding="utf-8") as stream:
             data = json.load(stream)
@@ -45,16 +61,25 @@ def _read(job_id: str) -> Optional[Dict[str, Any]]:
         return None
     except ValueError as exc:
         # An unreadable counter must not silently lift the cap.
-        raise UsageCapReachedError("用量上限记录已损坏；请重新设置上限后继续。") from exc
-    return data if isinstance(data, dict) else None
+        raise UsageCapReachedError(_CORRUPT) from exc
+    if not isinstance(data, dict) or "max_calls" not in data:
+        raise UsageCapReachedError(_CORRUPT)
+    return data
 
 
 def _write(job_id: str, data: Dict[str, Any]) -> None:
     path = _path(job_id)
-    temporary = f"{path}.tmp"
-    with open(temporary, "w", encoding="utf-8") as stream:
-        json.dump(data, stream)
-    os.replace(temporary, path)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".usage_caps-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(data, stream)
+        atomic_file.replace_file(Path(temporary), path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _capped_by(data: Optional[Dict[str, Any]]) -> bool:
+    return bool(data and (data.get("max_calls") or data.get("max_tokens")))
 
 
 def _limit(value: Any) -> Optional[int]:
@@ -66,14 +91,30 @@ def _limit(value: Any) -> Optional[int]:
     return number or None
 
 
+def _counter(state: Dict[str, Any], previous: Dict[str, Any],
+             max_calls: Optional[int], max_tokens: Optional[int]) -> Dict[str, Any]:
+    ledger = state.get("llm_usage") or {}
+    data = {"max_calls": max_calls, "max_tokens": max_tokens,
+            "calls": max(int(previous.get("calls") or 0), int(ledger.get("calls") or 0)),
+            "tokens": max(int(previous.get("tokens") or 0),
+                          int(ledger.get("total_tokens") or 0))}
+    data["warned"] = _fraction(data) >= WARN_AT and bool(previous.get("warned"))
+    return data
+
+
 def status(job_id: str) -> Optional[Dict[str, Any]]:
     """Caps and counted usage of a task, or ``None`` when it has no cap."""
-    with _LOCK:
-        return _read(job_id)
+    data = _read(job_id)
+    return data if _capped_by(data) else None
 
 
-def set_caps(job_id: str, *, max_calls: Any = None, max_tokens: Any = None) -> None:
-    """Set, change or (both empty) remove the caps of one task."""
+def set_caps(job_id: str, *, max_calls: Any = None, max_tokens: Any = None) -> bool:
+    """Set, change or (both empty) remove the caps of one task.
+
+    The counter file takes effect at once, in every process.  Returns ``False``
+    when the task was busy and its saved state could not be updated: the file
+    still rules, and the next start copies it into the state.
+    """
     import core
     from folith import workflow_errors
 
@@ -81,28 +122,52 @@ def set_caps(job_id: str, *, max_calls: Any = None, max_tokens: Any = None) -> N
     state = core.load_job_state(job_id)
     if state is None:
         raise ValueError(f"找不到任务 {job_id}")
-    with _LOCK:
-        if max_calls is None and max_tokens is None:
-            _path(job_id).unlink(missing_ok=True)
-        else:
+    with _locked(job_id):
+        try:
             previous = _read(job_id) or {}
-            ledger = state.get("llm_usage") or {}
-            data = {"max_calls": max_calls, "max_tokens": max_tokens,
-                    "calls": max(int(previous.get("calls") or 0),
-                                 int(ledger.get("calls") or 0)),
-                    "tokens": max(int(previous.get("tokens") or 0),
-                                  int(ledger.get("total_tokens") or 0))}
-            data["warned"] = _fraction(data) >= WARN_AT and bool(previous.get("warned"))
-            _write(job_id, data)
-        workflow_errors.reset(job_id)
+        except UsageCapReachedError:
+            previous = {}  # setting a cap again is how a damaged file is repaired
+        # "No cap" is written too, so an older copy in the state cannot revive it.
+        _write(job_id, _counter(state, previous, max_calls, max_tokens))
+    workflow_errors.reset(job_id)
+    return _mutate_state(job_id, lambda current: _store(current, max_calls, max_tokens))
 
-    def store(current):
-        if max_calls is None and max_tokens is None:
-            current.pop("usage_caps", None)
-        else:
-            current["usage_caps"] = {"max_calls": max_calls, "max_tokens": max_tokens}
 
-    _mutate_state(job_id, store)
+def _store(state: Dict[str, Any], max_calls, max_tokens) -> None:
+    if max_calls is None and max_tokens is None:
+        state.pop("usage_caps", None)
+    else:
+        state["usage_caps"] = {"max_calls": max_calls, "max_tokens": max_tokens}
+
+
+def align(job_id: Optional[str], state: Optional[Dict[str, Any]] = None) -> None:
+    """Before work starts, make the counter file and the task state agree.
+
+    A lost file is rebuilt from the state's caps and recorded usage; otherwise
+    the file wins and is copied into the state.
+    """
+    import core
+
+    if not job_id:
+        return
+    exists = _path(job_id).exists()
+    if state is None:
+        state = core.load_job_state(job_id) or {}
+    saved = state.get("usage_caps")
+    if not exists:
+        if not isinstance(saved, dict):
+            return
+        with _locked(job_id):
+            if _read(job_id) is None:
+                _write(job_id, _counter(state, {}, _limit(saved.get("max_calls")),
+                                        _limit(saved.get("max_tokens"))))
+        return
+    data = _read(job_id) or {}
+    wanted: Dict[str, Any] = {}
+    _store(wanted, data.get("max_calls"), data.get("max_tokens"))
+    if wanted.get("usage_caps") != saved:
+        _mutate_state(job_id, lambda current: _store(
+            current, data.get("max_calls"), data.get("max_tokens")))
 
 
 def _mutate_state(job_id: str, change) -> bool:
@@ -120,7 +185,7 @@ def _mutate_state(job_id: str, change) -> bool:
 
     try:
         return apply(job_id)
-    except Exception:  # noqa: BLE001 - the counter file already holds the limit
+    except Exception:  # noqa: BLE001 - reported to the caller as False
         return False
 
 
@@ -144,11 +209,11 @@ def reserve(job_id: Optional[str], *, prompt_chars: int = 0) -> Optional[int]:
 
     ``None`` means the task has no cap.
     """
-    if not job_id:
+    if not job_id or not _path(job_id).exists():
         return None
-    with _LOCK:
+    with _locked(job_id):
         data = _read(job_id)
-        if data is None:
+        if not _capped_by(data):
             return None
         if _fraction(data) >= 1.0:
             raise UsageCapReachedError(
@@ -168,7 +233,7 @@ def settle(job_id: str, estimate: Optional[int], tokens: Optional[int]) -> None:
     """Replace a reservation's estimate with what the request really used."""
     if estimate is None or tokens is None:
         return  # no cap, or no reply to measure: the estimate stays counted
-    with _LOCK:
+    with _locked(job_id):
         data = _read(job_id)
         if data is None:
             return
@@ -188,13 +253,16 @@ def current_job_id() -> Optional[str]:
 def capped(call_fn, job_id: Optional[str] = None):
     """Hold ``call_fn`` to the task's cap where no usage ledger is kept.
 
-    Returns ``call_fn`` itself when there is no cap.  The task is bound here,
-    on the owning thread, so the wrapper also holds on pool threads.
+    The cap is looked up on every request, so one set during a run applies.
+    The task is bound here, on the owning thread, so the wrapper also holds on
+    pool threads; without a task ``call_fn`` is returned unchanged.
     """
     job_id = job_id or current_job_id()
-    if not job_id or status(job_id) is None:
+    if not job_id:
         return call_fn
+    align(job_id)
 
+    @functools.wraps(call_fn)
     def call(provider, api_key, model, system_prompt, user_prompt, **kwargs):
         chars = len(str(system_prompt or "")) + len(str(user_prompt or ""))
         reserved = reserve(job_id, prompt_chars=chars)
@@ -216,6 +284,7 @@ def direct_calls(job_id: str, role: str, *, record: bool = True):
     import core
 
     ledger = _usage.empty_usage()
+    align(job_id)
     tracked = _usage.tracked_call(core.call_llm, ledger, role=role)
 
     def call(*args, **kwargs):

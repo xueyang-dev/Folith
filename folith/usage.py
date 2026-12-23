@@ -361,6 +361,12 @@ def today_usage() -> Dict[str, int]:
             "estimated_tokens": _nonnegative_int(slot.get("estimated_tokens"))}
 
 
+def capped(call_fn):
+    """See :func:`folith.usage_caps.capped`."""
+    from folith import usage_caps
+    return usage_caps.capped(call_fn)
+
+
 def tracked_call(call_fn, ledger: Dict[str, Any], *, role: str):
     """Wrap a provider function while preserving its legacy call signature."""
     from folith import usage_caps

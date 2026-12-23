@@ -48,6 +48,8 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
         kwargs.pop("on_status", None)
         kwargs.pop("on_caption", None)
         state = core.load_job_state_for_write(job_id) or core.new_job_state(filename)
+        from folith import usage_caps
+        usage_caps.align(job_id, state)
         queued = core.load_runtime_state(job_id)
         core._take_pending_restart(job_id)  # a new worker never inherits an old request
         own_token = getattr(threading.current_thread(), "launch_token", None)
@@ -238,10 +240,8 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
                 and exc.reason == "privacy_mode_blocked")
         )
         storage_failed = isinstance(exc, core._workflow_errors.AnnotationStagingError)
-        cap_stopped = core._workflow_errors.failure(job_id)
-        cap_blocked = any(
-            isinstance(item, core._workflow_errors.WorkflowStopped)
-            and item.reason == "usage_cap_reached" for item in (exc, cap_stopped))
+        cap_blocked = (isinstance(exc, core._workflow_errors.WorkflowStopped)
+                       and exc.reason == "usage_cap_reached")
         cancelled = (not exit_requested) and not storage_failed and not privacy_blocked and not cap_blocked and (
             bool(runtime_after.get("cancel_requested")) or "请求取消" in str(exc))
         if storage_failed or privacy_blocked or cap_blocked:
@@ -306,7 +306,7 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
                 worker={"owner_pid": None, "worker_id": None,
                         "lease_expires_at": None})
         elif cap_blocked:
-            reason = str(cap_stopped or exc).splitlines()[0]
+            reason = str(exc).splitlines()[0]
             core._write_terminal_runtime_state(
                 job_id, what="job_paused_usage_cap", status="paused",
                 phase="paused", phase_label="用量到上限已暂停",
