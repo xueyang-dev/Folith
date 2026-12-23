@@ -25,6 +25,7 @@ from .library_sidebar import NavItem
 from .name_conflict import NameConflictWidget
 from .review_queue_list import QueueList
 from .split_button import mirror_halves
+from .workbench_footer import FooterDock
 from .workbench_toolbar import MirrorMenu, menu_button, text_menu_button
 
 SIDEBAR_WIDTH = 292
@@ -810,10 +811,8 @@ def build(panel) -> None:
     panel.hint = QLabel("")
     panel.hint.setObjectName("reviewHint")
     panel.hint.setWordWrap(True)
-    panel.hint.setContentsMargins(MARGIN, theme_module.SPACE["sm"], theme_module.SPACE["xl"],
-                                  theme_module.SPACE["sm"])
-    workspace.addWidget(panel.hint)
-    workspace.addWidget(_footer(panel))
+    panel.footer_dock = FooterDock(panel.hint, _footer(panel), margin=MARGIN)
+    workspace.addWidget(panel.footer_dock)
 
     panel.empty_state = style_module.EmptyState(icon="shield-check", page=True,
                                                 action=i18n.tr('审校全部段落'))

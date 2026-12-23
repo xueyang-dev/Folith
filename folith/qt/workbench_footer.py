@@ -1,9 +1,12 @@
-"""翻译页底栏：左边是整份进度（点开看分项字数），右边是保存状态。"""
+"""翻译页底栏：左边是整份进度（点开看分项字数），右边是保存状态。
+
+:class:`FooterDock` 是准备页和审校页共用的底部：底栏上面可以多一句说明。
+"""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPointF, QSize, Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from . import i18n, style as style_module, theme as theme_module, workbench_grid
 from .status_widgets import ClickableLabel
@@ -102,6 +105,24 @@ class FooterLink(_Baseline, ClickableLabel):
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().leaveEvent(event)
         self.update()
+
+
+class FooterDock(QFrame):
+    """不跟着内容滚的一整块：上面一句说明（可以没有），下面是底栏。
+
+    发丝线画在整块的最上面：滚动的内容在这条线后面消失，不会贴着说明被切掉半行。
+    """
+
+    def __init__(self, note: QWidget, footer: QWidget, *, margin: int) -> None:
+        super().__init__()
+        self.setObjectName("footerDock")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        # 说明和底栏是一件事，中间不再空一大块。
+        note.setContentsMargins(margin, theme_module.SPACE["md"], theme_module.SPACE["xl"], 0)
+        column.addWidget(note)
+        column.addWidget(footer)
 
 
 def build(bench) -> QWidget:

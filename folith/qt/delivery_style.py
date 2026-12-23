@@ -34,7 +34,10 @@ QLineEdit#deliveryNote {{
 QLineEdit#deliveryNote:hover {{ background: {t['library-field-hover']}; }}
 QLineEdit#deliveryNote:focus {{ background: {t['bg-library']}; border-color: {t['accent']}; }}
 QLineEdit#deliveryNote:disabled {{ background: transparent; border-color: {t['border-faint']}; color: {t['disabled-ink']}; }}
-QFrame#deliveryFooter {{ background: {t['bg-library']}; border: none; border-top: 1px solid {t['library-line']}; }}
+QFrame#deliveryFooter, QFrame#footerDock {{
+    background: {t['bg-library']}; border: none; border-top: 1px solid {t['library-line']};
+}}
+QFrame#footerDock > QFrame {{ border: none; }}
 /* 缩略图上的「打开」「···」：盖在图上，所以要有自己的不透明底。 */
 QToolButton#fileTileAction {{
     background: {t['format-page']}; border: 1px solid {t['format-line']}; border-radius: {r['sm']}px; padding: 0;

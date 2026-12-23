@@ -1,4 +1,4 @@
-"""窗口缩到最窄（720 px）时，工作台和审校页的字不能被切掉、控件不能互相盖住。
+"""窗口缩到最窄（720 px）时，工作台、审校页和准备页的字不能被切掉、控件不能互相盖住。
 
 字体在各个系统上宽窄不同，这里一律按字体的实际宽度比较，不写死像素。
 """
@@ -12,10 +12,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QRect, Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
 from folith.qt import i18n, stage as stage_model, style, workbench_footer  # noqa: E402
+from folith.qt.setup_panel import TaskSetupPanel  # noqa: E402
 from folith.qt.workbench_header import WorkbenchHeader  # noqa: E402
 from tests.qt_review_layout_a11y_test import _item, _panel  # noqa: E402
 
@@ -168,3 +169,45 @@ def test_nothing_that_scrolls_is_drawn_over_the_review_footer(app, language, hei
     boxes = [_on_screen(button, panel) for button in shown]
     assert not any(one.intersects(two) for i, one in enumerate(boxes) for two in boxes[i + 1:])
     panel.close()
+
+
+# ---- 准备页 -------------------------------------------------------------------
+def _lines(dock) -> list[int]:
+    """最左边一列里和纸色不同的行，也就是横线。"""
+    image = dock.grab().toImage()
+    ratio, x = image.devicePixelRatio(), 3
+    paper = image.pixelColor(x, image.height() - 3)
+    return [round(y / ratio) for y in range(image.height()) if image.pixelColor(x, y) != paper]
+
+
+def test_the_hairline_sits_above_the_reminder_on_the_prepare_page(app):
+    host = QWidget()
+    panel = TaskSetupPanel()
+    QVBoxLayout(host).addWidget(panel)
+    host.resize(1000, 640)
+    host.show()
+    hint, footer = panel.review_family_hint, panel.footer_bar
+    dock = footer.parentWidget()
+    _settle(app)
+    height = dock.height()
+    assert _lines(dock) == [0], "没有提醒时只有底栏上面那一条"
+    hint.set_hint({"show": True, "family": "deepseek", "suggestion": {}})
+    _settle(app)
+    assert hint.parentWidget() is dock and dock.height() > height
+    assert hint.mapTo(dock, QPoint(0, 0)).y() < footer.y()
+    assert _lines(dock) == [0], "一整块只有一条线，在提醒上面"
+    host.close()
+
+
+def test_the_hairline_sits_above_the_note_on_the_review_page(app):
+    panel = _panel(_item())
+    panel.resize(720, 560)
+    _settle(app)
+    dock = panel.footer_dock
+    assert panel.hint.isVisible() and panel.hint.y() < panel.action_bar.y()
+    assert _lines(dock) == [0]
+    panel.close()
+    empty = _panel()
+    _settle(app)
+    assert not empty.footer_dock.isVisible(), "没有选中的项就没有底栏，也不留一条线"
+    empty.close()

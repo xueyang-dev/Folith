@@ -51,6 +51,7 @@ from .setup_footer import SetupFooter
 from folith import model_family
 from .source_outline_panel import SourceOutlineSection
 from . import style as style_module
+from .workbench_footer import FooterDock
 from . import theme as theme_module
 from .workers import TaskRunner
 
@@ -463,10 +464,6 @@ class TaskSetupPanel(QWidget):
         # 吸底动作条：它不属于滚动内容，滚多远都在。
         # #473: a same-family reviewer is a courtesy hint above the start button.
         self.review_family_hint = ReviewFamilyHint()
-        self.review_family_hint.setContentsMargins(
-            theme_module.SPACE["xl"], theme_module.SPACE["sm"],
-            theme_module.SPACE["xl"], theme_module.SPACE["sm"])
-        root.addWidget(self.review_family_hint)
         self._connection_problem = ""
         self.footer_bar = SetupFooter()
         self.start_button = self.footer_bar.start_button
@@ -475,7 +472,8 @@ class TaskSetupPanel(QWidget):
         self.connection_button = self.footer_bar.connection_button
         self.connection_button.clicked.connect(self.connectionSettingsRequested.emit)
         self.delivery_footer_label = self.footer_bar.files_label
-        root.addWidget(self.footer_bar)
+        root.addWidget(FooterDock(self.review_family_hint, self.footer_bar,
+                                  margin=theme_module.SPACE["xl"]))
 
         # 示例译文跟着目标语言走（只有简体中文 / 日语 / 西班牙语有示例）。
         self.target_box.currentTextChanged.connect(lambda _text: self._sync_style_samples())
