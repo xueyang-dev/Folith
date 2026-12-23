@@ -206,6 +206,8 @@ def _seed_pending_job(data_dir: Path, job_id: str, paragraphs: list[str]) -> Non
     ("--max-tokens", "-1", False),
     ("--max-tokens", "1.5", False),
     ("--max-tokens", "ten", False),
+    ("--max-calls", "9" * 5000, False),
+    ("--max-tokens", "9" * 5000, False),
 ])
 def test_cap_arguments_reject_usd_and_invalid_numbers(tmp_path, command,
                                                       flag, value, unsupported):
@@ -493,3 +495,89 @@ def test_saved_cap_failure_is_an_error_and_does_not_start(tmp_path, monkeypatch)
             connection="stub", max_calls=3)
     assert detached.value.code == "execution_failed"
     assert spawned == []
+
+@pytest.mark.parametrize("delay", [0.05, 0.4])
+@pytest.mark.parametrize("cap", [2, 4, 6])
+def test_usage_cap_stop_commits_paid_translations_without_resending(
+        tmp_path, cap, delay):
+    data_dir = tmp_path / "data"
+    book = tmp_path / "book.txt"
+    book.write_text("\n\n".join(_paragraphs()) + "\n", encoding="utf-8")
+    with _gateway(tmp_path, delay=delay) as (url, log_path):
+        _write_provider(data_dir, url)
+        result = _run_cli([
+            "run", str(book), "--target", "简体中文", "--preset", "fast",
+            "--connection", "stub", "--max-calls", str(cap), "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert result.returncode == 3, (result.stdout, result.stderr)
+        payload = _json(result)
+        error = payload["error"]
+        assert error["code"] == "usage_cap_reached"
+        assert "增加费用" in error["hint"]
+        assert "征得用户同意" in error["hint"]
+        assert "--max-calls" not in error["next_command"]
+        job_id = payload["job_id"]
+        sent_before = len(_requests(log_path))
+        counted = json.loads(
+            (data_dir / job_id / "usage_caps.json").read_text(encoding="utf-8"))["calls"]
+        assert sent_before == counted == cap
+
+        state = json.loads(
+            (data_dir / job_id / "state.json").read_text(encoding="utf-8"))
+        translated = sum(bool((pair or {}).get("target"))
+                         for pair in state.get("pairs") or [])
+        assert translated > 0
+        assert state.get("findings")
+        assert all(not pair.get("reviewed") for pair in state.get("pairs") or [])
+        assert all(overlay.get("status") != "accepted"
+                   for overlay in state.get("repair_overlays") or [])
+
+        resumed = _run_cli([
+            "resume", job_id, "--max-calls", "500", "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert resumed.returncode == 0, (resumed.stdout, resumed.stderr)
+        final_state = json.loads(
+            (data_dir / job_id / "state.json").read_text(encoding="utf-8"))
+        assert all(bool(pair.get("target"))
+                   for pair in final_state.get("pairs") or [])
+        assert len(_requests(log_path)) <= 16
+
+
+def test_review_cap_stop_keeps_translation_without_marking_reviewed(tmp_path):
+    data_dir = tmp_path / "data"
+    _write_provider(data_dir)
+    _seed_pending_job(data_dir, "job-review-cap", _paragraphs())
+    core.OUTPUT_DIR = data_dir
+    state = core.load_job_state("job-review-cap")
+    state.update(enable_review=True, review_mode="always")
+    core.save_job_state("job-review-cap", state)
+    with _gateway(tmp_path) as (url, log_path):
+        _write_provider(data_dir, url)
+        capped = _run_cli([
+            "resume", "job-review-cap", "--max-calls", "2", "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert capped.returncode == 3, (capped.stdout, capped.stderr)
+        assert _json(capped)["error"]["code"] == "usage_cap_reached"
+        capped_state = json.loads(
+            (data_dir / "job-review-cap" / "state.json").read_text(encoding="utf-8"))
+        translated = sum(bool((pair or {}).get("target"))
+                         for pair in capped_state.get("pairs") or [])
+        assert translated > 0
+        assert capped_state.get("findings")
+        pairs = capped_state.get("pairs") or []
+        assert all(not pair.get("reviewed") for pair in pairs)
+        assert all(not str(pair.get("review_status") or "").startswith("reviewed")
+                   for pair in pairs)
+        assert all(overlay.get("status") != "accepted"
+                   for overlay in capped_state.get("repair_overlays") or [])
+        sent_before = len(_requests(log_path))
+        counted = json.loads(
+            (data_dir / "job-review-cap" / "usage_caps.json").read_text(
+                encoding="utf-8"))["calls"]
+        assert sent_before == counted == 2
+
+        resumed = _run_cli([
+            "resume", "job-review-cap", "--max-calls", "500", "--json",
+            "--data-dir", str(data_dir)], data_dir)
+        assert resumed.returncode == 0, (resumed.stdout, resumed.stderr)
+        assert len(_requests(log_path)) <= 24

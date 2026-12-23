@@ -96,13 +96,19 @@ def _positive_cap(flag: str, value: Any) -> Optional[int]:
     if value is None:
         return None
     text = str(value).strip()
-    if not _CAP_POSITIVE_RE.match(text) or int(text) <= 0:
+    number = 0
+    if _CAP_POSITIVE_RE.match(text):
+        try:
+            number = int(text)
+        except ValueError:  # absurdly long digit strings exceed int()'s limit
+            number = 0
+    if number <= 0:
         raise _fail(
             "invalid_arguments",
             f"{flag} 需要正整数；0、负数、小数和非数字都不接受（收到 {value!r}）。",
             hint=f"例如 {flag} 100。",
             exit_code=2)
-    return int(text)
+    return number
 
 
 def _apply_usage_caps(job_id: str, max_calls: Optional[int],
@@ -829,9 +835,11 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
         caps = ((full.get("usage") or {}).get("caps") or {})
         raise _fail(
             "usage_cap_reached",
-            full_detail or "本任务用量已达上限，已暂停；调高上限后可继续。",
+            full_detail or "本任务用量已达上限，已暂停；调高上限后可继续。"
+                           "调高上限会增加费用，AI Agent 应先征得用户同意。",
             hint="用 folith resume <任务ID> --max-calls N 或 --max-tokens N "
-                 "调高上限后继续；已完成的译文不会重做。",
+                 "调高上限后继续；已完成的译文不会重做。"
+                 "调高上限会增加费用，AI Agent 应先征得用户同意。",
             next_command=resume_command(job_id, resolved, connection=connection),
             exit_code=3,
             extra={"job_id": job_id},

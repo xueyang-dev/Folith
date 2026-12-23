@@ -379,22 +379,28 @@ def tracked_call(call_fn, ledger: Dict[str, Any], *, role: str):
         result = ""
         role_token = CURRENT_ROLE.set(role)
         clear_provider_usage()
-        try:
-            result = call_fn(provider, api_key, model, system_prompt, user_prompt, **kwargs)
-            tokens = record_call(ledger, role=role, provider=provider, model=model,
-                                 system_prompt=system_prompt, user_prompt=user_prompt,
-                                 completion=result, usage=take_provider_usage(),
-                                 latency_seconds=time.perf_counter() - started,
-                                 success=True)
-            usage_caps.settle(job_id, reserved, tokens)
-            return result
-        except Exception:
-            take_provider_usage()  # a failed call has no reply usage to fold in
-            record_call(ledger, role=role, provider=provider, model=model,
-                        system_prompt=system_prompt, user_prompt=user_prompt,
-                        completion=result, latency_seconds=time.perf_counter() - started,
-                        success=False)
-            raise
-        finally:
-            CURRENT_ROLE.reset(role_token)
+        with usage_caps.reservation(job_id, reserved) as held:
+            try:
+                result = call_fn(provider, api_key, model, system_prompt, user_prompt, **kwargs)
+                tokens = record_call(ledger, role=role, provider=provider, model=model,
+                                     system_prompt=system_prompt, user_prompt=user_prompt,
+                                     completion=result, usage=take_provider_usage(),
+                                     latency_seconds=time.perf_counter() - started,
+                                     success=True)
+                usage_caps.settle(job_id, reserved, tokens)
+                held.mark_settled()
+                return result
+            except Exception:
+                take_provider_usage()  # a failed call has no reply usage to fold in
+                held.refund_if_unsent()
+                record_call(ledger, role=role, provider=provider, model=model,
+                            system_prompt=system_prompt, user_prompt=user_prompt,
+                            completion=result, latency_seconds=time.perf_counter() - started,
+                            success=False)
+                raise
+            except BaseException:
+                held.refund_if_unsent()
+                raise
+            finally:
+                CURRENT_ROLE.reset(role_token)
     return invoke

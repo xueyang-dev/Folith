@@ -74,9 +74,12 @@ def call_cancellable(fn: Callable[[], Any],
     socket is released when the transport's own timeout ends it.  The service
     may still bill for that request.
     """
+    from folith import usage_caps
     if cancel_check is None:
+        usage_caps.mark_dispatched()
         return fn()
     _raise_if_cancelled(cancel_check)
+    usage_caps.mark_dispatched()
     done = threading.Event()
     box: Dict[str, Any] = {}
     # Request tracing, usage roles and the runtime job id / annotation fail-stop

@@ -11,6 +11,7 @@ retry is inside one request and is not counted separately.
 """
 from __future__ import annotations
 
+import contextvars
 import functools
 import json
 import logging
@@ -32,11 +33,88 @@ LOCK_FILE = ".usage_caps.lock"
 REASON = "usage_cap_reached"
 WARN_AT = 0.8
 _CORRUPT = "用量上限记录已损坏；请重新设置上限后继续。"
+_CAP_MESSAGE = (
+    "已到本任务的用量上限，不再发新请求；调高上限后可继续。"
+    "调高上限会增加费用，AI Agent 应先征得用户同意。"
+)
+_ACTIVE_RESERVATIONS: contextvars.ContextVar = contextvars.ContextVar(
+    "folith_usage_reservations", default=())
 
 
 class UsageCapReachedError(WorkflowStopped):
     def __init__(self, message: str) -> None:
         super().__init__(message, reason=REASON)
+
+
+def is_cap_stop(error: BaseException) -> bool:
+    return isinstance(error, UsageCapReachedError) or getattr(error, "reason", None) == REASON
+
+
+def cap_error(message: Optional[str] = None) -> UsageCapReachedError:
+    return UsageCapReachedError(str(message or _CAP_MESSAGE))
+
+
+class _Reservation:
+    """One granted request slot; protects it from the cap latch until sent."""
+
+    __slots__ = ("job_id", "estimate", "dispatched", "settled")
+
+    def __init__(self, job_id: str, estimate: Optional[int]) -> None:
+        self.job_id = str(job_id)
+        self.estimate = estimate
+        self.dispatched = False
+        self.settled = False
+
+    def mark_settled(self) -> None:
+        self.settled = True
+
+    def refund_if_unsent(self) -> None:
+        if self.dispatched or self.settled or self.estimate is None:
+            return
+        self.settled = True
+        refund(self.job_id, self.estimate)
+
+
+@contextmanager
+def reservation(job_id: Optional[str], estimate: Optional[int]):
+    if not job_id:
+        yield _Reservation("", estimate)
+        return
+    handle = _Reservation(job_id, estimate)
+    active = _ACTIVE_RESERVATIONS.get()
+    token = _ACTIVE_RESERVATIONS.set(active + (handle,))
+    try:
+        yield handle
+    finally:
+        _ACTIVE_RESERVATIONS.reset(token)
+
+
+def has_active_reservation(job_id: str) -> bool:
+    wanted = str(job_id)
+    return any(item.estimate is not None and not item.settled
+               and item.job_id == wanted for item in _ACTIVE_RESERVATIONS.get())
+
+
+def mark_dispatched() -> None:
+    for item in _ACTIVE_RESERVATIONS.get():
+        if not item.settled:
+            item.dispatched = True
+
+
+def refund(job_id: str, estimate: int) -> None:
+    """Return a granted slot whose request provably never left this process."""
+    if not job_id or not _path(job_id).exists():
+        return
+    try:
+        with _locked(job_id):
+            data = _read(job_id)
+            if data is None:
+                return
+            data["calls"] = max(0, int(data.get("calls") or 0) - 1)
+            data["tokens"] = max(0, int(data.get("tokens") or 0) - int(estimate or 0))
+            _write(job_id, data)
+    except UsageCapReachedError:
+        return
 
 
 def _path(job_id: str):
@@ -220,8 +298,7 @@ def reserve(job_id: Optional[str], *, prompt_chars: int = 0) -> Optional[int]:
         if not _capped_by(data):
             return None
         if _fraction(data) >= 1.0:
-            raise UsageCapReachedError(
-                "已到本任务的用量上限，不再发新请求；调高上限后可继续。")
+            raise cap_error()
         estimate = _usage._estimate_tokens(prompt_chars)
         data["calls"] = int(data.get("calls") or 0) + 1
         data["tokens"] = int(data.get("tokens") or 0) + estimate
@@ -284,9 +361,15 @@ def capped(call_fn, job_id: Optional[str] = None, *, aligned: bool = False):
     def call(provider, api_key, model, system_prompt, user_prompt, **kwargs):
         chars = len(str(system_prompt or "")) + len(str(user_prompt or ""))
         reserved = reserve(job_id, prompt_chars=chars)
-        result = call_fn(provider, api_key, model, system_prompt, user_prompt, **kwargs)
-        settle(job_id, reserved, _usage._estimate_tokens(chars + len(str(result or ""))))
-        return result
+        with reservation(job_id, reserved) as held:
+            try:
+                result = call_fn(provider, api_key, model, system_prompt, user_prompt, **kwargs)
+            except BaseException:
+                held.refund_if_unsent()
+                raise
+            settle(job_id, reserved, _usage._estimate_tokens(chars + len(str(result or ""))))
+            held.mark_settled()
+            return result
 
     return call
 

@@ -530,7 +530,7 @@ _HINTS = {
         "先用 folith connections --json 查看已保存连接，或按帮助保存连接后重试。"),
     "usage_cap_reached": (
         "用 folith resume <任务ID> --max-calls N 或 --max-tokens N 调高上限后继续；"
-        "已有译文不会重做。"),
+        "已有译文不会重做。调高上限会增加费用，AI Agent 应先征得用户同意。"),
 }
 
 
