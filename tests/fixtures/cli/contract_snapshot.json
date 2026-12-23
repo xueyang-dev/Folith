@@ -2378,6 +2378,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -2490,6 +2493,9 @@
                 "complete"
               ],
               "type": "object"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "review_ready": {
               "type": "boolean"
@@ -3286,6 +3292,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -3398,6 +3407,9 @@
                 "complete"
               ],
               "type": "object"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "review_ready": {
               "type": "boolean"
@@ -4345,6 +4357,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -4887,6 +4902,9 @@
             },
             "reused": {
               "type": "boolean"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "schema_version": {
               "const": 1,
@@ -5257,6 +5275,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -5799,6 +5820,9 @@
             },
             "reused": {
               "type": "boolean"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "schema_version": {
               "const": 1,
@@ -8013,6 +8037,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -8135,6 +8162,9 @@
                 "complete"
               ],
               "type": "object"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "review_ready": {
               "type": "boolean"
@@ -12291,6 +12321,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -12833,6 +12866,9 @@
             },
             "reused": {
               "type": "boolean"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "schema_version": {
               "const": 1,
@@ -13397,6 +13433,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -13517,6 +13556,9 @@
                 "complete"
               ],
               "type": "object"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "review_ready": {
               "type": "boolean"

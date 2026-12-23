@@ -563,6 +563,8 @@ def _job_result(job_id: str, p: Mapping[str, Any], reused: bool,
               "reused": bool(reused), "dry_run": False, "plan": None}
     if resolution is not None:
         result["resolution"] = dict(resolution)
+    result.update({key: p[key] for key in ("missing_review_segments", "review_hint")
+                   if key in p})
     add_scope_fields(result, p.get("page_scope"))
     return result
 

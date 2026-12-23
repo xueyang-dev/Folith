@@ -420,7 +420,18 @@ def _business_fields(job_id: str, state: Mapping[str, Any],
         "failed": status == "failed",
         "human_required": bool(human),
     }
+    unreviewed: Dict[str, Any] = {}
+    if business.get("review_required"):
+        from folith.workspace_view import project_workspace_state  # noqa: PLC0415
+
+        missing = project_workspace_state(state)["missing_review_segments"]
+        unreviewed["missing_review_segments"] = missing
+        if missing:
+            unreviewed["review_hint"] = (
+                f"还有 {missing} 段未审校；下一步是审校（在桌面端打开 gui:{job_id}/review），"
+                "续跑完成不代表已全部审完。")
     return {
+        **unreviewed,
         "translated": bool(business.get("translated")),
         "reviewed": bool(business.get("reviewed")),
         "deliverable": bool(business.get("deliverable")),

@@ -581,3 +581,9 @@ def test_review_cap_stop_keeps_translation_without_marking_reviewed(tmp_path):
             "--data-dir", str(data_dir)], data_dir)
         assert resumed.returncode == 0, (resumed.stdout, resumed.stderr)
         assert len(_requests(log_path)) <= 24
+        status = _run_cli([
+            "status", "job-review-cap", "--json", "--data-dir", str(data_dir)],
+            data_dir)
+        for payload in (_json(resumed), _json(status)):
+            assert payload["missing_review_segments"] == 2
+            assert "下一步是审校" in payload["review_hint"]

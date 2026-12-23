@@ -285,6 +285,8 @@ _STATUS_OBJECT_SCHEMAS = {
 _STATUS_BUSINESS_PROPS = {
     **{name: _BOOL for name in _STATUS_BOOLEAN_FIELDS},
     "review_status": _STR,
+    "missing_review_segments": _INT,
+    "review_hint": _STR,
     **{name: schema for name, schema in _STATUS_OBJECT_SCHEMAS.items()},
 }
 
@@ -611,7 +613,8 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA,
              "resolution": _RESOLUTION_SCHEMA,
              "worker_alive": _BOOL, "detached": _BOOL, "pid": _INT_NULL}
-    for name in ("page_range", "source_total_pages", "omitted_page_ranges",
+    for name in ("missing_review_segments", "review_hint", "page_range",
+                 "source_total_pages", "omitted_page_ranges",
                  "partial_page_range", "page_scope"):
         props[name] = STATUS_RESULT_SCHEMA["properties"][name]
     return {"type": "object",

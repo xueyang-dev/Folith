@@ -1022,6 +1022,8 @@ def _render_status(result: Dict[str, Any]) -> str:
         lines.append(scope_line)
     if result.get("last_model_error"):
         lines.append(f"最近一次模型请求失败：{result['last_model_error']}")
+    if result.get("review_hint"):
+        lines.append(result["review_hint"])
     return "\n".join(lines)
 
 
