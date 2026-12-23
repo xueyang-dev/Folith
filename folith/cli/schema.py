@@ -39,11 +39,47 @@ PROGRESS_SCHEMA = {
     },
 }
 
+USAGE_CAPS_SCHEMA = {
+    "type": "object",
+    "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+    "required": [
+        "configured", "max_calls", "max_tokens", "used", "warning",
+        "warned", "exceeded", "corrupt",
+    ],
+    "properties": {
+        "configured": _BOOL,
+        "max_calls": _INT_NULL,
+        "max_tokens": _INT_NULL,
+        "used": {
+            "type": "object",
+            "required": ["calls", "tokens", "reported", "estimated"],
+            "properties": {
+                "calls": _INT,
+                "tokens": _INT,
+                "reported": {
+                    "type": "object",
+                    "required": ["calls", "tokens"],
+                    "properties": {"calls": _INT, "tokens": _INT_NULL},
+                },
+                "estimated": {
+                    "type": "object",
+                    "required": ["calls", "tokens"],
+                    "properties": {"calls": _INT, "tokens": _INT_NULL},
+                },
+            },
+        },
+        "warning": _BOOL,
+        "warned": _BOOL,
+        "exceeded": _BOOL,
+        "corrupt": _BOOL,
+    },
+}
+
 USAGE_SCHEMA = {
     "type": "object",
     "required": [
         "available", "calls", "failures", "latency_seconds",
-        "reported", "estimated", "roles", "models",
+        "reported", "estimated", "roles", "models", "caps",
     ],
     "properties": {
         "available": _BOOL,
@@ -77,6 +113,7 @@ USAGE_SCHEMA = {
         },
         "roles": {"type": "array", "items": {"type": "object"}},
         "models": {"type": "array", "items": {"type": "object"}},
+        "caps": USAGE_CAPS_SCHEMA,
     },
 }
 
@@ -271,6 +308,15 @@ _COMMON_ARGS: List[Dict[str, Any]] = [
      "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）"},
     {"name": "--events", "type": "string", "required": False,
      "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象"},
+]
+
+_USAGE_CAP_ARGS: List[Dict[str, Any]] = [
+    {"name": "--max-calls", "type": "integer", "required": False,
+     "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）"},
+    {"name": "--max-tokens", "type": "integer", "required": False,
+     "description": "本任务最多使用的 token 数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）"},
+    {"name": "--max-usd", "type": "string", "required": False,
+     "description": "暂不支持按金额设上限：传入即以退出码 2 拒绝，不会收下却不生效"},
 ]
 
 _COMMON_RESULT_PROPS = {
@@ -1764,6 +1810,7 @@ COMMANDS.update({
              "description": "显式另建任务：保留旧任务及其人工译文、锁定、快照与项目归属，按当前请求配置运行"},
             {"name": "--detach", "type": "boolean", "required": False,
              "description": "后台运行：先返回可查任务 ID，关闭终端后任务继续；可用 wait/pause/resume/cancel 控制"},
+            *_USAGE_CAP_ARGS,
             *_COMMON_ARGS,
         ],
         "result_schema": RUN_RESULT_SCHEMA,
@@ -1780,6 +1827,7 @@ COMMANDS.update({
              "description": "覆盖辅助角色的已保存连接（名称或 ID）；恢复任务同样核对"},
             {"name": "--vision-connection", "type": "string", "required": False,
              "description": "覆盖视觉/OCR 角色的已保存连接（名称或 ID；--ocr-connection 为别名）；恢复任务同样核对"},
+            *_USAGE_CAP_ARGS,
             *_COMMON_ARGS,
         ],
         "result_schema": RESUME_RESULT_SCHEMA,
@@ -1976,6 +2024,7 @@ COMMANDS.update({
         "arguments": [
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
             {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
+            *_USAGE_CAP_ARGS,
             *_COMMON_ARGS,
         ],
         "result_schema": RETRY_RESULT_SCHEMA,
@@ -2072,6 +2121,11 @@ ERRORS.update({
                         "next_command": "folith doctor --json"},
     "needs_human": {"exit_code": 3, "meaning": "需要人工决定或确认",
                     "next_command": ""},
+    "usage_cap_reached": {
+        "exit_code": 3,
+        "meaning": "本任务用量已达上限并暂停；调高上限后可续译，已完成译文不重做",
+        "next_command": "folith resume <job> --json",
+    },
     "job_busy": {"exit_code": 1, "meaning": "任务正由 GUI 或另一进程运行",
                  "next_command": "folith jobs --json"},
     "lock_timeout": {"exit_code": 1, "meaning": "任务锁被占用，可重试",

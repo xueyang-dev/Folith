@@ -76,6 +76,76 @@ def _fail(code: str, message: str, **kw: Any) -> CliCommandError:
     return CliCommandError(code, message, **kw)
 
 
+_CAP_POSITIVE_RE = re.compile(r"^[0-9]+$")
+
+
+def parse_usage_caps(max_calls: Any = None, max_tokens: Any = None,
+                     max_usd: Any = None) -> tuple[Optional[int], Optional[int]]:
+    """Validate ``--max-calls`` / ``--max-tokens``; refuse ``--max-usd`` (#468)."""
+    if max_usd is not None:
+        raise _fail(
+            "invalid_arguments",
+            "--max-usd 暂不支持：本版本只能按调用次数或 token 数设置上限。",
+            hint="改用 --max-calls N 或 --max-tokens N（正整数）；按金额设上限等价格表就绪后再支持。",
+            exit_code=2)
+    return (_positive_cap("--max-calls", max_calls),
+            _positive_cap("--max-tokens", max_tokens))
+
+
+def _positive_cap(flag: str, value: Any) -> Optional[int]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not _CAP_POSITIVE_RE.match(text) or int(text) <= 0:
+        raise _fail(
+            "invalid_arguments",
+            f"{flag} 需要正整数；0、负数、小数和非数字都不接受（收到 {value!r}）。",
+            hint=f"例如 {flag} 100。",
+            exit_code=2)
+    return int(text)
+
+
+def _apply_usage_caps(job_id: str, max_calls: Optional[int],
+                      max_tokens: Optional[int], data_dir: Path) -> None:
+    """Store the requested caps on the task before its worker starts."""
+    if max_calls is None and max_tokens is None:
+        return
+    from folith import usage_caps  # noqa: PLC0415
+
+    try:
+        existing = usage_caps.status(job_id) or {}
+    except usage_caps.UsageCapReachedError:
+        existing = {}
+    if not existing:
+        try:
+            saved = (_core().load_job_state(job_id) or {}).get("usage_caps")
+        except Exception:  # noqa: BLE001 - state merge is best effort
+            saved = None
+        if isinstance(saved, Mapping):
+            existing = dict(saved)
+    wanted_calls = max_calls if max_calls is not None else existing.get("max_calls")
+    wanted_tokens = max_tokens if max_tokens is not None else existing.get("max_tokens")
+    try:
+        saved = usage_caps.set_caps(job_id, max_calls=wanted_calls,
+                                    max_tokens=wanted_tokens)
+    except ValueError as exc:
+        raise _fail("invalid_arguments", str(exc), exit_code=2) from exc
+    except OSError as exc:
+        raise _fail(
+            "execution_failed",
+            f"无法写入用量上限（{type(exc).__name__}）；未开始运行。",
+            hint="检查数据目录权限后重试。",
+            next_command=status_command(job_id, data_dir),
+            extra={"job_id": job_id}) from exc
+    if not saved:
+        raise _fail(
+            "execution_failed",
+            "用量上限未能保存到任务状态，为避免未生效，未开始运行。",
+            hint="稍后重试同一命令；已有进度不会丢失。",
+            next_command=status_command(job_id, data_dir),
+            extra={"job_id": job_id})
+
+
 def _read_source(source: str, data_dir: Optional[Path] = None) -> tuple[Path, bytes]:
     recovery = schema_command("run", data_dir)
     text = str(source or "").strip()
@@ -481,7 +551,8 @@ def _job_result(job_id: str, p: Mapping[str, Any], reused: bool,
               "blocking_count": int(p.get("blocking_count") or 0),
               "can_deliver": bool(p.get("can_deliver")),
               "next_action": str(p.get("next_action") or ""),
-              "error": str(p.get("error") or ""), "usage": p.get("usage") or _usage_payload({}),
+              "error": str(p.get("error") or ""),
+              "usage": p.get("usage") or _usage_payload({}, job_id=job_id),
               "last_model_error": p.get("last_model_error"),
               "reused": bool(reused), "dry_run": False, "plan": None}
     if resolution is not None:
@@ -493,7 +564,7 @@ def _dry_result(job_id: str, plan: Dict[str, Any], reused: bool) -> Dict[str, An
     result = {"job_id": job_id, "status": "dry_run", "status_label": "预演（未运行）", "stage": "",
               "progress": {"done": None, "total": None, "percent": None}, "active": False,
               "blocking_count": 0, "can_deliver": False, "next_action": f"gui:{job_id}/workbench",
-              "error": "", "usage": _usage_payload({}), "reused": bool(reused),
+              "error": "", "usage": _usage_payload({}, job_id=job_id), "reused": bool(reused),
               "dry_run": True, "plan": plan}
     add_scope_fields(result, plan.get("page_scope"))
     return result
@@ -688,6 +759,22 @@ def _plan_figures(path: Path, data: bytes, contract: JobConfig) -> Dict[str, Any
         return {}
 
 
+def _usage_cap_paused(payload: Mapping[str, Any]) -> bool:
+    if str(payload.get("status") or "") != "paused":
+        return False
+    caps = ((payload.get("usage") or {}).get("caps") or {})
+    if caps.get("exceeded") or caps.get("corrupt"):
+        return True
+    runtime = payload.get("runtime") or {}
+    texts = (
+        str(payload.get("error") or ""),
+        str(runtime.get("detail") or ""),
+        str(runtime.get("message") or ""),
+        str(payload.get("status_label") or ""),
+    )
+    return any("用量上限" in text or "用量到上限" in text for text in texts)
+
+
 def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool], None]],
           reused: bool, on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
           *, connection: Optional[str] = None,
@@ -732,6 +819,23 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
         raise _fail("privacy_blocked", detail or "隐私模式阻止了非本机请求，任务已暂停。",
                     hint="改用本机连接或关闭隐私模式后再恢复；先用 doctor 查看隐私与连接状态。",
                     next_command=doctor_command(resolved))
+    if _usage_cap_paused(payload):
+        try:
+            full = job_status_view(job_id, resolved)
+        except Exception:  # noqa: BLE001 - keep the polling payload on read failure
+            full = payload
+        full_detail = str(full.get("error")
+                          or (full.get("runtime") or {}).get("detail") or detail)
+        caps = ((full.get("usage") or {}).get("caps") or {})
+        raise _fail(
+            "usage_cap_reached",
+            full_detail or "本任务用量已达上限，已暂停；调高上限后可继续。",
+            hint="用 folith resume <任务ID> --max-calls N 或 --max-tokens N "
+                 "调高上限后继续；已完成的译文不会重做。",
+            next_command=resume_command(job_id, resolved, connection=connection),
+            exit_code=3,
+            extra={"job_id": job_id},
+            details={"job_id": job_id, "usage_caps": caps})
     if status in {"paused", "waiting_manual", "idle_incomplete"}:
         raise _fail("needs_human", detail or "任务已保存进度并等待人工确认或继续。",
                     hint="在桌面端确认，或用 folith resume 继续。",
@@ -800,8 +904,10 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             style: Optional[str] = None, dry_run: bool = False,
             pages: Optional[str] = None,
             reuse_existing: bool = False, new_task: bool = False,
+            max_calls: Any = None, max_tokens: Any = None, max_usd: Any = None,
             on_started: Optional[Callable[[str, bool], None]] = None,
             on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
+    max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
     resolved, core = pin_data_dir(data_dir), _core()
     if reuse_existing and new_task:
         raise _fail("invalid_arguments", "--reuse-existing 与 --new-task 不能同时使用。",
@@ -884,6 +990,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                         hint="等待当前运行结束。", next_command=status_command(job_id, resolved))
     if page_scope:
         _record_page_range(core, job_id, page_scope)
+    _apply_usage_caps(job_id, max_calls, max_tokens, resolved)
     if reused and summary is not None and _complete(job_id, resolved):
         if on_started is not None:
             on_started(job_id, True)
@@ -904,8 +1011,10 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
                reviewer_connection: Optional[str] = None,
                auxiliary_connection: Optional[str] = None,
                vision_connection: Optional[str] = None,
+               max_calls: Any = None, max_tokens: Any = None, max_usd: Any = None,
                on_started: Optional[Callable[[str, bool], None]] = None,
                on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
+    max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
     resolved, core = pin_data_dir(data_dir), _core()
     job_id = str(job_id or "").strip()
     summary, state = get_job(job_id, output_dir=resolved), (core.load_job_state(job_id) if job_id else None)
@@ -952,6 +1061,7 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
                     hint="关闭隐私模式，或改用本机连接后再恢复；先用 doctor 查看隐私与连接状态。",
                     exit_code=3,
                     next_command=doctor_command(resolved))
+    _apply_usage_caps(job_id, max_calls, max_tokens, resolved)
     if paused_live:
         try:
             continued = continue_job_command(job_id, sources)

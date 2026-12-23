@@ -1339,6 +1339,27 @@
     "usage": {
       "available": false,
       "calls": 0,
+      "caps": {
+        "configured": false,
+        "corrupt": false,
+        "exceeded": false,
+        "max_calls": null,
+        "max_tokens": null,
+        "used": {
+          "calls": 0,
+          "estimated": {
+            "calls": 0,
+            "tokens": null
+          },
+          "reported": {
+            "calls": 0,
+            "tokens": null
+          },
+          "tokens": 0
+        },
+        "warned": false,
+        "warning": false
+      },
       "estimated": {
         "calls": 0,
         "completion_tokens": null,
@@ -2705,6 +2726,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -2810,7 +2927,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -3516,6 +3634,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -3621,7 +3835,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -4052,6 +4267,24 @@
             "name": "--detach",
             "required": false,
             "type": "boolean"
+          },
+          {
+            "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-calls",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "本任务最多使用的 token 数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-tokens",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "暂不支持按金额设上限：传入即以退出码 2 拒绝，不会收下却不生效",
+            "name": "--max-usd",
+            "required": false,
+            "type": "string"
           },
           {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
@@ -4682,6 +4915,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -4787,7 +5116,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -4847,6 +5177,24 @@
           {
             "description": "覆盖视觉/OCR 角色的已保存连接（名称或 ID；--ocr-connection 为别名）；恢复任务同样核对",
             "name": "--vision-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-calls",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "本任务最多使用的 token 数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-tokens",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "暂不支持按金额设上限：传入即以退出码 2 拒绝，不会收下却不生效",
+            "name": "--max-usd",
             "required": false,
             "type": "string"
           },
@@ -5479,6 +5827,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -5584,7 +6028,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -7937,6 +8382,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -8042,7 +8583,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -11673,6 +12215,24 @@
             "type": "string"
           },
           {
+            "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-calls",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "本任务最多使用的 token 数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-tokens",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "暂不支持按金额设上限：传入即以退出码 2 拒绝，不会收下却不生效",
+            "name": "--max-usd",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -12301,6 +12861,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -12406,7 +13062,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -13104,6 +13761,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -13209,7 +13962,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -16181,6 +16935,11 @@
         "exit_code": 2,
         "meaning": "未知的 Bench suite（当前支持 smoke / entity_consistency）",
         "next_command": "folith bench --suite smoke --json"
+      },
+      "usage_cap_reached": {
+        "exit_code": 3,
+        "meaning": "本任务用量已达上限并暂停；调高上限后可续译，已完成译文不重做",
+        "next_command": "folith resume <job> --json"
       }
     },
     "schema_version": 1
@@ -16562,6 +17321,27 @@
     "usage": {
       "available": true,
       "calls": 2,
+      "caps": {
+        "configured": false,
+        "corrupt": false,
+        "exceeded": false,
+        "max_calls": null,
+        "max_tokens": null,
+        "used": {
+          "calls": 2,
+          "estimated": {
+            "calls": 1,
+            "tokens": 12
+          },
+          "reported": {
+            "calls": 1,
+            "tokens": 120
+          },
+          "tokens": 132
+        },
+        "warned": false,
+        "warning": false
+      },
       "estimated": {
         "calls": 1,
         "completion_tokens": 1,
@@ -16749,6 +17529,27 @@
     "usage": {
       "available": true,
       "calls": 2,
+      "caps": {
+        "configured": false,
+        "corrupt": false,
+        "exceeded": false,
+        "max_calls": null,
+        "max_tokens": null,
+        "used": {
+          "calls": 2,
+          "estimated": {
+            "calls": 1,
+            "tokens": 12
+          },
+          "reported": {
+            "calls": 1,
+            "tokens": 120
+          },
+          "tokens": 132
+        },
+        "warned": false,
+        "warning": false
+      },
       "estimated": {
         "calls": 1,
         "completion_tokens": 1,
@@ -16932,6 +17733,27 @@
   "usage": {
     "available": true,
     "calls": 2,
+    "caps": {
+      "configured": false,
+      "corrupt": false,
+      "exceeded": false,
+      "max_calls": null,
+      "max_tokens": null,
+      "used": {
+        "calls": 2,
+        "estimated": {
+          "calls": 1,
+          "tokens": 12
+        },
+        "reported": {
+          "calls": 1,
+          "tokens": 120
+        },
+        "tokens": 132
+      },
+      "warned": false,
+      "warning": false
+    },
     "command": "usage",
     "data_dir": "<DATA_DIR>",
     "estimated": {
@@ -17159,6 +17981,27 @@
     "usage": {
       "available": false,
       "calls": 0,
+      "caps": {
+        "configured": false,
+        "corrupt": false,
+        "exceeded": false,
+        "max_calls": null,
+        "max_tokens": null,
+        "used": {
+          "calls": 0,
+          "estimated": {
+            "calls": 0,
+            "tokens": null
+          },
+          "reported": {
+            "calls": 0,
+            "tokens": null
+          },
+          "tokens": 0
+        },
+        "warned": false,
+        "warning": false
+      },
       "estimated": {
         "calls": 0,
         "completion_tokens": null,
