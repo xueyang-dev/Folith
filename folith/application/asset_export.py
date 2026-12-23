@@ -156,12 +156,6 @@ def _output_path(output: Any) -> Path:
 
 
 def _write_new_file(path: Path, data: bytes) -> None:
-    if path.exists():
-        raise _fail(
-            "export_not_ready",
-            f"目标文件已存在，未覆盖：{path.name}。",
-            hint="请另选输出路径；资产导出不会覆盖已有文件。",
-            details={"path": str(path)})
     try:
         with open(path, "xb") as stream:
             stream.write(data)
@@ -236,6 +230,8 @@ def _glossary_unsupported(entries: Sequence[Mapping[str, Any]],
             preferred = str(entry.get("preferred") or "").strip()
             if target and preferred and target != preferred:
                 fields.add("target")
+            if str(entry.get("status") or "") not in ("locked", "provisional"):
+                fields.add("status")
     return sorted(fields)
 
 
@@ -415,27 +411,10 @@ def export_style(target: Any = None, destination: Any = None, *,
     fmt = _normalize_format(format, path.suffix, "style")
     guide = _style.normalize_style_guide(project.get("style_guide") or {})
     unsupported = _style_unsupported(project, guide)
-    if path.exists():
-        raise _fail(
-            "export_not_ready",
-            f"目标文件已存在，未覆盖：{path.name}。",
-            hint="请另选输出路径；资产导出不会覆盖已有文件。",
-            details={"path": str(path)})
-    try:
-        text = _style_assets.export_markdown_path(
-            str(project.get("project_id") or ""), str(path))
-    except FileExistsError as exc:
-        raise _fail(
-            "export_not_ready", str(exc),
-            hint="请另选输出路径；资产导出不会覆盖已有文件。",
-            details={"path": str(path)}) from exc
-    except OSError as exc:
-        raise _fail(
-            "export_not_ready",
-            f"无法写入导出文件：{path.name}（{type(exc).__name__}）。",
-            hint="请检查输出目录是否存在且可写。",
-            details={"path": str(path)}) from exc
+    text = _style.export_markdown(
+        _style_assets.load(str(project.get("project_id") or "")))
     data = text.encode("utf-8")
+    _write_new_file(path, data)
     count = sum(
         1 for key in (*_style.STYLE_GUIDE_FIELDS, "free_notes")
         if str(guide.get(key) or "").strip())

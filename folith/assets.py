@@ -74,13 +74,15 @@ def build_tbx(glossary: List[models.GlossaryEntry],
         ET.SubElement(tig_src, "term").text = e["source"]
         for alias in e.get("source_aliases") or []:
             if alias and alias != e["source"]:
-                ET.SubElement(tig_src, "term").text = str(alias)
+                tig_alias = ET.SubElement(langset_src, "tig")
+                ET.SubElement(tig_alias, "term").text = str(alias)
         # 目标术语（首选 + 禁止）
         langset_tgt = ET.SubElement(term_entry, "langSet", {"xml:lang": tgt_lang})
         if e["behavior"] == "preserve":
             tig_tgt = ET.SubElement(langset_tgt, "tig")
             ET.SubElement(tig_tgt, "term").text = e["source"]
             ET.SubElement(tig_tgt, "termNote", {"type": "folith:behavior"}).text = "preserve"
+            ET.SubElement(tig_tgt, "termNote", {"type": "termStatus"}).text = e["status"]
         else:
             tig_tgt = ET.SubElement(langset_tgt, "tig")
             ET.SubElement(tig_tgt, "term").text = e["preferred"] or e["target"]

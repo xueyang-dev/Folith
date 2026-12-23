@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -133,6 +134,15 @@ def test_glossary_export_tbx_roundtrip_preserves_aliases_and_forbidden(
     assert 'xml:lang="en"' in text and 'xml:lang="zh-CN"' in text
     assert "TCP/IP" in text and "Smith, John" in text
     assert "禁用/词|别" in text and "其他" in text
+    root = ET.fromstring(xml)
+    term_entry = root.find(".//termEntry")
+    source_lang_set = next(
+        item for item in term_entry.findall("langSet")
+        if item.get("{http://www.w3.org/XML/1998/namespace}lang") == "en")
+    tigs = source_lang_set.findall("tig")
+    assert [tig.find("term").text for tig in tigs] == [
+        "Router", "TCP/IP", "Smith, John"]
+    assert all(len(tig.findall("term")) == 1 for tig in tigs)
 
     target_pid = _project("TBX 导入新项目")
     applied = asset_import.apply_glossary(
@@ -211,8 +221,6 @@ def test_style_export_markdown_roundtrip_and_refuses_overwrite(isolated,
             project_id=pid, output=str(out), data_dir=isolated)
     assert getattr(excinfo.value, "code", "") == "export_not_ready"
     assert out.read_bytes() == before
-    with pytest.raises(FileExistsError):
-        project_style_assets.export_markdown_path(pid, str(out))
 
     target_pid = _project("风格导入新项目")
     applied = asset_import.apply_style(out, project_id=target_pid, apply=True)
@@ -222,6 +230,69 @@ def test_style_export_markdown_roundtrip_and_refuses_overwrite(isolated,
     assert guide["person"] == "第三人称。"
     assert guide["banned_words"] == ["进行", "一个"]
     assert guide["free_notes"] == "保留注释。"
+
+
+def test_style_export_markdown_path_for_ui_overwrites_existing(isolated,
+                                                              tmp_path):
+    pid = _project("界面风格导出")
+    out = tmp_path / "style.md"
+    out.write_text("旧内容", encoding="utf-8")
+    project_style_assets.save(pid, {"register": "新语域。"})
+    text = project_style_assets.export_markdown_path(pid, str(out))
+    assert out.read_text(encoding="utf-8") == text
+    assert "新语域。" in out.read_text(encoding="utf-8")
+    assert "旧内容" not in out.read_text(encoding="utf-8")
+
+
+def test_style_cli_export_refuses_existing_and_keeps_content(isolated,
+                                                            tmp_path):
+    pid = _project("CLI 风格覆盖")
+    project_style_assets.save(pid, {"register": "新语域。"})
+    out = tmp_path / "existing.md"
+    out.write_bytes(b"keep this content\n")
+    result = _run_cli([
+        "style", "export", "--project", pid, "--output", str(out), "--json",
+    ], isolated)
+    assert result.returncode == 5
+    assert _json(result)["error"]["code"] == "export_not_ready"
+    assert out.read_bytes() == b"keep this content\n"
+
+
+def test_tbx_status_aggregation_matches_existing_parser(isolated, tmp_path):
+    from folith.engine import glossary_checks
+
+    def _tbx(statuses):
+        tigs = "".join(
+            f"<tig><term>目标</term><termNote type=\"termStatus\">{value}"
+            "</termNote></tig>" for value in statuses)
+        return (
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<martif type=\"TBX\" xml:lang=\"en\"><text><body>"
+            "<termEntry id=\"e1\">"
+            "<langSet xml:lang=\"en\"><tig><term>Source</term>"
+            "<termNote type=\"termStatus\">provisional</termNote></tig></langSet>"
+            f"<langSet xml:lang=\"zh-CN\">{tigs}</langSet>"
+            "</termEntry></body></text></martif>"
+        )
+
+    cases = {
+        "locked-first": ("locked", "provisional"),
+        "approved": ("approved", "provisional"),
+        "confirmed": ("confirmed", "provisional"),
+    }
+    for name, statuses in cases.items():
+        xml = _tbx(statuses)
+        root = ET.fromstring(xml)
+        term_entry = next(
+            node for node in root.iter() if node.tag == "termEntry")
+        assert glossary_checks._tbx_entry_status(term_entry) == "locked"
+        path = tmp_path / f"{name}.tbx"
+        path.write_bytes(xml.encode("utf-8"))
+        preview = asset_import.preview_glossary(
+            path, target_lang="简体中文")
+        assert preview["counts"]["added"] == 1
+        entry = preview["added_entries"][0]["entry"]
+        assert entry["status"] == "locked"
 
 
 def test_cli_asset_export_actions_schema_and_errors(isolated, tmp_path):

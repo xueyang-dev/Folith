@@ -398,14 +398,6 @@ def _tbx_entry_metadata(term_entry: Any) -> dict:
                 lowered = value.casefold()
                 if lowered in _models.BEHAVIORS:
                     extras["behavior"] = lowered
-            elif note_type == "termstatus":
-                raw = value.casefold()
-                if raw in _models.STATUSES:
-                    extras["status"] = raw
-                elif raw in {"approved", "confirmed", "已锁定", "已批准"}:
-                    extras["status"] = "locked"
-                elif raw in {"unapproved", "pending", "待确认", "未批准"}:
-                    extras["status"] = "provisional"
         elif name == "descrip":
             kind = str(node.get("type") or "").strip()
             value = "".join(node.itertext()).strip()
@@ -419,6 +411,7 @@ def _tbx_entry_metadata(term_entry: Any) -> dict:
                 extras["note"] = value
     if forbidden:
         extras["forbidden"] = list(dict.fromkeys(forbidden))
+    extras["status"] = _glossary._tbx_entry_status(term_entry)
     return extras
 
 
