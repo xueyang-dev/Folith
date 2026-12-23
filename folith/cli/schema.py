@@ -2140,6 +2140,8 @@ ERRORS.update({
                         "next_command": "folith schema batch --json"},
     "batch_corrupt": {"exit_code": 2, "meaning": "批次记录无法读取或格式损坏",
                       "next_command": "folith schema batch --json"},
+    "batch_busy": {"exit_code": 1, "meaning": "批次正由另一个进程执行；本次未改动记录",
+                   "next_command": "folith batch status <编号> --json"},
     "interrupted": {"exit_code": 4, "meaning": "运行被中断或等待超时，进度已保存",
                     "next_command": "folith jobs --json"},
     "invalid_source": {"exit_code": 2, "meaning": "源文件缺失、格式不支持或无法读取",

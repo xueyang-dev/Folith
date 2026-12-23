@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import io
 import sys
 from typing import Any, Optional
 
@@ -99,6 +100,10 @@ _RUN_RESULT_ITEM_SCHEMA = {
         "deferred_reason": _STR,
         "exported_files": {"type": "array", "items": {"type": "object"}},
         "export_output_dir": _STR,
+        "usage_baseline": {"type": ["object", "null"]},
+        "original_caps": {"type": ["object", "null"]},
+        "caps_applied": _BOOL,
+        "caps_restore_pending": _BOOL,
     },
 }
 
@@ -192,19 +197,21 @@ _RESULT_SCHEMA = {
         "items": {"type": "array", "items": _RUN_RESULT_ITEM_SCHEMA},
         "missing_review_segments": _INT,
         "review_hint": _STR,
+        "batches": {"type": "array", "items": {"type": "object"}},
+        "count": _INT,
     },
 }
 
 COMMAND = {
     "summary": "批量预览与执行：plan 预览；run/resume/retry/status 顺序执行、续跑、"
-               "只重试失败项、查看批次状态；支持单本上限与整批上限；不发并行请求",
+               "只重试失败项、查看批次状态或列表；支持单本上限与整批上限；不发并行请求",
     "arguments": [
         {"name": "action", "type": "string", "required": True,
          "description": "操作：plan（只预览）/ run（执行）/ resume（续跑）/ "
                         "retry（只重试失败项）/ status（查看批次）"},
-        {"name": "PATH", "type": "string", "required": True,
+        {"name": "PATH", "type": "string", "required": False,
          "description": "plan/run：文件夹或文件路径（可传多个）；"
-                        "resume/retry/status：批次编号"},
+                        "resume/retry/status：批次编号（status 省略时列出已有批次）"},
         {"name": "--target", "type": "string", "required": False,
          "description": "目标语言（默认简体中文）"},
         {"name": "--output", "type": "string", "required": False,
@@ -315,8 +322,24 @@ def dispatch(ns: argparse.Namespace, json_mode: bool,
                           if explicit_data_dir else "folith init --json"))
     action = str(getattr(ns, "action", "") or "").strip()
     paths = [str(item) for item in (getattr(ns, "paths", None) or [])]
+
+    def _on_batch_event(payload: Any) -> None:
+        if events is not None:
+            events.emit_event(dict(payload))
+
+    def _on_batch_started(batch_id: str) -> None:
+        if events is not None:
+            events.emit_event({
+                "type": "stage",
+                "job_id": "",
+                "batch_id": batch_id,
+                "stage": "batch_started",
+                "status": "running",
+            })
+
     try:
-        with contextlib.redirect_stdout(sys.stderr):
+        with contextlib.redirect_stdout(
+                io.StringIO() if events is not None else sys.stderr):
             if action == "plan":
                 payload = batch.plan_batch(
                     paths, data_dir,
@@ -349,36 +372,53 @@ def dispatch(ns: argparse.Namespace, json_mode: bool,
                     max_usd=getattr(ns, "max_usd", None),
                     batch_max_calls=getattr(ns, "batch_max_calls", None),
                     batch_max_tokens=getattr(ns, "batch_max_tokens", None),
+                    on_event=(_on_batch_event if events is not None else None),
+                    on_batch_started=(
+                        _on_batch_started if events is not None else None),
                 )
             elif action in ("resume", "retry", "status"):
                 ids = [item.strip() for item in paths if item.strip()]
-                if len(ids) != 1:
+                if action == "status":
+                    if len(ids) > 1:
+                        raise batch._fail(
+                            "invalid_arguments",
+                            "batch status 最多接受一个批次编号；省略编号可列出已有批次。",
+                            hint="用法：folith batch status [批次编号] --json",
+                            exit_code=2)
+                    if not ids:
+                        payload = batch.list_batches(data_dir)
+                    else:
+                        payload = batch.status_batch(ids[0], data_dir)
+                elif len(ids) != 1:
                     raise batch._fail(
                         "invalid_arguments",
                         f"batch {action} 需要且只接受一个批次编号。",
                         hint=f"用法：folith batch {action} <批次编号> --json",
                         exit_code=2)
-                batch_id = ids[0]
-                if action == "resume":
+                elif action == "resume":
                     payload = batch.resume_batch(
-                        batch_id, data_dir,
+                        ids[0], data_dir,
                         max_calls=getattr(ns, "max_calls", None),
                         max_tokens=getattr(ns, "max_tokens", None),
                         max_usd=getattr(ns, "max_usd", None),
                         batch_max_calls=getattr(ns, "batch_max_calls", None),
                         batch_max_tokens=getattr(ns, "batch_max_tokens", None),
+                        on_event=(_on_batch_event if events is not None else None),
+                        on_batch_started=(
+                            _on_batch_started if events is not None else None),
                     )
                 elif action == "retry":
                     payload = batch.retry_batch(
-                        batch_id, data_dir,
+                        ids[0], data_dir,
                         max_calls=getattr(ns, "max_calls", None),
                         max_tokens=getattr(ns, "max_tokens", None),
                         max_usd=getattr(ns, "max_usd", None),
                         batch_max_calls=getattr(ns, "batch_max_calls", None),
                         batch_max_tokens=getattr(ns, "batch_max_tokens", None),
+                        on_event=(_on_batch_event if events is not None else None),
+                        on_batch_started=(
+                            _on_batch_started if events is not None else None),
                     )
-                else:
-                    payload = batch.status_batch(batch_id, data_dir)
             else:
                 raise batch._fail(
                     "invalid_arguments", f"未知的 batch 操作：{action or '（空）'}。",
@@ -405,6 +445,8 @@ def dispatch(ns: argparse.Namespace, json_mode: bool,
         entry._write_json(result)
     elif action == "plan":
         entry._write_text(batch.render_plan(result))
+    elif action == "status" and isinstance(result.get("batches"), list):
+        entry._write_text(batch.render_batch_list(result))
     else:
         entry._write_text(batch.render_batch(result))
     if action in ("run", "resume", "retry"):

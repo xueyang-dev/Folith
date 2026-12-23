@@ -11,12 +11,14 @@ import copy
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import unicodedata
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from folith.application import cli_reuse, cli_run
 from folith.application.cli_run import CliCommandError
@@ -556,7 +558,8 @@ _BATCH_STATUS_LABELS = {
     "needs_human": "需人工处理",
     "cap_reached": "整批到上限",
     "pending": "等待执行",
-    "interrupted": "已中断",
+    "interrupted": "已中断，可续跑",
+    "corrupt": "记录损坏",
 }
 
 
@@ -581,6 +584,48 @@ def _record_path(data_dir: Path, batch_id: str) -> Path:
                     hint="用批次编号调用 folith batch status <编号> --json。",
                     exit_code=2)
     return Path(data_dir) / "batches" / f"{text}.json"
+
+
+def _lock_path(data_dir: Path, batch_id: str) -> Path:
+    return Path(data_dir) / "batches" / ".locks" / f"{batch_id}.lock"
+
+
+@contextmanager
+def _hold_batch_lock(data_dir: Path, batch_id: str):
+    from folith import store_lock  # noqa: PLC0415
+
+    manager = store_lock.mutation_lock(
+        _lock_path(data_dir, batch_id), timeout=0,
+        purpose=f"批次 {batch_id}")
+    try:
+        manager.__enter__()
+    except store_lock.StoreLockTimeout as exc:
+        raise _fail(
+            "batch_busy",
+            f"批次 {batch_id} 正由另一个进程执行；本次未改动批次记录。",
+            hint="等待当前执行结束后，用 folith batch status <批次编号> --json 查看进度。",
+            next_command=f"folith batch status {batch_id} --json",
+            exit_code=1) from exc
+    try:
+        yield
+    finally:
+        manager.__exit__(None, None, None)
+
+
+def _batch_lock_held(data_dir: Path, batch_id: str) -> bool:
+    path = _lock_path(data_dir, batch_id)
+    if not path.is_file():
+        return False
+    from folith import job_lock  # noqa: PLC0415
+
+    stream = job_lock.acquire(path, blocking=False, create_parent=False)
+    if stream is None:
+        return True
+    try:
+        stream.close()
+    except OSError:
+        pass
+    return False
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
@@ -674,6 +719,10 @@ def _item_from_plan(entry: Mapping[str, Any]) -> Dict[str, Any]:
         "deferred_reason": "",
         "exported_files": [],
         "export_output_dir": "",
+        "usage_baseline": None,
+        "original_caps": None,
+        "caps_applied": False,
+        "caps_restore_pending": False,
     }
 
 
@@ -785,10 +834,7 @@ def _task_usage(job_id: str, data_dir: Path) -> Dict[str, int]:
     try:
         from folith import usage_caps  # noqa: PLC0415
 
-        try:
-            data = usage_caps.status(job_id)
-        except usage_caps.UsageCapReachedError:
-            data = None
+        data = usage_caps.read_counter(job_id)
         if isinstance(data, Mapping):
             calls = max(calls, int(data.get("calls") or 0))
             tokens = max(tokens, int(data.get("tokens") or 0))
@@ -809,6 +855,24 @@ def _task_usage(job_id: str, data_dir: Path) -> Dict[str, int]:
     return {"calls": max(0, calls), "tokens": max(0, tokens)}
 
 
+def _zero_usage() -> Dict[str, int]:
+    return {"calls": 0, "tokens": 0}
+
+
+def _usage_mapping(value: Any) -> Dict[str, int]:
+    if not isinstance(value, Mapping):
+        return _zero_usage()
+    try:
+        calls = max(0, int(value.get("calls") or 0))
+    except (TypeError, ValueError):
+        calls = 0
+    try:
+        tokens = max(0, int(value.get("tokens") or 0))
+    except (TypeError, ValueError):
+        tokens = 0
+    return {"calls": calls, "tokens": tokens}
+
+
 def _batch_usage(record: Mapping[str, Any], data_dir: Path) -> Dict[str, int]:
     calls = 0
     tokens = 0
@@ -821,9 +885,161 @@ def _batch_usage(record: Mapping[str, Any], data_dir: Path) -> Dict[str, int]:
             continue
         seen.add(job_id)
         usage = _task_usage(job_id, data_dir)
-        calls += usage["calls"]
-        tokens += usage["tokens"]
+        baseline = _usage_mapping(item.get("usage_baseline"))
+        calls += max(0, usage["calls"] - baseline["calls"])
+        tokens += max(0, usage["tokens"] - baseline["tokens"])
     return {"calls": calls, "tokens": tokens}
+
+
+def _cap_value(value: Any) -> Optional[int]:
+    if value in (None, "", 0) or isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _min_cap(*values: Optional[int]) -> Optional[int]:
+    present = [value for value in values if value is not None]
+    return min(present) if present else None
+
+
+def _current_task_caps(job_id: str, data_dir: Path) -> Dict[str, Optional[int]]:
+    caps: Dict[str, Optional[int]] = {"max_calls": None, "max_tokens": None}
+    if not job_id or not _job_exists(job_id, data_dir):
+        return caps
+    try:
+        from folith import usage_caps  # noqa: PLC0415
+
+        counter = usage_caps.read_counter(job_id)
+    except Exception:  # noqa: BLE001
+        counter = None
+    if isinstance(counter, Mapping):
+        caps["max_calls"] = _cap_value(counter.get("max_calls"))
+        caps["max_tokens"] = _cap_value(counter.get("max_tokens"))
+        return caps
+    try:
+        from folith.storage import job_repository  # noqa: PLC0415
+
+        state = job_repository.load_job_state_view(
+            str(job_id), output_dir=data_dir, include_layout=False)
+    except Exception:  # noqa: BLE001
+        state = None
+    if isinstance(state, Mapping):
+        saved = state.get("usage_caps")
+        if isinstance(saved, Mapping):
+            caps["max_calls"] = _cap_value(saved.get("max_calls"))
+            caps["max_tokens"] = _cap_value(saved.get("max_tokens"))
+    return caps
+
+
+def _ensure_item_tracking(items: Sequence[Any], data_dir: Path) -> bool:
+    changed = False
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        job_id = str(item.get("job_id") or "")
+        exists = bool(job_id) and _job_exists(job_id, data_dir)
+        if not isinstance(item.get("usage_baseline"), Mapping):
+            item["usage_baseline"] = (
+                _task_usage(job_id, data_dir) if exists else _zero_usage())
+            changed = True
+        if not isinstance(item.get("original_caps"), Mapping):
+            item["original_caps"] = (
+                _current_task_caps(job_id, data_dir)
+                if exists else {"max_calls": None, "max_tokens": None})
+            changed = True
+        if not isinstance(item.get("caps_applied"), bool):
+            item["caps_applied"] = False
+            changed = True
+        if not isinstance(item.get("caps_restore_pending"), bool):
+            item["caps_restore_pending"] = False
+            changed = True
+    return changed
+
+
+def _item_caps_plan(record: Mapping[str, Any], item: Mapping[str, Any],
+                    data_dir: Path) -> Dict[str, Any]:
+    config = record.get("config") if isinstance(record.get("config"), Mapping) else {}
+    caps = config.get("caps") if isinstance(config.get("caps"), Mapping) else {}
+    batch_caps = config.get("batch_caps") if isinstance(
+        config.get("batch_caps"), Mapping) else {}
+    job_id = str(item.get("job_id") or "")
+    exists = bool(job_id) and _job_exists(job_id, data_dir)
+    current = _task_usage(job_id, data_dir) if exists else _zero_usage()
+    used_batch = _batch_usage(record, data_dir)
+    original = item.get("original_caps")
+    if not isinstance(original, Mapping):
+        original = {"max_calls": None, "max_tokens": None}
+    original_calls = _cap_value(original.get("max_calls"))
+    original_tokens = _cap_value(original.get("max_tokens"))
+    wanted_calls = _cap_value(caps.get("max_calls"))
+    wanted_tokens = _cap_value(caps.get("max_tokens"))
+    blocked = False
+    batch_max_calls = _cap_value(batch_caps.get("max_calls"))
+    batch_max_tokens = _cap_value(batch_caps.get("max_tokens"))
+    if batch_max_calls is not None:
+        remaining = batch_max_calls - used_batch["calls"]
+        if remaining <= 0:
+            blocked = True
+        else:
+            limit = current["calls"] + remaining
+            wanted_calls = _min_cap(wanted_calls, limit)
+    if batch_max_tokens is not None:
+        remaining = batch_max_tokens - used_batch["tokens"]
+        if remaining <= 0:
+            blocked = True
+        else:
+            limit = current["tokens"] + remaining
+            wanted_tokens = _min_cap(wanted_tokens, limit)
+    if blocked:
+        return {"blocked": True, "apply": False, "calls": None, "tokens": None}
+    effective_calls = (_min_cap(wanted_calls, original_calls)
+                       if wanted_calls is not None else None)
+    effective_tokens = (_min_cap(wanted_tokens, original_tokens)
+                        if wanted_tokens is not None else None)
+    apply = effective_calls is not None or effective_tokens is not None
+    return {
+        "blocked": False,
+        "apply": apply,
+        "calls": effective_calls,
+        "tokens": effective_tokens,
+    }
+
+
+def _restore_item_caps(record: Mapping[str, Any], item: Dict[str, Any],
+                       data_dir: Path, *, only_original: bool = False) -> bool:
+    if not item.get("caps_restore_pending"):
+        return False
+    job_id = str(item.get("job_id") or "")
+    if not job_id or not _job_exists(job_id, data_dir):
+        item["caps_restore_pending"] = False
+        return True
+    original = item.get("original_caps")
+    if not isinstance(original, Mapping):
+        original = _current_task_caps(job_id, data_dir)
+    original_calls = _cap_value(original.get("max_calls"))
+    original_tokens = _cap_value(original.get("max_tokens"))
+    if only_original:
+        desired_calls, desired_tokens = original_calls, original_tokens
+    else:
+        config = record.get("config") if isinstance(
+            record.get("config"), Mapping) else {}
+        caps = config.get("caps") if isinstance(config.get("caps"), Mapping) else {}
+        desired_calls = _min_cap(_cap_value(caps.get("max_calls")), original_calls)
+        desired_tokens = _min_cap(_cap_value(caps.get("max_tokens")), original_tokens)
+    try:
+        from folith import usage_caps  # noqa: PLC0415
+
+        saved = usage_caps.set_caps(
+            job_id, max_calls=desired_calls, max_tokens=desired_tokens)
+    except Exception:  # noqa: BLE001 - restoration is best effort; record keeps marker
+        return False
+    if saved:
+        item["caps_restore_pending"] = False
+    return bool(saved)
 
 
 def _cap_reached(used: Mapping[str, Any],
@@ -990,10 +1206,102 @@ def _job_runtime_status(job_id: str, data_dir: Path) -> str:
     return str(view.get("status") or "") if isinstance(view, Mapping) else ""
 
 
+def _item_needs_model(item: Mapping[str, Any], data_dir: Path) -> bool:
+    action = str(item.get("action") or "")
+    if action in {"reuse", "bad"} or str(item.get("planned_status") or "") == "completed":
+        return False
+    job_id = str(item.get("job_id") or "")
+    if job_id and _job_runtime_status(job_id, data_dir) == "completed":
+        return False
+    return bool(item.get("will_call_model"))
+
+
+def _replan_item(record: Mapping[str, Any], item: Dict[str, Any],
+                 data_dir: Path) -> None:
+    config = record.get("config") if isinstance(record.get("config"), Mapping) else {}
+    output_root = str(config.get("output_root") or "")
+    item_path = str(item.get("path") or "")
+    plan = plan_batch(
+        [item_path], data_dir,
+        target_lang=str(config.get("target_lang") or "") or None,
+        output=output_root or None,
+        preset=str(config.get("preset") or "standard"),
+        project_id=config.get("project_id"),
+        connection=config.get("connection"),
+        source_lang=str(config.get("source_lang") or "") or None,
+        reviewer_connection=config.get("reviewer_connection"),
+        auxiliary_connection=config.get("auxiliary_connection"),
+        vision_connection=config.get("vision_connection"),
+        style=str(config.get("style") or "") or None)
+    entries = plan.get("files") or []
+    if not entries:
+        return
+    refreshed = _item_from_plan(entries[0])
+    old_job = str(item.get("job_id") or "")
+    new_job = str(refreshed.get("job_id") or "")
+    old_subdir = str(item.get("output_subdir") or "")
+    old_output = str(item.get("output_dir") or "")
+    for key in ("path", "source", "relative_path", "name", "filename", "stem",
+                "job_id", "project_id", "action", "planned_status",
+                "will_call_model", "note", "reason", "content_sha256",
+                "duplicate_of"):
+        item[key] = refreshed.get(key)
+    if old_subdir:
+        item["output_subdir"] = old_subdir
+        item["output_dir"] = old_output or (
+            str(Path(output_root) / old_subdir) if output_root else None)
+    elif refreshed.get("output_subdir"):
+        taken = {
+            _normalize_name(str(other.get("output_subdir") or ""))
+            for other in record.get("items") or []
+            if isinstance(other, Mapping) and other is not item
+            and str(other.get("output_subdir") or "")
+        }
+        base = _safe_folder_name(str(
+            refreshed.get("output_subdir") or refreshed.get("stem") or "book"))
+        candidate, suffix = base, 2
+        while _normalize_name(candidate) in taken:
+            candidate = f"{base}-{suffix}"
+            suffix += 1
+        item["output_subdir"] = candidate
+        item["output_dir"] = (str(Path(output_root) / candidate)
+                              if output_root else refreshed.get("output_dir"))
+    else:
+        item["output_subdir"] = refreshed.get("output_subdir")
+        item["output_dir"] = refreshed.get("output_dir")
+    if new_job != old_job:
+        exists = bool(new_job) and _job_exists(new_job, data_dir)
+        item["usage_baseline"] = (_task_usage(new_job, data_dir)
+                                  if exists else _zero_usage())
+        item["original_caps"] = (_current_task_caps(new_job, data_dir)
+                                 if exists else {
+                                     "max_calls": None, "max_tokens": None})
+        item["caps_applied"] = False
+        item["caps_restore_pending"] = False
+    item["deferred_reason"] = ""
+
+
 def _process_item(record: Dict[str, Any], item: Dict[str, Any],
                   data_dir: Path, mode: str = "run",
-                  explicit_book_caps: bool = False) -> str:
+                  explicit_book_caps: bool = False,
+                  caps_plan: Optional[Mapping[str, Any]] = None) -> str:
     action = str(item.get("action") or "")
+    if (mode == "retry" and action == "bad") or (
+            mode == "resume" and action == "conflict"):
+        try:
+            _replan_item(record, item, data_dir)
+        except cli_run.CliCommandError as exc:
+            _item_status(item, "failed", _error_payload(exc))
+            item["finished_at"] = _utc_now()
+            _write_record(data_dir, record)
+            return "continue"
+        action = str(item.get("action") or "")
+
+    def finish(outcome: str, *, only_original: bool = False) -> str:
+        _restore_item_caps(record, item, data_dir, only_original=only_original)
+        _write_record(data_dir, record)
+        return outcome
+
     if action == "bad":
         _item_status(item, "failed", {
             "code": "invalid_source",
@@ -1001,8 +1309,7 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
             "hint": "修正或移除该文件后重试；其余书籍不受影响。",
         })
         item["finished_at"] = _utc_now()
-        _write_record(data_dir, record)
-        return "continue"
+        return finish("continue")
     if action == "conflict":
         _refresh_task_fields(item, data_dir)
         _item_status(item, "needs_human", {
@@ -1011,11 +1318,11 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
             "hint": "不会自动覆盖或另建任务；在桌面端或 folith run 中显式选择后重试。",
         })
         item["finished_at"] = _utc_now()
-        _write_record(data_dir, record)
-        return "continue"
+        return finish("continue")
 
     config = record.get("config") if isinstance(record.get("config"), Mapping) else {}
-    caps = config.get("caps") if isinstance(config.get("caps"), Mapping) else {}
+    batch_caps = config.get("batch_caps") if isinstance(
+        config.get("batch_caps"), Mapping) else {}
     job_id_text = str(item.get("job_id") or "")
     already_attempted = int(item.get("attempts") or 0) > 0
     job_exists = _job_exists(job_id_text, data_dir)
@@ -1028,19 +1335,29 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
     already_complete = (
         str(item.get("action") or "") == "reuse"
         or str(item.get("planned_status") or "") == "completed")
-    if already_complete:
-        apply_calls = None
-        apply_tokens = None
-    elif use_resume or use_retry_command:
-        if not explicit_book_caps:
-            apply_calls = None
-            apply_tokens = None
-        else:
-            apply_calls = caps.get("max_calls")
-            apply_tokens = caps.get("max_tokens")
-    else:
-        apply_calls = caps.get("max_calls")
-        apply_tokens = caps.get("max_tokens")
+    apply_calls: Optional[int] = None
+    apply_tokens: Optional[int] = None
+    if not already_complete:
+        plan = (caps_plan if isinstance(caps_plan, Mapping)
+                else _item_caps_plan(record, item, data_dir))
+        if plan.get("blocked"):
+            _item_status(item, "pending")
+            item["deferred_reason"] = "batch_cap_reached"
+            item["finished_at"] = None
+            return finish("continue")
+        if plan.get("apply"):
+            if not isinstance(item.get("usage_baseline"), Mapping):
+                item["usage_baseline"] = (
+                    _task_usage(job_id_text, data_dir)
+                    if job_exists else _zero_usage())
+            if not isinstance(item.get("original_caps"), Mapping):
+                item["original_caps"] = (
+                    _current_task_caps(job_id_text, data_dir)
+                    if job_exists else {"max_calls": None, "max_tokens": None})
+            item["caps_applied"] = True
+            item["caps_restore_pending"] = True
+            apply_calls = plan.get("calls")
+            apply_tokens = plan.get("tokens")
     _item_status(item, "running")
     item["attempts"] = int(item.get("attempts") or 0) + 1
     if not item.get("started_at"):
@@ -1086,18 +1403,43 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
             )
     except cli_run.CliCommandError as exc:
         _refresh_task_fields(item, data_dir)
+        if exc.code == "job_busy":
+            _item_status(item, "pending", _error_payload(exc))
+            item["deferred_reason"] = "job_busy"
+            item["finished_at"] = None
+            return finish("continue", only_original=True)
         if exc.code == "interrupted":
-            _interrupt_result(item, exc)
-            _write_record(data_dir, record)
-            return "interrupted"
-        if exc.code in {"usage_cap_reached", "needs_human",
-                        "privacy_blocked", "config_conflict"}:
+            if getattr(exc, "ctrl_c", False):
+                _interrupt_result(item, exc)
+                return finish("interrupted")
+            if _job_runtime_status(job_id_text, data_dir) == "cancelled":
+                _item_status(item, "needs_human", {
+                    "code": "cancelled",
+                    "message": str(exc) or "任务已取消。",
+                    "hint": "在桌面端打开该任务确认；本批次继续下一本，不会自动重试已取消任务。",
+                })
+            else:
+                _item_status(item, "failed", _error_payload(exc))
+            item["finished_at"] = _utc_now()
+            return finish("continue")
+        if exc.code == "usage_cap_reached":
+            used = _batch_usage(record, data_dir)
+            reached = _cap_reached(used, batch_caps)
+            if (batch_caps.get("max_calls") or batch_caps.get("max_tokens")) and (
+                    reached["calls"] or reached["tokens"]):
+                _item_status(item, "pending", _error_payload(exc))
+                item["deferred_reason"] = "batch_cap_reached"
+                item["finished_at"] = None
+                return finish("continue")
+            _item_status(item, "needs_human", _error_payload(exc))
+            item["finished_at"] = _utc_now()
+            return finish("continue")
+        if exc.code in {"needs_human", "privacy_blocked", "config_conflict"}:
             _item_status(item, "needs_human", _error_payload(exc))
         else:
             _item_status(item, "failed", _error_payload(exc))
         item["finished_at"] = _utc_now()
-        _write_record(data_dir, record)
-        return "continue"
+        return finish("continue")
     except Exception as exc:  # noqa: BLE001 - one book must not stop the batch
         _refresh_task_fields(item, data_dir)
         _item_status(item, "failed", {
@@ -1106,8 +1448,7 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
             "hint": "查看该任务状态后在桌面端处理；其余书籍不受影响。",
         })
         item["finished_at"] = _utc_now()
-        _write_record(data_dir, record)
-        return "continue"
+        return finish("continue")
 
     _apply_task_fields(item, _task_fields_from_payload(result))
     live_fields = _task_view_fields(item.get("job_id"), data_dir)
@@ -1124,13 +1465,22 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
         except cli_run.CliCommandError as exc:
             _refresh_task_fields(item, data_dir)
             if exc.code == "interrupted":
-                _interrupt_result(item, exc)
-                _write_record(data_dir, record)
-                return "interrupted"
+                if getattr(exc, "ctrl_c", False):
+                    _interrupt_result(item, exc)
+                    return finish("interrupted")
+                if _job_runtime_status(job_id_text, data_dir) == "cancelled":
+                    _item_status(item, "needs_human", {
+                        "code": "cancelled",
+                        "message": str(exc) or "任务已取消。",
+                        "hint": "在桌面端打开该任务确认；本批次继续下一本。",
+                    })
+                else:
+                    _item_status(item, "failed", _error_payload(exc))
+                item["finished_at"] = _utc_now()
+                return finish("continue")
             _item_status(item, "failed", _error_payload(exc))
             item["finished_at"] = _utc_now()
-            _write_record(data_dir, record)
-            return "continue"
+            return finish("continue")
         except Exception as exc:  # noqa: BLE001
             _item_status(item, "failed", {
                 "code": "export_failed",
@@ -1138,15 +1488,13 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
                 "hint": "检查输出目录权限或冲突后重试；其余书籍不受影响。",
             })
             item["finished_at"] = _utc_now()
-            _write_record(data_dir, record)
-            return "continue"
+            return finish("continue")
         item["exported_files"] = list(exported.get("files") or [])
         item["export_output_dir"] = str(exported.get("output_dir")
                                         or item.get("output_dir") or "")
         _item_status(item, "completed")
         item["finished_at"] = _utc_now()
-        _write_record(data_dir, record)
-        return "continue"
+        return finish("continue")
     if status == "completed":
         _item_status(item, "needs_human", {
             "code": "needs_human",
@@ -1162,20 +1510,37 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
             "hint": "在桌面端处理该任务后用 folith batch resume 继续；不会自动确认或冻结。",
         })
     item["finished_at"] = _utc_now()
-    _write_record(data_dir, record)
-    return "continue"
+    return finish("continue")
 
 
 def _execute_record(record: Dict[str, Any], data_dir: Path, *, action: str,
                     indices: Sequence[int],
-                    explicit_book_caps: bool = False) -> Dict[str, Any]:
+                    explicit_book_caps: bool = False,
+                    on_event: Optional[Callable[[Mapping[str, Any]], None]] = None,
+                    on_batch_started: Optional[Callable[[str], None]] = None,
+                    ) -> Dict[str, Any]:
     items = record.get("items") or []
     if action in {"run", "resume"}:
         record["stop_reason"] = ""
+    batch_id = str(record.get("batch_id") or "")
+    if callable(on_batch_started):
+        on_batch_started(batch_id)
+    else:
+        sys.stderr.write(f"批次编号：{batch_id}\n")
+        sys.stderr.flush()
+    _ensure_item_tracking(items, data_dir)
     _write_record(data_dir, record, status="running")
-    config = record.get("config") if isinstance(record.get("config"), Mapping) else {}
-    batch_caps = config.get("batch_caps") if isinstance(
-        config.get("batch_caps"), Mapping) else {}
+    selected = {index for index in indices if isinstance(index, int)}
+    restored = False
+    for index, item in enumerate(items):
+        if not isinstance(item, dict) or not item.get("caps_restore_pending"):
+            continue
+        if index not in selected or str(item.get("status") or "") in {
+                "completed", "failed"}:
+            if _restore_item_caps(record, item, data_dir):
+                restored = True
+    if restored:
+        _write_record(data_dir, record)
     for index in indices:
         if not isinstance(index, int) or index < 0 or index >= len(items):
             continue
@@ -1184,18 +1549,45 @@ def _execute_record(record: Dict[str, Any], data_dir: Path, *, action: str,
             continue
         status = str(item.get("status") or "pending")
         if status in {"completed", "failed"}:
+            if _restore_item_caps(record, item, data_dir):
+                _write_record(data_dir, record)
             continue
-        if status == "pending" and bool(item.get("will_call_model")):
-            used = _batch_usage(record, data_dir)
-            reached = _cap_reached(used, batch_caps)
-            if reached["calls"] or reached["tokens"]:
+        item_plan: Dict[str, Any] = {
+            "blocked": False, "apply": False, "calls": None, "tokens": None}
+        if _item_needs_model(item, data_dir):
+            item_plan = _item_caps_plan(record, item, data_dir)
+            if item_plan.get("blocked"):
+                if _restore_item_caps(record, item, data_dir):
+                    _write_record(data_dir, record)
+                _item_status(item, "pending")
                 item["deferred_reason"] = "batch_cap_reached"
+                item["finished_at"] = None
+                _write_record(data_dir, record)
                 continue
+        if str(item.get("deferred_reason") or "") == "batch_cap_reached":
             item["deferred_reason"] = ""
-        elif status == "pending":
-            item["deferred_reason"] = ""
-        outcome = _process_item(record, item, data_dir, mode=action,
-                                explicit_book_caps=explicit_book_caps)
+        job_id_text = str(item.get("job_id") or "")
+        item_name = str(item.get("name") or "")
+        if callable(on_event):
+            on_event({
+                "type": "started",
+                "job_id": job_id_text,
+                "batch_id": batch_id,
+                "name": item_name,
+                "status": "running",
+            })
+        outcome = _process_item(
+            record, item, data_dir, mode=action,
+            explicit_book_caps=explicit_book_caps, caps_plan=item_plan)
+        if callable(on_event):
+            on_event({
+                "type": "finished",
+                "job_id": job_id_text,
+                "batch_id": batch_id,
+                "name": item_name,
+                "status": str(item.get("status") or ""),
+                "deferred_reason": str(item.get("deferred_reason") or ""),
+            })
         if outcome == "interrupted":
             record["stop_reason"] = "interrupted"
             break
@@ -1222,6 +1614,8 @@ def run_batch(
     max_usd: Any = None,
     batch_max_calls: Any = None,
     batch_max_tokens: Any = None,
+    on_event: Optional[Callable[[Mapping[str, Any]], None]] = None,
+    on_batch_started: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Plan a batch and execute its books one by one, then export each."""
     book_caps, batch_caps = _parse_caps(
@@ -1237,40 +1631,44 @@ def run_batch(
     resolved = pin_data_dir(data_dir)
     batch_id = _new_batch_id(resolved)
     now = _utc_now()
-    items = [_item_from_plan(entry) for entry in plan.get("files") or []]
-    configured = {
-        "target_lang": str(plan.get("target_lang") or ""),
-        "preset": str(plan.get("preset") or preset),
-        "source_lang": str(plan.get("source_lang") or ""),
-        "style": str(plan.get("style") or ""),
-        "project_id": plan.get("project_id"),
-        "connection": connection or None,
-        "reviewer_connection": reviewer_connection or None,
-        "auxiliary_connection": auxiliary_connection or None,
-        "vision_connection": vision_connection or None,
-        "output_root": str(plan.get("output_root") or ""),
-        "caps": book_caps,
-        "batch_caps": batch_caps,
-    }
-    record = {
-        "schema_version": 1,
-        "batch_id": batch_id,
-        "created_at": now,
-        "updated_at": now,
-        "status": "running",
-        "status_label": _BATCH_STATUS_LABELS["running"],
-        "exit_code": 3,
-        "stop_reason": "",
-        "config": configured,
-        "items": items,
-        "counts": _count_items(items),
-        "used": {"calls": 0, "tokens": 0},
-        "cap_reached": {"calls": False, "tokens": False},
-    }
-    _atomic_write_json(_record_path(resolved, batch_id), record)
-    return _execute_record(record, resolved, action="run",
-                           indices=list(range(len(items))),
-                           explicit_book_caps=True)
+    with _hold_batch_lock(resolved, batch_id):
+        items = [_item_from_plan(entry) for entry in plan.get("files") or []]
+        _ensure_item_tracking(items, resolved)
+        configured = {
+            "target_lang": str(plan.get("target_lang") or ""),
+            "preset": str(plan.get("preset") or preset),
+            "source_lang": str(plan.get("source_lang") or ""),
+            "style": str(plan.get("style") or ""),
+            "project_id": plan.get("project_id"),
+            "connection": connection or None,
+            "reviewer_connection": reviewer_connection or None,
+            "auxiliary_connection": auxiliary_connection or None,
+            "vision_connection": vision_connection or None,
+            "output_root": str(plan.get("output_root") or ""),
+            "caps": book_caps,
+            "batch_caps": batch_caps,
+        }
+        record = {
+            "schema_version": 1,
+            "batch_id": batch_id,
+            "created_at": now,
+            "updated_at": now,
+            "status": "running",
+            "status_label": _BATCH_STATUS_LABELS["running"],
+            "exit_code": 3,
+            "stop_reason": "",
+            "config": configured,
+            "items": items,
+            "counts": _count_items(items),
+            "used": {"calls": 0, "tokens": 0},
+            "cap_reached": {"calls": False, "tokens": False},
+        }
+        _atomic_write_json(_record_path(resolved, batch_id), record)
+        return _execute_record(record, resolved, action="run",
+                               indices=list(range(len(items))),
+                               explicit_book_caps=True,
+                               on_event=on_event,
+                               on_batch_started=on_batch_started)
 
 
 def resume_batch(
@@ -1282,6 +1680,8 @@ def resume_batch(
     max_usd: Any = None,
     batch_max_calls: Any = None,
     batch_max_tokens: Any = None,
+    on_event: Optional[Callable[[Mapping[str, Any]], None]] = None,
+    on_batch_started: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Continue pending/running/human-blocked books without redoing completed ones."""
     book_caps, batch_caps = _parse_caps(
@@ -1289,29 +1689,33 @@ def resume_batch(
         batch_max_calls=batch_max_calls,
         batch_max_tokens=batch_max_tokens)
     resolved = pin_data_dir(data_dir)
-    record = _load_record(resolved, batch_id)
-    config = record.get("config") if isinstance(record.get("config"), Mapping) else {}
-    config = dict(config)
-    if any(value is not None for value in (max_calls, max_tokens)):
-        config["caps"] = _merge_caps(
-            config.get("caps") if isinstance(config.get("caps"), Mapping) else {},
-            book_caps["max_calls"], book_caps["max_tokens"])
-    if any(value is not None for value in (batch_max_calls, batch_max_tokens)):
-        config["batch_caps"] = _merge_caps(
-            config.get("batch_caps")
-            if isinstance(config.get("batch_caps"), Mapping) else {},
-            batch_caps["max_calls"], batch_caps["max_tokens"])
-    record["config"] = config
-    indices = [
-        index for index, item in enumerate(record.get("items") or [])
-        if isinstance(item, Mapping)
-        and str(item.get("status") or "pending")
-        in {"pending", "running", "needs_human"}
-    ]
-    return _execute_record(
-        record, resolved, action="resume", indices=indices,
-        explicit_book_caps=any(
-            value is not None for value in (max_calls, max_tokens)))
+    _record_path(resolved, batch_id)
+    with _hold_batch_lock(resolved, batch_id):
+        record = _load_record(resolved, batch_id)
+        config = record.get("config") if isinstance(
+            record.get("config"), Mapping) else {}
+        config = dict(config)
+        if any(value is not None for value in (max_calls, max_tokens)):
+            config["caps"] = _merge_caps(
+                config.get("caps") if isinstance(config.get("caps"), Mapping) else {},
+                book_caps["max_calls"], book_caps["max_tokens"])
+        if any(value is not None for value in (batch_max_calls, batch_max_tokens)):
+            config["batch_caps"] = _merge_caps(
+                config.get("batch_caps")
+                if isinstance(config.get("batch_caps"), Mapping) else {},
+                batch_caps["max_calls"], batch_caps["max_tokens"])
+        record["config"] = config
+        indices = [
+            index for index, item in enumerate(record.get("items") or [])
+            if isinstance(item, Mapping)
+            and str(item.get("status") or "pending")
+            in {"pending", "running", "needs_human"}
+        ]
+        return _execute_record(
+            record, resolved, action="resume", indices=indices,
+            explicit_book_caps=any(
+                value is not None for value in (max_calls, max_tokens)),
+            on_event=on_event, on_batch_started=on_batch_started)
 
 
 def retry_batch(
@@ -1323,6 +1727,8 @@ def retry_batch(
     max_usd: Any = None,
     batch_max_calls: Any = None,
     batch_max_tokens: Any = None,
+    on_event: Optional[Callable[[Mapping[str, Any]], None]] = None,
+    on_batch_started: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Retry only failed books of a batch; completed books are never re-run."""
     book_caps, batch_caps = _parse_caps(
@@ -1330,40 +1736,130 @@ def retry_batch(
         batch_max_calls=batch_max_calls,
         batch_max_tokens=batch_max_tokens)
     resolved = pin_data_dir(data_dir)
-    record = _load_record(resolved, batch_id)
-    config = record.get("config") if isinstance(record.get("config"), Mapping) else {}
-    config = dict(config)
-    if any(value is not None for value in (max_calls, max_tokens)):
-        config["caps"] = _merge_caps(
-            config.get("caps") if isinstance(config.get("caps"), Mapping) else {},
-            book_caps["max_calls"], book_caps["max_tokens"])
-    if any(value is not None for value in (batch_max_calls, batch_max_tokens)):
-        config["batch_caps"] = _merge_caps(
-            config.get("batch_caps")
-            if isinstance(config.get("batch_caps"), Mapping) else {},
-            batch_caps["max_calls"], batch_caps["max_tokens"])
-    record["config"] = config
-    indices: List[int] = []
-    for index, item in enumerate(record.get("items") or []):
-        if not isinstance(item, dict):
-            continue
-        if str(item.get("status") or "") != "failed":
-            continue
-        _item_status(item, "pending")
-        item["finished_at"] = None
-        item["deferred_reason"] = ""
-        indices.append(index)
-    return _execute_record(
-        record, resolved, action="retry", indices=indices,
-        explicit_book_caps=any(
-            value is not None for value in (max_calls, max_tokens)))
+    _record_path(resolved, batch_id)
+    with _hold_batch_lock(resolved, batch_id):
+        record = _load_record(resolved, batch_id)
+        config = record.get("config") if isinstance(
+            record.get("config"), Mapping) else {}
+        config = dict(config)
+        if any(value is not None for value in (max_calls, max_tokens)):
+            config["caps"] = _merge_caps(
+                config.get("caps") if isinstance(config.get("caps"), Mapping) else {},
+                book_caps["max_calls"], book_caps["max_tokens"])
+        if any(value is not None for value in (batch_max_calls, batch_max_tokens)):
+            config["batch_caps"] = _merge_caps(
+                config.get("batch_caps")
+                if isinstance(config.get("batch_caps"), Mapping) else {},
+                batch_caps["max_calls"], batch_caps["max_tokens"])
+        record["config"] = config
+        indices: List[int] = []
+        for index, item in enumerate(record.get("items") or []):
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("status") or "") != "failed":
+                continue
+            _item_status(item, "pending")
+            item["finished_at"] = None
+            item["deferred_reason"] = ""
+            indices.append(index)
+        return _execute_record(
+            record, resolved, action="retry", indices=indices,
+            explicit_book_caps=any(
+                value is not None for value in (max_calls, max_tokens)),
+            on_event=on_event, on_batch_started=on_batch_started)
 
 
 def status_batch(batch_id: str, data_dir: Path) -> Dict[str, Any]:
     """Read-only batch record plus live task status fields."""
     resolved = pin_data_dir(data_dir)
     record = _load_record(resolved, batch_id)
-    return _build_result(record, resolved, "status", refresh_live=True)
+    result = _build_result(record, resolved, "status", refresh_live=True)
+    if (str(result.get("status") or "") == "running"
+            and not _batch_lock_held(resolved, batch_id)):
+        result["status"] = "interrupted"
+        result["status_label"] = _BATCH_STATUS_LABELS["interrupted"]
+        result["stop_reason"] = result.get("stop_reason") or "interrupted"
+        result["exit_code"] = 4
+    return result
+
+
+def list_batches(data_dir: Path) -> Dict[str, Any]:
+    """Read-only list of existing batch records, marking damaged ones."""
+    resolved = pin_data_dir(data_dir)
+    batches_dir = resolved / "batches"
+    rows: List[Dict[str, Any]] = []
+    if batches_dir.is_dir():
+        for path in sorted(batches_dir.glob("*.json")):
+            if not path.is_file():
+                continue
+            batch_id = path.stem
+            try:
+                record = _load_record(resolved, batch_id)
+            except CliCommandError as exc:
+                rows.append({
+                    "batch_id": batch_id,
+                    "created_at": "",
+                    "updated_at": "",
+                    "status": "corrupt",
+                    "status_label": _BATCH_STATUS_LABELS["corrupt"],
+                    "corrupt": True,
+                    "total": 0,
+                    "count": 0,
+                    "counts": {},
+                    "error": {"code": exc.code, "message": str(exc)},
+                })
+                continue
+            counts = _count_items(record.get("items") or [])
+            status = str(record.get("status") or "")
+            status_label = str(record.get("status_label")
+                               or _BATCH_STATUS_LABELS.get(status, status))
+            if status == "running" and not _batch_lock_held(resolved, batch_id):
+                status = "interrupted"
+                status_label = _BATCH_STATUS_LABELS["interrupted"]
+            rows.append({
+                "batch_id": str(record.get("batch_id") or batch_id),
+                "created_at": str(record.get("created_at") or ""),
+                "updated_at": str(record.get("updated_at") or ""),
+                "status": status,
+                "status_label": status_label,
+                "corrupt": False,
+                "total": counts["total"],
+                "count": counts["total"],
+                "counts": counts,
+            })
+    rows.sort(key=lambda row: (
+        str(row.get("created_at") or ""), str(row.get("batch_id") or "")),
+        reverse=True)
+    return {
+        "action": "status",
+        "batch_id": "",
+        "status": "ok",
+        "status_label": "批次列表",
+        "batches": rows,
+        "count": len(rows),
+    }
+
+
+def render_batch_list(result: Mapping[str, Any]) -> str:
+    """Human-readable list of batch records."""
+    rows = [row for row in result.get("batches") or []
+            if isinstance(row, Mapping)]
+    lines = [f"批次列表：共 {len(rows)} 个"]
+    if not rows:
+        lines.append("（没有批次记录）")
+    for row in rows:
+        if row.get("corrupt"):
+            error = row.get("error") if isinstance(row.get("error"), Mapping) else {}
+            lines.append(
+                f"{row.get('batch_id')}  {row.get('created_at') or '-'}  "
+                f"记录损坏（{error.get('code') or 'batch_corrupt'}）  "
+                f"{row.get('total', 0)} 本")
+        else:
+            lines.append(
+                f"{row.get('batch_id')}  {row.get('created_at') or '-'}  "
+                f"{row.get('status_label') or row.get('status')}  "
+                f"{row.get('total', 0)} 本")
+    return "\n".join(lines)
 
 
 def render_batch(result: Mapping[str, Any]) -> str:

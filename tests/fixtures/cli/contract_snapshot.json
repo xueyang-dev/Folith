@@ -1446,9 +1446,9 @@
             "type": "string"
           },
           {
-            "description": "plan/run：文件夹或文件路径（可传多个）；resume/retry/status：批次编号",
+            "description": "plan/run：文件夹或文件路径（可传多个）；resume/retry/status：批次编号（status 省略时列出已有批次）",
             "name": "PATH",
-            "required": true,
+            "required": false,
             "type": "string"
           },
           {
@@ -1600,6 +1600,12 @@
             "batch_id": {
               "type": "string"
             },
+            "batches": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "cap_reached": {
               "properties": {
                 "calls": {
@@ -1645,6 +1651,9 @@
             },
             "connection": {
               "type": "string"
+            },
+            "count": {
+              "type": "integer"
             },
             "counts": {
               "properties": {
@@ -1886,6 +1895,12 @@
                   "can_deliver": {
                     "type": "boolean"
                   },
+                  "caps_applied": {
+                    "type": "boolean"
+                  },
+                  "caps_restore_pending": {
+                    "type": "boolean"
+                  },
                   "content_sha256": {
                     "type": [
                       "string",
@@ -1954,6 +1969,12 @@
                   "note": {
                     "type": "string"
                   },
+                  "original_caps": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
                   "output_dir": {
                     "type": [
                       "string",
@@ -2017,6 +2038,12 @@
                   },
                   "task_status_label": {
                     "type": "string"
+                  },
+                  "usage_baseline": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
                   },
                   "will_call_model": {
                     "type": "boolean"
@@ -2142,7 +2169,7 @@
           ],
           "type": "object"
         },
-        "summary": "批量预览与执行：plan 预览；run/resume/retry/status 顺序执行、续跑、只重试失败项、查看批次状态；支持单本上限与整批上限；不发并行请求"
+        "summary": "批量预览与执行：plan 预览；run/resume/retry/status 顺序执行、续跑、只重试失败项、查看批次状态或列表；支持单本上限与整批上限；不发并行请求"
       },
       {
         "arguments": [
@@ -17183,6 +17210,11 @@
     ],
     "data_dir": null,
     "errors": {
+      "batch_busy": {
+        "exit_code": 1,
+        "meaning": "批次正由另一个进程执行；本次未改动记录",
+        "next_command": "folith batch status <编号> --json"
+      },
       "batch_corrupt": {
         "exit_code": 2,
         "meaning": "批次记录无法读取或格式损坏",
