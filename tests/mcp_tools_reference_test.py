@@ -27,6 +27,7 @@ TOOL_NAMES = [
     "list_projects", "list_tasks", "get_task_status",
     "get_segments", "get_findings",
     "lookup_terms", "search_memory", "get_style_guide",
+    "export_review_copy",
 ]
 
 
@@ -96,6 +97,10 @@ def _tree(root: Path) -> dict[str, str]:
     entries: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root).as_posix()
+        # Access log files are the documented exception to read-only hashes.
+        if (rel in {"mcp_calls.jsonl", "mcp_calls.jsonl.1"}
+                or rel.startswith(".locks")):
+            continue
         entries[rel] = ("dir" if path.is_dir()
                         else hashlib.sha256(path.read_bytes()).hexdigest())
     return entries
@@ -192,8 +197,10 @@ def test_reference_tools_are_registered_with_bounded_schemas(data_dir):
         tools_read.MAX_MEMORY_LIMIT
     assert by_name["get_style_guide"]["inputSchema"]["properties"]["limit"]["maximum"] == \
         tools_read.MAX_STYLE_LIMIT
-    assert all("export" not in tool["name"] and "apply" not in tool["name"]
-               for tool in tools)
+    assert "export_review_copy" in by_name
+    assert all("apply" not in tool["name"] for tool in tools)
+    assert not any("export" in tool["name"] and tool["name"] != "export_review_copy"
+                   for tool in tools)
 
 
 def test_reference_tools_match_cli_results(data_dir):
@@ -391,7 +398,7 @@ def test_reference_tools_are_guarded_pure_and_do_not_log_content(
         if isinstance(node, ast.ImportFrom):
             imported.add(node.module or "")
     assert "access" not in imported and "sanitize" not in imported
-    assert "access.guarded_tool_call" in (
+    assert "call_log.logged_guarded_tool_call" in (
         ROOT / "folith" / "mcp" / "server.py").read_text(encoding="utf-8")
 
     # Subprocess protocol run: arguments and source/target/style text never

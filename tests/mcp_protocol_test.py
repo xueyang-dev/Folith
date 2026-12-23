@@ -82,6 +82,7 @@ TOOL_NAMES = [
     "list_projects", "list_tasks", "get_task_status",
     "get_segments", "get_findings",
     "lookup_terms", "search_memory", "get_style_guide",
+    "export_review_copy",
 ]
 
 

@@ -22,8 +22,15 @@ and values.  The module imports without Qt or Streamlit.
 """
 from __future__ import annotations
 
+import os
+import re
+import shutil
+import tempfile
+import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
@@ -99,6 +106,7 @@ OPERATION_CONSISTENCY_REPORT = "consistency_report"
 OPERATION_START_TASK = "start_task"
 OPERATION_PAUSE_TASK = "pause_task"
 OPERATION_EXPORT_DELIVERY = "export_delivery"
+OPERATION_EXPORT_REVIEW_COPY = "export_review_copy"
 
 
 @dataclass(frozen=True)
@@ -181,6 +189,9 @@ _OPERATION_SPECS: tuple[OperationSpec, ...] = (
     OperationSpec(
         OPERATION_EXPORT_DELIVERY, Permission.DANGEROUS,
         "Write delivery or working-copy files into a destination folder"),
+    OperationSpec(
+        OPERATION_EXPORT_REVIEW_COPY, Permission.WRITE,
+        "Export one working review copy into a fresh subfolder of the user-selected folder"),
 )
 
 #: The catalog, keyed by operation name.
@@ -773,6 +784,95 @@ def export_delivery(job_id: str, data_dir: Any, *, working: bool = False,
         output_dir=output_dir, dry_run=dry_run, formats=formats)
 
 
+def export_review_copy(job_id: str, data_dir: Any, *, export_dir: Any,
+                       source: str = SOURCE_MCP) -> Dict[str, Any]:
+    """Export one working review copy into a fresh subfolder (no freeze).
+
+    The destination base folder comes from the user's saved access setting,
+    never from tool arguments.  Files are built in a hidden staging folder and
+    renamed into a new unique subfolder only after every file is complete, so
+    failures or an interrupted caller never leave a half-written folder.
+    """
+    authorize_operation(OPERATION_EXPORT_REVIEW_COPY, source=source)
+    from folith.application import cli_run as _cli_run  # noqa: PLC0415
+
+    def fail(message: str, *, hint: str = "") -> Exception:
+        return _cli_run.CliCommandError(
+            "export_not_ready", message, hint=hint or "请在设置中选择可写的导出文件夹后重试。")
+
+    base_text = str(export_dir or "").strip()
+    if not base_text:
+        raise _cli_run.CliCommandError(
+            "export_disabled", "AI Agent 导出文件夹未设置。",
+            hint="请在设置中选择导出文件夹。")
+    base = Path(base_text).expanduser()
+    try:
+        if base.is_symlink():
+            raise fail("导出文件夹不可用：不能使用符号链接。")
+        if not base.exists():
+            raise fail("导出文件夹不可用：文件夹不存在或已被删除。")
+        if not base.is_dir():
+            raise fail("导出文件夹不可用：路径不是文件夹。")
+        stat = base.stat()
+        if (not os.access(base, os.W_OK | os.X_OK)
+                or (os.name != "nt" and not (stat.st_mode & 0o222))):
+            raise fail("导出文件夹不可用：没有写入权限。")
+    except OSError as exc:
+        raise fail("导出文件夹不可用：无法访问。") from exc
+
+    stage_dir: Optional[Path] = None
+    try:
+        try:
+            stage_dir = Path(tempfile.mkdtemp(
+                prefix=".review-export-", dir=str(base)))
+        except OSError as exc:
+            raise fail("导出文件夹不可用：无法创建导出目录。") from exc
+        exported = _cli_run._export_job_impl(
+            str(job_id), Path(data_dir), working=True, snapshot=None,
+            output_dir=str(stage_dir), dry_run=False, formats=None)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        safe_job = re.sub(r"[^A-Za-z0-9._-]+", "_", str(job_id)).strip("._")
+        safe_job = safe_job[:40] or "task"
+        final_dir: Optional[Path] = None
+        for _ in range(20):
+            candidate = base / f"review_{safe_job}_{stamp}_{uuid.uuid4().hex[:8]}"
+            try:
+                os.rename(stage_dir, candidate)
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                raise fail("导出文件夹不可用：无法写入导出目录。") from exc
+            final_dir = candidate
+            stage_dir = None
+            break
+        if final_dir is None:
+            raise fail("导出文件夹不可用：无法创建唯一的导出子文件夹。")
+        files: List[Dict[str, Any]] = []
+        for item in exported.get("files") or []:
+            if not isinstance(item, Mapping):
+                continue
+            name = str(item.get("name") or "")
+            if not name:
+                continue
+            size = item.get("size")
+            if not isinstance(size, int) or isinstance(size, bool):
+                try:
+                    size = (final_dir / name).stat().st_size
+                except OSError:
+                    size = 0
+            files.append({"name": name, "size": int(size)})
+        return {
+            "job_id": str(job_id),
+            "folder": final_dir.name,
+            "frozen": False,
+            "count": len(files),
+            "files": files,
+        }
+    finally:
+        if stage_dir is not None:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+
 def export_working_assets(job_id: str, destination: Any, config: Any = None, *,
                           overwrite: bool = False, confirmed: bool = False,
                           source: str = SOURCE_GUI) -> List[Any]:
@@ -844,6 +944,7 @@ __all__ = [
     "OPERATION_CONSISTENCY_REPORT",
     "OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS",
     "OPERATION_EXPORT_DELIVERY",
+    "OPERATION_EXPORT_REVIEW_COPY",
     "OPERATION_LOG_FILE",
     "OPERATION_LOG_KEY",
     "OPERATION_LOG_RECENT_LIMIT",
@@ -884,6 +985,7 @@ __all__ = [
     "consistency_repair_suggestions",
     "continue_task",
     "export_delivery",
+    "export_review_copy",
     "export_working_assets",
     "lookup_project_tm",
     "lookup_project_terms",

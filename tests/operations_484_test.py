@@ -129,6 +129,7 @@ def test_catalog_declares_eight_operations_across_three_permission_tiers():
         operations.OPERATION_START_TASK: "dangerous",
         operations.OPERATION_PAUSE_TASK: "dangerous",
         operations.OPERATION_EXPORT_DELIVERY: "dangerous",
+        operations.OPERATION_EXPORT_REVIEW_COPY: "write",
     }
     specs = operations.operation_specs()
     assert len(specs) == len(expected) == len(operations.OPERATIONS)

@@ -331,14 +331,18 @@ def test_tool_modules_are_pure_and_service_registry_owns_the_guard():
             continue
         _tool_module_owns_no_exit(path)
     server_source = (mcp_dir / "server.py").read_text(encoding="utf-8")
-    assert "access.guarded_tool_call(" in server_source
+    assert "call_log.logged_guarded_tool_call(" in server_source
     assert "tools_read.READ_TOOLS" in server_source
-    from folith.mcp import tools_read
+    assert "tools_export.EXPORT_TOOLS" in server_source
+    from folith.mcp import tools_export, tools_read
 
     assert [tool.name for tool in tools_read.READ_TOOLS] == [
         "list_projects", "list_tasks", "get_task_status",
         "get_segments", "get_findings",
         "lookup_terms", "search_memory", "get_style_guide",
+    ]
+    assert [tool.name for tool in tools_export.EXPORT_TOOLS] == [
+        "export_review_copy",
     ]
 
 

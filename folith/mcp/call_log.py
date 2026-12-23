@@ -237,7 +237,7 @@ def result_count(value: Any) -> int:
             return explicit
         for key in ("items", "entries", "results", "segments", "findings",
                     "projects", "tasks", "jobs", "terms", "rules", "records",
-                    "lines", "elements", "rows"):
+                    "lines", "elements", "rows", "files"):
             item = value.get(key)
             if isinstance(item, (list, tuple)):
                 return len(item)
@@ -495,7 +495,11 @@ def logged_guarded_tool_call(
     log is unavailable.  Read tools still execute, and the logging failure is
     reported on *errstream* (fixed text, no arguments/content/paths).
     """
-    base = _resolve_data_dir(data_dir)
+    try:
+        base = _resolve_data_dir(data_dir)
+    except CallLogWriteError:
+        _report_log_failure(errstream)
+        return _call_log_error()
     tool_name = _safe_token(tool, max_len=_MAX_TOOL)
     write_tool = is_mutating_tool(tool) if mutating is None else bool(mutating)
     if write_tool:

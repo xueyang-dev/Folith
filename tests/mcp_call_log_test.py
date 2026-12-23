@@ -565,3 +565,22 @@ def test_write_operation_source_constant_is_mcp():
     assert call_log.SOURCE_MCP == "mcp"
     assert operation_log.SOURCE_MCP == "mcp"
     assert operations.SOURCE_MCP == "mcp"
+
+
+def test_logged_wrapper_catches_bad_data_dir_and_returns_refusal(monkeypatch):
+    monkeypatch.delenv("FOLITH_OUTPUT_DIR", raising=False)
+    monkeypatch.delenv("FOLIOTHREAD_OUTPUT_DIR", raising=False)
+    monkeypatch.setattr(core, "OUTPUT_DIR", Path("outputs"))
+    called = []
+    err = io.StringIO()
+    for bad_dir in (None, ""):
+        result = call_log.logged_guarded_tool_call(
+            bad_dir, lambda _grant: called.append(1) or {"count": 1},
+            tool="get_segments", task_id="job-x", errstream=err)
+        assert result == {
+            "ok": False,
+            "error": {"code": call_log.CALL_LOG_UNAVAILABLE_CODE,
+                      "message": call_log.CALL_LOG_UNAVAILABLE_MESSAGE},
+        }
+    assert called == []
+    assert err.getvalue() == call_log.CALL_LOG_STDERR_MESSAGE * 2

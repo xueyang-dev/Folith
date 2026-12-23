@@ -31,6 +31,7 @@ TOOL_NAMES = [
     "list_projects", "list_tasks", "get_task_status",
     "get_segments", "get_findings",
     "lookup_terms", "search_memory", "get_style_guide",
+    "export_review_copy",
 ]
 
 
@@ -124,6 +125,10 @@ def _tree(root: Path) -> dict[str, str]:
     entries: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root).as_posix()
+        # Access log files are the documented exception to read-only hashes.
+        if (rel in {"mcp_calls.jsonl", "mcp_calls.jsonl.1"}
+                or rel.startswith(".locks")):
+            continue
         entries[rel] = ("dir" if path.is_dir()
                         else hashlib.sha256(path.read_bytes()).hexdigest())
     return entries
@@ -539,6 +544,6 @@ def test_all_registered_tools_pass_through_guarded_tool_call(data_dir, monkeypat
         if isinstance(node, ast.ImportFrom):
             imported.add(node.module or "")
     assert "access" not in imported and "sanitize" not in imported
-    assert "access.guarded_tool_call" in (
+    assert "call_log.logged_guarded_tool_call" in (
         ROOT / "folith" / "mcp" / "server.py").read_text(encoding="utf-8")
     assert [tool["name"] for tool in protocol.tool_definitions()] == TOOL_NAMES

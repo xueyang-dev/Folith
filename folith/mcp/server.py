@@ -12,10 +12,14 @@ import json
 import io
 import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional, Union
 
+from . import call_log
 from . import protocol as p
+from . import tools_export
 from . import tools_read
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
@@ -38,7 +42,23 @@ class _ToolErrorResult(Exception):
         self.text = str(text)
 
 
-_TOOL_REGISTRY = {tool.name: tool for tool in tools_read.READ_TOOLS}
+class _DeferredResult:
+    """A slow tool result still running in the worker pool."""
+
+    def __init__(self, future) -> None:
+        self.future = future
+
+
+class _PendingResponse:
+    """A protocol response whose tool work is running in a worker thread."""
+
+    def __init__(self, request_id: Any, future) -> None:
+        self.request_id = request_id
+        self.future = future
+
+
+_ALL_TOOLS = (*tools_read.READ_TOOLS, *tools_export.EXPORT_TOOLS)
+_TOOL_REGISTRY = {tool.name: tool for tool in _ALL_TOOLS}
 
 
 def _valid_request_id(value: Any) -> bool:
@@ -63,6 +83,9 @@ class MCPServer:
         self.legacy_version: Optional[str] = None
         self.legacy_initialized = False
         self.data_dir = str(data_dir) if data_dir is not None else None
+        self.client_info: tuple[str, str] = ("", "")
+        self.errstream: Any = None
+        self.executor: Any = None
 
     # ------------------------------------------------------------------
     # Wire handling
@@ -105,12 +128,17 @@ class MCPServer:
         if not has_id:
             self._handle_notification(method, params)
             return None
+        info = call_log.client_info_from_message(message)
+        if info[0] or info[1]:
+            self.client_info = info
         try:
             result = self._handle_request(method, dict(params) if isinstance(params, Mapping) else None)
         except p.ProtocolError as exc:
             return p.error_response(request_id, exc.code, exc.message, exc.data)
         except Exception:
             return p.error_response(request_id, p.INTERNAL_ERROR, "Internal error")
+        if isinstance(result, _DeferredResult):
+            return _PendingResponse(request_id, result.future)
         return p.result_response(request_id, result)
 
     @staticmethod
@@ -257,19 +285,8 @@ class MCPServer:
             if cursor is not None and not isinstance(cursor, str):
                 raise p.ProtocolError(p.INVALID_PARAMS, "Invalid params: cursor must be a string")
 
-    def _call_tool(self, params: Optional[Dict[str, Any]], *, modern: bool) -> Dict[str, Any]:
-        if not isinstance(params, Mapping):
-            raise p.ProtocolError(p.INVALID_PARAMS, "Invalid params")
-        name = params.get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise p.ProtocolError(p.INVALID_PARAMS, "Invalid params: missing tool name")
-        if name not in _TOOL_REGISTRY:
-            raise p.ProtocolError(p.INVALID_PARAMS, f"Unknown tool: {name}")
-        arguments = params.get("arguments")
-        if arguments is None:
-            arguments = {}
-        if not isinstance(arguments, Mapping):
-            raise p.ProtocolError(p.INVALID_PARAMS, "Invalid params: arguments must be an object")
+    def _call_tool_result(self, name: str, arguments: Mapping[str, Any],
+                          modern: bool) -> Dict[str, Any]:
         try:
             text = self._execute_tool(name, arguments)
             is_error = False
@@ -288,6 +305,27 @@ class MCPServer:
             result["_meta"] = p.server_meta()
         return result
 
+    def _call_tool(self, params: Optional[Dict[str, Any]], *,
+                   modern: bool) -> Any:
+        if not isinstance(params, Mapping):
+            raise p.ProtocolError(p.INVALID_PARAMS, "Invalid params")
+        name = params.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise p.ProtocolError(p.INVALID_PARAMS, "Invalid params: missing tool name")
+        if name not in _TOOL_REGISTRY:
+            raise p.ProtocolError(p.INVALID_PARAMS, f"Unknown tool: {name}")
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, Mapping):
+            raise p.ProtocolError(p.INVALID_PARAMS, "Invalid params: arguments must be an object")
+        tool = _TOOL_REGISTRY[name]
+        if self.executor is not None and getattr(tool, "slow", False):
+            future = self.executor.submit(
+                self._call_tool_result, name, dict(arguments), modern)
+            return _DeferredResult(future)
+        return self._call_tool_result(name, arguments, modern)
+
     def _data_directory(self) -> Path:
         if self.data_dir:
             return Path(self.data_dir).expanduser()
@@ -304,7 +342,7 @@ class MCPServer:
             return Path("outputs").expanduser()
 
     @staticmethod
-    def _tool_target(tool: tools_read.ReadTool,
+    def _tool_target(tool: Any,
                      arguments: Mapping[str, Any]) -> tuple[Optional[str], Optional[str]]:
         if tool.access_kind == "task":
             raw = arguments.get("task_id")
@@ -327,6 +365,7 @@ class MCPServer:
         tool = _TOOL_REGISTRY[name]
         project_id, task_id = self._tool_target(tool, arguments)
         base = self._data_directory()
+        client_name, client_version = self.client_info
 
         def handler(grant: Any) -> Dict[str, Any]:
             allowed: tuple[str, ...] = ()
@@ -335,11 +374,18 @@ class MCPServer:
                     allowed = (str(grant.project_id),)
                 else:
                     allowed = tuple(access.visible_project_ids(base))
+            if getattr(tool, "needs_grant", False):
+                return tool.handler(base, dict(arguments), allowed,
+                                    str(grant.project_id or ""), grant)
             return tool.handler(base, dict(arguments), allowed,
                                 str(grant.project_id or ""))
 
-        outcome = access.guarded_tool_call(
-            base, handler, project_id=project_id, task_id=task_id)
+        outcome = call_log.logged_guarded_tool_call(
+            base, handler, tool=name, project_id=project_id, task_id=task_id,
+            client={"name": client_name, "version": client_version},
+            require_export=bool(getattr(tool, "require_export", False)),
+            require_suggestions=bool(getattr(tool, "require_suggestions", False)),
+            errstream=self.errstream)
         if outcome.get("ok"):
             return json.dumps(outcome.get("result"), ensure_ascii=False,
                               separators=(",", ":"))
@@ -511,6 +557,24 @@ def serve(instream: Any = None, outstream: Any = None, errstream: Any = None,
     saved_stdout = sys.stdout
     sys.stdout = error_stream
     server = MCPServer(data_dir=data_dir)
+    server.errstream = error_stream
+    output_lock = threading.Lock()
+    executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="mcp-tool")
+    server.executor = executor
+
+    def send(payload: Mapping[str, Any]) -> bool:
+        with output_lock:
+            return _write_message(real_stdout, payload, error_stream)
+
+    def complete(future, request_id: Any) -> None:
+        try:
+            result = future.result()
+            response = p.result_response(request_id, result)
+        except Exception:  # noqa: BLE001 - worker failure becomes JSON-RPC error
+            response = p.error_response(
+                request_id, p.INTERNAL_ERROR, "Internal error")
+        send(response)
+
     try:
         try:
             for raw_line in _iter_lines(input_stream):
@@ -519,12 +583,21 @@ def serve(instream: Any = None, outstream: Any = None, errstream: Any = None,
                         None, p.PARSE_ERROR, "Parse error: message too long")
                 else:
                     response = server.handle_line(raw_line)
+                if isinstance(response, _PendingResponse):
+                    request_id = response.request_id
+                    response.future.add_done_callback(
+                        lambda fut, rid=request_id: complete(fut, rid))
+                    continue
                 if response is not None:
-                    if not _write_message(real_stdout, response, error_stream):
-                        return 0
+                    if not send(response):
+                        break
         except (BrokenPipeError, KeyboardInterrupt):
-            return 0
+            pass
     finally:
+        # On EOF (or a closed output pipe) finish in-flight workers before
+        # exiting: a slow export must never be abandoned half-written.
+        server.executor = None
+        executor.shutdown(wait=True)
         sys.stdout = saved_stdout
     return 0
 
