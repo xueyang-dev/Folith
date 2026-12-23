@@ -31,7 +31,7 @@ from .delivery_defaults import DeliveryDefaults
 from .mode_switch import ModeSwitch, mode_options, steps_text
 from .setting_rows import RowPicker
 from .style import Card
-from .settings_nav import SettingsNav, SettingsPlane, titled
+from .settings_nav import SettingsNav, SettingsPlane, fit_minimum_width, titled
 from . import theme as theme_module
 from .workers import TaskRunner
 
@@ -78,13 +78,15 @@ def _scroll_page(inner: QWidget) -> QScrollArea:
     页面必须自带底色：`QScrollArea` 的 viewport 按约定是透明的（上面那行
     `setAutoFillBackground(False)`），内容比视口短时**剩下的那片就没有人画**——
     浅色主题下是纯黑。
+
+    平时不会横向滚动（窗口的最小宽度跟着内容，见 ``fit_minimum_width``）；屏幕本身
+    都放不下时才出现横向滚动条，控件不会被切掉。
     """
     inner.setObjectName("settingsPage")
     inner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     area = QScrollArea()
     area.setWidgetResizable(True)
     area.setFrameShape(QScrollArea.Shape.NoFrame)
-    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.viewport().setAutoFillBackground(False)
     area.setWidget(inner)
     return area
@@ -230,6 +232,8 @@ class EngineDialog(QDialog):
 
         macwindow.hide_when_app_inactive(self)
         self._sync_safe_area()
+        if not self._centered_once:
+            fit_minimum_width(self, self.nav, self.pages.values())
         # 首次显示时窗口管理器可能已把它放到了靠下的位置：只在这里居中一次。
         self._clamp_to_screen(recenter=not self._centered_once)
         self._centered_once = True

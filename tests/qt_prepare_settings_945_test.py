@@ -19,7 +19,8 @@ os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
+from PySide6.QtGui import QFont  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget  # noqa: E402
 
@@ -283,8 +284,22 @@ def test_row_text_follows_the_interface_not_its_own_script(arabic):
         row.deleteLater()
 
 
+@pytest.mark.parametrize("stretch", [100, 130, 200])
 @pytest.mark.parametrize("language", ["en", "de", "es", "fr", "ru"])
-def test_long_languages_fit_the_smallest_settings_window(app, language):
+def test_long_languages_fit_the_smallest_settings_window(app, monkeypatch, language, stretch):
+    """字体更宽的系统上也一样：最小窗口跟着内容变宽。"""
+    from folith.qt import settings_nav
+
+    original = style.font_for
+
+    def wider(name):
+        font = QFont(original(name))
+        font.setStretch(stretch)
+        return font
+
+    monkeypatch.setattr(style, "font_for", wider)
+    # 离屏平台的屏幕只有 800 px 宽，这里要的是「屏幕放得下」的情形。
+    monkeypatch.setattr(settings_nav, "available_area", lambda _widget: QRect(0, 0, 1920, 1080))
     previous = i18n.language()
     i18n.set_language(language)
     dialog = _settings(app)
@@ -293,6 +308,7 @@ def test_long_languages_fit_the_smallest_settings_window(app, language):
         for key, page in dialog.pages.items():
             dialog.show_page(key)
             _settle(app)
+            assert dialog.width() == dialog.minimumWidth(), "换页不改变窗口大小"
             assert page.horizontalScrollBar().maximum() == 0, (language, key)
             room = page.viewport().width()
             for row in page.findChildren(components.FormRow):

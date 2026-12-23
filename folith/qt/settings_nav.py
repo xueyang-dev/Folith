@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from . import i18n
 from . import theme as theme_module
 from .delivery_header import DeliveryFooter
+from .dialog_fit import MARGIN as SCREEN_MARGIN, available_area
 from .library_sidebar import NavItem
 
 #: 右侧内容的左右边距。
@@ -117,3 +118,21 @@ def titled(inner: QWidget, title: str) -> QWidget:
     column.addWidget(heading)
     column.addWidget(inner, 1)
     return page
+
+
+def fit_minimum_width(dialog: QWidget, nav: QWidget, pages) -> None:
+    """窗口不能缩到比内容还窄，否则一行末端的开关和按钮就在窗口外面。
+
+    平常 720 px 就够；系统字体更宽或调大了字号时，最小宽度跟着最宽的一页变大，
+    但不超过屏幕。所有页面一起量，之后切换页面窗口大小不变。
+    """
+    widest = 0
+    for page in pages:
+        inner = page.widget()
+        for child in (inner, *inner.findChildren(QWidget)):
+            child.ensurePolished()      # 没显示过的页面还没有套上字体
+        widest = max(widest, inner.minimumSizeHint().width()
+                     + page.verticalScrollBar().sizeHint().width())
+    needed = nav.width() + widest
+    room = available_area(dialog).width() - 2 * SCREEN_MARGIN
+    dialog.setMinimumWidth(max(dialog.minimumWidth(), min(needed, room)))
