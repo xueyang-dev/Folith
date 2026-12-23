@@ -76,15 +76,15 @@ if sys.platform == "win32":
 # directory built by the GUI spec.  Keep this list to libraries the CLI
 # actually imports: pandas/pyarrow stay because CLI export --format terms-xlsx
 # uses pandas.DataFrame/ExcelWriter and pandas.compat.pyarrow reads
-# pyarrow.__version__ at import.  GUI-only/reporting extras (pygments,
-# setuptools, websockets, click, jinja2) and google.genai are excluded.  docx,
-# openpyxl, xlsxwriter, pymupdf/fitz, defusedxml, openai and httpx remain so
-# run/export/PDF commands keep working.
+# pyarrow.__version__ at import.  google.genai + websockets remain for CLI
+# connections using Gemini.  GUI-only/reporting extras (pygments, setuptools,
+# click, jinja2) are excluded.  docx, openpyxl, xlsxwriter, pymupdf/fitz,
+# defusedxml, openai and httpx remain so run/export/PDF commands keep working.
 hiddenimports = ["core"]
 hiddenimports += collect_submodules("folith", filter=lambda name: not name.startswith("folith.qt"))
 hiddenimports += [
     "pymupdf", "fitz", "pandas", "pyarrow", "docx", "openpyxl", "xlsxwriter",
-    "defusedxml", "openai", "httpx",
+    "defusedxml", "openai", "google.genai", "websockets", "httpx",
 ]
 excludes = [
     "PySide6", "PyQt5", "PyQt6", "shiboken6", "streamlit", "webview",
@@ -94,8 +94,7 @@ excludes = [
     # Optional extras the CLI terminal workflow never imports at runtime.
     # pandas/numpy stay because the CLI export --format terms-xlsx path uses
     # pandas.DataFrame/ExcelWriter (document_export.glossary_to_excel).
-    "pygments", "setuptools", "websockets",
-    "click", "jinja2",
+    "pygments", "setuptools", "click", "jinja2",
 ]
 
 a = Analysis(

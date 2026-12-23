@@ -27,10 +27,10 @@ def test_console_spec_builds_console_subsystem_flat_runtime_sharing_internal():
     assert '"PySide6"' in spec  # console CLI must not drag Qt into the runtime
     assert 'collect_submodules("folith"' in spec
     # CLI run/export need these: openai SDK, docx/pdf/xlsx exporters, pandas+pyarrow.
-    for needed in ('"pandas"', '"pyarrow"', '"openai"', '"pymupdf"', '"docx"', '"openpyxl"', '"xlsxwriter"'):
+    for needed in ('"pandas"', '"pyarrow"', '"openai"', '"google.genai"', '"websockets"', '"pymupdf"', '"docx"', '"openpyxl"', '"xlsxwriter"'):
         assert needed in spec, needed
     # GUI/reporting-only extras are dropped to keep the second EXE small.
-    for dropped in ('"pygments"', '"setuptools"', '"websockets"', '"click"', '"jinja2"'):
+    for dropped in ('"pygments"', '"setuptools"', '"click"', '"jinja2"'):
         assert dropped in spec, dropped
 
 
