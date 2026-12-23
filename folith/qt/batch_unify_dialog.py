@@ -37,7 +37,6 @@ from PySide6.QtWidgets import (
 
 from . import i18n, style as _style
 from folith.engine.glossary_checks import _non_simplified_chars
-from .layout_direction import set_layout_direction
 
 
 # ---------------------------------------------------------------------------
@@ -283,7 +282,7 @@ class BatchUnifyDialog(QDialog):
         self.setWindowTitle(i18n.tr("批量统一译名"))
         self.resize(960, 580)
         if i18n.is_rtl():
-            set_layout_direction(self, Qt.LayoutDirection.RightToLeft)
+            self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
 
         # 控件
         self.hint_label = QLabel(

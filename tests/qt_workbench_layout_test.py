@@ -18,7 +18,6 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from folith.qt import adapter, i18n, review_layout, style, theme, views, workbench_grid  # noqa: E402
-from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 SOURCE = "Every library keeps one shelf for the books that nobody has asked for in years. " * 3
 TARGET = "每座图书馆都留着一层书架，放那些多年没有人借过的书。" * 4
@@ -33,7 +32,7 @@ def app():
     style.set_current_theme(before)
     app.setStyleSheet(sheet)
     app.setFont(font)
-    set_layout_direction(app, Qt.LayoutDirection.LeftToRight)
+    app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
     i18n.set_language("zh-CN")
 
 
@@ -60,7 +59,7 @@ def make(app):
     def build(language: str = "zh-CN", width: int = 1440, **extra):
         i18n.set_language(language)
         rtl = language == "ar"
-        set_layout_direction(app, Qt.LayoutDirection.RightToLeft if rtl
+        app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if rtl
                                else Qt.LayoutDirection.LeftToRight)
         state = _state(**extra)
         bench = views.WorkbenchView()

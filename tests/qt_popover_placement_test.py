@@ -11,7 +11,6 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 from folith.qt import components, i18n
-from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 #: 浮层自己的矩形四周有一圈透明的投影留白。
 SHADOW = 11
@@ -31,7 +30,7 @@ def read_in(qt_app):
     """换界面语言和书写方向；``client`` 会先把语言设回中文，所以要在它之后调用。"""
     def apply(code):
         i18n.set_language(code)
-        set_layout_direction(qt_app, Qt.LayoutDirection.RightToLeft if i18n.is_rtl()
+        qt_app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if i18n.is_rtl()
                                   else Qt.LayoutDirection.LeftToRight)
     yield apply
     apply("zh-CN")
@@ -41,7 +40,7 @@ def read_in(qt_app):
 def test_header_popovers_open_inside_the_window(client, read_in, reading):
     window, app = client["window"], client["app"]
     read_in(reading)
-    set_layout_direction(window, app.layoutDirection())
+    window.setLayoutDirection(app.layoutDirection())
     bench = _open(client)
     bench.studio.enter_workbench()
     app.processEvents()

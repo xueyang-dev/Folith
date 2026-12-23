@@ -40,7 +40,6 @@ from . import style as style_module
 from . import theme as theme_module
 from .review_queue_list import AUDIT_KEY_ROLE, ITEM_ID_ROLE
 from folith import segment_risk as _segment_risk
-from .layout_direction import set_layout_direction
 
 #: 左栏分组（xueyang-dev/Folith#102），一次看一组。「自动处理（审计）」（#289）只在
 #: 打开 QA 分诊后出现；它是同一个审校页里的一组，不是新页面、不是新窗口。
@@ -620,7 +619,7 @@ class ReviewPanel(QWidget):
         if self._selected_audit_key not in self._auto_by_key:
             self._selected_audit_key = ""
         # RTL：整块面板按界面语言镜像（两栏的顺序、对齐、阅读方向都跟着走）。
-        set_layout_direction(self, Qt.LayoutDirection.RightToLeft
+        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft
                                 if i18n.language().startswith("ar")
                                 else Qt.LayoutDirection.LeftToRight)
         self._group_summaries = {

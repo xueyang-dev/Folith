@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLayout, QMenu, QPushButton,
 
 from . import components, i18n, icons, style as style_module, theme as theme_module
 from .fitting_placeholder import FittingPlaceholder
-from .layout_direction import set_layout_direction
 
 HEIGHT = 52
 #: 表格、工具栏和底栏共用的左右留白：左边对齐段号，右边对齐译文的末端。
@@ -83,14 +82,14 @@ def text_menu_button(name: str) -> tuple[QToolButton, QMenu]:
     button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
     reading = QGuiApplication.layoutDirection()
     rtl = reading == Qt.LayoutDirection.RightToLeft
-    set_layout_direction(button, Qt.LayoutDirection.LeftToRight if rtl
+    button.setLayoutDirection(Qt.LayoutDirection.LeftToRight if rtl
                               else Qt.LayoutDirection.RightToLeft)     # 箭头在文字后面
     button.setIcon(icons.icon("chevron-down", 12, "library-ink-3"))
     button.setIconSize(QSize(12, 12))
     button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     menu = QMenu(button)
-    set_layout_direction(menu, reading)
+    menu.setLayoutDirection(reading)
     button.setMenu(menu)
     components.enable_menu_enter(button)
     return button, menu

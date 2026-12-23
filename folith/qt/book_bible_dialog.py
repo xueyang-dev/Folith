@@ -11,7 +11,6 @@ from folith import book_bible
 
 from . import i18n
 from .workers import TaskRunner
-from .layout_direction import set_layout_direction
 
 
 _CATEGORY_KEYS = {
@@ -75,7 +74,7 @@ class BookBibleDialog(QDialog):
         self.setWindowTitle(i18n.tr("全书设定集"))
         self.resize(1080, 680)
         if i18n.is_rtl():
-            set_layout_direction(self, Qt.LayoutDirection.RightToLeft)
+            self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
 
         self.hint_label = QLabel(i18n.tr(
             "按出现次数排序的已确认、自动锁定人名、地名、术语与概念；"

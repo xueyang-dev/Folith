@@ -60,7 +60,6 @@ from .projects_view import NewTermDialog, ProjectsView
 from .scope_dialog import ScopeDialog
 from .views import HomeView, WorkbenchView
 from .workers import TaskRunner
-from .layout_direction import set_layout_direction
 
 SUSPICIOUS_QUIT_ENV = "FOLITH_EXIT_FORCE_PROMPT"
 
@@ -753,7 +752,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         app = QApplication.instance()
         if app is None:
             return
-        set_layout_direction(app, Qt.LayoutDirection.RightToLeft if i18n.is_rtl()
+        app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if i18n.is_rtl()
                                else Qt.LayoutDirection.LeftToRight)
 
     def _extend_shell_under_title_bar(self) -> None:

@@ -25,7 +25,6 @@ from .delivery_selector import DeliverySelector, source_reasons
 from .delivery_summary import DeliverySummaryRow
 from .file_tiles import FileTile, TileGrid, tile_inset
 from .flow_layout import FlowRow
-from .layout_direction import set_layout_direction
 
 #: 格式的颜色家族来自 ``style.FORMAT_TONES``（#759：只留一个来源）。
 FORMAT_TONES = style_module.FORMAT_TONES
@@ -61,7 +60,7 @@ class DisclosureButton(QPushButton):
             style_module.set_button_icon(self, self._icon_name)
         else:                                   # 没有自己的图标：文字后面跟一个箭头，指出开合
             rtl = QApplication.layoutDirection() == Qt.LayoutDirection.RightToLeft
-            set_layout_direction(self, Qt.LayoutDirection.LeftToRight if rtl
+            self.setLayoutDirection(Qt.LayoutDirection.LeftToRight if rtl
                                     else Qt.LayoutDirection.RightToLeft)
             style_module.set_button_icon(self, "chevron-down" if self.isChecked() else (
                 "chevron-left" if rtl else "chevron-right"), 13)
