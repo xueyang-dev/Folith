@@ -94,7 +94,13 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
                 indexes = segment_operation["indexes"]
                 kwargs.pop("reasoning_effort", None)
                 if kind == "review":
-                    result = core.review_translation_segments(job_id, indexes, **kwargs)
+                    from folith import model_roles, usage_caps
+                    with usage_caps.direct_calls(job_id, "review") as capped:
+                        result = core.review_translation_segments(
+                            job_id, indexes, **kwargs,
+                            call_llm_fn=model_roles.make_role_call(capped, {
+                                name: kwargs.get(name)
+                                for name in ("provider", "api_key", "model", "base_url")}))
                     failed = result[1].get("failed_segment_ids") or []
                     if failed:
                         raise RuntimeError(f"{len(failed)} 个段落审校未完成，请在审校队列中重试。")
@@ -232,11 +238,15 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
                 and exc.reason == "privacy_mode_blocked")
         )
         storage_failed = isinstance(exc, core._workflow_errors.AnnotationStagingError)
-        cancelled = (not exit_requested) and not storage_failed and not privacy_blocked and (
+        cap_stopped = core._workflow_errors.failure(job_id)
+        cap_blocked = any(
+            isinstance(item, core._workflow_errors.WorkflowStopped)
+            and item.reason == "usage_cap_reached" for item in (exc, cap_stopped))
+        cancelled = (not exit_requested) and not storage_failed and not privacy_blocked and not cap_blocked and (
             bool(runtime_after.get("cancel_requested")) or "请求取消" in str(exc))
-        if storage_failed or privacy_blocked:
+        if storage_failed or privacy_blocked or cap_blocked:
             exit_requested = False
-        final_status = "paused" if privacy_blocked else (
+        final_status = "paused" if privacy_blocked or cap_blocked else (
             "interrupted" if exit_requested else (
                 "cancelled" if cancelled else "failed"))
         # CX-15：性能摘要、技术日志和用户可见失败文案共用这一组凭据。短凭据
@@ -293,6 +303,17 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
                 event_category="lifecycle",
                 progress=True, heartbeat=True,
                 pause_requested=False,
+                worker={"owner_pid": None, "worker_id": None,
+                        "lease_expires_at": None})
+        elif cap_blocked:
+            reason = str(cap_stopped or exc).splitlines()[0]
+            core._write_terminal_runtime_state(
+                job_id, what="job_paused_usage_cap", status="paused",
+                phase="paused", phase_label="用量到上限已暂停",
+                error={**error, "type": "UsageCapReachedError", "message": reason},
+                event=reason, event_name="job_paused_usage_cap",
+                event_visibility="user", event_category="lifecycle",
+                progress=True, heartbeat=True, pause_requested=False,
                 worker={"owner_pid": None, "worker_id": None,
                         "lease_expires_at": None})
         else:

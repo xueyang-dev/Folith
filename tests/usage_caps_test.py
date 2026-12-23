@@ -1,0 +1,175 @@
+"""Per-task usage caps (#468): the gate, the pause, and resuming."""
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+import core
+from folith import usage, usage_caps
+from tests import engine_host_subprocess_test as host_harness
+
+JOB = "capjob000000001"
+
+
+@pytest.fixture()
+def task(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    state = core.new_job_state("cap.docx")
+    state.update(paras=["A sentence."], pairs=[{"source": "A sentence.", "target": "一句。"}],
+                 p1_done=True, p2_done=True, target_lang="简体中文", use_tm=False)
+    core.save_job_state(JOB, state)
+    core._RUNTIME_CTX.job_id = JOB
+    yield tmp_path
+    core._RUNTIME_CTX.job_id = None
+    core._workflow_errors.reset(JOB)
+
+
+def _call(sent, ledger=None, reply="ok"):
+    def fake(*args, **kwargs):
+        sent.append(1)
+        return reply
+    tracked = usage.tracked_call(fake, {} if ledger is None else ledger, role="translation")
+    return lambda: tracked("p", "k", "m", "system", "user")
+
+
+def test_without_a_cap_nothing_is_written(task):
+    sent = []
+    call = _call(sent)
+    for _ in range(5):
+        call()
+    assert len(sent) == 5
+    assert usage_caps.status(JOB) is None
+    assert not (core.job_dir(JOB) / usage_caps.COUNTER_FILE).exists()
+
+
+def test_concurrent_requests_cannot_pass_the_call_cap(task):
+    usage_caps.set_caps(JOB, max_calls=10)
+    release, sent, refused = threading.Event(), [], []
+
+    def fake(*args, **kwargs):
+        sent.append(1)
+        release.wait(5)
+        return "ok"
+
+    tracked = usage.tracked_call(fake, {}, role="translation")
+
+    def one(_):
+        core._RUNTIME_CTX.job_id = JOB
+        try:
+            tracked("p", "k", "m", "s", "u")
+        except usage_caps.UsageCapReachedError:
+            refused.append(1)
+            if len(refused) == 30:
+                release.set()
+
+    with ThreadPoolExecutor(8) as pool:
+        # Seven threads keep cycling while the accepted requests are in flight.
+        futures = [pool.submit(one, i) for i in range(40)]
+        threading.Timer(1.0, release.set).start()
+        for future in futures:
+            future.result(timeout=30)
+    assert len(sent) == 10
+    assert len(refused) == 30
+    assert usage_caps.status(JOB)["calls"] == 10
+
+
+def test_token_cap_counts_what_was_already_sent_and_warns_once(task, monkeypatch):
+    events = []
+    monkeypatch.setattr(usage_caps, "_announce", lambda job, text, name: events.append(name))
+    usage_caps.set_caps(JOB, max_tokens=100)
+    sent = []
+    call = _call(sent, reply="x" * 200)  # estimated 3 + 50 = 53 tokens a call
+    call()
+    assert not events
+    call()  # 106 tokens: the request in flight is counted in full
+    assert events == ["usage_cap_warning"]
+    assert usage_caps.status(JOB)["tokens"] > 100
+    with pytest.raises(usage_caps.UsageCapReachedError):
+        call()
+    assert len(sent) == 2
+    assert events == ["usage_cap_warning"]
+
+
+def test_a_crash_keeps_the_reservation_and_a_new_cap_allows_more(task):
+    usage_caps.set_caps(JOB, max_calls=3)
+    usage_caps.reserve(JOB, prompt_chars=400)  # never settled: the process died
+    data = usage_caps.status(JOB)
+    assert (data["calls"], data["tokens"]) == (1, 100)
+    usage_caps.reserve(JOB)
+    usage_caps.reserve(JOB)
+    with pytest.raises(usage_caps.UsageCapReachedError):
+        usage_caps.reserve(JOB)
+    usage_caps.set_caps(JOB, max_calls=5)
+    assert usage_caps.status(JOB)["calls"] == 3
+    assert core.load_job_state(JOB)["usage_caps"]["max_calls"] == 5
+    usage_caps.reserve(JOB)
+    usage_caps.set_caps(JOB)
+    assert usage_caps.status(JOB) is None
+    assert "usage_caps" not in core.load_job_state(JOB)
+
+
+def test_direct_review_is_counted_in_the_ledger_and_capped(task, monkeypatch):
+    monkeypatch.setattr(core, "_call_llm_transport", lambda *a, **kw: "[]")
+    provider = next(iter(core.PROVIDERS))
+    core._RUNTIME_CTX.job_id = None
+    with usage_caps.direct_calls(JOB, "review") as call:
+        call(provider, "k", "m", "s", "u")
+    assert core.load_job_state(JOB)["llm_usage"]["calls"] == 1
+    usage_caps.set_caps(JOB, max_calls=1)
+    with pytest.raises(usage_caps.UsageCapReachedError):
+        with usage_caps.direct_calls(JOB, "review") as call:
+            call(provider, "k", "m", "s", "u")
+
+
+def _with_review(job_id):
+    state = core.load_job_state(job_id)
+    state.update(enable_review=True, review_mode="always", enable_understanding=True)
+    core.save_job_state(job_id, state)
+
+
+@pytest.mark.parametrize("engine_child", [False, True])
+def test_a_run_pauses_at_the_cap_and_resumes_without_redoing_work(
+        tmp_path, monkeypatch, engine_child):
+    import json
+
+    from folith.desktop import engine_protocol as protocol
+    from folith.desktop.engine_host import _pipeline_kwargs
+
+    data_dir, log_dir = host_harness._isolated_paths(tmp_path, monkeypatch)
+    job_id = "capjob000000002"
+    host_harness._create_job(job_id)
+    _with_review(job_id)
+    log = tmp_path / "gateway.jsonl"
+    url, server, thread = host_harness._start_gateway(log)
+    requests = lambda: [json.loads(line) for line in log.read_text("utf-8").splitlines()]
+
+    def run(mode):
+        connection = host_harness._connection(url, api_key="sk-cap-test")
+        state = core.load_job_state(job_id)
+        if engine_child:
+            host = host_harness.HostProcess(data_dir, log_dir)
+            host.send(protocol.encode_start_request(job_id, connection, mode=mode))
+            host.wait()
+        else:
+            kwargs, base_url, _ = _pipeline_kwargs(connection, state)
+            assert core.start_job_worker(
+                job_id, state["filename"], None, kwargs, base_url=base_url)
+            assert host_harness._wait_until(lambda: not core.is_job_worker_alive(job_id))
+        return core.load_runtime_state(job_id)
+
+    try:
+        usage_caps.set_caps(job_id, max_calls=1)
+        runtime = run("start")
+        assert runtime["status"] == "paused"
+        assert runtime["error"]["type"] == "UsageCapReachedError"
+        assert len(requests()) == 1
+        usage_caps.set_caps(job_id, max_calls=200)
+        assert run("start")["status"] == "completed"
+        # Pausing and resuming must not have sent anything a second time.
+        sent = [(row["system_prompt_excerpt"], row["user_prompt_excerpt"])
+                for row in requests()]
+        assert len(sent) == len(set(sent)) > 1
+        assert usage_caps.status(job_id)["calls"] == len(sent)
+    finally:
+        host_harness._stop_gateway(server, thread)
+        core._workflow_errors.reset(job_id)

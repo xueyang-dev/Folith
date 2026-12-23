@@ -179,10 +179,10 @@ def record_call(
     usage: Any = None,
     latency_seconds: float = 0.0,
     success: bool = True,
-) -> None:
+) -> Optional[int]:
     """Merge one call into a shared ledger without exposing prompt contents."""
     if not isinstance(ledger, dict):
-        return
+        return None
     prompt_chars = len(str(system_prompt or "")) + len(str(user_prompt or ""))
     completion_chars = len(str(completion or ""))
     prompt_tokens = _usage_value(usage, "prompt_tokens")
@@ -255,6 +255,7 @@ def record_call(
             slot["cached_token_calls"] += 1 if cached_reported else 0
             slot["reasoning_token_calls"] += 1 if reasoning_reported else 0
     _add_daily(total_tokens, 0 if exact else total_tokens)
+    return total_tokens
 
 
 #: Numeric fields folded by :func:`merge_ledger`.
@@ -362,18 +363,24 @@ def today_usage() -> Dict[str, int]:
 
 def tracked_call(call_fn, ledger: Dict[str, Any], *, role: str):
     """Wrap a provider function while preserving its legacy call signature."""
+    from folith import usage_caps
+
     def invoke(provider, api_key, model, system_prompt, user_prompt, **kwargs):
+        job_id = usage_caps.current_job_id()
+        reserved = usage_caps.reserve(
+            job_id, prompt_chars=len(str(system_prompt or "")) + len(str(user_prompt or "")))
         started = time.perf_counter()
         result = ""
         role_token = CURRENT_ROLE.set(role)
         clear_provider_usage()
         try:
             result = call_fn(provider, api_key, model, system_prompt, user_prompt, **kwargs)
-            record_call(ledger, role=role, provider=provider, model=model,
-                        system_prompt=system_prompt, user_prompt=user_prompt,
-                        completion=result, usage=take_provider_usage(),
-                        latency_seconds=time.perf_counter() - started,
-                        success=True)
+            tokens = record_call(ledger, role=role, provider=provider, model=model,
+                                 system_prompt=system_prompt, user_prompt=user_prompt,
+                                 completion=result, usage=take_provider_usage(),
+                                 latency_seconds=time.perf_counter() - started,
+                                 success=True)
+            usage_caps.settle(job_id, reserved, tokens)
             return result
         except Exception:
             take_provider_usage()  # a failed call has no reply usage to fold in
