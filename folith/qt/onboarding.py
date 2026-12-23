@@ -248,12 +248,11 @@ class WelcomeDialog(QDialog):
         page, column = self._page(
             i18n.tr('你的偏好'),
             i18n.tr('都有默认值，改了立即生效；以后可以在设置里随时修改。'))
-        from .dialogs import _field
-
-        target = _field(i18n.tr('默认目标语言'), self.form.target_box)
-        column.addWidget(target)
-        column.addWidget(_field(i18n.tr('外观'), self.form._build_appearance_picker()))
-        column.addWidget(_field(i18n.tr('工作界面'), self.form.workspace_box))
+        choices = components.FormGroup()
+        choices.add_row(components.FormRow(i18n.tr('默认目标语言'), self.form.target_box))
+        choices.add_row(components.FormRow(i18n.tr('外观'), self.form._build_appearance_picker()))
+        choices.add_row(components.FormRow(i18n.tr('工作界面'), self.form.workspace_box))
+        column.addWidget(choices)
         more = QLabel(i18n.tr('交付格式、审校与术语等默认值在 设置 › 任务默认值 里。'))
         more.setObjectName("hint")
         more.setWordWrap(True)

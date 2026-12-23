@@ -25,6 +25,7 @@ os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import QPoint  # noqa: E402
 from PySide6.QtWidgets import QLabel, QLineEdit, QVBoxLayout  # noqa: E402
 
 from folith.qt import adapter, dialogs, style, theme  # noqa: E402
@@ -52,7 +53,7 @@ def _dialog(app, **config) -> EngineDialog:
 
 
 def test_settings_rows_put_the_name_left_of_the_control(app):
-    """设置分组的一行：左边是名称（固定宽度，所有行对齐），右边是控件（阶段 1 画布）。"""
+    """设置的一行：左边是名称，右边是控件，控件的右端都停在同一条线上。"""
     from folith.qt import components
     dialog = _dialog(app)
     try:
@@ -61,7 +62,18 @@ def test_settings_rows_put_the_name_left_of_the_control(app):
             row = row.parentWidget()
         assert row is not None, "API 密钥应在一行设置里"
         assert row.title_label.text() == "API 密钥"
-        assert row.title_label.width() == dialogs.SETTING_LABEL_WIDTH
+        dialog.show_page("general")
+        app.processEvents()
+        page = dialog.pages["general"].widget()
+        ends = set()
+        for item in page.findChildren(components.FormRow):
+            if not item.isVisible():
+                continue
+            last = item.layout().itemAt(item.layout().count() - 1).widget()
+            assert item.title_label.mapTo(page, QPoint(0, 0)).x() \
+                < last.mapTo(page, QPoint(0, 0)).x(), item.title_label.text()
+            ends.add(last.mapTo(page, QPoint(last.width(), 0)).x())
+        assert len(ends) == 1, ends
     finally:
         dialog.close()
 
@@ -201,8 +213,8 @@ def test_every_settings_tab_page_paints_its_own_background(app):
 
     `QScrollArea` 的 viewport 是透明的（`setAutoFillBackground(False)`），页面自己没有
     背景规则时，剩下的那片就没人画。「扫描件识别」是唯一内容短到会露出来的一栏 ——
-    所以这个缺陷在浅色主题下一直存在，只是此前没人翻到那一页。修法复用既有的
-    `QWidget#pageCanvas`（值与 `QDialog` 同为 `bg-page`），不新增 QSS。
+    所以这个缺陷在浅色主题下一直存在，只是此前没人翻到那一页。页面铺的是和任务库、
+    准备页同一张底（`QWidget#settingsPage`，`bg-library`）。
     """
     from PySide6.QtWidgets import QScrollArea
 
@@ -213,16 +225,23 @@ def test_every_settings_tab_page_paints_its_own_background(app):
             assert isinstance(area, QScrollArea)
             page = area.widget()
             assert page is not None
-            assert page.objectName() == "pageCanvas", "页面缺底色会在浅色下露黑"
-        # 嵌在连接面板里的滚动列表沿用面板底色。
+            assert page.objectName() in {"settingsPage", "pageCanvas"}, "页面缺底色会在浅色下露黑"
+        ground = theme.qcolor(theme.tokens("light")["bg-library"])
+        for key in dialog.pages:
+            dialog.show_page(key)
+            app.processEvents()
+            image = dialog.pages[key].grab().toImage()
+            # 每一页的左下角（内容够不到的地方）也是这张底。
+            assert image.pixelColor(4, image.height() - 4) == ground, key
+        # 连接列表是嵌在页面里的滚动区，空白处同样透出这张底。
         dialog.show_page("models")
         app.processEvents()
         library = dialog.connection_library
-        image = library.list_group.grab().toImage()
-        y = library.list_scroll.geometry().center().y()
-        assert image.pixelColor(int(8 * image.devicePixelRatio()),
-                                int(y * image.devicePixelRatio())) == theme.qcolor(
-                                    theme.tokens("light")["bg-surface"])
+        image = dialog.grab().toImage()
+        spot = library.list_scroll.mapTo(dialog, library.list_scroll.rect().bottomLeft())
+        scale = image.devicePixelRatio()
+        assert image.pixelColor(int((spot.x() + 1) * scale),
+                                int((spot.y() - 1) * scale)) == ground
     finally:
         dialog.close()
 

@@ -1,14 +1,11 @@
-"""Delivery outputs as a content × format matrix (#759).
+"""Delivery outputs: one row per content, format-coloured chips on the right (#759).
 
-The old selector had one row per *file key* (eleven unrelated switches), a
-preset segmented control and a duplicated summary.  The redesign has:
-
-* one row per **content** (plain translation / bilingual / notes / source
-  format) and one column per **format** (DOCX / PDF / EPUB), so "which
-  translations, in which formats" reads as a structure instead of a list;
-* a cell with no backend capability shows *why* instead of a grey checkbox
-  (and the reason is in the accessible description too);
-* language assets as one row of format-coloured chips;
+* one row per **content** (translation / bilingual / notes / source format), and
+  on it one chip per **format** the backend can produce;
+* a format this *source* cannot give stays visible as a disabled chip that says why
+  (tooltip and accessible description); a format the backend never produces has no
+  chip, and its reason sits on the row title;
+* language assets are one more row of chips;
 * exactly one summary line (at the bottom, next to the start action).
 
 It also remembers the user's last selection in the client preferences so a new
@@ -18,17 +15,16 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
-)
+from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from . import components, i18n, preferences, style, theme
+from . import components, i18n, preferences
 from .delivery_summary import DeliverySummaryRow
+from .format_chips import ChipRow, FormatChip
 
 #: (row key, translated title)
 _CONTENT_ROWS = (
-    ("plain", "纯译文"),
+    ("plain", "译文"),
     ("bilingual", "双语对照"),
     ("annotate", "标记术语与翻译难点"),
     ("original", "保留原格式"),
@@ -93,43 +89,8 @@ def _structural_reason(content: str, fmt: str, *, is_pdf: bool, is_docx: bool) -
     return ""
 
 
-def _hairline(parent: QWidget | None = None) -> QFrame:
-    rule = QFrame(parent)
-    rule.setObjectName("hairline")
-    rule.setFixedHeight(1)
-    return rule
-
-
-class _Cell(QWidget):
-    """One matrix cell: a checkbox when available, a reason label otherwise."""
-
-    def __init__(self, key: str, title: str, fmt: str, parent=None) -> None:
-        super().__init__(parent)
-        self.key = key
-        self.setMinimumHeight(28)
-        column = QVBoxLayout(self)
-        column.setContentsMargins(theme.SPACE["xs"], theme.SPACE["xxs"],
-                                  theme.SPACE["xs"], theme.SPACE["xxs"])
-        column.setSpacing(0)
-        column.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.check: style.CheckBox | None = None
-        self.badge = QLabel("")
-        self.badge.setObjectName("hint")
-        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.badge.hide()
-        column.addWidget(self.badge)
-        self.reason = QLabel("")
-        self.reason.setObjectName("hint")
-        self.reason.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.reason.setWordWrap(True)
-        self.reason.hide()
-        column.addWidget(self.reason)
-        self._title = title
-        self._fmt = fmt
-
-
 class DeliverySelector(QWidget):
-    """Choose delivery outputs with a content × format matrix."""
+    """Choose delivery outputs: contents down the side, format chips on the right."""
 
     changed = Signal()
 
@@ -139,10 +100,8 @@ class DeliverySelector(QWidget):
         self._show_summary = bool(show_summary)
         self.summary_row = summary_row
         self.summary_row.chevron.hide()
-        self.buttons: dict[str, style.CheckBox] = {}
-        self.cells: dict[tuple[str, str], _Cell] = {}
-        self.format_headers: dict[str, QLabel] = {}
-        self.groups: dict[str, QWidget] = {}
+        self.buttons: dict[str, FormatChip] = {}
+        self.rows: dict[str, components.FormRow] = {}
         self._items: dict[str, dict] = {}
         self._research_keys: set[str] = set()
         self._config: dict = {key: False for key in _ALL_KEYS}
@@ -154,95 +113,48 @@ class DeliverySelector(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(theme.SPACE["sm"])
-
-        # ---- 矩阵：内容 × 格式 -------------------------------------------
-        matrix = QWidget(self)
-        grid = QGridLayout(matrix)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(theme.SPACE["md"])
-        grid.setVerticalSpacing(theme.SPACE["xs"])
-        corner = QLabel(i18n.tr('内容'))
-        corner.setObjectName("sectionLabel")
-        corner.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        grid.addWidget(corner, 0, 0)
-        for column, fmt in enumerate(_FORMATS, start=1):
-            badge = style.format_badge(fmt, matrix)
-            badge.setToolTip(fmt)
-            self.format_headers[fmt] = badge
-            grid.addWidget(badge, 0, column, Qt.AlignmentFlag.AlignCenter)
-        grid.addWidget(_hairline(matrix), 1, 0, 1, len(_FORMATS) + 1)
-        for row, (content, title) in enumerate(_CONTENT_ROWS, start=2):
-            label = QLabel(i18n.tr(title))
-            label.setObjectName("rowTitle")
-            label.setWordWrap(True)
-            label.setMinimumWidth(150)
-            label.setMinimumHeight(28)
-            label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            grid.addWidget(label, row, 0)
-            for column, fmt in enumerate(_FORMATS, start=1):
-                cell = _Cell(_CELL_KEYS.get((content, fmt), ""), title, fmt, matrix)
-                self.cells[(content, fmt)] = cell
-                grid.addWidget(cell, row, column)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnMinimumWidth(0, 168)
-        for column in range(1, len(_FORMATS) + 1):
-            grid.setColumnStretch(column, 0)
-            grid.setColumnMinimumWidth(column, 92)
-        layout.addWidget(matrix)
-        self.groups["translation_items"] = matrix
-
-        layout.addWidget(_hairline(self))
-
-        # ---- 语言资产：checkbox + 名称 + 格式标签，芯片间留足呼吸感 --------
-        assets = QWidget(self)
-        assets_layout = QVBoxLayout(assets)
-        assets_layout.setContentsMargins(0, 0, 0, 0)
-        assets_layout.setSpacing(theme.SPACE["xs"])
-        assets_layout.addWidget(style.SectionLabel(i18n.tr('语言资产')))
-        chip_host = QWidget(assets)
-        chip_row = components.FlowRow(chip_host, spacing=theme.SPACE["md"], fill=False)
-        chip_row.setContentsMargins(0, 0, 0, 0)
-        self._asset_chips: dict[str, QWidget] = {}
+        layout.setSpacing(0)
+        group = components.FormGroup()
+        layout.addWidget(group)
+        for content, title in _CONTENT_ROWS:
+            chips = ChipRow()
+            for fmt in _FORMATS:
+                key = _CELL_KEYS.get((content, fmt))
+                if key:
+                    label = i18n.tr('{v0} 实验', v0=fmt) if key in _EXPERIMENTAL_KEYS else fmt
+                    chips.add(self._chip(key, label, fmt))
+            row = components.FormRow(i18n.tr(title), chips)
+            # Formats the backend never produces have no chip; the row says why.
+            missing = "\n".join(f"{fmt}：{i18n.tr(_CELL_REASONS[(content, fmt)])}"
+                                for fmt in _FORMATS if (content, fmt) in _CELL_REASONS)
+            row.title_label.setToolTip(missing)
+            row.title_label.setAccessibleDescription(missing)
+            self.rows[content] = group.add_row(row)
+        assets = ChipRow()
         for key, title, fmt in _ASSETS:
-            chip = QWidget(assets)
-            chip_layout = QHBoxLayout(chip)
-            chip_layout.setContentsMargins(0, 0, 0, 0)
-            chip_layout.setSpacing(theme.SPACE["xs"])
-            check = style.CheckBox(i18n.tr(title), chip)
-            check.setCursor(Qt.CursorShape.PointingHandCursor)
-            check.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
-            chip_layout.addWidget(check)
-            chip_layout.addWidget(style.format_badge(fmt, chip))
-            self.buttons[key] = check
-            self._asset_chips[key] = chip
-            chip_row.addWidget(chip)
-        assets_layout.addWidget(chip_host)
-        layout.addWidget(assets)
-        self.groups["asset_items"] = assets
+            # The glossary is what people look for by name; the others by format.
+            chip = assets.add(self._chip(key, i18n.tr(title) if fmt == "XLSX" else fmt, fmt))
+            chip.setAccessibleName(i18n.tr('{v0}（{v1}）', v0=i18n.tr(title), v1=fmt))
+        self.rows["assets"] = group.add_row(components.FormRow(i18n.tr('语言资产'), assets))
+        # Research products appear only with the research presets.
+        self._research_row = ChipRow()
+        self.rows["research"] = group.add_row(
+            components.FormRow(i18n.tr('研究产物'), self._research_row))
+        self._research_holder = self.rows["research"]
+        self._research_holder.hide()
 
-        # ---- 研究产物（只在研究级策略下出现，保持原有能力） -----------------
-        research = QWidget(self)
-        research_layout = QVBoxLayout(research)
-        research_layout.setContentsMargins(0, 0, 0, 0)
-        research_layout.setSpacing(theme.SPACE["xs"])
-        research_layout.addWidget(style.SectionLabel(i18n.tr('研究产物')))
-        research_host = QWidget(research)
-        self._research_row = components.FlowRow(research_host, spacing=theme.SPACE["sm"],
-                                                fill=False)
-        self._research_row.setContentsMargins(0, 0, 0, 0)
-        research_layout.addWidget(research_host)
-        research.hide()
-        layout.addWidget(research)
-        self.groups["research_items"] = research
-        self._research_holder = research
-
-        # ---- 摘要（交付页补生成弹窗需要；准备页只保留底部固定栏那条） ----
+        # The supplement dialog keeps its summary here; the setup page has it in the footer.
         if self._show_summary:
             layout.addWidget(self.summary_row)
         else:
             self.summary_row.setVisible(False)
         self.refresh()
+
+    def _chip(self, key: str, label: str, fmt: str) -> FormatChip:
+        chip = FormatChip(label, fmt)
+        chip.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
+        self.buttons[key] = chip
+        return chip
 
     # ---------------------------------------------------------------- choices
     def has_choices(self) -> bool:
@@ -256,36 +168,12 @@ class DeliverySelector(QWidget):
                 self._items[str(item["key"])] = dict(item)
         self._research_keys = {str(item["key"])
                                for item in choices.get("research_items") or []}
-        # Matrix cells: create/refresh the checkboxes once we know the catalogue.
-        for (content, fmt), key in _CELL_KEYS.items():
-            if key in self.buttons:
-                continue
-            cell = self.cells[(content, fmt)]
-            check = style.CheckBox("", cell)
-            check.setProperty("iconOnly", True)
-            check.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            check.setCursor(Qt.CursorShape.PointingHandCursor)
-            row_title = dict(_CONTENT_ROWS)[content]
-            check.setAccessibleName(
-                i18n.tr('{v0}（{v1} · 实验）', v0=i18n.tr(row_title), v1=fmt)
-                if key in _EXPERIMENTAL_KEYS
-                else i18n.tr('{v0}（{v1}）', v0=i18n.tr(row_title), v1=fmt))
-            check.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
-            cell.layout().insertWidget(0, check, 0, Qt.AlignmentFlag.AlignCenter)
-            cell.check = check
-            self.buttons[key] = check
-        # Research products are plain chips: they keep their old names.
-        while self._research_row.count():
-            item = self._research_row.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
+        self._research_row.clear()
         for item in choices.get("research_items") or []:
             key = str(item["key"])
-            check = style.CheckBox(i18n.tr(str(item["title"])), self._research_holder)
-            check.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
-            self.buttons[key] = check
-            self._research_row.addWidget(check)
+            kinds = [kind for kind, _amount in item.get("file_units") or []]
+            self._research_row.add(self._chip(key, i18n.tr(str(item["title"])),
+                                              kinds[0] if kinds else ""))
         self._choices_loaded = True
         self.refresh()
 
@@ -354,94 +242,23 @@ class DeliverySelector(QWidget):
         if not self._config.get("deliver_bilingual_docx") \
                 and "enable_annotate" not in reasons:
             reasons["enable_annotate"] = i18n.tr('先选择双语对照 DOCX。')
-        for (content, fmt), cell in self.cells.items():
-            key = cell.key
-            check = cell.check
-            structural = _structural_reason(content, fmt, is_pdf=self._is_pdf,
-                                            is_docx=self._is_docx)
-            if check is None:
-                # No backend capability at all: a compact "unavailable" mark; the
-                # full reason is the hover text (and the accessibility description).
-                cell.badge.hide()
-                cell.reason.setText(i18n.tr('不可用'))
-                cell.reason.setVisible(bool(structural))
-                if structural:
-                    accessible = f"{i18n.tr(cell._title)}（{fmt}）· {structural}"
-                    cell.reason.setAccessibleName(accessible)
-                    cell.reason.setAccessibleDescription(accessible)
-                    cell.reason.setToolTip(structural)
-                # A one-line label must still get its full line height in the grid;
-                # without this the row can be 3–4 px short of the text (long locales).
-                line = cell.reason.fontMetrics().lineSpacing() + 2
-                cell.reason.setMinimumHeight(line if structural else 0)
-                continue
-            reason = structural or reasons.get(key, "")
-            experimental = key in _EXPERIMENTAL_KEYS
-            accessible = (
-                i18n.tr('{v0}（{v1} · 实验）', v0=i18n.tr(cell._title), v1=fmt)
-                if experimental
-                else i18n.tr('{v0}（{v1}）', v0=i18n.tr(cell._title), v1=fmt))
-            if structural:
-                # #759/CX-93: a cell this *source* cannot produce is not a grey
-                # checkbox — no checkbox, "不可用", full reason on hover.
-                with QSignalBlocker(check):
-                    check.setChecked(False)
-                # Disabled as well as hidden: a programmatic setChecked must not
-                # sneak an unsupported product into the payload.
-                check.setEnabled(False)
-                check.setVisible(False)
-                cell.badge.hide()
-                cell.reason.setText(i18n.tr('不可用'))
-                cell.reason.setVisible(True)
-                cell.reason.setAccessibleName(f"{accessible} · {structural}")
-                cell.reason.setAccessibleDescription(f"{accessible} · {structural}")
-                cell.reason.setToolTip(structural)
-                line = cell.reason.fontMetrics().lineSpacing() + 2
-                cell.reason.setMinimumHeight(line)
-                continue
-            with QSignalBlocker(check):
-                check.setChecked(bool(self._config.get(key)))
-            check.setVisible(bool(key))
-            if not key:
-                check.hide()
-            check.setAccessibleName(accessible)
-            if reason:
-                check.setEnabled(False)
-                check.setToolTip(reason)
-                check.setAccessibleDescription(f"{accessible} · {reason}")
-            else:
-                check.setEnabled(True)
-                item = self._items.get(key, {})
-                check.setToolTip(i18n.tr(str(item.get("detail") or "")))
-                check.setAccessibleDescription(accessible)
-            if experimental and key:
-                cell.badge.setText(i18n.tr('实验'))
-                cell.badge.setToolTip(check.toolTip())
-                cell.badge.setAccessibleName(accessible)
-                cell.badge.setVisible(True)
-            else:
-                cell.badge.setText("")
-                cell.badge.hide()
-            # Disabled cells say why on hover only; the grid stays flat and calm.
-            cell.reason.setText("")
-            cell.reason.hide()
-        for key, check in self.buttons.items():
-            if key in _CELL_KEYS.values():
-                continue
+        titles = dict(_CONTENT_ROWS)
+        cells = {key: cell for cell, key in _CELL_KEYS.items()}
+        for key, chip in self.buttons.items():
             reason = reasons.get(key, "")
-            if key in self._research_keys and self._research_holder.isHidden():
-                check.setVisible(False)
-                continue
-            check.setVisible(True)
-            with QSignalBlocker(check):
-                check.setChecked(bool(self._config.get(key)))
-            check.setEnabled(not reason)
-            if reason:
-                check.setToolTip(reason)
-                check.setAccessibleDescription(reason)
-            else:
-                item = self._items.get(key, {})
-                check.setToolTip(i18n.tr(str(item.get("detail") or "")))
+            if key in cells:
+                content, fmt = cells[key]
+                reason = _structural_reason(content, fmt, is_pdf=self._is_pdf,
+                                            is_docx=self._is_docx) or reason
+                template = ('{v0}（{v1} · 实验）' if key in _EXPERIMENTAL_KEYS else '{v0}（{v1}）')
+                chip.setAccessibleName(i18n.tr(template, v0=i18n.tr(titles[content]), v1=fmt))
+            with QSignalBlocker(chip):
+                chip.setChecked(bool(self._config.get(key)))
+            chip.setEnabled(not reason)
+            detail = reason or i18n.tr(str(self._items.get(key, {}).get("detail") or ""))
+            name = chip.accessibleName() or chip.text()
+            chip.setToolTip("\n".join(part for part in (name, detail) if part))
+            chip.setAccessibleDescription(detail)
         self.summary_row.set_detail(self.file_summary())
 
     # ----------------------------------------------------------------- summary

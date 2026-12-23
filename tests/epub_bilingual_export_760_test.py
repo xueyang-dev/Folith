@@ -463,7 +463,7 @@ def test_qt_delivery_selector_panel_and_dialogs_roundtrip_bilingual_epub(qapp, t
     finally:
         dialog.deleteLater()
 
-    # 2. TaskSetupPanel / DeliverySelector matrix cell & experimental marker.
+    # 2. TaskSetupPanel / DeliverySelector chip & experimental marker.
     source_path = tmp_path / "novel.docx"
     source_path.write_bytes(docx_source())
     config = adapter.EngineConfig(target_lang="简体中文", deliver_bilingual_epub=True)
@@ -477,14 +477,14 @@ def test_qt_delivery_selector_panel_and_dialogs_roundtrip_bilingual_epub(qapp, t
     try:
         panel.load(adapter.task_setup_view(adapter.EngineConfig(), job_id))
         selector = panel.delivery_selector
-        cell = selector.cells[("bilingual", "EPUB")]
-        assert cell.check is not None and cell.check.isEnabled()
-        assert cell.check.isChecked() is False
-        assert "实验" in cell.badge.text() and not cell.badge.isHidden()
-        assert "实验" in cell.check.accessibleName()
-        assert "实验" in cell.check.toolTip()
+        chip = selector.buttons["deliver_bilingual_epub"]
+        assert chip.isEnabled() and not chip.isHidden()
+        assert chip.isChecked() is False
+        assert "实验" in chip.text()
+        assert "实验" in chip.accessibleName()
+        assert "实验" in chip.toolTip()
 
-        selector.buttons["deliver_bilingual_epub"].click()
+        chip.click()
         payload = panel.payload()
         assert payload["delivery"]["deliver_bilingual_epub"] is True
         adapter.apply_task_setup(adapter.EngineConfig(), job_id, payload)

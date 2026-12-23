@@ -29,6 +29,8 @@ from . import prompts
 from . import style as style_module
 from . import support
 from . import theme as theme_module
+from .flow_layout import FlowRow
+from .setting_rows import RowPicker
 
 A65_SCOPE_NOTE = "也会清理各项目内的派生缓存；项目翻译记忆与任务正文保留。"
 
@@ -95,6 +97,7 @@ class StoragePage(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme_module.SPACE["sm"])
 
+        layout.setSpacing(theme_module.SPACE["xl"])
         where, where_body = _panel(
             i18n.tr('数据位置'),
             i18n.tr('任务、术语、翻译记忆都保存在这台{v0}上；API 密钥只在本机，不会上传。', v0=platform_ui.device_name()))
@@ -113,12 +116,11 @@ class StoragePage(QWidget):
         self.reset_button = QPushButton(i18n.tr('恢复默认位置'))
         self.reset_button.clicked.connect(self._reset_location)
         self.reset_button.setEnabled(False)
-        row = QHBoxLayout()
+        row = FlowRow(fill=False)       # 长语言里放不下就折行，不把整页撑宽
+        where_body.addLayout(row)
         row.addWidget(self.reveal_button)
         row.addWidget(self.change_button)
         row.addWidget(self.reset_button)
-        row.addStretch(1)
-        where_body.addLayout(row)
         layout.addWidget(where)
 
         usage, usage_body = _panel(i18n.tr('占用空间'))
@@ -150,11 +152,10 @@ class StoragePage(QWidget):
             '服务商原始回包的取证文件；备份属于私有数据，边界详见包内 README；'
             '在新机器上恢复后需重新填写连接。'))
         self.export_button.clicked.connect(self._export)
-        actions = QHBoxLayout()
+        actions = FlowRow(fill=False)
+        usage_body.addLayout(actions)
         actions.addWidget(self.clear_button)
         actions.addWidget(self.export_button)
-        actions.addStretch(1)
-        usage_body.addLayout(actions)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.status.setVisible(False)
@@ -336,35 +337,32 @@ class AboutPage(QWidget):
         self.updater = updater
 
         from . import branding
-        from .dialogs import _setting_row    # noqa: F401 - kept for other pages' imports
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, theme_module.SPACE["lg"], 0, 0)
-        layout.setSpacing(theme_module.SPACE["md"])
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(theme_module.SPACE["lg"])
 
-        # ---- 1. 顶部品牌与更新卡 -------------------------------------------------
+        # ---- 1. 顶部品牌与更新 -------------------------------------------------
         hero = QFrame()
         hero.setObjectName("aboutHero")
         hero_layout = QVBoxLayout(hero)
-        hero_layout.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["md"],
-                                       theme_module.SPACE["md"], theme_module.SPACE["md"])
+        hero_layout.setContentsMargins(0, 0, 0, 0)
         hero_layout.setSpacing(theme_module.SPACE["sm"])
-        top = QHBoxLayout()
+        # 按钮只和名字同一行；说明和版本号在下面占满整行，窄窗口里不和按钮抢宽度。
+        top = QGridLayout()
         hero_layout.addLayout(top)          # attach before filling
-        top.setSpacing(theme_module.SPACE["md"])
+        top.setHorizontalSpacing(theme_module.SPACE["md"])
+        top.setVerticalSpacing(theme_module.SPACE["xxs"])
+        top.setColumnStretch(1, 1)
 
         logo = QLabel()
         logo.setPixmap(branding.app_icon().pixmap(QSize(56, 56)))
         logo.setFixedSize(QSize(56, 56))
         logo.setAccessibleName(i18n.tr('Folith 应用图标'))
-        top.addWidget(logo, 0, Qt.AlignmentFlag.AlignTop)
-
-        identity = QVBoxLayout()
-        top.addLayout(identity, 1)
-        identity.setSpacing(theme_module.SPACE["xxs"])
+        top.addWidget(logo, 0, 0, 3, 1, Qt.AlignmentFlag.AlignTop)
 
         name_row = QHBoxLayout()
-        identity.addLayout(name_row)        # attach before filling
+        top.addLayout(name_row, 0, 1)       # attach before filling
         name_row.setSpacing(theme_module.SPACE["xs"])
         name = QLabel(branding.wordmark(i18n.language())[0])
         style_module.set_text_role(name, "card-title")
@@ -376,11 +374,12 @@ class AboutPage(QWidget):
         name_row.addStretch(1)
 
         subtitle = QLabel(i18n.tr('面向长文档的本地优先翻译工作台'))
+        subtitle.setWordWrap(True)
         style_module.set_text_role(subtitle, "meta")
-        identity.addWidget(subtitle)
+        top.addWidget(subtitle, 1, 1, 1, 2)
 
         version_row = QHBoxLayout()
-        identity.addLayout(version_row)     # attach before filling
+        top.addLayout(version_row, 2, 1, 1, 2)      # attach before filling
         version_row.setSpacing(theme_module.SPACE["xxs"])
         self.version_label = QLabel()
         style_module.set_text_role(self.version_label, "meta")
@@ -399,9 +398,8 @@ class AboutPage(QWidget):
 
         # 右侧更新操作区
         actions = QHBoxLayout()
-        top.addLayout(actions, 0)
+        top.addLayout(actions, 0, 2)
         actions.setSpacing(theme_module.SPACE["xs"])
-        actions.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.update_button = QPushButton(i18n.tr('检查更新'))
         style_module.set_button(self.update_button, "secondary", small=True)
         self.update_button.setToolTip(i18n.tr('检查新版本；下载和重启安装由你决定。'))
@@ -448,11 +446,10 @@ class AboutPage(QWidget):
 
         # ---- 2. 五枚品牌磁贴 -----------------------------------------------------
         tiles_title = QLabel(i18n.tr('链接与反馈'))
-        style_module.set_text_role(tiles_title, "label")
+        tiles_title.setObjectName("groupHeader")
         layout.addWidget(tiles_title)
-        tiles = QHBoxLayout()
+        tiles = FlowRow(spacing=theme_module.SPACE["sm"])
         layout.addLayout(tiles)             # attach before filling
-        tiles.setSpacing(theme_module.SPACE["sm"])
 
         self.website_link = self._tile(tiles, "globe", i18n.tr('官网'), "folith.de",
                                        support.WEBSITE_URL)
@@ -469,40 +466,24 @@ class AboutPage(QWidget):
         self.issue_link.clicked.connect(lambda: _open_url(support.issue_url(self._view)))
         for tile in (self.website_link, self.project_link, self.x_link,
                      self.email_link, self.issue_link):
-            tiles.addWidget(tile, 1)
+            tiles.addWidget(tile)
 
         # ---- 3. 诊断信息卡 -------------------------------------------------------
-        diag = QFrame()
+        diag = components.FormGroup()
         diag.setObjectName("aboutDiagnostics")
-        diag_row = QHBoxLayout(diag)
-        diag_row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],
-                                    theme_module.SPACE["md"], theme_module.SPACE["sm"])
-        diag_row.setSpacing(theme_module.SPACE["md"])
-        diag_text = QVBoxLayout()
-        diag_row.addLayout(diag_text)       # attach before filling
-        diag_text.setSpacing(theme_module.SPACE["xxs"])
-        diag_title = QLabel(i18n.tr('诊断信息'))
-        style_module.set_text_role(diag_title, "label")
-        diag_text.addWidget(diag_title)
-        diag_note = QLabel(i18n.tr('版本、系统与运行事实，不含 API 密钥与文档正文'))
-        style_module.set_text_role(diag_note, "meta")
-        diag_text.addWidget(diag_note)
         self.diagnostics_button = QPushButton(i18n.tr('查看诊断…'))
         style_module.set_button(self.diagnostics_button, "secondary", small=True)
         self.diagnostics_button.setToolTip(i18n.tr('版本、系统与运行事实，不含 API 密钥与文档正文。'))
         self.diagnostics_button.clicked.connect(self.diagnosticsRequested.emit)
         self.diagnostics_button.setSizePolicy(QSizePolicy.Policy.Fixed,
                                               QSizePolicy.Policy.Fixed)
-        diag_row.addWidget(self.diagnostics_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        diag.add_row(components.FormRow(i18n.tr('诊断信息'), self.diagnostics_button,
+                                        hint=i18n.tr('版本、系统与运行事实，不含 API 密钥与文档正文')))
         layout.addWidget(diag)
 
         # ---- 4. 页脚 -------------------------------------------------------------
-        footer = QHBoxLayout()
+        footer = FlowRow(spacing=theme_module.SPACE["xs"], fill=False)
         layout.addLayout(footer)            # attach before filling
-        # line the footer up with the hero card's inner edge
-        footer.setContentsMargins(theme_module.SPACE["md"], 0,
-                                  theme_module.SPACE["md"], 0)
-        footer.setSpacing(theme_module.SPACE["xxs"])
         # #783: the sentence is the i18n template; only the name is a link, and the
         # link colour comes from the token palette (the default blue ignores themes).
         author = QLabel()
@@ -514,10 +495,10 @@ class AboutPage(QWidget):
         author.linkActivated.connect(lambda _u: _open_url(support.AUTHOR_URL))
         style_module.set_text_role(author, "meta")
         author.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        footer.addWidget(author, 0)
+        footer.addWidget(author)
         dot = QLabel("·")
         style_module.set_text_role(dot, "meta")
-        footer.addWidget(dot, 0)
+        footer.addWidget(dot)
         self.license_link = QLabel()
         self.license_link.setTextFormat(Qt.TextFormat.RichText)
         self.license_link.setText(
@@ -532,12 +513,14 @@ class AboutPage(QWidget):
         # and the promise may elide at 720 px
         self.license_link.setSizePolicy(QSizePolicy.Policy.Fixed,
                                         QSizePolicy.Policy.Fixed)
-        footer.addWidget(self.license_link, 0)
-        footer.addStretch(1)
+        footer.addWidget(self.license_link)
+        dot = QLabel("·")
+        style_module.set_text_role(dot, "meta")
+        footer.addWidget(dot)
         promise = QLabel(i18n.tr('本地优先 · 无账号 · 无遥测'))
         style_module.set_text_role(promise, "meta")
         promise.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        footer.addWidget(promise, 0)
+        footer.addWidget(promise)
         layout.addSpacing(theme_module.SPACE["sm"])
 
         self.author_link = author
@@ -558,6 +541,7 @@ class AboutPage(QWidget):
         tile.setIconSize(QSize(22, 22))
         tile.setCursor(Qt.CursorShape.PointingHandCursor)
         tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        tile.setFixedHeight(76)     # 图标字形高低不一，磁贴自己一样高
         tile.setAccessibleName(f"{title} {caption}")
         if url:
             tile.clicked.connect(lambda: _open_url(url))
@@ -720,7 +704,7 @@ class ConnectionPanel(QWidget):
     """侧栏的模型连接小卡（阶段 1 画布）。
 
     每个**不同的**连接一行：圆点 · 连接名 · 状态，下面一行「模型 · 用到它的用途」；
-    沿用翻译模型、或与别的用途完全相同的连接合并成一行。下面是今天的 token 用量，
+    和翻译一样、或与别的用途完全相同的连接合并成一行。下面是今天的 token 用量，
     最后是「测试」「设置…」两个小按钮。没有标题和关闭按钮：点外面就关。
     """
 
@@ -728,7 +712,7 @@ class ConnectionPanel(QWidget):
     changed = Signal()
 
     STATE_TEXT = {"ok": "已连接", "failed": "连接失败", "untested": "未测试",
-                  "missing": "未配置", "inherited": "沿用翻译模型"}
+                  "missing": "未配置", "inherited": "和翻译一样"}
     STATE_TONE = {"ok": "done", "failed": "error", "untested": "attention",
                   "missing": "attention", "inherited": "idle"}
     ROLE_SHORT = {"translation": "翻译", "reviewer": "审校", "vision": "视觉"}
@@ -831,7 +815,7 @@ class ConnectionPanel(QWidget):
         for row in overview["rows"]:
             role = row["role"]
             if row["state"] == "inherited" and groups:
-                groups[0][2].append(role)          # 沿用翻译模型：并进翻译那一行
+                groups[0][2].append(role)          # 和翻译一样：并进翻译那一行
                 continue
             identity = self._identity(role, config)
             owner = next((group for group in groups
@@ -1090,44 +1074,34 @@ class ReadingPage(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(theme_module.SPACE["sm"])
+        layout.setSpacing(theme_module.SPACE["xl"])
 
-        card, body = _panel(i18n.tr('阅读字体'), i18n.tr(
-            '长文按拉丁 1.5、中文 1.7 的行距排版；同样的窗口一屏会少看到几段，'
-            '长时间审校更省力。'))
         self.current_family = style_module.load_reading_font()
-        self.font_box = style_module.ComboBox()
-        self.font_box.setObjectName("readingFontBox")
+        self.font_box = RowPicker()
         self.font_box.addItem(i18n.tr('跟随界面字体'), "")
         for family in reading_font_choices(self.current_family):
             self.font_box.addItem(family, family)
         index = self.font_box.findData(self.current_family)
         self.font_box.setCurrentIndex(index if index >= 0 else 0)
-        self.font_box.setMaximumWidth(320)
         self.font_box.setAccessibleName(i18n.tr('阅读字体'))
         self.font_box.currentIndexChanged.connect(self._font_changed)
-        body.addWidget(self.font_box)
-
         # 行距规则与代价写在页面上，不藏在 tooltip 里：这是用户唯一能看到的
         # "为什么阅读区和以前排得不一样"的说明。
-        self.explanation = QLabel(i18n.tr(
-            '长文按拉丁 1.5、中文 1.7 的行距排版；同样的窗口一屏会少看到几段，'
-            '长时间审校更省力。'))
-        self.explanation.setObjectName("hint")
-        self.explanation.setWordWrap(True)
-        body.addWidget(self.explanation)
+        fonts = components.FormGroup()
+        self.explanation = fonts.add_row(components.FormRow(
+            i18n.tr('阅读字体'), self.font_box, hint=i18n.tr(
+                '长文按拉丁 1.5、中文 1.7 的行距排版；同样的窗口一屏会少看到几段，'
+                '长时间审校更省力。'))).hint_label
+        layout.addWidget(fonts)
 
-        self.note = QLabel(i18n.tr('没安装的字体会自动回退到界面字体与中文字体。'))
-        self.note.setObjectName("hint")
-        self.note.setWordWrap(True)
-        body.addWidget(self.note)
-
-        self.preview_caption = QLabel(i18n.tr('预览'))
-        style_module.set_text_role(self.preview_caption, "label")
-        body.addWidget(self.preview_caption)
+        card, body = _panel(i18n.tr('预览'))
         self.preview = ReadingPreview()
         self.preview.set_family(self.current_family)
         body.addWidget(self.preview)
+        self.note = QLabel(i18n.tr('没安装的字体会自动回退到界面字体与中文字体。'))
+        self.note.setObjectName("rowHint")
+        self.note.setWordWrap(True)
+        body.addWidget(self.note)
         layout.addWidget(card)
         layout.addStretch(1)
 
