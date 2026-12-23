@@ -14,13 +14,30 @@ always "the source does not contain this token":
   languages, Japanese, Korean, ...) are not judged because the same Latin run
   can be a normal target-language word.
 * Only all-lowercase Latin tokens (letters, optionally followed by digits) are
-  candidates.  Tokens with uppercase letters are treated as proper names or
-  abbreviations and are never reported, even when they are absent from the
-  source.  Tokens shorter than three characters are ignored as well.
+  candidates.  Tokens with uppercase letters (mixed-case fragments such as
+  ``NPs`` or ``NIH``, and abbreviations such as ``NASA``) are treated as proper
+  names or abbreviations and are never reported, even when they are absent from
+  the source; this is a deliberate limitation.  Tokens shorter than three
+  characters are ignored as well.
+* Token recognition covers all Unicode Latin letters, including accented and
+  extended letters, rather than only ASCII.  Both sides are compared after
+  NFKC, curly-quote folding and diacritic stripping, so ``ﬁnal`` matches
+  ``final``, ``o’clock`` matches ``o'clock`` and NFC/NFD spellings agree;
+  German umlauts are also compared with their ``ae``/``oe``/``ue`` spelling.
+  The fragment returned is always the original substring of the target, so
+  ``target_span`` can locate it.
+* Nobiliary/name particles (``van``, ``von``, ``de`` ...) are ignored when they
+  sit directly next to a capitalised Latin word, but standalone they remain
+  ordinary candidates.
+* Quoted passages are masked only when the whole passage is foreign (contains
+  no Han characters).  A dialogue quote containing Chinese text is inspected
+  like ordinary prose, while parentheses, square brackets and book-title marks
+  keep their unconditional masking.
 * Anything already present in the source is allowed, as are preserve-glossary
-  forms, URLs/emails/DOIs/placeholders/citations, HTML/XML tags and entities,
-  quoted or bracketed originals, fenced/inline code, math spans and formula
-  neighbours, and common unit/math-function tokens.
+  forms, a small whitelist of Latin-script loanwords routinely written in
+  Chinese prose, URLs/emails/DOIs/placeholders/citations, HTML/XML tags and
+  entities, fenced/inline code, math spans and formula neighbours, and common
+  unit/math-function tokens.
 
 The result is an ``informational`` finding: it appears in the normal finding
 list for the segment, never calls a model, never rewrites the target and never
@@ -29,15 +46,36 @@ blocks delivery or enters the automatic deterministic repair pass.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+import unicodedata
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import script_leak
 
 _CHINESE_SCRIPTS = frozenset({"han", "bopomofo", "latin"})
 _MIN_TOKEN_LENGTH = 3
 
+#: Every Unicode Latin letter (Basic Latin, Latin-1 Supplement, Latin Extended
+#: A/B/C/D/E, IPA/phonetic extensions, ligatures and fullwidth Latin) plus
+#: combining marks so decomposed (NFD) accented words stay one token.
+_LATIN_LETTERS = (
+    "A-Za-z"
+    "\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02af"
+    "\u0300-\u036f"
+    "\u1d00-\u1d25\u1d62-\u1d65\u1d6b-\u1d77\u1d79-\u1d9a"
+    "\u1e00-\u1eff"
+    "\u2071\u207f\u2090-\u209c"
+    "\u2c60-\u2c7c\u2c7e-\u2c7f"
+    "\ua722-\ua787\ua78b-\ua7ca\ua7d0-\ua7d1\ua7d3"
+    "\ua7d5-\ua7d9\ua7f5-\ua7ff"
+    "\uab30-\uab5a\uab60-\uab68"
+    "\ufb00-\ufb06"
+    "\uff21-\uff3a\uff41-\uff5a"
+    "\U0001df00-\U0001df1e"
+)
+
 _LATIN_TOKEN_RE = re.compile(
-    r"[A-Za-z][A-Za-z0-9]*(?:[_'’\-][A-Za-z0-9]+)*")
+    rf"[{_LATIN_LETTERS}][{_LATIN_LETTERS}0-9]*"
+    rf"(?:[_'’\-][{_LATIN_LETTERS}0-9]+)*")
 
 _TAG_RE = re.compile(r"</?[A-Za-z][^<>]{0,200}>")
 _ENTITY_RE = re.compile(
@@ -65,12 +103,21 @@ _CALL_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_.]*\s*\([^()\n]{0,200}\)")
 _PATH_RE = re.compile(
     r"(?:[A-Za-z]:\\|\.{0,2}/)[A-Za-z0-9_.~%+\-/\\]+")
 
-_QUOTE_PAIRS = (
-    ("「", "」"), ("『", "』"), ("«", "»"), ("“", "”"), ("‘", "’"),
-    ("《", "》"), ("〈", "〉"), ("【", "】"), ("(", ")"), ("（", "）"),
-    ("[", "]"), ("〔", "〕"),
+#: Brackets whose contents are always treated as deliberately kept original
+#: text: parentheses, square brackets and book-title marks.
+_ALWAYS_MASK_PAIRS = (
+    ("《", "》"), ("〈", "〉"), ("【", "】"),
+    ("(", ")"), ("（", "）"), ("[", "]"), ("〔", "〕"),
 )
-_QUOTE_CLOSES = dict(_QUOTE_PAIRS)
+#: Quotation marks: masked only when their content contains no Han character.
+_QUOTE_PAIRS = (
+    ("「", "」"), ("『", "』"), ("«", "»"), ("‹", "›"),
+    ("“", "”"), ("‘", "’"),
+)
+_BRACKET_OPENERS = {
+    opener: (closer, "always") for opener, closer in _ALWAYS_MASK_PAIRS}
+_BRACKET_OPENERS.update({
+    opener: (closer, "quote") for opener, closer in _QUOTE_PAIRS})
 
 _FORMULA_CHARS = frozenset(
     "=+−-×÷^*/≈≠≤≥<>±∑∏√∫∞∂∇"
@@ -96,68 +143,164 @@ _TITLE_TOKENS = frozenset({
     "pp", "ed", "eds", "approx", "al", "univ", "dept",
 })
 
+#: Nobiliary/name particles.  They are ignored only when adjacent to a
+#: capitalised Latin word; standalone they remain ordinary candidates.
+_NAME_PARTICLES = frozenset("""
+van von der den dem de del della di da du des la le bin ibn al el
+dos das do ten ter vom zum zur zu op dei degli delle lo bint abd
+""".split())
+
+#: Common Latin-script loanwords and technical abbreviations that Chinese
+#: written prose routinely keeps as-is.  Inclusion requires that the form is
+#: lexicalised in Chinese writing (not an ordinary English word with a normal
+#: Chinese rendering) and not merely a proper name or brand.  Ordinary English
+#: words such as ``sometimes``, ``because`` or ``the`` never belong here.
+_LATIN_LOANWORD_WHITELIST = frozenset("""
+email app blog vlog wifi web logo emoji demo bug podcast café online offline
+pdf html npm api url vip ppt cpu gpu gdp cpi kpi seo sms gps json xml sql css
+http https jpg png gif mp3 mp4
+""".split())
+
+_QUOTE_FOLD = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+    "\u02bc": "'", "\uff07": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2033": '"',
+})
+_GERMAN_EXPANSION = str.maketrans({
+    "ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss",
+})
+_LATIN_FOLD = str.maketrans({
+    "ø": "o", "æ": "ae", "œ": "oe", "ß": "ss", "đ": "d", "ð": "d",
+    "ł": "l", "Ŀ": "l", "þ": "th", "ħ": "h", "ŧ": "t", "ı": "i",
+    "ĸ": "k", "ŋ": "ng", "ə": "e", "ɐ": "a", "ⱥ": "a", "ƀ": "b",
+    "ɨ": "i", "ʉ": "u", "ɯ": "m", "ɵ": "o", "ɖ": "d", "ɗ": "d",
+    "ɫ": "l", "ɬ": "l", "ɭ": "l", "ǝ": "e",
+})
+
+
+def _fold_latin(text: str, *, german: bool = False) -> str:
+    """Normalise a Latin token for comparison, discarding accents."""
+    value = unicodedata.normalize("NFKC", str(text or ""))
+    value = value.translate(_QUOTE_FOLD).casefold()
+    if german:
+        value = value.translate(_GERMAN_EXPANSION)
+    value = unicodedata.normalize("NFKD", value)
+    value = "".join(
+        character for character in value
+        if not unicodedata.category(character).startswith("M"))
+    return value.translate(_LATIN_FOLD)
+
+
+def _token_keys(token: str) -> Tuple[str, ...]:
+    """Comparison keys for a token: accent-folded form and German expansion."""
+    base = _fold_latin(token)
+    expanded = _fold_latin(token, german=True)
+    if expanded == base:
+        return (base,)
+    return (base, expanded)
+
+
+_WHITELIST_KEYS = frozenset(
+    key for word in _LATIN_LOANWORD_WHITELIST
+    for key in _token_keys(word))
+
+
+def _contains_han(text: str) -> bool:
+    return any(script_leak.script_of(character) == "han"
+               for character in text)
+
 
 def _mask_bracketed(text: str) -> str:
-    """Blank out quoted/bracketed originals without changing string length."""
+    """Blank out kept quoted/bracketed originals without changing length."""
     value = str(text or "")
     paired_double = value.count('"') % 2 == 0
-    stack: List[str] = []
-    output: List[str] = []
-    for character in value:
-        if stack:
-            if character == stack[-1]:
-                stack.pop()
-            output.append(" ")
+    spans: List[Tuple[int, int, str]] = []
+    stack: List[Tuple[str, str, int]] = []
+    for index, character in enumerate(value):
+        if stack and character == stack[-1][0]:
+            _closer, kind, start = stack.pop()
+            spans.append((start, index, kind))
             continue
         if character == '"' and paired_double:
-            stack.append('"')
-            output.append(" ")
+            stack.append(('"', "quote", index))
             continue
-        closer = _QUOTE_CLOSES.get(character)
-        if closer is not None:
-            stack.append(closer)
-            output.append(" ")
+        opener = _BRACKET_OPENERS.get(character)
+        if opener is not None:
+            closer, kind = opener
+            stack.append((closer, kind, index))
             continue
-        output.append(character)
-    return "".join(output)
+    for _closer, kind, start in stack:
+        spans.append((start, len(value), kind))
+    if not spans:
+        return value
+    blank = [False] * len(value)
+    for start, close, kind in spans:
+        if kind == "always":
+            should_mask = True
+        else:
+            should_mask = not _contains_han(value[start + 1:close])
+        if should_mask:
+            end = close + 1 if close < len(value) else len(value)
+            for position in range(start, end):
+                blank[position] = True
+    return "".join(
+        " " if blank[position] else character
+        for position, character in enumerate(value))
 
 
 def _blank(match: re.Match) -> str:
     return " " * len(match.group(0))
 
 
+def _blank_foreign_single_quotes(match: re.Match) -> str:
+    value = match.group(0)
+    if _contains_han(value):
+        return value
+    return " " * len(value)
+
+
 def _masked_target(target: str) -> str:
     value = str(target or "")
     for pattern in (
-            _FENCED_CODE_RE, _CODE_ELEMENT_RE, _INLINE_CODE_RE, _MATH_RE,
-            _SINGLE_QUOTED_RE, _TAG_RE, _ENTITY_RE, _PROTECTED_RE, _PATH_RE,
+            _FENCED_CODE_RE, _CODE_ELEMENT_RE, _INLINE_CODE_RE, _MATH_RE):
+        value = pattern.sub(_blank, value)
+    value = _SINGLE_QUOTED_RE.sub(_blank_foreign_single_quotes, value)
+    for pattern in (
+            _TAG_RE, _ENTITY_RE, _PROTECTED_RE, _PATH_RE,
             _LATEX_COMMAND_RE, _CALL_RE):
         value = pattern.sub(_blank, value)
     return _mask_bracketed(value)
 
 
+def _add_token_keys(tokens: set[str], token: str) -> None:
+    for key in _token_keys(token):
+        tokens.add(key)
+        if key.endswith("'s"):
+            tokens.add(key[:-2])
+
+
 def _source_tokens(source: str) -> set[str]:
     tokens: set[str] = set()
     for match in _LATIN_TOKEN_RE.finditer(str(source or "")):
-        token = match.group(0).casefold()
-        tokens.add(token)
-        if token.endswith("'s") or token.endswith("’s"):
-            tokens.add(token[:-2])
+        _add_token_keys(tokens, match.group(0))
     return tokens
 
 
-def _in_source(token: str, tokens: set[str]) -> bool:
-    key = token.casefold()
+def _key_in_source(key: str, tokens: set[str]) -> bool:
     if key in tokens:
         return True
-    if key.endswith(("'s", "’s")) and key[:-2] in tokens:
+    if key.endswith("'s") and key[:-2] in tokens:
         return True
-    if key + "s" in tokens or key + "'s" in tokens or key + "’s" in tokens:
+    if key + "s" in tokens or key + "'s" in tokens:
         return True
     if key.endswith("s") and key[:-1] in tokens:
         return True
-    parts = [part for part in re.split(r"[-_'’]", key) if part]
+    parts = [part for part in re.split(r"[-_']", key) if part]
     return len(parts) > 1 and all(part in tokens for part in parts)
+
+
+def _in_source(keys: Tuple[str, ...], tokens: set[str]) -> bool:
+    return any(_key_in_source(key, tokens) for key in keys)
 
 
 def _glossary_tokens(glossary: Optional[Iterable[Any]]) -> set[str]:
@@ -170,17 +313,15 @@ def _glossary_tokens(glossary: Optional[Iterable[Any]]) -> set[str]:
         for key in ("source", "target", "preferred", "proposed_target"):
             value = entry.get(key)
             if isinstance(value, str):
-                tokens.update(
-                    match.group(0).casefold()
-                    for match in _LATIN_TOKEN_RE.finditer(value))
+                for match in _LATIN_TOKEN_RE.finditer(value):
+                    _add_token_keys(tokens, match.group(0))
         for key in ("forms", "source_forms", "aliases"):
             values = entry.get(key)
             if isinstance(values, (list, tuple, set)):
                 for value in values:
                     if isinstance(value, str):
-                        tokens.update(
-                            match.group(0).casefold()
-                            for match in _LATIN_TOKEN_RE.finditer(value))
+                        for match in _LATIN_TOKEN_RE.finditer(value):
+                            _add_token_keys(tokens, match.group(0))
     return tokens
 
 
@@ -194,6 +335,30 @@ def _adjacent_to_formula(text: str, start: int, end: int) -> bool:
     if left >= 0 and text[left] in _FORMULA_CHARS:
         return True
     return right < len(text) and text[right] in _FORMULA_CHARS
+
+
+def _adjacent_to_capitalized_latin(
+        masked: str, matches: Sequence[re.Match], index: int) -> bool:
+    """True when the token touches a capitalised Latin word, possibly across
+    other lowercase name particles (``van``, ``der``)."""
+    for step in (-1, 1):
+        previous = index
+        neighbour = index + step
+        while 0 <= neighbour < len(matches):
+            left, right = (
+                (previous, neighbour) if previous < neighbour
+                else (neighbour, previous))
+            gap = masked[matches[left].end():matches[right].start()]
+            if any(character.isalnum() for character in gap):
+                break
+            word = matches[neighbour].group(0)
+            if word[:1].isupper():
+                return True
+            if word.casefold() not in _NAME_PARTICLES:
+                break
+            previous = neighbour
+            neighbour += step
+    return False
 
 
 def chinese_target(target_lang: str) -> bool:
@@ -223,26 +388,34 @@ def foreign_fragments(
     source_tokens = _source_tokens(src)
     allowed = _glossary_tokens(glossary)
     masked = _masked_target(tgt)
+    matches = list(_LATIN_TOKEN_RE.finditer(masked))
     found: List[str] = []
     seen: set[str] = set()
-    for match in _LATIN_TOKEN_RE.finditer(masked):
+    for index, match in enumerate(matches):
         token = match.group(0)
-        key = token.casefold()
-        if key in seen:
-            continue
         if len(token) < _MIN_TOKEN_LENGTH:
             continue
-        # Proper names, abbreviations and brands keep at least one uppercase
-        # letter; only lowercase fragments are treated as garble candidates.
+        # Mixed-case tokens (proper names, abbreviations, NPs/NIH) are a
+        # documented blind spot; only lowercase fragments are candidates.
         if token != token.lower():
             continue
         if "_" in token:
             continue
-        if key in _UNIT_TOKENS or key in _TITLE_TOKENS or key in allowed:
+        keys = _token_keys(token)
+        key = keys[0]
+        if any(item in _WHITELIST_KEYS for item in keys):
             continue
-        if _in_source(token, source_tokens):
+        if (key in _UNIT_TOKENS or key in _TITLE_TOKENS
+                or any(item in allowed for item in keys)):
+            continue
+        if (key in _NAME_PARTICLES
+                and _adjacent_to_capitalized_latin(masked, matches, index)):
+            continue
+        if _in_source(keys, source_tokens):
             continue
         if _adjacent_to_formula(masked, match.start(), match.end()):
+            continue
+        if key in seen:
             continue
         seen.add(key)
         found.append(token)

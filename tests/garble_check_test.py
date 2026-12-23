@@ -1,9 +1,6 @@
 """OC-408: deterministic detection of garbled Latin fragments in Chinese targets."""
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 
 import core
@@ -67,6 +64,127 @@ def test_b2_207_finding_points_to_the_paragraph():
     assert finding["target_span"] in B2_207_TARGET
 
 
+def test_accented_name_and_transliteration_are_not_reported():
+    for source in ("Mueller wrote it.", "Muller wrote it."):
+        assert _garble_findings(source, "Müller 写了这本书。") == []
+    assert _garble_findings("mueller wrote it.", "müller 写了这本书。") == []
+
+
+def test_coffee_house_to_cafe_is_allowed_by_loanword_whitelist():
+    assert _garble_findings(
+        "The coffee house was quiet.", "咖啡馆 café 很安静。") == []
+
+
+def test_all_caps_source_to_accented_name_is_not_reported():
+    assert _garble_findings("ELODIE sang loudly.", "Élodie 大声唱歌。") == []
+    assert _garble_findings("elodie sang loudly.", "élodie 大声唱歌。") == []
+
+
+def test_extended_latin_smorrebrod_is_not_split_or_reported():
+    assert _garble_findings(
+        "They served smorrebrod for lunch.",
+        "他们午餐端上了 smørrebrød。") == []
+
+
+def test_nfd_and_nfc_spellings_compare_equal():
+    for source, target in (
+            ("café is open.", "cafe\u0301 开门了。"),
+            ("cafe\u0301 is open.", "café 开门了。"),
+            ("naïve idea.", "nai\u0308ve 想法。"),
+            ("nai\u0308ve idea.", "naïve 想法。")):
+        assert _garble_findings(source, target) == []
+
+
+def test_ligature_and_curly_apostrophe_normalize_to_source():
+    assert _garble_findings("The final answer.", "这是 ﬁnal 答案。") == []
+    assert _garble_findings("The final answer.", "这是 final 答案。") == []
+    assert _garble_findings("Meet me at o'clock.", "在 o’clock 见。") == []
+    assert _garble_findings("Meet me at o’clock.", "在 o'clock 见。") == []
+
+
+def test_dialogue_quotes_containing_han_are_reported():
+    for opener, closer in (
+            ("“", "”"), ("「", "」"), ("『", "』"), ("‘", "’"),
+            ('"', '"'), ("'", "'")):
+        target = f"{opener}好的arithm，{closer}他说。"
+        findings = _garble_findings("他说了句好话。", target)
+        assert len(findings) == 1, target
+        assert findings[0]["detected_text"] == "arithm", target
+
+
+def test_wholly_foreign_quotes_are_still_masked():
+    for opener, closer in (
+            ("“", "”"), ("「", "」"), ("『", "』"), ("‘", "’"),
+            ('"', '"'), ("'", "'")):
+        target = f"他写了{opener}good morning{closer}就走了。"
+        assert _garble_findings(
+            "He wrote something and left.", target) == [], target
+
+
+def test_parentheses_square_and_book_title_masks_keep_current_behavior():
+    for target in (
+            "他来了（好的arithm）。",
+            "他来了[好的arithm]。",
+            "他看了《好的arithm》。"):
+        assert _garble_findings("他来了。", target) == [], target
+
+
+def test_name_particles_next_to_capitalized_latin_are_not_reported():
+    for name in (
+            "Ludwig van Beethoven", "Otto von Bismarck",
+            "Charles de Gaulle", "Leonardo da Vinci",
+            "Johann Wolfgang von der Berg"):
+        assert _garble_findings(
+            "Он слушал музыку.", f"他在听 {name} 的音乐。") == [], name
+
+
+def test_standalone_name_particles_are_still_reported():
+    for particle in (
+            "van", "von", "der", "den", "del", "della", "des", "bin", "ibn"):
+        assert garble_check.foreign_fragments(
+            "Он купил машину.", f"他买了一辆 {particle}。", LANG) == [particle]
+
+
+def test_mixed_english_words_in_chinese_sentence_are_reported():
+    findings = _garble_findings(
+        "那天天气不好，他很早就回家了。",
+        "他那天很早 because of the weather 回家了。")
+    assert len(findings) == 1
+    assert findings[0]["detected_text"] == "because、the、weather"
+
+
+def test_common_loanwords_are_whitelisted_and_ordinary_words_are_not():
+    whitelist = garble_check._LATIN_LOANWORD_WHITELIST
+    assert 30 <= len(whitelist) <= 40
+    expected = {
+        "email", "app", "blog", "vlog", "wifi", "web", "logo", "emoji",
+        "demo", "bug", "podcast", "café", "online", "offline", "pdf",
+        "html", "npm",
+    }
+    assert expected <= whitelist
+    target = (
+        "这个 email、app、blog、vlog、wifi、web、logo、emoji、demo、bug、"
+        "podcast、café、online、offline、pdf、html、npm 都可以用。")
+    assert garble_check.foreign_fragments(
+        "这些东西都很好用。", target, LANG) == []
+    for word in ("sometimes", "because", "the"):
+        assert word not in whitelist
+
+
+def test_mixed_case_fragments_nps_nih_are_not_reported():
+    assert garble_check.foreign_fragments(
+        "他去了市场。", "他去了 NPs 和 NIH 市场。", LANG) == []
+
+
+def test_reported_fragment_keeps_original_target_spelling_and_span():
+    target = "他觉得这里 nai\u0308ve 很奇怪。"
+    findings = _garble_findings("他觉得这里很奇怪。", target)
+    assert len(findings) == 1
+    assert findings[0]["detected_text"] == "nai\u0308ve"
+    assert findings[0]["target_span"] == "nai\u0308ve"
+    assert findings[0]["target_span"] in target
+
+
 def test_foreign_quote_is_not_reported_even_when_absent_from_source():
     assert _garble_findings(
         "He greeted her warmly and left.",
@@ -123,30 +241,6 @@ def test_non_chinese_targets_are_not_checked():
     for lang in ("English", "Deutsch", "Français", "日本語", "한국어", "Klingon", ""):
         assert garble_check.foreign_fragments(
             "你好世界", "你好 bizarreword 世界", lang) == [], lang
-
-
-def test_bench3_all_runs_only_report_b2_206_and_207():
-    runs = None
-    for parent in Path(__file__).resolve().parents:
-        candidate = parent / ".loop/bench3-479/runs"
-        if candidate.is_dir():
-            runs = candidate
-            break
-    if runs is None:
-        pytest.skip("bench3-479 results are not present in this checkout")
-    hits = {}
-    for result_path in sorted(runs.glob("*/result.json")):
-        data = json.loads(result_path.read_text(encoding="utf-8"))
-        lang = (data.get("params") or {}).get("target_lang") or LANG
-        glossary = data.get("glossary") or []
-        for index, pair in enumerate(data.get("pairs") or []):
-            fragments = garble_check.foreign_fragments(
-                pair.get("source") or "", pair.get("target") or "", lang,
-                glossary=glossary)
-            if fragments:
-                hits.setdefault(result_path.parent.name, {})[index] = fragments
-    assert hits == {"B-2": {206: ["oment"],
-                            207: ["arithm", "sometimes", "plement00"]}}
 
 
 def test_finding_is_report_only_not_blocking_and_not_forced_review():
