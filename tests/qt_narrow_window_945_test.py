@@ -19,6 +19,7 @@ from folith.qt import i18n, stage as stage_model, style, workbench_footer  # noq
 from folith.qt.setup_panel import TaskSetupPanel  # noqa: E402
 from folith.qt.workbench_header import WorkbenchHeader  # noqa: E402
 from tests.qt_review_layout_a11y_test import _item, _panel  # noqa: E402
+from tests.qt_workbench_layout_test import make  # noqa: E402,F401
 
 LANGS = ("zh-CN", "en", "ar", "de", "es", "fr", "ru")
 
@@ -71,8 +72,7 @@ def test_the_word_count_switches_to_a_shorter_sentence_instead_of_being_cut(app,
     label.close()
 
 
-def test_only_the_word_count_gives_way_in_the_footer(app):
-    """旁边的待处理数和保存状态保持完整。"""
+def _bar(app):
     class Bench:
         job_id, _save_status, _dirty, _draft_count = "", "", False, 0
 
@@ -80,19 +80,92 @@ def test_only_the_word_count_gives_way_in_the_footer(app):
 
     bench = Bench()
     bar = workbench_footer.build(bench)
-    total, others = bench.word_total_label, (bench.word_pending_label, bench.save_state_label)
-    total.setText("原文 12,462 词 · 已译 100% · 已审校 36%", "已译 100% · 已审校 36%", "已译 100%")
-    others[0].setText("还有 2 个问题待处理")
-    others[1].setText("有未提交草稿")
+    bench.word_total_label.setText("原文 12,462 词 · 已译 100% · 已审校 36%",
+                                   "已译 100% · 已审校 36%", "已译 100%")
+    bench.word_pending_label.setText("还有 12 个问题待处理")
+    bench.save_state_label.setText("有未提交草稿")
     bar.show()
-    bar.resize(bar.sizeHint().width() - total.sizeHint().width() // 3, bar.height())
     _settle(app)
-    assert total.width() < total.sizeHint().width()
-    assert total.shown() != total.text()
-    for label in others:
-        assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
-        assert label.shown() == label.text()
+    margins, gaps = bar.layout().contentsMargins(), 2 * bar.layout().spacing()
+    return (bar, margins.left() + margins.right() + gaps, bench.word_total_label,
+            bench.word_pending_label, bench.save_state_label)
+
+
+def test_the_word_count_gives_way_first_then_the_longer_status(app):
+    bar, chrome, total, pending, saved = _bar(app)
+    full = pending.sizeHint().width() + saved.sizeHint().width()
+
+    def at(width: int) -> list[str]:
+        bar.resize(chrome + width, bar.height())
+        _settle(app)
+        assert max(total.geometry().right(), pending.geometry().right()) <= bar.width()
+        assert total.width() + pending.width() + saved.width() <= width
+        return [label.shown() for label in (total, pending, saved)]
+
+    whole = [total.text(), pending.text(), saved.text()]
+    assert at(full + total.sizeHint().width() + 40) == whole
+    # 字数刚好只剩最短的一句，另外两段仍完整。
+    assert at(full + total.least()) == ["已译 100%", *whole[1:]]
+    # 再窄：长的那段省略，短的仍完整，字数还在。
+    shown = at(full + total.least() - 20)
+    assert shown[0] == "已译 100%" and shown[1].endswith("…") and shown[2] == whole[2]
+    assert pending.toolTip() == whole[1]
+    # 极窄也都还看得见。
+    assert all(at(total.least() * 3))
+    assert at(full + total.sizeHint().width() + 40) == whole, "拉宽后都要回来"
     bar.close()
+
+
+def _ink(label) -> tuple[int, int]:
+    """文字实际画到的最左和最右一列。"""
+    image = label.grab().toImage()
+    paper, ratio = image.pixelColor(0, 0), image.devicePixelRatio()
+    columns = [x for x in range(image.width())
+               if any(image.pixelColor(x, y) != paper for y in range(image.height()))]
+    return round(columns[0] / ratio), round(columns[-1] / ratio)
+
+
+@pytest.mark.parametrize("language", LANGS)
+def test_footer_texts_stay_inside_their_labels_in_the_narrowest_workbench(make, app, language):  # noqa: F811
+    view = make(language, width=720)
+    assert view.width() == 720
+    view.word_pending_label.setText(i18n.tr('还有 {v0} 个问题待处理', v0=12))
+    view.save_state_label.setText(i18n.tr('有未提交草稿'))
+    _settle(app)
+    for label in (view.word_total_label, view.word_pending_label, view.save_state_label):
+        shown, room = label.shown(), label.width()
+        assert shown and label.fontMetrics().horizontalAdvance(shown) <= room, (shown, room)
+        if shown != label.text():
+            assert label.toolTip() == label.text(), "没写全时，完整的一句在悬停提示里"
+
+
+@pytest.mark.parametrize("language", ("zh-CN", "en", "ar"))
+def test_footer_text_starts_at_the_reading_side_of_a_wide_label(app, language):
+    """标签比文字宽时，从右到左的界面靠右画，其余靠左。"""
+    _speak(app, language)
+    label = workbench_footer.FooterText()
+    label.setText(i18n.tr('有未提交草稿'))
+    label.resize(label.width_of(label.text()) + 60, 36)
+    label.show()
+    _settle(app)
+    left, right = _ink(label)
+    blank = (left, label.width() - 1 - right)
+    start, end = reversed(blank) if language == "ar" else blank
+    assert start <= 4 and end >= 50, blank
+    label.close()
+
+
+def test_a_cut_off_status_can_be_read_in_full_from_its_tooltip(app):
+    label = workbench_footer.FooterText()
+    label.setText("保存失败：磁盘空间不足，请清理后重试")
+    label.show()
+    label.resize(60, 36)
+    _settle(app)
+    assert label.shown().endswith("…") and label.toolTip() == label.text()
+    label.resize(label.width_of(label.text()), 36)
+    _settle(app)
+    assert (label.shown(), label.toolTip()) == (label.text(), "")
+    label.close()
 
 
 # ---- 顶栏 ---------------------------------------------------------------------
