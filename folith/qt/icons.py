@@ -334,7 +334,10 @@ def render(name: str, width: int, height: int, color: str | QColor, *,
         image.fill(Qt.GlobalColor.transparent)
         painter = QPainter(image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.scale(width / _GRID, height / _GRID)
+        # 画框不是正方形时图形居中、不拉伸（按钮用较宽的画框给文字留间距）。
+        side = min(width, height)
+        painter.translate((width - side) / 2, (height - side) / 2)
+        painter.scale(side / _GRID, side / _GRID)
         if duotone and not closed.isEmpty():
             wash = QColor(qcolor)
             wash.setAlphaF(min(1.0, wash.alphaF() * DUOTONE_ALPHA))
@@ -462,13 +465,17 @@ def icon(name: str, size: int = 16, color: str | QColor = "text-secondary", *,
 
 
 def pixmap(name: str, size: int = 16, color: str | QColor = "text-secondary",
-           *, stroke: float | None = None, duotone: bool = False) -> QPixmap:
+           *, stroke: float | None = None, duotone: bool = False,
+           dpr: float = 1.0) -> QPixmap:
     """画出一个**当下**颜色的图标（静态，不随主题更新）。
 
     只用于"当场就画进别的东西里"的场合（委托 ``paint``、自绘控件的 ``paintEvent``）。
     要放在界面上长期显示的图标，用 :func:`icon` 或 :class:`IconLabel`。
+    ``size`` 是逻辑像素；``dpr`` 传控件的 ``devicePixelRatioF()``，否则高清屏上发虚。
     """
-    return render(name, size, size, resolve_color(color), duotone=duotone, stroke=stroke)
+    side = max(1, round(size * dpr))
+    return render(name, side, side, resolve_color(color), duotone=duotone, stroke=stroke,
+                  dpr=dpr)
 
 
 class IconLabel(QWidget):

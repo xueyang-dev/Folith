@@ -44,7 +44,7 @@ TIPS = {
     "translate": ("翻译进行中", "点这里查看运行记录：每一批译到哪里、在等什么、有没有出错。"),
     "check": ("有需要处理的问题", "黄色是建议处理，红色会挡住交付。点开逐条处理，点段号可以跳过去改。"),
     "pdf": ("对照原页", "PDF 任务可以在左侧展开原页，选中的段落会自动翻到对应位置并高亮（{v0}）。"),
-    "deliver": ("冻结交付", "冻结之后的交付快照不可修改；之后再改译文，需要重新冻结一个新版本。"),
+    "deliver": ("生成交付", "交付之后，这一版就不能再改了；以后再改译文，需要再生成新的一版。"),
 }
 
 
@@ -209,7 +209,7 @@ class WelcomeDialog(QDialog):
         for icon, title, text in (
                 ("upload", '导入文档', 'PDF、Word、EPUB、TXT、Markdown；扫描件由视觉模型读成正文。'),
                 ("sparkles", 'AI 翻译与审校', '按全文理解与术语翻译，再独立审校，把需要你看的地方标出来。'),
-                ("check-circle", '你确认后交付', '逐段确认或修改，冻结一个不可修改的交付快照。')):
+                ("check-circle", '你确认后交付', '逐段确认或修改，生成一份不可修改的交付版本。')):
             card = style_module.Card()
             inner = QVBoxLayout(card)
             inner.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["md"],

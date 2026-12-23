@@ -1210,7 +1210,7 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                          if int(m.get("snapshot_version") or 0) == wanted), None)
         if manifest is None:
             raise _fail("export_not_ready", f"找不到 v{wanted} 的冻结交付快照。",
-                        hint="先用桌面端冻结交付版本，再导出。")
+                        hint="先在桌面端生成交付，再导出。")
         selection = (snapshot_format_selection(
             state, job_id, wanted, formats, manifest.get("assets") or [])
             if formats is not None else None)
@@ -1231,7 +1231,7 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                 built[_filename(source_name, name)] = data
         if missing or corrupt:
             raise _fail("export_not_ready", f"交付快照{'缺少文件' if missing else '校验失败'}：" + "、".join(missing or corrupt),
-                        hint="重新冻结交付后再导出。")
+                        hint="重新生成交付后再导出。")
         planned = sorted(built.items())
     conflicts = sorted(n for n, _ in planned if (destination / n).exists())
     if conflicts and not dry_run:

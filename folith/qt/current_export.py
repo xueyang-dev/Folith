@@ -279,7 +279,7 @@ class _ExportCopy(QObject):
 
     def _show_success(self, result: dict) -> None:
         written = result.get("written") or []
-        message = i18n.tr('已导出 {v0} 个文件到 {v1}（未冻结交付，仅供查看）。',
+        message = i18n.tr('已导出 {v0} 个文件到 {v1}（还没交付，仅供查看）。',
                           v0=len(written), v1=self.target)
         if result.get("changed"):
             message += i18n.tr('导出期间译文有改动，本次导出的是开始导出时的版本。')

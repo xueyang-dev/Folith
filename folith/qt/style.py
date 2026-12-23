@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame,
                                QLabel, QPushButton, QRadioButton, QSizePolicy,
                                QStatusBar, QStyledItemDelegate, QWidget)
 
-from . import i18n, library_style
+from . import button_style, delivery_style, i18n, library_style
 from . import theme as theme_module
 from .flow_layout import FlowRow
 
@@ -35,24 +35,18 @@ CHIP_TONES = {
     "pdf": ("danger-soft", "danger"),
 }
 
-#: 格式标签的语义色调：**唯一来源**（交付面板的文件标签与准备页的矩阵/芯片共用）。
-#: QSS 里按 ``formatBadge[format="<tone>"]`` 取底色，另见 ``delivery_summary``。
+#: 格式 → 固定的颜色家族（``theme_tokens`` 的 ``format-<家族>-fill/ink/soft``）。
+#: **唯一来源**：缩略图、格式标签、准备页的矩阵都从这里取；不随强调色变。
 FORMAT_TONES: dict[str, str] = {
-    "DOCX": "accent",     # 蓝
-    "PDF": "danger",      # 红
-    "EPUB": "info",       # 冷色（现调色板没有青色 token，见 #759 的说明）
-    "XLSX": "success",    # 绿
-    "TBX": "info",        # 紫（info 的紫罗兰）
-    "TMX": "accent",      # 蓝
-    "JSON": "warning",    # 橙
-    "JSONL": "warning",   # 橙
-    "CSV": "success", "ZIP": "muted", "MD": "muted",
+    "DOCX": "doc", "TMX": "doc", "PDF": "pdf", "EPUB": "book", "TBX": "book",
+    "XLSX": "sheet", "CSV": "sheet", "JSON": "data", "JSONL": "data",
+    "ZIP": "other", "MD": "other",
 }
 
 
 def format_tone(name: str) -> str:
-    """格式名 -> 语义色调；未知格式用 muted。"""
-    return FORMAT_TONES.get(str(name or "").strip().upper(), "muted")
+    """格式名 -> 颜色家族；未知格式用灰色。"""
+    return FORMAT_TONES.get(str(name or "").strip().upper(), "other")
 
 
 def format_badge(text: str = "", parent=None) -> "QLabel":
@@ -118,12 +112,6 @@ QTableWidget, QListWidget, QTreeWidget, QTableView#segmentGrid {{
     border-radius: 0;
     alternate-background-color: transparent;
 }}
-/* 按下 = 比静止更深一档（macOS 的 push button 是"按下去"，不是"变蓝"）；
-   带 kind 属性的按钮（primary / plain / danger）各自保留自己的按下态。 */
-QPushButton:pressed {{ background: {t['bg-surface-sunken']}; }}
-/* 悬停用**不透明**的浮起面：bg-hover 是半透明白，铺在页面上只抬 4 级亮度，
-   按钮的悬停会几乎看不出来；而带 id 的按钮各有自己的 :hover，不受这条影响。 */
-QPushButton:hover {{ background: {t['bg-surface-raised']}; }}
 /* 选中：``::item:selected`` 的背景在本机会被 Qt 画三遍 —— 走 ``super().paint()``
    的委托（``RowDelegate``）里，QSS 规则一遍、基样式一遍，再叠上
    ``selection-background-color`` 一遍。token 写 ``.18``，**真实窗口里渲出来的
@@ -353,69 +341,6 @@ QFrame#onboardingChoice:hover, QFrame#onboardingChoice:focus {{ border-color: {t
 QFrame#onboardingChoice:disabled {{ background: transparent; border-color: {t['border-faint']}; }}
 QFrame#onboardingChoice QLabel {{ background: transparent; }}
 QLabel#link {{ color: {t['accent']}; font-weight: 600; }}
-/* ================= 交付工作区 ================= */
-/* 顶部成果身份：标题 + 冻结版本芯片 + 文件名 + 统计行（文件数 / 总大小 / 交付时间）。
-   统计与状态同源（冻结快照的 manifest），这里只负责字号层级，不画彩底。 */
-QLabel#deliveryTitle {{ font-size: {f['display']}px; font-weight: 700; color: {t['text-primary']}; }}
-QLabel#deliveryDocName {{ font-size: {f['card']}px; color: {t['text-secondary']}; }}
-QLabel#deliveryMeta {{ font-size: {f['footnote']}px; color: {t['text-secondary']}; }}
-QFrame#deliveryMetaDivider {{ background: {t['border-hairline']}; border: none;
-    min-width: 1px; max-width: 1px; }}
-/* 内容分组：扁平的一张面，只有发丝线，没有投影——参考图的文件列表就是这种分层。 */
-QFrame#deliveryGroup {{
-    background: {t['bg-surface']};
-    border: 1px solid {t['border-subtle']};
-    border-radius: {r['md']}px;
-}}
-QLabel#deliveryGroupTitle {{ font-size: {f['card']}px; font-weight: 600; color: {t['text-primary']}; }}
-QLabel#deliveryGroupHint {{ font-size: {f['footnote']}px; color: {t['text-secondary']}; }}
-/* 分组图标：浅色圆角方块 + 语义色图标；色调只表达"成果类别"，不是状态。 */
-QFrame#deliveryTile {{ background: {t['accent-soft']}; border: none;
-    border-radius: {r['md']}px; }}
-QFrame#deliveryTile[tone="bilingual"] {{ background: {t['info-soft']}; }}
-QFrame#deliveryTile[tone="terms"] {{ background: {t['success-soft']}; }}
-QFrame#deliveryTile[tone="technical"] {{ background: {t['bg-surface-sunken']}; }}
-/* 格式标签：按格式取色，同一个格式在整页里永远同一个颜色与宽度。 */
-/* 冻结版本芯片：浅绿底 + 绿字 + 勾选图标（图标在控件里，不只靠颜色）。 */
-QFrame#frozenPill {{
-    background: {t['success-soft']};
-    border: 1px solid {t['border-hairline']};
-    border-radius: {r['md']}px;
-}}
-QLabel#frozenPillText {{ font-size: {f['footnote']}px; font-weight: 600;
-    color: {t['success']}; background: transparent; }}
-QLabel#formatBadge {{ font-size: {f['micro']}px; font-weight: 600;
-    background: {t['bg-surface-sunken']}; color: {t['text-secondary']};
-    border: 1px solid {t['border-hairline']}; border-radius: {r['sm']}px;
-    padding: 1px 6px; }}
-QLabel#formatBadge[format="accent"] {{ background: {t['accent-soft']}; color: {t['accent']}; }}
-QLabel#formatBadge[format="success"] {{ background: {t['success-soft']}; color: {t['success']}; }}
-QLabel#formatBadge[format="warning"] {{ background: {t['warning-soft']}; color: {t['warning']}; }}
-QLabel#formatBadge[format="info"] {{ background: {t['info-soft']}; color: {t['info']}; }}
-QLabel#formatBadge[format="muted"] {{ background: {t['bg-surface-sunken']}; color: {t['text-secondary']}; }}
-QLabel#formatBadge[format="danger"] {{ background: {t['danger-soft']}; color: {t['danger']}; }}
-/* 文件行：只有悬停才浮一点底色；行与行之间是一条发丝线，不是独立卡片。 */
-QFrame#deliveryFileRow {{ background: transparent; border: none;
-    border-radius: {r['sm']}px; }}
-QFrame#deliveryFileRow[hover="true"] {{ background: {t['bg-hover']}; }}
-QLabel#deliveryFileName {{ font-size: {f['body']}px; color: {t['text-primary']}; }}
-QLabel#deliveryFileName[missing="true"] {{ color: {t['text-secondary']}; }}
-QLabel#deliveryFileSize {{ font-size: {f['footnote']}px; color: {t['text-muted']}; }}
-QLabel#deliveryFileSize[missing="true"] {{ color: {t['danger']}; font-weight: 600; }}
-QFrame#deliveryHairline, QFrame#deliveryDivider {{
-    background: {t['border-hairline']}; border: none;
-}}
-/* 技术附件：低视觉权重的一块（浅底、无投影），展开后才与内容分组同亮度。 */
-QFrame#deliveryTechnical {{
-    background: {t['bg-surface-subtle']};
-    border: 1px solid {t['border-hairline']};
-    border-radius: {r['md']}px;
-}}
-QFrame#deliveryTechnical[open="true"] {{ background: {t['bg-surface']}; }}
-QFrame#deliveryTechnicalHeader {{ background: transparent; border: none;
-    border-radius: {r['md']}px; }}
-QFrame#deliveryTechnicalHeader[hover="true"] {{ background: {t['bg-hover']}; }}
-QFrame#deliveryTechnicalHeader:focus {{ border: 1px solid {t['accent-border']}; }}
 /* 图标按钮挂菜单时不画系统下拉箭头（菜单由点击打开，不另开一个小三角热区）。 */
 QPushButton#iconButton::menu-indicator, QToolButton#iconButton::menu-indicator {{
     image: none; width: 0px;
@@ -843,25 +768,7 @@ QLabel#countBadge {{
 QToolButton#roundButton[check="warning"] QLabel#countBadge {{ background: {t['warning']}; }}
 
 /* ================= 按钮 ================= */
-QPushButton {{
-    background: {t['control-bg']};
-    color: {t['text-primary']};
-    border: 1px solid {t['control-border']};
-    border-radius: {r['md']}px;
-    padding: {sp['xs']}px {sp['md'] + 2}px;
-    min-height: {box('md', pad_y=sp['xs'])}px;
-    font-weight: 500;
-}}
-QPushButton:hover {{ background: {t['bg-hover']}; border-color: {t['border-strong']}; }}
-QPushButton:pressed {{ background: {t['bg-selected']}; }}
-QPushButton:focus {{ border-color: {t['accent']}; }}
-/* 禁用态**没有填充**：可以点的按钮才有一块"面"，不可点的只剩灰字与一道极淡的
-   轮廓。以前禁用是 bg-surface-sunken（#f2f4f7）的实底，压在页面上比可用的白按钮
-   更有分量，可点性被读反（F7，2026-11-04 审查）。 */
-QPushButton:disabled {{
-    background: transparent; color: {t['disabled-ink']};
-    border-color: {t['border-faint']};
-}}
+{button_style.rules(t, control_box=box)}
 /* 展开行的原文浮层：看起来就是表格里的字，只是可以选中 */
 QPlainTextEdit#inlineSource {{
     background: transparent; border: none; padding: 0; color: {t['text-primary']};
@@ -980,55 +887,6 @@ QPushButton#iconButton:hover {{ background: {t['bg-hover']}; color: {t['text-pri
 QPushButton#iconButton:focus {{ border-color: {t['accent']}; }}
 QPushButton#iconButton:checked {{ background: {t['accent-soft']}; color: {t['brand-ink']}; }}
 
-/* 按钮只有 4 种 × 2 尺寸（设计审校 40 号第三节），用 ``set_button(button, kind, small=)``
-   设定；不再按"放在哪里"另起 objectName（以前有 inspectorPrimary / panelPrimary /
-   heroAction / primaryAction 四个名字表达同一件事）。
-   * secondary（默认，不设 kind 也是它）：描边控件面；
-   * primary：实心强调色，一屏最多一个；
-   * plain：无框、强调色文字，悬停才浮出底色（原来的链接按钮与幽灵按钮）；
-   * danger：描边 + 危险色文字，悬停浮出浅红（macOS 的破坏性按钮也是红字）。
-   small：26px 高、12px 字，给检查器、分组行里的紧凑操作。
-   ⚠️ 每种的 :hover / :pressed / :disabled 都要显式写：属性选择器与伪类同权重，
-   平手时取后出现的那条。 */
-QPushButton[kind="primary"] {{
-    background: {t['accent-fill']}; color: {t['text-on-accent']};
-    border: 1px solid {t['accent-fill']}; font-weight: 600;
-}}
-QPushButton[kind="primary"]:hover {{ background: {t['accent-fill-hover']}; border-color: {t['accent-fill-hover']}; }}
-QPushButton[kind="primary"]:pressed {{ background: {t['accent-fill-active']}; border-color: {t['accent-fill-active']}; }}
-QPushButton[kind="primary"]:focus {{ border-color: {t['focus-ring']}; }}
-QPushButton[kind="primary"]:disabled {{
-    background: transparent; color: {t['disabled-ink']}; border-color: {t['border-faint']};
-}}
-QPushButton[kind="plain"] {{
-    background: transparent; border-color: transparent; color: {t['accent']}; font-weight: 600;
-}}
-QPushButton[kind="plain"]:hover {{ background: {t['bg-hover']}; border-color: transparent; color: {t['accent-hover']}; }}
-QPushButton[kind="plain"]:pressed {{ background: {t['bg-selected']}; }}
-QPushButton[kind="plain"]:focus {{ border-color: {t['accent']}; }}
-QPushButton[kind="plain"]:checked {{ color: {t['text-muted']}; }}
-QPushButton[kind="plain"]:disabled {{ background: transparent; border-color: transparent; color: {t['disabled-ink']}; }}
-QToolButton[kind="plain"] {{
-  background: transparent; border: 1px solid transparent; border-radius: 6px;
-  color: {t['accent']}; font-weight: 600; padding: 0 8px;
-}}
-QToolButton[kind="plain"]:hover {{ background: {t['bg-hover']}; color: {t['accent-hover']}; }}
-QToolButton[kind="plain"]:pressed, QToolButton[kind="plain"]:open {{ background: {t['bg-selected']}; }}
-QToolButton[kind="plain"]:disabled {{ color: {t['disabled-ink']}; }}
-QToolButton[kind="plain"]::menu-indicator {{ image: none; width: 0; }}
-QPushButton[kind="danger"] {{ color: {t['danger']}; }}
-QPushButton[kind="danger"]:hover {{ background: {t['danger-soft']}; border-color: {t['danger']}; }}
-QPushButton[kind="danger"]:pressed {{ background: {t['danger-soft']}; }}
-QPushButton[kind="danger"]:disabled {{
-    background: transparent; color: {t['disabled-ink']}; border-color: {t['border-faint']};
-}}
-QPushButton[small="true"] {{
-    padding: {sp['xxs']}px {sp['sm'] + 2}px;
-    min-height: {box('sm', pad_y=sp['xxs'])}px;
-    font-size: {f['label']}px;
-}}
-QPushButton[small="true"]::menu-indicator {{ image: none; width: 0px; }}
-
 /* 分段控件（全部 / 待审校 / 已审校） */
 QFrame#segmentTrack {{
     background: {t['bg-surface-sunken']};
@@ -1110,14 +968,14 @@ QPushButton#segmentOffscreenHint:hover {{
 }}
 
 /* #765: 段落操作末端的「更多」must look like the buttons beside it, not bare text. */
-/* #765: 更多 sits in the same row as the outlined secondary buttons, so it
-   takes the same outlined capsule instead of bare blue text. */
+/* #765: 更多 sits in the same row as the secondary buttons, so it
+   takes the same grey capsule instead of bare blue text. */
 QToolButton#segmentMore {{
-    background: {t['control-bg']}; border: 1px solid {t['border-hairline']};
+    background: {t['control-fill']}; border: 1px solid {t['control-rim']};
     border-radius: {r['md']}px; padding: {sp['xxs'] + 2}px {sp['md']}px;
     color: {t['text-secondary']}; font-weight: 500;
 }}
-QToolButton#segmentMore:hover {{ color: {t['text-primary']}; background: {t['bg-hover']}; }}
+QToolButton#segmentMore:hover {{ color: {t['text-primary']}; background: {t['control-fill-hover']}; }}
 QToolButton#segmentMore:pressed, QToolButton#segmentMore:open {{ background: {t['bg-selected']}; }}
 QToolButton#segmentMore::menu-indicator {{ image: none; width: 0px; }}
 QToolButton#toolbarButton:checked {{ background: {t['accent-soft']}; border-color: {t['accent-border']}; color: {t['accent']}; font-weight: 600; }}
@@ -1516,7 +1374,7 @@ QFrame#sectionCard QTableWidget, QFrame#sectionCard QTableView#segmentGrid {{
 /* ================= 对话框 ================= */
 QDialogButtonBox QPushButton {{ min-width: 84px; }}
 """ + (_night_surface_rules(t) if theme_module.resolve(theme) == "dark" else "") \
-        + library_style.rules(t, control_box=box)
+        + delivery_style.rules(t) + library_style.rules(t, control_box=box)
 
 
 def font_for(theme: str, *, mono: bool = False) -> QFont:
@@ -1794,6 +1652,7 @@ def apply_theme(app, theme: str, *, system_dark: bool = False) -> str:
     sheet = build_qss(resolved)
     if app.styleSheet() != sheet:
         app.setStyleSheet(sheet)
+    button_style.install_focus_ring(app)
     font = font_for(resolved)
     if app.font() != font:
         app.setFont(font)
@@ -1860,11 +1719,12 @@ def repolish(widget: QWidget) -> None:
 
 #: 按钮的四种外观（设计审校 40 号第三节）。不按位置起名：检查器里的主操作和
 #: 页面上的主操作是同一种按钮。
-BUTTON_KINDS = ("primary", "secondary", "plain", "danger")
+BUTTON_KINDS = button_style.KINDS
 
 
-def set_button(button, kind: str = "secondary", *, small: bool = False) -> None:
-    """给按钮定外观：``kind`` 四选一，``small`` 是紧凑尺寸（26px 高）。
+def set_button(button, kind: str = "secondary", *, small: bool = False,
+               large: bool = False) -> None:
+    """给按钮定外观：``kind`` 见 :mod:`button_style`；``small`` 26px 高，``large`` 34px 高。
 
     用动态属性而不是 objectName：属性选择器只在 polish 时解析，所以这里总是
     重新 polish——构造之后才改外观的按钮（QDialogButtonBox 造出来的那种）也立刻生效。
@@ -1874,7 +1734,12 @@ def set_button(button, kind: str = "secondary", *, small: bool = False) -> None:
         raise ValueError(f"unknown button kind: {kind!r}")
     button.setProperty("kind", kind)
     button.setProperty("small", "true" if small else "false")
+    button.setProperty("large", "true" if large else "false")
     repolish(button)
+
+
+#: 给按钮放图标（颜色跟着按钮种类走）：先 ``set_button`` 再 ``set_button_icon``。
+set_button_icon = button_style.set_icon
 
 
 def mark_primary(button) -> None:
@@ -2144,6 +2009,8 @@ def html_color(name: str = "text-primary", over: str = "bg-surface") -> str:
 #: 折行中文段落的行高（%）。字体栈里拉丁字体在前，中文回退到苹方时沿用的是拉丁字体的
 #: 行距（约 1.2 倍），中文挤成一团；折行说明统一放宽到 1.5 倍（画布 E 层次 v2）。
 PARAGRAPH_LINE_HEIGHT = 150
+#: 提示条是一句短话，折成两行时要读成一条，行高收紧。
+NOTICE_LINE_HEIGHT = 120
 
 
 class ParagraphLabel(QLabel):
@@ -2153,9 +2020,11 @@ class ParagraphLabel(QLabel):
     带行高的段落。``text()`` 仍然返回调用方给的纯文本（测试、读屏、复制都不受影响）。
     """
 
-    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+    def __init__(self, text: str = "", parent: QWidget | None = None, *,
+                 line_height: int = PARAGRAPH_LINE_HEIGHT) -> None:
         super().__init__(parent)
         self._plain = ""
+        self._line_height = line_height
         self.setTextFormat(Qt.TextFormat.RichText)
         self.setWordWrap(True)
         self.setText(text)
@@ -2165,7 +2034,7 @@ class ParagraphLabel(QLabel):
 
         self._plain = str(text or "")
         body = html.escape(self._plain).replace("\n", "<br>")
-        super().setText(f'<p style="margin:0; line-height:{PARAGRAPH_LINE_HEIGHT}%">{body}</p>'
+        super().setText(f'<p style="margin:0; line-height:{self._line_height}%">{body}</p>'
                         if body else "")
 
     def text(self) -> str:  # noqa: D401 - Qt 命名
@@ -2333,7 +2202,7 @@ class NoticeStrip(QFrame):
         from . import icons
 
         self._icon = icons.IconLabel(size=16)
-        self._label = ParagraphLabel(text)
+        self._label = ParagraphLabel(text, line_height=NOTICE_LINE_HEIGHT)
         self._action = QPushButton("")
         set_button(self._action, "plain")
         self._action.setVisible(False)
@@ -2866,11 +2735,12 @@ class ComboBox(QComboBox):
             # 少数平台样式在可编辑态下返回空矩形：退回 QSS 预留的右侧 22px 带。
             rect = QRect(self.width() - 22, 0, 22, self.height())
         token = "text-secondary" if self.isEnabled() else "text-muted"
-        arrow = icons.pixmap("chevron-down", self.ARROW, token)
+        arrow = icons.pixmap("chevron-down", self.ARROW, token,
+                             dpr=self.devicePixelRatioF())
         painter = QPainter(self)
         painter.drawPixmap(
-            int(rect.center().x() - arrow.width() / 2),
-            int(rect.center().y() - arrow.height() / 2), arrow)
+            int(rect.center().x() - self.ARROW / 2),
+            int(rect.center().y() - self.ARROW / 2), arrow)
         painter.end()
 
 

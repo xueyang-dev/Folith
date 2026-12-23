@@ -112,6 +112,18 @@ def _button_background(button) -> str:
     return image.pixelColor(6, image.height() // 2).name()
 
 
+def _is_primary_fill(colour: str, name: str) -> bool:
+    """实心按钮由上到下略微变深：中间那一行必须落在首尾两个颜色之间。"""
+    from PySide6.QtGui import QColor
+
+    from folith.qt import button_style, theme
+
+    top, bottom = (QColor(stop) for stop in button_style.primary_stops(theme.tokens(name))["rest"])
+    here = QColor(colour)
+    return all(min(a, b) - 1 <= value <= max(a, b) + 1 for value, a, b in zip(
+        here.getRgb()[:3], top.getRgb()[:3], bottom.getRgb()[:3]))
+
+
 def test_mark_primary_applies_the_theme_accent(app):
     """构造之后再标主行动的按钮必须真的变主色（需要重新 polish）。
 
@@ -138,8 +150,8 @@ def test_mark_primary_applies_the_theme_accent(app):
     marked = _button_background(button)
 
     accent = theme.tokens("light")["accent"]
-    assert plain != accent, "这个用例的前提失效了：仅设名字就已经变色"
-    assert marked.lower() == accent.lower(), (marked, accent)
+    assert not _is_primary_fill(plain, "light"), "这个用例的前提失效了：仅设名字就已经变色"
+    assert _is_primary_fill(marked, "light"), (marked, accent)
     box.close()
 
 
@@ -162,8 +174,7 @@ def test_settings_apply_button_renders_as_the_primary_action(app):
         assert apply.property("kind") == "primary"
         # Primary buttons use the solid accent fill: deeper than `accent` at night,
         # so the white label stays readable.
-        assert _button_background(apply).lower() == \
-            theme.tokens(name)["accent-fill"].lower(), name
+        assert _is_primary_fill(_button_background(apply), name), name
         dialog.close()
 
 

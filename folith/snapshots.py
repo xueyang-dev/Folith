@@ -363,7 +363,11 @@ def asset_intact(job_root: Path, version: int, name: str,
     expected = (manifest.get("artifact_hashes") or {}).get(name)
     if not expected:
         return False
-    path = snapshot_root(job_root) / f"v{int(version)}" / name
+    return file_matches(snapshot_root(job_root) / f"v{int(version)}" / name, expected)
+
+
+def file_matches(path: Path, expected: str) -> bool:
+    """Is one frozen file still the bytes whose SHA-256 is ``expected``?"""
     try:
         stat = path.stat()
     except OSError:

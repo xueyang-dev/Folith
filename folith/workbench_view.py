@@ -62,7 +62,7 @@ def _coverage_copy(readiness: Mapping[str, Any], blocking: int = 0) -> tuple[str
     # F2：审校就绪（收据齐全）不等于可以交付——旧式阻断项仍拦着门禁。
     if status == "current" and int(blocking or 0) > 0:
         return (f"还有 {int(blocking)} 个必须处理的问题",
-                "审校记录齐全，但交付门禁仍挂着未解决的阻断项；处理完才能冻结交付。",
+                "审校记录齐全，但交付门禁仍挂着未解决的阻断项；处理完才能交付。",
                 "warning")
     if status != "current":
         return label, detail, tone

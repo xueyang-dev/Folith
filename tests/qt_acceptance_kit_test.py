@@ -31,7 +31,7 @@ KIT = ROOT / "docs" / "qt-beta" / "manual-acceptance.md"
 REFERENCED_LABELS = (
     "翻译任务", "把文档拖到这里", "配置翻译模型", "模型连接", "测试连接", "外观", "跟随系统",
     "日间", "夜间", "保存并提交", "复制原文到译文", "保存并进入下一段",
-    "冻结交付", "下载全部（ZIP）", "打开文件夹", "另存交付文件", "查看文件信息",
+    "生成交付", "下载全部", "打包 ZIP", "打开文件夹", "另存交付文件", "查看文件信息",
     "重译本段", "排除本段", "已排除段落", "审校全部段落", "在后台运行",
     "关于 Folith", "诊断信息", "保存诊断包", "任务与交付", "导入文档",
 )
@@ -45,7 +45,8 @@ def _qt_sources() -> str:
         (ROOT / "folith" / "qt" / name).read_text(encoding="utf-8")
         for name in ("views.py", "window.py", "dialogs.py", "theme.py",
                      "adapter.py", "prompts.py", "delivery_panel.py",
-                     "library_view.py", "library_sidebar.py"))
+                     "library_view.py", "library_sidebar.py",
+                     "delivery_header.py", "file_tiles.py"))
 
 
 def test_every_label_the_kit_references_exists():

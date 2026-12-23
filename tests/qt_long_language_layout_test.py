@@ -66,15 +66,15 @@ def _workbench(app, language: str) -> views.WorkbenchView:
 
 
 def test_delivery_action_buttons_keep_their_full_text(app, language):
-    """四个操作按钮放不下就折行，文字既不裁掉也不省略。"""
+    """底栏和安静按钮放不下就折行，文字既不裁掉也不省略。"""
     view = _workbench(app, language)
     try:
-        for name in ("deliver_button", "risk_button", "export_button", "save_snapshot_button"):
-            button = getattr(view, name)
+        for name in ("deliver_button", "risk_button", "download_button", "open_folder_button", "export_button"):
+            button = getattr(view.delivery, name)
             button.setVisible(True)
         app.processEvents()
-        for name in ("deliver_button", "risk_button", "export_button", "save_snapshot_button"):
-            button = getattr(view, name)
+        for name in ("deliver_button", "risk_button", "download_button", "open_folder_button", "export_button"):
+            button = getattr(view.delivery, name)
             if not button.isVisible():
                 continue
             # ElideButton.text() 是完整文字，QPushButton.text() 是画出来的那一行：

@@ -5,8 +5,8 @@
 * 文件数、总大小、分组统计都从同一份 manifest 派生，界面不另算一份；
 * 磁盘上找不到的文件必须显式写「文件缺失」并给出提示，不能悄悄消失或照着清单
   显示原大小；
-* 没有文件的分类不出现（不留空卡片，也不为了填满页面造文件）；
-* 长文件名在窄窗口里省略显示，完整名字留在悬停提示与可访问名里，且不横向溢出；
+* 没有文件的分类不出现（不留空位，也不为了填满页面造文件）；
+* 长文件名在窄窗口里省略显示，完整名字留在悬停提示里，且不横向溢出；
 * 后台每秒刷新时，内容没变就不重建控件（签名相同 → 同一个控件对象）；
 * 技术附件默认折叠、展开后复用同一批行，键盘空格可切换，刷新后状态保留；
 * 重复进入交付页 / 切开任务不会累积或残留上一个任务的文件行。
@@ -44,6 +44,7 @@ import core  # noqa: E402
 from folith import snapshots  # noqa: E402
 from folith.qt import adapter, delivery_panel, style, views  # noqa: E402
 from folith.qt import i18n as i18n_module  # noqa: E402
+from folith.qt.file_tiles import FileTile  # noqa: E402
 
 DEFAULT_TS = "2026-10-03T20:26:43+00:00"
 
@@ -131,12 +132,24 @@ def _row_names(workspace: delivery_panel.DeliveryWorkspace) -> list[str]:
 
 
 def _group_keys(workspace: delivery_panel.DeliveryWorkspace) -> list[str]:
-    return [card.group.key for card in workspace._groups]
+    return [group.key for group in workspace.model().groups]
 
 
-def _menu_action(row: delivery_panel.DeliveryFileRow, needle: str):
+def _tile_names(workspace: delivery_panel.DeliveryWorkspace) -> list[str]:
+    """页面上真的画出来的成果文件（不含收起的技术附件），按显示顺序。"""
+    return [tile.entry.name for tile in workspace.grid.tiles]
+
+
+def _menu_action(row: FileTile, needle: str):
     return next(action for action in row.more_button.menu().actions()
                 if needle in action.text())
+
+
+#: 已经交付、之后没有再改动时的门禁状态。
+_DELIVERED = dict(
+    frozen=True, diverged=False, status="已交付 v1", tone="done", detail="",
+    deliver_label="已交付 v1", can_deliver=True, show_fix=False, fix_label="",
+    show_risk=False, note_enabled=False)
 
 
 # ================= fixtures =================
@@ -203,7 +216,8 @@ def test_only_translation_delivery_shows_one_content_group(freeze, workspace):
     assert model.version == version
     # 只有一个内容分类；技术附件仍收着清单与导出报告（不是内容成果）。
     assert _group_keys(workspace) == ["translation"]
-    assert workspace._groups[0].group.title == "译文"
+    assert model.groups[0].title == "译文"
+    assert _tile_names(workspace) == ["translation.docx"]
     assert model.technical is not None
     # 行的顺序是"分组顺序 + 组内 manifest 顺序"，不是清单原始顺序。
     assert sorted(workspace.file_names()) == sorted(names)
@@ -213,7 +227,7 @@ def test_only_translation_delivery_shows_one_content_group(freeze, workspace):
         assert row is not None
         assert row.entry.missing is False
         assert row.entry.size == asset["size"]
-        assert row.size_label.text() == delivery_panel.human_size(asset["size"])
+        assert row.caption() == delivery_panel.human_size(asset["size"])
 
 
 # ================= 2. 完整项目 =================
@@ -233,23 +247,23 @@ def test_full_project_groups_translation_bilingual_terms_and_technical(freeze, w
 
     # 内容分类按固定顺序出现，技术证据收在附件里。
     assert _group_keys(workspace) == ["translation", "bilingual", "terms"]
-    assert [card.group.title for card in workspace._groups] == ["译文", "双语对照", "术语表"]
-    assert [row.entry.name for row in workspace._groups[0].rows] == ["translation.docx"]
-    assert [row.entry.name for row in workspace._groups[1].rows] == ["bilingual.docx"]
-    assert [row.entry.name for row in workspace._groups[2].rows] == ["terms.xlsx"]
-    assert workspace.technical.isHidden() is False
+    assert [tile.title() for tile in workspace.grid.tiles] == ["译文", "双语对照", "术语表"]
+    assert _tile_names(workspace) == ["translation.docx", "bilingual.docx", "terms.xlsx"]
+    assert workspace.technical.header.isHidden() is False
     assert [row.entry.name for row in workspace.technical.rows] == [
         "delivery_manifest.json", "docx_export_report.json", "segment_evidence.jsonl"]
 
-    # 顶部统计、分组统计、总大小都来自同一份 manifest。
+    # 标题里的件数、底栏的件数与大小都来自同一份 manifest。
     model = workspace.model()
     total = sum(asset["size"] for asset in manifest["assets"])
     assert model.file_count == len(manifest["assets"])
     assert model.total_size == total
-    assert workspace.meta_labels["count"].text() == f"{model.file_count} 个文件"
-    assert workspace.meta_labels["size"].text() == \
-        f"总大小 {delivery_panel.human_size(total)}"
-    group_total = sum(card.group.total_size for card in workspace._groups)
+    workspace.set_gate(**_DELIVERED)
+    assert workspace.files_label.text() == "3 个文件"
+    content = sum(item.size for item in model.content_files)
+    assert workspace.footer.hint.fullText() == \
+        f"3 个文件，共 {delivery_panel.human_size(content)}；另有 3 个技术附件"
+    group_total = sum(group.total_size for group in model.groups)
     assert group_total + model.technical.total_size == total
     assert all(row.entry.missing is False for row in workspace.file_rows())
 
@@ -269,13 +283,12 @@ def test_terms_group_is_absent_when_the_task_does_not_deliver_terms(freeze, work
     workspace.set_model(delivery_panel.build_model(
         manifest, resolve=lambda name: folder / name))
     assert _group_keys(workspace) == ["translation", "bilingual"]
-    titles = [card.group.title for card in workspace._groups]
+    titles = [tile.title() for tile in workspace.grid.tiles]
     assert "术语表" not in titles, titles
-    # 不出现空卡片：每个内容组都真的有文件，且 meta 与组内真实大小一致。
-    for card in workspace._groups:
-        assert card.group.count >= 1
-        assert card.group.meta == delivery_panel.size_label(
-            card.group.total_size, card.group.count)
+    # 不出现空分类：每个内容组都真的有文件，且 meta 与组内真实大小一致。
+    for group in workspace.model().groups:
+        assert group.count >= 1
+        assert group.meta == delivery_panel.size_label(group.total_size, group.count)
 
 
 # ================= 4. 同一成果的多种格式 =================
@@ -289,13 +302,10 @@ def test_same_content_in_several_formats_is_one_group_with_several_rows(freeze, 
     folder = adapter.delivery_folder_path(job_id, version)
     workspace.set_model(delivery_panel.build_model(
         manifest, resolve=lambda name: folder / name))
-    translation_cards = [card for card in workspace._groups
-                         if card.group.key == "translation"]
-    assert len(translation_cards) == 1
-    rows = translation_cards[0].rows
+    assert _group_keys(workspace).count("translation") == 1
+    rows = [tile for tile in workspace.grid.tiles if tile.pattern() == "translation"]
     assert [row.entry.name for row in rows] == ["translation.docx", "translation.pdf"]
     assert [row.entry.format for row in rows] == ["DOCX", "PDF"]
-    assert [row.badge.text() for row in rows] == ["DOCX", "PDF"]
 
     # 清单形状：DOCX / PDF / EPUB 是同一分类的三行。
     # 真实 EPUB 需要在导入管道里建立图文来源关联（本用例不造源文映射），
@@ -305,14 +315,12 @@ def test_same_content_in_several_formats_is_one_group_with_several_rows(freeze, 
         ("translation.epub", 3000, "c"), ("bilingual.docx", 4000, "d"),
     ])
     workspace.set_model(delivery_panel.build_model(shaped))
-    translation_cards = [card for card in workspace._groups
-                         if card.group.key == "translation"]
-    assert len(translation_cards) == 1
-    assert [row.entry.name for row in translation_cards[0].rows] == [
+    assert _group_keys(workspace).count("translation") == 1
+    rows = [tile for tile in workspace.grid.tiles if tile.pattern() == "translation"]
+    assert [row.entry.name for row in rows] == [
         "translation.docx", "translation.pdf", "translation.epub"]
-    assert [row.badge.text() for row in translation_cards[0].rows] == [
-        "DOCX", "PDF", "EPUB"]
-    assert translation_cards[0].group.meta == \
+    assert [row.entry.format for row in rows] == ["DOCX", "PDF", "EPUB"]
+    assert workspace.model().groups[0].meta == \
         f"3 个文件 · {delivery_panel.human_size(6000)}"
 
 
@@ -336,8 +344,8 @@ def test_missing_files_are_marked_and_actions_degrade(workspace, tmp_path, app):
 
     row = workspace.row_for("terms.xlsx")
     assert row.entry.missing is True
-    assert row.size_label.text() == "文件缺失"
-    assert row.size_label.property("missing") == "true"
+    assert row.caption() == "文件缺失"
+    assert row.is_broken()
     assert row.open_button.isEnabled() is False
     assert "找不到" in row.open_button.toolTip()
     assert _menu_action(row, "打开文件").isEnabled() is False
@@ -373,7 +381,7 @@ def test_integrity_failure_is_reported_not_hidden(workspace, tmp_path):
         manifest, resolve=lambda name: tmp_path / name, integrity=False))
     # 文件都在，但内容与记录不一致：必须显式提示，而不是当"没变化"。
     assert workspace.notice.objectName() == "warnStrip"
-    assert "完整性校验" in workspace.notice.text()
+    assert "未通过校验（translation.docx、delivery_manifest.json）" in workspace.notice.text()
     assert workspace.download_button.isEnabled() is False
     assert workspace.model().integrity is False
     # 文件仍然列出来（不隐藏），行上也不假装"文件缺失"。
@@ -410,36 +418,34 @@ def test_long_and_non_ascii_filenames_elide_but_keep_the_full_name(app, tmp_path
         panel.resize(700, 760)
         app.processEvents()
 
-        # 700px 窄窗：内容列不超出窗口，分组卡片的最小宽度也不超过实际宽度。
+        # 700px 窄窗：内容列不超出窗口，缩略图自动减列，不横向溢出。
         assert panel.width() <= 700
         assert panel._column.width() <= 700
         assert panel._column.width() >= 320
-        assert panel.sections.minimumSizeHint().width() <= panel._column.width()
-        for card in panel._groups:
-            assert card.minimumSizeHint().width() <= card.width(), card.group.key
+        assert panel._column.layout().minimumSize().width() <= panel._column.width()
+        for tile in panel.grid.tiles:
+            assert panel.grid.rect().contains(tile.geometry()), tile.entry.name
 
         for name in names:
             row = panel.row_for(name)
             assert row is not None
-            label = row.name_label
-            # 完整名字留在 fullText / 悬停提示 / 可访问名里（不是被"吃掉"）。
-            assert label.fullText() == name
-            assert name in (label.toolTip() or "")
-            assert name in row.accessibleName()
-        # 窄窗里长名字必须省略显示（中间省略），而不是撑开行或裁掉半句。
+            # 完整名字留在悬停提示里（不是被"吃掉"）。
+            assert name in row.toolTip()
+        # 没登记过的文件显示文件名本身：两行放不下就省略，不撑开格子、不裁掉半句。
         for name in (long_zh, long_en):
-            label = panel.row_for(name).name_label
-            assert label.text() != name, name
-            assert "…" in label.text(), label.text()
+            tile = panel.row_for(name)
+            assert tile.title() == name and name in tile.accessibleName()
+            lines = tile.name_lines()
+            assert len(lines) == 2 and lines[-1].endswith("…"), lines
+        assert panel.row_for("bilingual.docx").name_lines() == ["双语对照"]
+        heights = {tile.height() for tile in panel.grid.tiles}
+        assert len(heights) == 1, "同一排的格子高低不齐"
 
-        # 宽窗（1040）下短名字不该被省略，长名字仍然省略且完整名字还在。
+        # 宽窗（1040）下一行放得下三个，格子宽度不变。
         panel.resize(1040, 900)
         app.processEvents()
-        short = panel.row_for("bilingual.docx")
-        assert short.name_label.text() == "bilingual.docx"
-        assert short.name_label.fullText() == "bilingual.docx"
-        assert panel.row_for(long_zh).name_label.fullText() == long_zh
-        assert panel.row_for(long_en).name_label.text() != long_en
+        assert len({tile.y() for tile in panel.grid.tiles}) == 1
+        assert {tile.width() for tile in panel.grid.tiles} == {FileTile.MIN_WIDTH}
     finally:
         panel.hide()
         panel.deleteLater()
@@ -529,18 +535,18 @@ def test_technical_attachments_expand_collapse_and_survive_a_refresh(app, worksp
     ])
     workspace.set_model(delivery_panel.build_model(manifest))
     technical = workspace.technical
-    assert technical.isHidden() is False
+    assert technical.header.isHidden() is False
     assert technical.is_open() is False          # 默认折叠
-    assert technical.body.isHidden() is True
+    assert technical.isHidden() is True
     assert "已折叠" in technical.header.accessibleName()
-    assert technical.header.meta_label.text() == \
-        delivery_panel.size_label(1164 + 2270 + 113, 3)
+    assert technical.header.text() == "技术附件 3"
+    assert delivery_panel.size_label(1164 + 2270 + 113, 3) in technical.header.accessibleName()
 
     rows_before = [id(row) for row in technical.rows]
     QTest.keyClick(technical.header, Qt.Key.Key_Space)
     app.processEvents()
     assert technical.is_open() is True
-    assert technical.body.isHidden() is False
+    assert technical.isHidden() is False
     assert "已展开" in technical.header.accessibleName()
 
     # 同样的内容再刷新：不重建行（同一个控件对象），展开状态保留。
@@ -548,7 +554,7 @@ def test_technical_attachments_expand_collapse_and_survive_a_refresh(app, worksp
     app.processEvents()
     assert technical.is_open() is True
     assert [id(row) for row in technical.rows] == rows_before
-    assert technical.body.isHidden() is False
+    assert technical.isHidden() is False
 
     # 内容组变了、技术附件没变：技术行仍复用，折叠状态也不丢。
     changed = dict(manifest)
@@ -563,7 +569,7 @@ def test_technical_attachments_expand_collapse_and_survive_a_refresh(app, worksp
     QTest.keyClick(technical.header, Qt.Key.Key_Space)
     app.processEvents()
     assert technical.is_open() is False
-    assert technical.body.isHidden() is True
+    assert technical.isHidden() is True
 
 
 # ================= 10. 重复进入 / 切换任务 =================
@@ -580,7 +586,7 @@ def test_reopening_and_page_switching_does_not_duplicate_rows(app):
     try:
         view._fill_delivery_assets(manifest)
         app.processEvents()
-        rows = view.delivery.findChildren(delivery_panel.DeliveryFileRow)
+        rows = view.delivery.findChildren(FileTile)
         assert len(rows) == len(view.delivery.file_names()) == 4
         row_ids = [id(row) for row in view.delivery.file_rows()]
 
@@ -589,7 +595,7 @@ def test_reopening_and_page_switching_does_not_duplicate_rows(app):
             view.show_page("translate")
             view._fill_delivery_assets(manifest)
             app.processEvents()
-        stable = view.delivery.findChildren(delivery_panel.DeliveryFileRow)
+        stable = view.delivery.findChildren(FileTile)
         assert len(stable) == len(rows), "重复进入交付页累积了控件"
         assert [id(row) for row in view.delivery.file_rows()] == row_ids
         names = view.delivery.file_names()
@@ -600,16 +606,14 @@ def test_reopening_and_page_switching_does_not_duplicate_rows(app):
         view._fill_delivery_assets(other)
         app.processEvents()
         assert view.delivery.file_names() == ["translation.docx"]
-        content_rows = [row.entry.name for card in view.delivery._groups
-                        for row in card.rows]
-        assert content_rows == ["translation.docx"]
-        assert view.delivery.technical.isHidden() is True
+        assert _tile_names(view.delivery) == ["translation.docx"]
+        assert view.delivery.technical.header.isHidden() is True
         # BUG1 回归：上一个任务的隐藏技术行不能再被 file_rows()/row_for() 看到。
         assert view.delivery.row_for("delivery_manifest.json") is None
         assert [row.entry.name for row in view.delivery.file_rows()] == \
             ["translation.docx"]
         assert view.delivery.row_for("translation.docx") is \
-            view.delivery._groups[0].rows[0]
+            view.delivery.grid.tiles[0]
     finally:
         view.hide()
         view.deleteLater()
@@ -634,6 +638,7 @@ def test_switching_to_a_model_without_technical_files_drops_the_old_rows(app, wo
 
     workspace.set_model(delivery_panel.build_model(without_tech))
     app.processEvents()
+    assert workspace.technical.header.isHidden() is True
     assert workspace.technical.isHidden() is True
     assert [row.entry.name for row in workspace.file_rows()] == ["translation.pdf"]
     assert workspace.row_for("delivery_manifest.json") is None
@@ -654,14 +659,15 @@ def test_header_statistics_come_from_the_same_manifest(workspace):
     total = 1000 + 2000 + 500 + 64
     assert model.total_size == total
     assert sum(row.size for row in model.all_files) == total
-    assert workspace.meta_labels["count"].text() == "4 个文件"
-    assert workspace.meta_labels["size"].text() == \
-        f"总大小 {delivery_panel.human_size(total)}"
-    # 每个分组卡片上的 meta 与组内文件真实大小一致。
-    for card in workspace._groups:
-        assert card.group.meta == delivery_panel.size_label(
-            sum(row.size for row in card.group.files), len(card.group.files))
-    assert sum(card.group.total_size for card in workspace._groups) + \
+    workspace.set_gate(**_DELIVERED)
+    assert workspace.files_label.text() == "3 个文件"
+    assert workspace.footer.hint.fullText() == \
+        f"3 个文件，共 {delivery_panel.human_size(3500)}；另有 1 个技术附件"
+    # 每个分类的 meta 与组内文件真实大小一致。
+    for group in model.groups:
+        assert group.meta == delivery_panel.size_label(
+            sum(row.size for row in group.files), len(group.files))
+    assert sum(group.total_size for group in model.groups) + \
         model.technical.total_size == total
 
 
@@ -672,8 +678,7 @@ def test_unknown_formats_fall_back_to_technical_attachments(workspace):
     ])
     workspace.set_model(delivery_panel.build_model(manifest))
     assert _group_keys(workspace) == ["translation"]
-    assert [row.entry.name for row in workspace._groups[0].rows] == [
-        "translation_draft.docx"]
+    assert _tile_names(workspace) == ["translation_draft.docx"]
     assert workspace.technical is not None
     assert [row.entry.name for row in workspace.technical.rows] == [
         "author_notes.rtf", "mystery.bin"]
@@ -695,36 +700,36 @@ def test_rows_and_actions_expose_icon_tooltip_and_accessible_name(workspace):
 
     for row in workspace.file_rows():
         name = row.entry.name
-        # 行首图标真的画出来了（不是空图）。
-        pixmap = row.icon._label.pixmap()
-        assert pixmap is not None and not pixmap.isNull()
         assert row.open_button.icon().isNull() is False
         assert row.more_button.icon().isNull() is False
         assert row.open_button.toolTip() != ""
         assert row.more_button.toolTip() != ""
         assert name in row.open_button.accessibleName()
         assert name in row.more_button.accessibleName()
-        # 行的可访问名同时包含名字、格式与大小：读屏能读到三件事。
+        # 可访问名同时包含内容类型、格式与大小；完整文件名在悬停提示里。
         accessible = row.accessibleName()
-        assert name in accessible
+        assert row.title() in accessible
+        assert name in row.toolTip()
         assert row.entry.format in accessible
         assert row.entry.size_text in accessible
 
-    header = workspace.header
-    # 顶部动作是"图标 + 文字"按钮：文字本身就是可访问名，图标必须真的画出来。
-    for button in (header.download_button, header.open_folder_button,
-                   header.save_package_button, header.export_button):
+    footer = workspace.footer
+    # 这些动作是"图标 + 文字"按钮：文字本身就是可访问名，图标必须真的画出来。
+    for button in (footer.download_button, footer.open_folder_button,
+                   workspace.export_button):
         assert button.icon().isNull() is False
         assert button.text() != ""
         assert button.accessibleName() or button.text()
     # BUG2 回归：说明性 tooltip 不能被 ElideButton 的省略逻辑清掉。
-    for button in (header.download_button, header.open_folder_button,
-                   header.save_package_button, header.export_button,
-                   header.risk_button):
+    for button in (footer.download_button, footer.open_folder_button,
+                   workspace.export_button, footer.risk_button):
         assert button.toolTip() != "", button.text()
-    assert "ZIP" in header.download_button.toolTip()
-    for button in (header.deliver_button, header.fix_button,
-                   header.risk_button):
+    assert "ZIP" in footer.download_button.toolTip()
+    # 分体按钮的箭头只有图标，名字得自己带；菜单里是同一件事的另外两种做法。
+    assert footer.split.arrow.accessibleName() and footer.split.arrow.toolTip()
+    assert [action.text() for action in footer.split.menu.actions()] == [
+        "打包 ZIP…", "另存交付文件…"]
+    for button in (footer.deliver_button, footer.fix_button, footer.risk_button):
         assert button.text() != ""
         assert button.accessibleName() or button.text()
 
@@ -778,16 +783,11 @@ def test_identical_refresh_keeps_the_same_widgets(workspace):
     first = delivery_panel.build_model(manifest)
     workspace.set_model(first)
     row_ids = [id(row) for row in workspace.file_rows()]
-    card_ids = [id(card) for card in workspace._groups]
-    badge = workspace.badge
 
     second = delivery_panel.build_model(manifest)   # 新对象、同一内容
     assert second.signature() == first.signature()
     workspace.set_model(second)
     assert [id(row) for row in workspace.file_rows()] == row_ids
-    assert [id(card) for card in workspace._groups] == card_ids
-    assert workspace.badge is badge
-    assert workspace.badge.text() == "已冻结 v1"
 
 
 # ================= 60 个文件 =================
@@ -816,8 +816,8 @@ def test_sixty_file_manifest_builds_and_renders_quickly(app, workspace):
     render_seconds = time.perf_counter() - started
     assert render_seconds < 1.0, f"60 个文件渲染耗时 {render_seconds:.2f}s"
     assert len(workspace.file_rows()) == 60
-    assert len(workspace.findChildren(delivery_panel.DeliveryFileRow)) == 60
+    assert len(workspace.findChildren(FileTile)) == 60
     assert sorted(workspace.file_names()) == sorted(
         [name for name, _size, _digest in assets])
-    assert sum(card.group.count for card in workspace._groups) + \
+    assert sum(group.count for group in model.groups) + \
         model.technical.count == 60

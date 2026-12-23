@@ -70,7 +70,7 @@ def run_deferred_delivery_preview(view: Any) -> None:
     if pending is None or pending != view.job_id:
         return
     view._render_delivery(force=True)
-    # Delivery readiness drives the header stage bar ("冻结并交付") and footer;
+    # Delivery readiness drives the header stage bar ("生成交付") and footer;
     # re-sync them as soon as the deferred preview lands instead of waiting for
     # the next periodic poll (#454 / CX-133).
     view._render_stage()

@@ -57,6 +57,8 @@ from folith.qt import window as window_module  # noqa: E402
 #: 长中文文件名任务：交付页顶部要能省略显示、悬停给出全名。
 LONG_NAME = ("2026 年度第二季度跨区域合规审查与风险评估工作的最终交付说明"
              "（修订版，含附件与附录）.docx")
+#: 交付页的标题是书名，不带扩展名。
+LONG_STEM = Path(LONG_NAME).stem
 
 FAILURES: list[str] = []
 
@@ -157,8 +159,8 @@ def main() -> int:
               sorted(panel.file_names()) == sorted(asset_names),
               f"{panel.file_names()} != {asset_names}")
         check("交付页顶部统计来自同一 manifest",
-              panel.meta_labels["count"].text() == f"{len(asset_names)} 个文件",
-              panel.meta_labels["count"].text())
+              panel.footer.hint.fullText().startswith(f"{len(panel.model().content_files)} 个文件"),
+              panel.footer.hint.fullText())
 
         # 1) 冻结（浅色）
         window.settings.setValue(window.THEME_KEY, "light")
@@ -290,15 +292,15 @@ def main() -> int:
         pump(1.5)
         long_panel = window.workbench.delivery
         check("长文件名任务交付页已冻结", long_panel.model().frozen is True)
-        label = long_panel.filename_label
+        label = long_panel.title_label
         check("长文件名完整保留在控件与悬停提示里",
-              label.fullText() == LONG_NAME and label.toolTip() == LONG_NAME,
+              label.fullText() == LONG_STEM and label.toolTip() == LONG_STEM,
               f"{label.fullText()!r} / {label.toolTip()!r}")
         # 窄窗里长名字必须省略显示，而不是把布局撑开或裁成半句。
         window.resize(900, 760)
         pump(0.8)
         check("窄窗长文件名省略显示",
-              label.text() != LONG_NAME and label.toolTip() == LONG_NAME,
+              label.text() != LONG_STEM and label.toolTip() == LONG_STEM,
               label.text())
         window.resize(1440, 900)
         pump(0.8)
@@ -311,8 +313,8 @@ def main() -> int:
         gate_panel = window.workbench.delivery
         check("未冻结任务显示门禁而不是空清单",
               gate_panel.model().frozen is False
-              and gate_panel.empty_state.isHidden() is False
-              and gate_panel.header.gate.isHidden() is False)
+              and gate_panel.grid.isHidden() is False
+              and not (gate_panel.deliver_button.isHidden() and gate_panel.fix_button.isHidden()))
         shot("delivery-pre-delivery-gate")
 
         check("全程没有窗口级失败", window.failures == [], str(window.failures))

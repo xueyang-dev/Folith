@@ -146,19 +146,19 @@ def _manifest_for_version(root: Path, job_id: str, version: Any
     if not path.parent.is_dir():
         raise _fail(
             "export_not_ready", f"找不到 v{wanted} 的冻结交付快照。",
-            hint="先查看已有版本，或先在桌面端冻结交付。",
+            hint="先查看已有版本，或先在桌面端生成交付。",
             next_command=f"folith snapshots {job_id} --json")
     try:
         manifest = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, TypeError, ValueError) as exc:
         raise _fail(
             "export_not_ready", f"冻结快照 v{wanted} 的清单缺失或损坏。",
-            hint="不要使用损坏的快照；需要时在桌面端重新冻结交付。",
+            hint="不要使用损坏的快照；需要时在桌面端重新生成交付。",
             next_command=f"folith snapshots {job_id} --json") from exc
     if not isinstance(manifest, dict):
         raise _fail(
             "export_not_ready", f"冻结快照 v{wanted} 的清单缺失或损坏。",
-            hint="不要使用损坏的快照；需要时在桌面端重新冻结交付。",
+            hint="不要使用损坏的快照；需要时在桌面端重新生成交付。",
             next_command=f"folith snapshots {job_id} --json")
     try:
         stored_version = int(manifest.get("snapshot_version") or 0)
@@ -167,7 +167,7 @@ def _manifest_for_version(root: Path, job_id: str, version: Any
     if stored_version != wanted:
         raise _fail(
             "export_not_ready", f"冻结快照 v{wanted} 的清单版本不一致。",
-            hint="不要使用损坏的快照；需要时在桌面端重新冻结交付。",
+            hint="不要使用损坏的快照；需要时在桌面端重新生成交付。",
             next_command=f"folith snapshots {job_id} --json")
     return manifest
 

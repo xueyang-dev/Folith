@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -24,6 +26,15 @@ from . import theme as theme_module
 #: 步骤 id → 页面 id（页面 id 与 `WorkbenchView` 的页面表一致）。
 STEP_PAGES = {stage_model.PREPARE: "translate", stage_model.TRANSLATE: "translate",
               stage_model.REVIEW: "review", stage_model.DELIVER: "deliver"}
+
+
+class StepGeometry(NamedTuple):
+    """一个步骤里各部分的位置（控件坐标，已按书写方向镜像）。"""
+
+    highlight: QRectF
+    marker: QRectF | None
+    label: QRectF
+    hint: QRectF | None
 
 
 class StepButton(QAbstractButton):
@@ -256,60 +267,60 @@ class StepButton(QAbstractButton):
         return width
 
     # ---- 绘制 ---------------------------------------------------------------
+    def content_geometry(self) -> StepGeometry:
+        """标记、标签、提示各画在哪，以及包住它们的高亮范围（绘制只用这一份）。
+
+        高亮从控件起始边开始，到最后一段文字之后再留一个 ``PAD``：两侧留白相等，
+        标记也在里面。提示放不下时高亮跟着收到标签末尾，不留空底（B-134）。
+        """
+        label_font, hint_font = self._fonts()
+        width, height = float(self.width()), float(self.height())
+        end = float(self.PAD)
+        marker = hint = None
+        if self._has_marker():
+            marker = QRectF(end, (height - self.MARKER) / 2, self.MARKER, self.MARKER)
+            end += self.MARKER + 5
+        limit = max(0.0, width - end - self.PAD)
+        advance = QFontMetrics(label_font).horizontalAdvance(self.visible_label())
+        # 文字框比字宽多 2px，免得最后一笔被裁；留白按字宽算。
+        label = QRectF(end, 0, min(limit, advance + 2), height)
+        end += min(limit, advance)
+        if self.hint_visible_at(self.width()):
+            hint_advance = QFontMetrics(hint_font).horizontalAdvance(self._hint)
+            hint = QRectF(label.right() + 6, 0, hint_advance + 2, height)
+            end = hint.left() + hint_advance
+        highlight = QRectF(0, 0, min(width, end + self.PAD), height)
+        parts = (highlight, marker, label, hint)
+        if self.isRightToLeft():
+            # 阿拉伯语里整条步骤条是镜像的：自绘内容也要跟着镜像。
+            parts = tuple(None if part is None else QRectF(
+                width - part.right(), part.y(), part.width(), part.height()) for part in parts)
+        return StepGeometry(*parts)
+
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         tokens = theme_module.tokens(style_module.current_theme())
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = rect.height() / 2
         hovered = self.underMouse() and self.isEnabled()
 
         state = self._state
-        # 从右到左的语言（阿拉伯语）里整条步骤条是镜像的：自绘内容也要跟着镜像。
-        rtl = self.isRightToLeft()
         label_font, hint_font = self._fonts()
-        # 尺寸与绘制用同一个判定（B-134）：放不下提示就不画，也不再按含提示的宽度
-        # 占位。见 :meth:`hint_visible_at` / :meth:`_fit_width`。
-        show_hint = self.hint_visible_at(self.width())
-        hint_width = (QFontMetrics(hint_font).horizontalAdvance(self._hint) + 2) if show_hint else 0
-        height = self.height()
-        cursor = float(self.PAD)
-        if self._has_marker():
-            marker_x = (self.width() - cursor - self.MARKER) if rtl else cursor
-            marker = QRectF(marker_x, (height - self.MARKER) / 2, self.MARKER, self.MARKER)
-            cursor += self.MARKER + 5
-        # 标签宽度按实际分配的宽度省略；它 + 内边距 + （可选的提示）就是内容宽度。
-        label_font_metrics = QFontMetrics(label_font)
-        label_limit = max(0, int(self.width() - cursor - self.PAD))
-        label_text = self.visible_label()
-        label_width = min(label_limit, label_font_metrics.horizontalAdvance(label_text) + 2)
-
-        # 高亮底框**贴住实际绘制的内容**：从光标（序号/对勾之后）到标签/提示的末尾，
-        # 两侧各留一个内边距——不再整格到控件右缘（那是大片留白的来源）。
-        content_left = cursor
-        content_right = content_left + label_width + (6 + hint_width if show_hint else 0)
-        if rtl:
-            capsule = QRectF(self.width() - content_right - 13,
-                             rect.top(), content_right - content_left + 13, rect.height())
-        else:
-            capsule = QRectF(content_left - 13, rect.top(),
-                             content_right - content_left + 13, rect.height())
-        if self._active:
+        geometry = self.content_geometry()
+        capsule = geometry.highlight.adjusted(0, 0.5, 0, -0.5)
+        radius = capsule.height() / 2
+        if self._active or hovered:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(theme_module.qcolor(tokens["accent-soft"]))
-            painter.drawRoundedRect(capsule, radius, radius)
-        elif hovered:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(theme_module.qcolor(tokens["bg-hover"]))
+            painter.setBrush(theme_module.qcolor(
+                tokens["accent-soft" if self._active else "bg-hover"]))
             painter.drawRoundedRect(capsule, radius, radius)
 
-        if self._has_marker():
-            marker_x = (self.width() - 13.0 - self.MARKER) if rtl else 13.0
-            marker = QRectF(marker_x, (height - self.MARKER) / 2, self.MARKER, self.MARKER)
+        if geometry.marker is not None:
+            marker = geometry.marker
             if state == stage_model.DONE:
                 pixmap = icons.pixmap("check", self.MARKER,
-                                      theme_module.qcolor(tokens["success"]))
-                painter.drawPixmap(int(marker.x()), int(marker.y()), pixmap)
+                                      theme_module.qcolor(tokens["success"]),
+                                      dpr=self.devicePixelRatioF())
+                painter.drawPixmap(marker.topLeft(), pixmap)
             else:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(theme_module.qcolor(tokens["warning"]))
@@ -328,25 +339,19 @@ class StepButton(QAbstractButton):
             label_color = tokens["text-secondary"]
         else:
             label_color = tokens["text-primary"]
-        if rtl:
-            label_x = self.width() - cursor - label_width
-            hint_x = label_x - 6 - hint_width
-        else:
-            label_x = cursor
-            hint_x = label_x + label_width + 6
         align = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         painter.setFont(label_font)
         painter.setPen(theme_module.qcolor(label_color))
-        painter.drawText(QRectF(label_x, 0, label_width, height), align, label_text)
-        if show_hint:
+        painter.drawText(geometry.label, align, self.visible_label())
+        if geometry.hint is not None:
             painter.setFont(hint_font)
             hint_color = tokens["warning"] if state == stage_model.ATTENTION else tokens["text-secondary"]
             painter.setPen(theme_module.qcolor(hint_color))
-            painter.drawText(QRectF(hint_x, 0, hint_width, height), align, self._hint)
+            painter.drawText(geometry.hint, align, self._hint)
         if self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(theme_module.qcolor(tokens["focus-ring"]), 2))
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
+            painter.drawRoundedRect(capsule.adjusted(1.5, 1, -1.5, -1), radius - 1, radius - 1)
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self.update()

@@ -87,7 +87,7 @@ def test_archive_name_rejects_an_unknown_version(frozen):
     job_id, _version = frozen
     with pytest.raises(adapter.AdapterError) as excinfo:
         adapter.delivery_archive_name(job_id, 99)
-    assert str(excinfo.value) == "找不到 v99 的冻结交付"
+    assert str(excinfo.value) == "找不到 v99 的交付"
 
 
 def test_archive_contains_every_frozen_asset_and_the_manifest(frozen):
@@ -215,7 +215,7 @@ def test_folder_path_is_the_real_snapshot_directory(frozen):
 
     with pytest.raises(adapter.AdapterError) as excinfo:
         adapter.delivery_folder_path(job_id, 99)
-    assert str(excinfo.value) == "找不到 v99 的冻结交付"
+    assert str(excinfo.value) == "找不到 v99 的交付"
 
 
 def test_folder_path_reports_a_vanished_snapshot_directory(
@@ -265,7 +265,7 @@ def test_open_delivery_folder_reports_unknown_version_and_crashes(frozen):
     job_id, version = frozen
     missing = adapter.open_delivery_folder(job_id, 99, opener=lambda path: None)
     assert missing["ok"] is False
-    assert missing["detail"] == "找不到 v99 的冻结交付"
+    assert missing["detail"] == "找不到 v99 的交付"
     assert missing["path"] == ""
 
     def explode(path):
