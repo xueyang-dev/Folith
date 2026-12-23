@@ -71,6 +71,19 @@ def clean_entry(entry: Any) -> str:
     return text
 
 
+def _try_comparable(entry: Any, platform: Optional[str] = None) -> Optional[str]:
+    """Comparison key for an existing PATH entry, or None when it is malformed.
+
+    Real-world PATH values contain entries such as ``""`` that are not usable
+    paths.  They are not ours: keep them verbatim and never let one prevent an
+    install.  The candidate entry being added is still validated strictly.
+    """
+    try:
+        return _comparable(str(entry), platform)
+    except TerminalPathError:
+        return None
+
+
 def _comparable(entry: str, platform: Optional[str] = None) -> str:
     """Comparison key only; never written back to the registry.
 
@@ -110,13 +123,16 @@ def path_entries(value: Any, *, platform: Optional[str] = None) -> List[str]:
 
 def path_contains(value: Any, entry: str, *, platform: Optional[str] = None) -> bool:
     wanted = _comparable(entry, platform)
-    return any(_comparable(item, platform) == wanted for item in path_entries(value, platform=platform))
+    for item in path_entries(value, platform=platform):
+        if _try_comparable(item, platform) == wanted:
+            return True
+    return False
 
 
 def count_path_entries(value: Any, entry: str, *, platform: Optional[str] = None) -> int:
     wanted = _comparable(entry, platform)
     return sum(1 for item in path_entries(value, platform=platform)
-               if _comparable(item, platform) == wanted)
+               if _try_comparable(item, platform) == wanted)
 
 
 def add_path_entry(value: Any, entry: str, *, platform: Optional[str] = None) -> str:
@@ -140,8 +156,13 @@ def remove_path_entry(value: Any, entry: str, *, platform: Optional[str] = None)
     raw_entry = clean_entry(entry)
     wanted = _comparable(raw_entry, platform)
     parts = split_path(value, platform=platform)
-    kept = [part for part in parts
-            if not (str(part).strip() and _comparable(part, platform) == wanted)]
+    kept = []
+    for part in parts:
+        if str(part).strip():
+            key = _try_comparable(part, platform)
+            if key is not None and key == wanted:
+                continue
+        kept.append(part)
     return join_path(kept, platform=platform)
 
 
@@ -149,11 +170,55 @@ def removed_path_entries(value: Any, entry: str, *, platform: Optional[str] = No
     raw_entry = clean_entry(entry)
     wanted = _comparable(raw_entry, platform)
     return [part for part in path_entries(value, platform=platform)
-            if _comparable(part, platform) == wanted]
+            if _try_comparable(part, platform) == wanted]
 
 
 def reg_type_name(reg_type: int) -> str:
     return {REG_SZ: "REG_SZ", REG_EXPAND_SZ: "REG_EXPAND_SZ"}.get(int(reg_type), str(int(reg_type)))
+
+
+def broadcast_environment_change(timeout_ms: int = 1000) -> bool:
+    """Tell running shells/Explorer that the environment changed.
+
+    WM_SETTINGCHANGE with lParam "Environment", sent to HWND_BROADCAST using
+    SendMessageTimeoutW + SMTO_ABORTIFHUNG.  A hung top-level window therefore
+    cannot hang the installer; timeout is capped at 5 seconds.  Any failure
+    simply returns False and never fails the PATH change.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes  # noqa: PLC0415 - Windows-only
+
+        timeout = max(1, min(int(timeout_ms), 5000))
+        result = ctypes.c_size_t(0)
+        user32 = ctypes.windll.user32
+        user32.SendMessageTimeoutW.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p,
+            ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t),
+        ]
+        user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+        HWND_BROADCAST = ctypes.c_void_p(0xFFFF)
+        WM_SETTINGCHANGE = 0x001A
+        SMTO_ABORTIFHUNG = 0x0002
+        param = ctypes.c_wchar_p("Environment")
+        sent = user32.SendMessageTimeoutW(
+            HWND_BROADCAST, WM_SETTINGCHANGE, 0, ctypes.cast(param, ctypes.c_void_p),
+            SMTO_ABORTIFHUNG, timeout, ctypes.byref(result))
+        return bool(sent)
+    except Exception:  # noqa: BLE001 - broadcast is best effort, never an install failure
+        return False
+
+
+def _should_broadcast(backend: RegistryBackend, path_key: str, value_name: str,
+                      marker_key: str, broadcast: Optional[bool]) -> bool:
+    if broadcast is not None:
+        return bool(broadcast)
+    # Only the real per-user Environment\Path write notifies the system.
+    # Isolated registry keys and in-memory fakes never broadcast.
+    return (isinstance(backend, WindowsRegistryBackend)
+            and path_key == DEFAULT_PATH_KEY and value_name == DEFAULT_PATH_VALUE
+            and marker_key == DEFAULT_MARKER_KEY)
 
 
 class RegistryBackend:
@@ -218,30 +283,6 @@ class WindowsRegistryBackend(RegistryBackend):
             pass
 
 
-class MemoryRegistryBackend(RegistryBackend):
-    """In-memory registry for unit tests; stores raw value and type exactly."""
-
-    def __init__(self, initial: Optional[Dict[Tuple[str, str], Tuple[Any, int]]] = None) -> None:
-        self.values: Dict[Tuple[str, str], Tuple[Any, int]] = dict(initial or {})
-        self.writes: List[Tuple[str, str, Any, int]] = []
-
-    def read_value(self, key_path: str, value_name: str) -> Optional[Tuple[Any, int]]:
-        item = self.values.get((key_path, value_name))
-        return (item[0], int(item[1])) if item is not None else None
-
-    def write_value(self, key_path: str, value_name: str, value: Any, reg_type: int) -> None:
-        self.values[(key_path, value_name)] = (str(value), int(reg_type))
-        self.writes.append((key_path, value_name, str(value), int(reg_type)))
-
-    def delete_value(self, key_path: str, value_name: str) -> None:
-        self.values.pop((key_path, value_name), None)
-
-    def delete_key_if_empty(self, key_path: str) -> None:
-        for key in list(self.values):
-            if key[0] == key_path:
-                return
-
-
 def _read_path(backend: RegistryBackend, path_key: str, value_name: str) -> Tuple[str, int, bool]:
     read = backend.read_value(path_key, value_name)
     if read is None:
@@ -265,7 +306,7 @@ def _restore(backend: RegistryBackend, path_key: str, value_name: str, original:
 
 def _verify_path(backend: RegistryBackend, path_key: str, value_name: str, expected: str,
                  reg_type: int, entry: str, *, require_exactly_one: bool,
-                 platform: Optional[str] = None) -> None:
+                 platform: Optional[str] = None, max_count: Optional[int] = None) -> None:
     read = backend.read_value(path_key, value_name)
     if read is None:
         raise TerminalPathError("PATH value disappeared while verifying the update")
@@ -276,17 +317,20 @@ def _verify_path(backend: RegistryBackend, path_key: str, value_name: str, expec
         raise TerminalPathError(
             f"PATH registry type changed: expected {reg_type_name(reg_type)}, got {reg_type_name(int(actual_type))}")
     count = count_path_entries(actual, entry, platform=platform)
-    if require_exactly_one and count != 1:
-        raise TerminalPathError(f"PATH verification found {count} copies of the Folith command entry")
-    if not require_exactly_one and count < 1:
+    limit = (1 if require_exactly_one else count) if max_count is None else max(1, int(max_count))
+    if count < 1:
         raise TerminalPathError("PATH verification did not find the Folith command entry")
+    if count > limit:
+        raise TerminalPathError(
+            f"PATH verification found {count} copies of the Folith command entry, more than before ({limit})")
 
 
 def install_terminal_path(entry: str, *, backend: Optional[RegistryBackend] = None,
                           path_key: str = DEFAULT_PATH_KEY, value_name: str = DEFAULT_PATH_VALUE,
                           marker_key: str = DEFAULT_MARKER_KEY,
                           marker_value: str = DEFAULT_MARKER_VALUE,
-                          platform: Optional[str] = None) -> Dict[str, Any]:
+                          platform: Optional[str] = None,
+                          broadcast: Optional[bool] = None) -> Dict[str, Any]:
     """Add *entry* to the per-user PATH once, preserving type and other entries.
 
     Re-running is idempotent.  If a previous Folith install recorded a
@@ -300,6 +344,7 @@ def install_terminal_path(entry: str, *, backend: Optional[RegistryBackend] = No
     original, reg_type, existed = _read_path(backend, path_key, value_name)
     if reg_type not in (REG_SZ, REG_EXPAND_SZ):
         raise TerminalPathError(f"unsupported PATH registry type: {reg_type}")
+    before_count = count_path_entries(original, raw_entry, platform=platform)
     marker = backend.read_value(marker_key, marker_value)
     old_owned = str(marker[0]).strip() if marker and isinstance(marker[0], str) else ""
     expected = original
@@ -318,7 +363,8 @@ def install_terminal_path(entry: str, *, backend: Optional[RegistryBackend] = No
         try:
             backend.write_value(path_key, value_name, expected, reg_type)
             _verify_path(backend, path_key, value_name, expected, reg_type, raw_entry,
-                         require_exactly_one=True, platform=platform)
+                         require_exactly_one=True, platform=platform,
+                         max_count=max(before_count, 1))
         except Exception as exc:
             _restore(backend, path_key, value_name, original, reg_type, existed)
             if isinstance(exc, TerminalPathError):
@@ -327,7 +373,8 @@ def install_terminal_path(entry: str, *, backend: Optional[RegistryBackend] = No
     else:
         # No write needed; still prove the existing value is exactly what we expect.
         _verify_path(backend, path_key, value_name, original, reg_type, raw_entry,
-                     require_exactly_one=False, platform=platform)
+                     require_exactly_one=False, platform=platform,
+                     max_count=max(before_count, 1))
     # Record ownership only after PATH itself is verified.
     try:
         backend.write_value(marker_key, marker_value, raw_entry, REG_SZ)
@@ -340,16 +387,25 @@ def install_terminal_path(entry: str, *, backend: Optional[RegistryBackend] = No
         if isinstance(exc, TerminalPathError):
             raise
         raise TerminalPathError(f"could not record the PATH ownership marker: {exc}") from exc
+    broadcast_result: Optional[bool] = None
+    if changed and _should_broadcast(backend, path_key, value_name, marker_key, broadcast):
+        try:
+            broadcast_result = bool(broadcast_environment_change())
+        except Exception:  # noqa: BLE001 - broadcast failure never fails the install
+            broadcast_result = False
     return {"ok": True, "action": action, "entry": raw_entry, "removed_old_entries": removed_old,
             "previous_length": len(original), "length": len(expected),
-            "reg_type": reg_type_name(reg_type), "verified": True, "changed": changed}
+            "reg_type": reg_type_name(reg_type), "verified": True, "changed": changed,
+            "previous_count": before_count, "count": count_path_entries(expected, raw_entry, platform=platform),
+            "environment_broadcast": broadcast_result}
 
 
 def uninstall_terminal_path(entry: str = "", *, backend: Optional[RegistryBackend] = None,
                             path_key: str = DEFAULT_PATH_KEY, value_name: str = DEFAULT_PATH_VALUE,
                             marker_key: str = DEFAULT_MARKER_KEY,
                             marker_value: str = DEFAULT_MARKER_VALUE,
-                            platform: Optional[str] = None) -> Dict[str, Any]:
+                            platform: Optional[str] = None,
+                            broadcast: Optional[bool] = None) -> Dict[str, Any]:
     """Remove only the Folith-owned entry recorded by :func:`install_terminal_path`.
 
     If *entry* is supplied (the installer passes ``$INSTDIR\\bin``), it is used
@@ -387,9 +443,16 @@ def uninstall_terminal_path(entry: str = "", *, backend: Optional[RegistryBacken
         backend.delete_key_if_empty(marker_key)
     except Exception as exc:
         raise TerminalPathError(f"PATH was cleaned but the ownership marker could not be removed: {exc}") from exc
+    broadcast_result: Optional[bool] = None
+    if changed and _should_broadcast(backend, path_key, value_name, marker_key, broadcast):
+        try:
+            broadcast_result = bool(broadcast_environment_change())
+        except Exception:  # noqa: BLE001 - broadcast failure never fails the uninstall
+            broadcast_result = False
     return {"ok": True, "action": "removed" if changed else "absent", "entry": target,
             "removed_entries": removed, "previous_length": len(original), "length": len(expected),
-            "reg_type": reg_type_name(reg_type), "verified": True, "changed": changed}
+            "reg_type": reg_type_name(reg_type), "verified": True, "changed": changed,
+            "environment_broadcast": broadcast_result}
 
 
 def _same_entry(left: str, right: str, platform: Optional[str] = None) -> bool:

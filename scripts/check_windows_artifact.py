@@ -159,7 +159,7 @@ def _check_bundle(record: dict) -> tuple[dict, list[str]]:
     facts["exe_bytes"] = exe.stat().st_size
     # #1096: the terminal command is a console-subsystem launcher in bin\ plus
     # the real console runtime inside the shared _internal folder.  The root
-    # Folit.exe must stay a windowed (GUI subsystem = 2) executable.
+    # Folith.exe must stay a windowed (GUI subsystem = 2) executable.
     def _pe_subsystem(path: Path) -> int:
         try:
             with path.open("rb") as handle:

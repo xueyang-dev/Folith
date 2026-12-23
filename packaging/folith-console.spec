@@ -72,19 +72,30 @@ if sys.platform == "win32":
 
 # The console runtime is a normal CLI program: no Qt, no Streamlit, no test
 # suites.  Pure-Python modules are embedded in this EXE's PYZ; binary
-# dependencies (python311.dll, _ssl.pyd, pandas/numpy extensions, ...) stay in
-# the shared _internal directory built by the GUI spec.
+# dependencies (python311.dll, _ssl.pyd, ...) stay in the shared _internal
+# directory built by the GUI spec.  Keep this list to libraries the CLI
+# actually imports: pandas/pyarrow stay because CLI export --format terms-xlsx
+# uses pandas.DataFrame/ExcelWriter and pandas.compat.pyarrow reads
+# pyarrow.__version__ at import.  GUI-only/reporting extras (pygments,
+# setuptools, websockets, click, jinja2) and google.genai are excluded.  docx,
+# openpyxl, xlsxwriter, pymupdf/fitz, defusedxml, openai and httpx remain so
+# run/export/PDF commands keep working.
 hiddenimports = ["core"]
 hiddenimports += collect_submodules("folith", filter=lambda name: not name.startswith("folith.qt"))
 hiddenimports += [
-    "pymupdf", "fitz", "pandas", "numpy", "docx", "openpyxl", "xlsxwriter",
-    "PIL", "defusedxml", "google.genai", "openai", "httpx",
+    "pymupdf", "fitz", "pandas", "pyarrow", "docx", "openpyxl", "xlsxwriter",
+    "defusedxml", "openai", "httpx",
 ]
 excludes = [
     "PySide6", "PyQt5", "PyQt6", "shiboken6", "streamlit", "webview",
     "pywebview", "clr_loader", "pythonnet", "tkinter", "matplotlib", "IPython",
     "pytest", "unittest", "pydoc_data", "test", "tests",
     "paddle", "paddleocr", "paddlex", "pymupdf.layout", "pymupdf4llm",
+    # Optional extras the CLI terminal workflow never imports at runtime.
+    # pandas/numpy stay because the CLI export --format terms-xlsx path uses
+    # pandas.DataFrame/ExcelWriter (document_export.glossary_to_excel).
+    "pygments", "setuptools", "websockets",
+    "click", "jinja2",
 ]
 
 a = Analysis(

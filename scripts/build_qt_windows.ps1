@@ -128,7 +128,7 @@ Write-Host "=== console runtime + bin\folith.exe launcher (#1096) ==="
 # _internal folder.  From there it finds the existing python311.dll, stdlib
 # extensions and resources without duplicating them.  A tiny compiled C#
 # forwarder in bin\ provides the PATH-visible name (Windows file names are
-# case-insensitive, so bin\folith.exe cannot share the root with Folit.exe).
+# case-insensitive, so bin\folith.exe cannot share the root with Folith.exe).
 if (-not (Test-Path -LiteralPath $ConsoleSpec)) { throw "missing console spec: $ConsoleSpec" }
 if (-not (Test-Path -LiteralPath $LauncherSource)) { throw "missing launcher source: $LauncherSource" }
 if (Test-Path -LiteralPath $ConsoleDist) { Remove-Item -LiteralPath $ConsoleDist -Recurse -Force }

@@ -26,14 +26,26 @@ def test_console_spec_builds_console_subsystem_flat_runtime_sharing_internal():
     assert 'contents_directory="."' in spec
     assert '"PySide6"' in spec  # console CLI must not drag Qt into the runtime
     assert 'collect_submodules("folith"' in spec
+    # CLI run/export need these: openai SDK, docx/pdf/xlsx exporters, pandas+pyarrow.
+    for needed in ('"pandas"', '"pyarrow"', '"openai"', '"pymupdf"', '"docx"', '"openpyxl"', '"xlsxwriter"'):
+        assert needed in spec, needed
+    # GUI/reporting-only extras are dropped to keep the second EXE small.
+    for dropped in ('"pygments"', '"setuptools"', '"websockets"', '"click"', '"jinja2"'):
+        assert dropped in spec, dropped
 
 
 def test_launcher_is_console_forwarder_with_create_no_window_and_exit_propagation():
     source = _text("packaging/folith-launcher.cs")
     for needle in ("CreateProcessW", "CREATE_NO_WINDOW", "GetExitCodeProcess",
                    "WaitForSingleObject", '"..", "_internal", "folith.exe"', "SetConsoleCtrlHandler",
-                   "GetStdHandle", "SetHandleInformation", "STARTF_USESTDHANDLES"):
+                   "GetStdHandle", "SetHandleInformation", "STARTF_USESTDHANDLES",
+                   "ConsoleCtrlDelegate", "SetConsoleCtrlHandler(ConsoleHandler, true)",
+                   "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
+                   "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", "JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000",
+                   "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000",
+                   "CREATE_SUSPENDED", "ResumeThread"):
         assert needle in source, needle
+    assert "SetConsoleCtrlHandler(IntPtr.Zero, true)" not in source
 
 
 def test_nsis_uses_own_program_for_path_and_removes_bin_on_uninstall():
