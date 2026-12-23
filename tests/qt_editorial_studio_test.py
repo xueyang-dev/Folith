@@ -1395,3 +1395,21 @@ def test_studio_delivery_uses_review_failed_reason_instead_of_zero_blockers(clie
     overview = studio.stage.overview.pages["deliver"]
     assert "0 项阻断" not in overview.detail
     assert "未完成" in overview.detail
+
+
+def test_studio_translator_progress_uses_full_book_segments_not_batches(client):
+    pairs = [{"source": f"s{i}", "target": f"t{i}" if i < 6 else "",
+              "reviewed": False, "segment_uid": f"u{i}"} for i in range(12)]
+    b = _open(client, pairs=pairs)
+    b.apply_runtime({
+        "status": "running", "stage_id": "translation",
+        "stage_progress": {"unit": "批次", "completed": 1, "total": 1,
+                           "in_flight": [1]},
+        "progress_total": 12, "progress_completed": 6,
+    })
+    client["app"].processEvents()
+    stage = b.studio.stage
+    scope = stage._seats["translate-0"].state.scope
+    assert "6/12 段" in scope
+    assert "1/1 批次" not in scope
+    assert stage.overview.pages["translate"].percent == 50

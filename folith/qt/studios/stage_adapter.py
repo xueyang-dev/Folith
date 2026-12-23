@@ -384,11 +384,6 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         # review is off.  Unknown readiness never invents headcount.
         cap = snapshot.review_overlap_max_in_flight or 1
         rev_count = max(1, min(4, int(cap)))
-    stage_progress = (bench._last_runtime or {}).get("stage_progress") or {}
-    unit = str(stage_progress.get("unit") or "")
-    stage_completed = int(stage_progress.get("completed") or 0) if unit == "批次" else 0
-    stage_total = int(stage_progress.get("total") or 0) if unit == "批次" else 0
-
     # Separate true translation coverage (%) from 5-bucket chapter health bar!
     translated_rows = 0 if loading else len(chapters_model.translated)
     percent = round(100 * translated_rows / total_rows) if total_rows else 0
@@ -556,12 +551,9 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             progress_text = i18n.tr("处理批次 #{b}", b=batch_no)
             chapter_range = str(getattr(snap_seat, "chapter_range", "") or "") if snap_seat else ""
             chapter_bit = f" · {chapter_range}" if chapter_range else ""
-            scope = (
-                i18n.tr("在途批次 #{b} · 已完成 {c}/{t} 批次",
-                        b=batch_no, c=stage_completed, t=stage_total)
-                if stage_total > 0
-                else i18n.tr("在途批次 #{b} · 全书已译 {done}/{total} 段",
-                             b=batch_no, done=translated_rows, total=total_rows)
+            scope = i18n.tr(
+                "在途批次 #{b} · 全书已译 {done}/{total} 段",
+                b=batch_no, done=translated_rows, total=total_rows,
             ) + chapter_bit
             start = (snap_seat.segment_range[0] + 1) if snap_seat and snap_seat.segment_range else None
             end = (snap_seat.segment_range[1] + 1) if snap_seat and snap_seat.segment_range else None
