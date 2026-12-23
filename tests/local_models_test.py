@@ -402,3 +402,40 @@ def test_offline_reason_classifies_connect_timeout_as_unreachable():
         "Ollama", 11434, httpx.ReadTimeout("timed out"))
     assert connect_key == "unreachable"
     assert read_key == "timeout"
+
+
+def test_config_uses_local_model_rejects_forwarding_gateway():
+    from types import SimpleNamespace
+
+    forwarding = SimpleNamespace(
+        provider="Local Gateway", base_url="http://127.0.0.1:3425/v1",
+        may_forward=True, reviewer_mode="same", connection_roles={}, connections=[])
+    assert local_models.config_uses_local_model(forwarding, "translation") is False
+
+    local = SimpleNamespace(
+        provider="Local Gateway", base_url="http://127.0.0.1:3425/v1",
+        may_forward=False, reviewer_mode="same", connection_roles={}, connections=[])
+    assert local_models.config_uses_local_model(local, "translation") is True
+
+    separate = SimpleNamespace(
+        provider="OpenAI", base_url="https://api.openai.com/v1",
+        may_forward=False, reviewer_mode="separate",
+        reviewer_provider="Local Gateway", reviewer_base_url="http://127.0.0.1:3425/v1",
+        reviewer_may_forward=True, connection_roles={}, connections=[])
+    assert local_models.config_uses_local_model(separate, "reviewer") is False
+
+    aux = SimpleNamespace(
+        provider="OpenAI", base_url="https://api.openai.com/v1", may_forward=False,
+        reviewer_mode="same",
+        connection_roles={"auxiliary": "aux"},
+        connections=[{"id": "aux", "provider": "Local Gateway",
+                      "base_url": "http://127.0.0.1:1234/v1", "may_forward": True}])
+    assert local_models.config_uses_local_model(aux, "auxiliary") is False
+
+    selected = SimpleNamespace(
+        provider="Local Gateway", base_url="http://127.0.0.1:3425/v1",
+        may_forward=False, reviewer_mode="same",
+        connection_roles={"translation": "tr"},
+        connections=[{"id": "tr", "provider": "Local Gateway",
+                      "base_url": "http://127.0.0.1:3425/v1", "may_forward": True}])
+    assert local_models.config_uses_local_model(selected, "translation") is False
