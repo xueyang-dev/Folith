@@ -267,3 +267,20 @@ def test_inspector_buttons_are_white_on_the_grey_column(make):
     image = button.grab().toImage()
     middle = image.pixelColor(image.width() // 2, round(4 * image.devicePixelRatio()))
     assert middle.name() == theme.tokens("light")["bg-surface-raised"].lower()
+
+
+def test_footer_texts_share_one_baseline(make, app):
+    """能点的字数和旁边的问题数写同样的字，画出来的墨迹上下位置必须一样。"""
+    view = make()
+    ink = []
+    for label in (view.word_total_label, view.word_pending_label, view.save_state_label):
+        label.setText("第 12 个问题")
+        assert label is view.word_total_label or label.focusPolicy() == Qt.FocusPolicy.NoFocus
+    _settle(app)
+    for label in (view.word_total_label, view.word_pending_label, view.save_state_label):
+        image = view.word_bar.grab(label.geometry().adjusted(0, 2, 0, 0)).toImage()
+        paper = image.pixelColor(0, 0)
+        rows = [y for y in range(image.height())
+                if any(image.pixelColor(x, y) != paper for x in range(image.width()))]
+        ink.append((rows[0], rows[-1]))
+    assert ink[0] == ink[1] == ink[2]
