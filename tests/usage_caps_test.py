@@ -225,6 +225,22 @@ def test_three_processes_lose_no_count_and_keep_a_raised_cap(task):
     assert not list(core.job_dir(JOB).glob("*.tmp"))
 
 
+def test_a_process_that_never_saw_the_counter_still_counts(task, monkeypatch):
+    usage_caps.set_caps(JOB, max_calls=5)
+    monkeypatch.setattr(usage_caps, "_CAPPED_FILES", set())  # a fresh process
+    real = usage_caps.atomic_file.stat_shared
+    gaps = [FileNotFoundError()]  # another process is replacing the file
+
+    def vanishing(path):
+        if gaps:
+            raise gaps.pop()
+        return real(path)
+
+    monkeypatch.setattr(usage_caps.atomic_file, "stat_shared", vanishing)
+    assert usage_caps.reserve(JOB) is not None
+    assert usage_caps.status(JOB)["calls"] == 1
+
+
 @pytest.mark.parametrize("content", ["[]", "{}", "not json"])
 def test_a_damaged_counter_stops_requests_until_the_cap_is_set_again(task, content):
     usage_caps.set_caps(JOB, max_calls=5)

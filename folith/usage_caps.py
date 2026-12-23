@@ -127,16 +127,17 @@ def _path(job_id: str):
 def _has_counter(job_id: str) -> bool:
     """Whether the task has a counter file, without trusting one absent glance.
 
-    A replacement on Windows can hide the file for a moment.  For a task known
-    to be capped the answer is confirmed under the lock, where no writer is
-    mid-replacement, and a lost file is rebuilt from the task state.
+    A replacement on Windows can hide the file for a moment.  Where a cap was
+    ever set (known here, or the lock file that writers leave behind) the answer
+    is confirmed under the lock, where no writer is mid-replacement, and a lost
+    file is rebuilt from the task state.
     """
     path = _path(job_id)
     try:
         atomic_file.stat_shared(path)
         return True
     except FileNotFoundError:
-        if str(path) not in _CAPPED_FILES:
+        if str(path) not in _CAPPED_FILES and not path.with_name(LOCK_FILE).exists():
             return False  # never capped: no lock, no state read, no wait
     import core
 
