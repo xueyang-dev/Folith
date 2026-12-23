@@ -119,6 +119,36 @@ def test_welcome_walks_four_steps_and_reuses_the_settings_controls(app, settings
     assert seen == ["sample"] and wizard.result() == wizard.DialogCode.Accepted
 
 
+def test_the_embedded_connection_form_fills_the_page(app, settings, monkeypatch):
+    """第 2 步里的连接表单由页面摆放：它不是弹窗，不该把自己挪到屏幕中央（只露出一角）。"""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QShowEvent
+
+    from folith.qt import dialog_fit
+
+    monkeypatch.setattr(dialog_fit, "available_area", lambda _widget: QRect(0, 0, 1800, 1100))
+    form = dialogs.EngineDialog(adapter.EngineConfig(), _SyncRunner())
+    wizard = onboarding.WelcomeDialog(form)
+    wizard.resize(860, 600)
+    wizard.show()
+    try:
+        wizard.go(1)
+        for _ in range(6):
+            app.processEvents()
+        editor = form.connection_library.editor
+        page = editor.parentWidget()
+        placed = editor.geometry()
+        # 真实窗口里换页动画会让它在排好版之后再收到一次显示事件：位置不能因此变。
+        editor._fitted_once = False
+        QApplication.sendEvent(editor, QShowEvent())
+        assert editor.geometry() == placed
+        assert page.rect().contains(editor.geometry()), (page.rect(), editor.geometry())
+        assert editor.width() == page.layout().contentsRect().width()
+    finally:
+        wizard.close()
+        form.close()
+
+
 def test_skip_is_always_available(app, settings):
     form = dialogs.EngineDialog(adapter.EngineConfig(), _SyncRunner())
     wizard = onboarding.WelcomeDialog(form)
