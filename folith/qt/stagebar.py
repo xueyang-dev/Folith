@@ -68,6 +68,7 @@ class StepButton(QAbstractButton):
         self.number = number
         self._compact = False
         self._tight = False
+        self._quiet = False
         self._label = ""
         self._hint = ""
         self._role = ""
@@ -140,6 +141,17 @@ class StepButton(QAbstractButton):
         if tight != self._tight:
             self._tight = tight
             self.updateGeometry()
+
+    def set_quiet(self, quiet: bool) -> None:
+        """不给状态提示留位置（提示仍在悬停提示和读屏名称里）。"""
+        if quiet != self._quiet:
+            self._quiet = quiet
+            self.updateGeometry()
+
+    def hint_width(self) -> int:
+        """状态提示要多占多宽；没有提示时是 0。"""
+        return (self._size_hint(show_hint=self._shows_hint()).width()
+                - self._size_hint(show_hint=False).width())
 
     def _pad(self) -> int:
         return self.TIGHT_PAD if self._tight and not self._active else self.PAD
@@ -222,6 +234,8 @@ class StepButton(QAbstractButton):
         if self._tight:
             return (self._size_hint(show_hint=False) if self._active
                     else self.minimumSizeHint())
+        if self._quiet:
+            return self._size_hint(show_hint=False)
         # When the widget has already been squeezed narrower than the with-hint
         # preferred width, report the without-hint width so the layout stops
         # reserving room for a hint that will not be drawn (no trailing gutter).
@@ -503,6 +517,14 @@ class StageBar(QWidget):
                  + theme_module.SPACE["sm"])
         return width if self.more_button.isHidden() else (
             width + self.more_button.sizeHint().width())
+
+    def hint_width(self) -> int:
+        return sum(button.hint_width() for button in self.steps.values())
+
+    def set_quiet(self, quiet: bool) -> None:
+        """顶栏放不下「必须处理 2」这类提示时，只留步骤名。"""
+        for button in self.steps.values():
+            button.set_quiet(quiet)
 
     def set_tight(self, tight: bool) -> None:
         """顶栏放不下四个名字时，非当前步只写序号。"""

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QMenu, QPushButton, QSizePol
                                QToolButton, QWidget)
 
 from . import components, i18n, icons, style as style_module, theme as theme_module
+from .action_button import ActionButton
 from .privacy_widgets import PrivacyBadge
 from .stagebar import StageBar
 from .status_widgets import CheckStatusButton, RoundTab, RunStatusGroup
@@ -66,10 +67,10 @@ class WorkbenchHeader(QFrame):
     TITLE_WIDTH = 230
     #: 整个工作台的下限：再窄，原文、译文和右侧栏就没法一起用了。
     MIN_WIDTH = 720
-    #: 主按钮至少留这么宽，才读得出要做什么；再放不下，步骤先让位。
-    ACTION_ROOM = 120
     #: 书名至少留这么宽；步骤已经让位、仍放不下主按钮时用后一个。
     TITLE_ROOM = (96, 64)
+    #: 还是放不下时书名可以一直让到没有：窗口标题里还有它，主按钮的动作和数量不能丢。
+    TITLE_LEAST = 0
     #: 宽度变了，中段能放多宽要重新算。
     roomChanged = Signal()
 
@@ -162,15 +163,15 @@ class WorkbenchHeader(QFrame):
         self.header_more_button.setVisible(False)
 
     def _build_actions(self) -> None:
-        self.start_button = style_module.ElideButton(i18n.tr('开始翻译'))
+        self.start_button = ActionButton()
+        self.start_button.setText(i18n.tr('开始翻译'), i18n.tr('开始'))
         style_module.set_button(self.start_button, "primary")
         self.pause_button = QPushButton(i18n.tr('暂停'))
         style_module.set_button(self.pause_button, "secondary")
-        # 推荐的下一步：文案带数字，俄语、德语里很长。给一个上限，放不下时按钮自己省略
+        # 推荐的下一步：文案带数字，俄语、德语里很长。放不下时按钮自己换成短的一句
         # （完整文字在提示里），不让它决定整个窗口的最小宽度。
-        self.stage_action_button = style_module.ElideButton("")
+        self.stage_action_button = ActionButton()
         style_module.set_button(self.stage_action_button, "primary")
-        self.stage_action_button.setMaximumWidth(240)
         self.stage_action_button.setVisible(False)
         self.header_actions_bar = QWidget()
         row = QHBoxLayout(self.header_actions_bar)
@@ -213,7 +214,9 @@ class WorkbenchHeader(QFrame):
         used = holder.layout().sizeHint().width()
         for index in range(tail.count()):
             widget = tail.itemAt(index).widget()
-            if widget is not None and widget is not holder and not widget.isHidden():
+            if widget is self.header_actions_bar and not widget.isHidden():
+                used += self._actions_width(brief=False)      # 不靠主按钮缩短来腾地方
+            elif widget is not None and widget is not holder and not widget.isHidden():
                 used += min(widget.sizeHint().width(), widget.maximumWidth())
         return used <= self.tail.width()
 
@@ -241,40 +244,60 @@ class WorkbenchHeader(QFrame):
         # 边距是物理的左右，从右到左的界面里不镜像；红绿灯也一直在左边。
         self.layout().setContentsMargins(max(side, inset), 0, side, 0)
 
-    def _tail_floor(self) -> int:
-        """右段至少要多宽：主按钮按 ``ACTION_ROOM`` 算，其余按完整宽度算。"""
-        need = self._tail_need()
-        for button in (self.start_button, self.stage_action_button):
-            if not button.isHidden():
-                hint = min(button.sizeHint().width(), button.maximumWidth())
-                need -= max(0, hint - self.ACTION_ROOM)
+    def _tail_need(self, *, brief: bool) -> int:
+        """右段要多宽：运行状态按它的下限算，主按钮按长句或短句算，其余按完整宽度算。"""
+        need, tail = 0, self.tail.layout()
+        for index in range(tail.count()):
+            widget = tail.itemAt(index).widget()
+            if widget is None or widget.isHidden():
+                continue
+            if widget is self.run_status:
+                need += max(widget.minimumSizeHint().width(), widget.minimumWidth())
+            elif widget is not self.header_actions_bar:
+                need += min(widget.sizeHint().width(), widget.maximumWidth())
+            else:
+                need += self._actions_width(brief=brief)
         return need
 
-    def _tail_need(self) -> int:
-        need = self.tail.sizeHint().width()
-        if not self.run_status.isHidden():
-            need -= self.run_status.sizeHint().width() - self.run_status.minimumSizeHint().width()
-        return need
+    def _actions_width(self, *, brief: bool) -> int:
+        row = self.header_actions_bar.layout()
+        shown = [button.width_for(brief) if isinstance(button, ActionButton)
+                 else button.sizeHint().width()
+                 for button in (self.start_button, self.pause_button, self.stage_action_button)
+                 if not button.isHidden()]
+        return (row.contentsMargins().left() + sum(shown)
+                + row.spacing() * max(0, len(shown) - 1))
 
     def _share_room(self) -> None:
         """右段放不下、左边又有空位时，步骤往左让一点，好让主按钮把话说完。
 
+        让位的次序：步骤后面的提示、主按钮整句换成短的、步骤只写序号，最后才压书名。
         运行状态的文字一直在变，只按它的下限算，步骤才不会跟着进度晃动。
         """
         row, margins = self.layout(), self.layout().contentsMargins()
         room = self.width() - margins.left() - margins.right() - 2 * row.spacing()
-        beside, floor, tight = self.back_button.sizeHint().width() + theme_module.SPACE["sm"], 0, False
-        if not self.stage_bar.isHidden():        # 翻译社的成员按自己的规则收起
-            floor = self._tail_floor()
-            tight = room - self.stage_bar.full_width() - beside - self.TITLE_ROOM[0] < floor
+        beside = self.back_button.sizeHint().width() + theme_module.SPACE["sm"]
+        steps = not self.stage_bar.isHidden()        # 翻译社的成员按自己的规则收起
+        # 按完整的书名算：省略标签报的宽度是省略以后的，拿来用会越算越窄。
+        title = min(self.TITLE_ROOM[0], self.title_label.fontMetrics().horizontalAdvance(
+            self.title_label.fullText()) + 1)
+        spare = (room - beside - title
+                 - (self.stage_bar.full_width() if steps else self.middle.sizeHint().width()))
+        brief = spare < self._tail_need(brief=False)
+        need = self._tail_need(brief=brief)
+        tight = steps and spare < need
+        for button in (self.start_button, self.stage_action_button):
+            button.set_brief(brief, hold=steps)
+        self.stage_bar.set_quiet(spare < need + self.stage_bar.hint_width())
         self.stage_bar.set_tight(tight)
-        self.title_label.setMinimumWidth(self.TITLE_ROOM[tight])
-        least = beside + self.TITLE_ROOM[tight]
         room -= self.middle.sizeHint().width()
         if room <= 0:
             return
-        tail = max(room // 2, min(self._tail_need(), room - self.lead.sizeHint().width()),
-                   min(floor, room - least))
+        if tight:
+            title = min(title, self.TITLE_ROOM[1], max(self.TITLE_LEAST, room - beside - need))
+        self.title_label.setMinimumWidth(title)
+        tail = max(room // 2, min(need, room - self.lead.sizeHint().width()),
+                   min(need, room - beside - title) if steps else 0)
         shares = (1, 1) if tail <= room // 2 else (room - tail, tail)
         if (row.stretch(0), row.stretch(2)) != shares:
             row.setStretch(0, shares[0])

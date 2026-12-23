@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from . import i18n
+from . import i18n, status_text
 from folith.application.next_step import next_step
 
 PREPARE, TRANSLATE, REVIEW, DELIVER = "prepare", "translate", "review", "deliver"
@@ -210,15 +210,19 @@ def _deliver_step(translated: bool, review_ok: bool, delivery: Mapping,
 
 
 def _action(review: Mapping, delivery: Mapping, current: str) -> dict | None:
-    """推荐动作：只在"人该动手"的阶段给出，运行中不给（运行控制另有位置）。"""
+    """推荐动作：只在"人该动手"的阶段给出，运行中不给（运行控制另有位置）。
+
+    ``short_label`` 是顶栏放不下完整的一句时用的短说法。"""
     if current == REVIEW:
         primary = review.get("primary_action") or {}
         kind = str(primary.get("kind") or "")
         if kind == "review_segments" and primary.get("segment_ids"):
             return {"kind": kind, "label": i18n.tr_dynamic(str(primary.get("label") or "")),
+                    "short_label": status_text.short_review_label(primary.get("label")),
                     "segment_ids": list(primary["segment_ids"]), "target": REVIEW}
         if kind == "handle_finding":
             return {"kind": kind, "label": i18n.tr_dynamic(str(primary.get("label") or "")),
+                    "short_label": status_text.short_review_label(primary.get("label")),
                     "item_id": primary.get("item_id"), "target": REVIEW}
         if kind == "delivery":
             # 审校这边已经没有要做的了，问题在交付门禁上：头部不放主按钮——
@@ -226,9 +230,11 @@ def _action(review: Mapping, delivery: Mapping, current: str) -> dict | None:
             # 重跑一遍全部段落（真实模型调用）。入口在交付页的「去处理」。
             return None
         # 审校还没跑过：没有"缺哪几段"的清单，推荐的就是跑一遍全部。
-        return {"kind": "review_all", "label": i18n.tr("审校全部段落"), "target": REVIEW}
+        return {"kind": "review_all", "label": i18n.tr("审校全部段落"),
+                "short_label": i18n.tr("全部审校"), "target": REVIEW}
     if current == DELIVER and delivery.get("can_deliver"):
-        return {"kind": "deliver", "label": i18n.tr("生成交付"), "target": DELIVER}
+        return {"kind": "deliver", "label": i18n.tr("生成交付"),
+                "short_label": i18n.tr("交付译文"), "target": DELIVER}
     return None
 
 
