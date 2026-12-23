@@ -1279,9 +1279,12 @@ class TaskSetupPanel(QWidget):
             # 所以这个落点是安全的。
             for project in sorted(projects or [], key=lambda item: not item.get("is_system")):
                 # ⚠️ 项目名是**用户数据**，绝不能进 i18n：一个叫「标准」的项目会被
-                # 静默改写成 "Standard"。只有兜底占位符是界面文案。
+                # 静默改写成 "Standard"。只有系统工作区「未分类」和兜底占位符是界面文案。
+                name = str(project.get("name") or i18n.tr('未命名项目'))
+                if project.get("is_system"):
+                    name = i18n.tr('未分类')
                 self.project_box.addItem(
-                    str(project.get("name") or i18n.tr('未命名项目')),
+                    name,
                     project.get("project_id"))
             index = self.project_box.findData(keep) if keep is not None else -1
             self.project_box.setCurrentIndex(max(index, 0))

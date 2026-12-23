@@ -1504,3 +1504,50 @@ def test_projection_hints_are_translated_at_display(kind):
             assert not re.search(r"[\u4e00-\u9fff]", _hint_value(Seat()))
     finally:
         i18n.set_language(previous)
+
+
+@pytest.mark.parametrize("code", ["es", "fr", "ru", "ar", "de"])
+def test_studio_overview_review_zone_and_inspector_cta_are_not_elided(client, code):
+    from PySide6.QtGui import QFont, QFontMetrics
+    from PySide6.QtWidgets import QPushButton
+
+    from folith.qt import i18n, theme
+
+    previous = i18n.language()
+    try:
+        i18n.set_language(code)
+        b = _open(
+            client,
+            batch_plan={"concurrency": 2, "review_overlap_in_flight_cap": 2},
+            translation_core_review_required=True,
+        )
+        _quiesce_poll(client["window"], client["app"])
+        _apply_runtime_translation(b, in_flight=(1,))
+        client["window"].resize(924, 760)
+        client["app"].processEvents()
+        QTest.qWait(80)
+        client["app"].processEvents()
+
+        stage = b.studio.stage
+        overview = stage.overview.pages["review"]
+        assert overview.heading == i18n.tr("审校工区 · {n} 路并行", n=2)
+        heading_font = QFont(overview.font())
+        heading_font.setPixelSize(theme.FONT_SIZES["label"])
+        heading_font.setWeight(QFont.Weight.Medium)
+        lead = 65 if overview.percent is not None else 50
+        room = max(0, overview.width() - lead - 30)
+        heading_metrics = QFontMetrics(heading_font)
+        assert heading_metrics.elidedText(
+            overview.heading, Qt.TextElideMode.ElideRight, int(room)
+        ) == overview.heading
+
+        stage.select_seat("translate-0")
+        client["app"].processEvents()
+        QTest.qWait(30)
+        client["app"].processEvents()
+        cta = b.studio.inspector.locate_btn
+        assert cta.isVisible()
+        assert cta.text() == i18n.tr("查看实时译文")
+        assert QPushButton.text(cta) == cta.text()
+    finally:
+        i18n.set_language(previous)
