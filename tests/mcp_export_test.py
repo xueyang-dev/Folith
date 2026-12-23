@@ -245,19 +245,21 @@ def test_export_folder_symlink_readonly_and_deleted_are_rejected(env, tmp_path):
     assert list(real.iterdir()) == []
     assert str(tmp_path) not in json.dumps(raw, ensure_ascii=False)
 
-    readonly = tmp_path / "readonly-export"
-    readonly.mkdir()
-    readonly.chmod(0o555)
-    try:
-        _grant(data_dir, project_id, readonly)
-        is_error, payload, raw = _call(srv, "export_review_copy",
-                                       {"task_id": job_id}, 2)
-        assert is_error is True
-        assert payload["error"]["code"] == "export_not_ready"
-        assert list(readonly.iterdir()) == []
-        assert str(tmp_path) not in json.dumps(raw, ensure_ascii=False)
-    finally:
-        readonly.chmod(0o755)
+    # Windows ignores chmod on directories, so there is nothing to refuse there.
+    if sys.platform != "win32":
+        readonly = tmp_path / "readonly-export"
+        readonly.mkdir()
+        readonly.chmod(0o555)
+        try:
+            _grant(data_dir, project_id, readonly)
+            is_error, payload, raw = _call(srv, "export_review_copy",
+                                           {"task_id": job_id}, 2)
+            assert is_error is True
+            assert payload["error"]["code"] == "export_not_ready"
+            assert list(readonly.iterdir()) == []
+            assert str(tmp_path) not in json.dumps(raw, ensure_ascii=False)
+        finally:
+            readonly.chmod(0o755)
 
     gone = tmp_path / "deleted-export"
     gone.mkdir()

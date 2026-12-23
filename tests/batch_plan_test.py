@@ -267,7 +267,7 @@ def test_batch_plan_classifies_completed_continue_and_explicit_list(tmp_path):
     assert items["done.txt"]["action"] == "reuse"
     assert items["done.txt"]["job_id"] == done_job
     assert items["done.txt"]["will_call_model"] is False
-    assert items["done.txt"]["output_dir"].endswith("/done")
+    assert Path(items["done.txt"]["output_dir"]).name == "done"
     assert items["todo.txt"]["status"] == "continue"
     assert items["todo.txt"]["status_label"] == "续译"
     assert items["todo.txt"]["action"] == "continue"

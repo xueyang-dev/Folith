@@ -468,6 +468,8 @@ def test_broken_pipe_write_exits_zero_quietly():
     assert stderr == b""
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows cannot pass a socket as a child stdout")
 def test_large_reply_on_nonblocking_stdout_socket_is_complete(tmp_path):
     data_dir, _project_id = _seed_project_dir(tmp_path, "x" * 5_000_000)
     parent_sock, child_sock = socket.socketpair()
