@@ -19,7 +19,7 @@ from . import components, i18n, icons, style as style_module, theme as theme_mod
 HEIGHT = 52
 #: 表格、工具栏和底栏共用的左右留白：左边对齐段号，右边对齐译文的末端。
 MARGIN = theme_module.SPACE["xl"] + theme_module.SPACE["xs"]
-SEARCH_WIDTH, SEARCH_MIN, SEARCH_MAX = 230, 96, 340
+SEARCH_WIDTH, SEARCH_MIN = 230, 96
 
 #: 状态筛选的四个值；``全部`` 在菜单和按钮上写「全部段落」。
 STATUSES = ("全部", "待审校", "已审校", "已锁定")
@@ -161,7 +161,7 @@ class _Search(components.SearchBar):
         text = self.fontMetrics().horizontalAdvance(self.placeholderText())
         # 32 = 前面的放大镜；末尾是键帽和两边的空隙。
         width = text + 32 + self.hint.sizeHint().width() + 24
-        return QSize(min(SEARCH_MAX, max(SEARCH_WIDTH, width)), self.height())
+        return QSize(max(SEARCH_WIDTH, width), self.height())
 
 
 def _filter_menu(bench) -> None:
