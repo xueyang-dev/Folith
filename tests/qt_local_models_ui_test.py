@@ -25,6 +25,7 @@ from folith.qt import adapter, dialogs, i18n, preferences, style  # noqa: E402
 from folith.qt.local_models_panel import LocalModelsPanel  # noqa: E402
 from folith.qt.setup_panel import TaskSetupPanel  # noqa: E402
 from folith.qt.workers import TaskRunner  # noqa: E402
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -183,7 +184,7 @@ def test_settings_show_full_effort_choices_and_connection_summary(
     monkeypatch.setattr(i18n, "_PLACEHOLDER_ORDER_CACHE", {})
     i18n.set_language(language)
     previous_direction = app.layoutDirection()
-    app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if language == "ar"
+    set_layout_direction(app, Qt.LayoutDirection.RightToLeft if language == "ar"
                            else Qt.LayoutDirection.LeftToRight)
     style.apply_theme(app, style.current_theme())
     monkeypatch.setattr(LocalModelsPanel, "ensure_detected", lambda _self: None)
@@ -224,7 +225,7 @@ def test_settings_show_full_effort_choices_and_connection_summary(
         assert painted.width() <= contents.width() and painted.height() <= contents.height()
     finally:
         dialog.close()
-        app.setLayoutDirection(previous_direction)
+        set_layout_direction(app, previous_direction)
 
 @pytest.fixture(autouse=True)
 def _isolate_qt_settings(tmp_path, monkeypatch):

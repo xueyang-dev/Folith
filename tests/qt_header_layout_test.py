@@ -30,6 +30,7 @@ from PySide6.QtCore import QRect, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget  # noqa: E402
 
 from folith.qt import flow_layout, i18n, library_sidebar, style, views  # noqa: E402
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -49,10 +50,10 @@ def app():
 @pytest.fixture(autouse=True)
 def _chinese_and_ltr(app):
     i18n.set_language("zh-CN")
-    app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(app, Qt.LayoutDirection.LeftToRight)
     yield
     i18n.set_language("zh-CN")
-    app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(app, Qt.LayoutDirection.LeftToRight)
 
 
 def _host(row: flow_layout.FlowRow, width: int, height: int = 120) -> QWidget:
@@ -116,7 +117,7 @@ def test_flow_row_still_wraps_when_the_row_is_too_narrow(app):
 @pytest.mark.parametrize("direction", [Qt.LayoutDirection.LeftToRight, Qt.LayoutDirection.RightToLeft])
 def test_flow_layout_measures_each_item_once_per_placement(app, direction, monkeypatch):
     host = QWidget()
-    host.setLayoutDirection(direction)
+    set_layout_direction(host, direction)
     row = flow_layout.FlowRow(host, spacing=8)
     buttons = [QPushButton("Alpha", host), QPushButton("Beta", host)]
     for button in buttons:
@@ -274,7 +275,7 @@ def test_status_line_shows_the_full_text_when_it_fits(app):
 def test_status_line_elides_in_rtl_too(app):
     """阿语里省略号在阅读方向的末端；完整文字仍在提示里。"""
     i18n.set_language("ar")
-    app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    set_layout_direction(app, Qt.LayoutDirection.RightToLeft)
     group = views.RunStatusGroup()
     group.resize(144, 44)
     group.show()
@@ -307,7 +308,7 @@ def _badge_metrics(home: views.HomeView) -> tuple[int, int, int]:
 def test_pending_badge_sits_on_the_trailing_edge_in_ltr(app):
     home = views.HomeView()
     home.resize(views.HomeView.SIDEBAR_WIDTH, 700)
-    home.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(home, Qt.LayoutDirection.LeftToRight)
     home.show()
     app.processEvents()
     try:
@@ -330,7 +331,7 @@ def test_pending_badge_is_mirrored_in_rtl(app):
     i18n.set_language("ar")
     home = views.HomeView()
     home.resize(views.HomeView.SIDEBAR_WIDTH, 700)
-    home.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    set_layout_direction(home, Qt.LayoutDirection.RightToLeft)
     home.show()
     app.processEvents()
     try:
@@ -357,7 +358,7 @@ def test_pending_badge_follows_a_runtime_layout_direction_change(app):
         app.processEvents()
         width, ltr_x, badge_width = _badge_metrics(home)
         assert ltr_x == width - badge_width - EDGE
-        home.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        set_layout_direction(home, Qt.LayoutDirection.RightToLeft)
         app.processEvents()
         home.set_pending_badge(999)
         app.processEvents()

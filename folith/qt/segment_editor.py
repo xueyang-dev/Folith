@@ -33,6 +33,7 @@ from . import style as style_module
 from . import theme as theme_module
 from . import workbench_grid
 from .flow_layout import FlowRow
+from .layout_direction import set_layout_direction
 
 
 def clear_reverted_draft(view, clear_draft) -> None:
@@ -75,7 +76,7 @@ def set_text_direction(edit, direction: Qt.LayoutDirection) -> None:
     """编辑框按书写方向排：只改 layoutDirection 不够——文档的段落方向和对齐不跟着变，
     阿拉伯语译文仍是左对齐（试用反馈图 5）。"""
     if edit.layoutDirection() != direction:
-        edit.setLayoutDirection(direction)
+        set_layout_direction(edit, direction)
     document = edit.document()
     option = document.defaultTextOption()
     rtl = direction == Qt.LayoutDirection.RightToLeft

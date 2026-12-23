@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest
 
 from folith.qt import preferences
 from folith.qt.selftest import open_job_and_wait
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 
 def _open(client, **fields):
@@ -153,7 +154,7 @@ def test_layout_and_reduced_motion(client, monkeypatch):
         assert not desk.bar.grab().isNull()
     assert len(heights) == 1
     window.resize(1440, 800)
-    desk.bar.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    set_layout_direction(desk.bar, Qt.LayoutDirection.RightToLeft)
     app.processEvents()
     assert desk.members["details"].x() > desk.members["deliver"].x()
     assert portrait("terms", 60, 2, "dark").devicePixelRatio() == 2
@@ -265,7 +266,7 @@ def test_studio_navigation_and_responsive_layout(client, monkeypatch):
     s.desk_toggle.click()
     for direction, key in ((Qt.LayoutDirection.LeftToRight, Qt.Key.Key_Right),
                            (Qt.LayoutDirection.RightToLeft, Qt.Key.Key_Left)):
-        s.bar.setLayoutDirection(direction)
+        set_layout_direction(s.bar, direction)
         s.members["deliver"].setFocus()
         QTest.keyClick(s.members["deliver"], key)
         assert s.members["details"].hasFocus()
@@ -824,7 +825,7 @@ def test_living_studio_responsive_themes_hit_testing_and_rtl(client):
 
     # RTL mirrors left/right seat positions cleanly.
     window.resize(1440, 873)
-    stage.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    set_layout_direction(stage, Qt.LayoutDirection.RightToLeft)
     stage._layout_overlays()
     app.processEvents()
     assert stage._seats["details"].x() > stage._seats["deliver"].x()
@@ -906,7 +907,7 @@ def test_panorama_short_window_handoff_and_long_labels(client, monkeypatch):
         seat.apply_state(replace(seat.state, title=name, pill=name))
         assert name in seat.accessibleName()
     for direction in (Qt.LayoutDirection.LeftToRight, Qt.LayoutDirection.RightToLeft):
-        stage.setLayoutDirection(direction)
+        set_layout_direction(stage, direction)
         client["app"].processEvents()
         labels = [stage._seats[f"translate-{i}"]._pill_rect for i in range(4)]
         assert all(not a.intersects(b) for a, b in zip(labels, labels[1:]))
@@ -1106,7 +1107,7 @@ def test_studio_keyboard_focus_order_and_screen_reader(client, monkeypatch):
     assert "待核" in stage.chief_tray.accessibleDescription()
     assert "待核" in stage._seats["review-0"].accessibleName()
     # Arrow navigation mirrors in RTL.
-    stage.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    set_layout_direction(stage, Qt.LayoutDirection.RightToLeft)
     first.setFocus()
     QTest.keyClick(first, Qt.Key.Key_Left)
     assert ordered[1].hasFocus()

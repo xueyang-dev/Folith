@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from folith.qt import stage  # noqa: E402
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -457,7 +458,7 @@ def test_highlight_wraps_everything_with_equal_padding(qapp, monkeypatch, state,
     from folith.qt.stagebar import StepButton
 
     button = StepButton(stage.REVIEW, 3)
-    button.setLayoutDirection(Qt.LayoutDirection.RightToLeft if rtl
+    set_layout_direction(button, Qt.LayoutDirection.RightToLeft if rtl
                               else Qt.LayoutDirection.LeftToRight)
     button.set_step("翻译", state, hint)
     button.set_active(True)

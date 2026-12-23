@@ -22,6 +22,7 @@ from . import icons
 from . import stage as stage_model
 from . import style as style_module
 from . import theme as theme_module
+from .layout_direction import set_layout_direction
 
 #: 步骤 id → 页面 id（页面 id 与 `WorkbenchView` 的页面表一致）。
 STEP_PAGES = {stage_model.PREPARE: "translate", stage_model.TRANSLATE: "translate",
@@ -489,7 +490,7 @@ class StageBar(QWidget):
         self.more_button.setIcon(icons.icon("chevron-down", 16,
                                             "text-secondary"))
         self.more_button.setIconSize(QSize(16, 16))
-        self.more_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        set_layout_direction(self.more_button, Qt.LayoutDirection.RightToLeft)
         self.more_menu = QMenu(self.more_button)
         self.more_button.setMenu(self.more_menu)
         components.enable_menu_enter(self.more_button)

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import Shiboken
 
 from . import i18n, style as _style
+from .layout_direction import set_layout_direction
 
 
 _PROTECTED_COPY = {
@@ -57,7 +58,7 @@ class ConsistencyRepairDialog(QDialog):
         self.setWindowTitle(i18n.tr("一致性回修"))
         self.resize(1080, 620)
         if i18n.is_rtl():
-            self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+            set_layout_direction(self, Qt.LayoutDirection.RightToLeft)
 
         self.hint_label = QLabel(i18n.tr(
             "展开查看每一段的修改前/后预览，勾选要回修的段落后再确认。"

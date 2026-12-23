@@ -36,6 +36,7 @@ from folith.application.delivery_plan import planned_outputs  # noqa: E402
 from folith.qt import button_style, delivery_model, delivery_panel, file_tiles  # noqa: E402
 from folith.qt import components, i18n, style, theme  # noqa: E402
 from folith.qt.delivery_header import Book  # noqa: E402
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 ACCENTS = tuple(name for name, _label in theme.ACCENT_LABELS)
 FORMATS = ("DOCX", "PDF", "EPUB", "XLSX", "JSON", "ZIP")
@@ -53,7 +54,7 @@ def app():
     yield instance
     i18n.set_language(language)
     theme.set_accent(accent)
-    instance.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(instance, Qt.LayoutDirection.LeftToRight)
     style.apply_theme(instance, name)
 
 
@@ -118,7 +119,7 @@ def test_every_language_pair_shares_one_bilingual_picture(app, panel, tmp_path):
         i18n.set_language(language)
         direction = (Qt.LayoutDirection.RightToLeft if i18n.is_rtl()
                      else Qt.LayoutDirection.LeftToRight)
-        app.setLayoutDirection(direction)
+        set_layout_direction(app, direction)
         panel.set_book(Book("book-1", "Letters.docx", source, target, 12))
         panel.set_model(delivery_panel.build_model(manifest, resolve=lambda name: tmp_path / name))
         app.processEvents()
@@ -248,7 +249,7 @@ def test_the_grid_works_without_a_mouse(app, panel, tmp_path):
 
 
 def test_arrow_keys_follow_the_reading_direction(app, panel, tmp_path):
-    app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    set_layout_direction(app, Qt.LayoutDirection.RightToLeft)
     panel.set_model(delivery_panel.build_model(
         _deliver(tmp_path, ["translation.docx", "bilingual.docx"]), resolve=lambda name: tmp_path / name))
     app.processEvents()
@@ -344,7 +345,7 @@ def test_wide_text_widens_the_grid_and_keeps_the_heading_aligned(app, monkeypatc
 
 def test_arabic_puts_the_title_on_the_right_and_keeps_sizes_readable(app, panel, tmp_path):
     i18n.set_language("ar")
-    app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    set_layout_direction(app, Qt.LayoutDirection.RightToLeft)
     panel.set_book(Book("book-1", "The Harbour Letters.docx", "English", "简体中文", 7))
     panel.set_model(delivery_panel.build_model(
         _deliver(tmp_path, ["translation.docx"]), resolve=lambda name: tmp_path / name))

@@ -23,6 +23,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from folith.qt.format_chips import FormatChip  # noqa: E402
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -334,8 +335,9 @@ def test_chips_line_up_at_the_trailing_edge_and_never_overlap(qapp, lang):
     previous_lang = i18n.language()
     previous_dir = qapp.layoutDirection()
     i18n.set_language(lang)
-    qapp.setLayoutDirection(
-        Qt.LayoutDirection.RightToLeft if lang == "ar" else Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(
+        qapp, Qt.LayoutDirection.RightToLeft if lang == "ar"
+        else Qt.LayoutDirection.LeftToRight)
     panel = _panel(qapp, filename="book.epub", is_pdf=False, is_docx=False,
                    delivery=task_setup.default_new_task_delivery())
     try:
@@ -359,7 +361,7 @@ def test_chips_line_up_at_the_trailing_edge_and_never_overlap(qapp, lang):
     finally:
         panel.close()
         panel.deleteLater()
-        qapp.setLayoutDirection(previous_dir)
+        set_layout_direction(qapp, previous_dir)
         i18n.set_language(previous_lang)
 
 

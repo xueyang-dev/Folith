@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from . import i18n
 from . import style as style_module
 from . import theme as theme_module
+from .layout_direction import set_layout_direction
 
 
 def _escape(text: object) -> str:
@@ -170,7 +171,7 @@ class TaskDetailsPanel(QWidget):
         self.understanding_view.setToolTip(summary if short != summary else "")
         # 摘要用译文语言写（例如阿拉伯语）：按它自己的书写方向排。
         direction = cell_direction(short)
-        self.understanding_view.setLayoutDirection(direction)
+        set_layout_direction(self.understanding_view, direction)
         self.understanding_view.setAlignment(
             Qt.AlignmentFlag.AlignAbsolute | (Qt.AlignmentFlag.AlignRight
                                               if direction == Qt.LayoutDirection.RightToLeft

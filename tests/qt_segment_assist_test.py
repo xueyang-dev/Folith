@@ -14,6 +14,7 @@ from PySide6.QtGui import QMouseEvent, QTextCursor  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from tests.qt_inline_editor_test import _pump, bench  # noqa: F401,E402  (fixture)
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -527,7 +528,7 @@ def test_rtl_puts_the_source_on_the_right_and_the_actions_on_the_left(qapp):
     app = QApplication.instance()
     previous = app.layoutDirection()
     try:
-        app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        set_layout_direction(app, Qt.LayoutDirection.RightToLeft)
         chip = TermChip(dict(LONG_TERM), 3)
         chip.resize(300, 90)
         chip.show()
@@ -539,7 +540,7 @@ def test_rtl_puts_the_source_on_the_right_and_the_actions_on_the_left(qapp):
         assert chip.actions_box.geometry().x() == 0
         chip.close()
     finally:
-        app.setLayoutDirection(previous)
+        set_layout_direction(app, previous)
 
 
 # --- #765: toolbar / inspector noise -------------------------------------
@@ -772,7 +773,7 @@ def test_headers_follow_the_reading_edge():
 
     view, previous = _loaded_bench(lang="ar")
     try:
-        view.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        set_layout_direction(view, Qt.LayoutDirection.RightToLeft)
         view._apply_header_alignment()
         align = view.segment_list.horizontalHeader().defaultAlignment()
         assert align & Qt.AlignmentFlag.AlignRight

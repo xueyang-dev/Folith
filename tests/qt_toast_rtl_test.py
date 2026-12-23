@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from qt_shell_previews_test import app, window  # noqa: F401,F811
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 
 @pytest.mark.parametrize('rtl', [False, True])
@@ -14,8 +15,8 @@ from qt_shell_previews_test import app, window  # noqa: F401,F811
 def test_toast_centred_on_content_area(window, app, rtl, sidebar_open, count):  # noqa: F811
     main = window['window']
     direction = Qt.LayoutDirection.RightToLeft if rtl else Qt.LayoutDirection.LeftToRight
-    QApplication.instance().setLayoutDirection(direction)
-    main.setLayoutDirection(direction)
+    set_layout_direction(QApplication.instance(), direction)
+    set_layout_direction(main, direction)
     main.sidebar_clip.setVisible(sidebar_open)
     app.processEvents()
     main.toast.close_all()
@@ -32,5 +33,5 @@ def test_toast_centred_on_content_area(window, app, rtl, sidebar_open, count):  
             main.sidebar_clip.mapTo(main, main.sidebar_clip.rect().topLeft()))
         if main.sidebar_clip.isVisibleTo(main):
             assert not toast_rect.intersects(sidebar_rect)
-    QApplication.instance().setLayoutDirection(Qt.LayoutDirection.LeftToRight)
-    main.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(QApplication.instance(), Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(main, Qt.LayoutDirection.LeftToRight)

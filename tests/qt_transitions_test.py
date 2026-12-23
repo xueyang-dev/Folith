@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QApplication, QLabel, QLineEdit, QPushButton, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
 from folith.qt import components, frame_clock, motion, transitions
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 FRAME = 1 / 60
 
@@ -396,7 +397,7 @@ def test_host_destroyed_during_a_page_switch(app, clock):
 def columns(app, request):
     host = QWidget()
     host.resize(600, 200)
-    host.setLayoutDirection(request.param)
+    set_layout_direction(host, request.param)
     layout = QVBoxLayout(host)
     layout.setContentsMargins(0, 0, 0, 0)
     split = QSplitter()

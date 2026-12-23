@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget  # noqa
 
 from folith.qt import segment_assist  # noqa: E402
 from tests.qt_inline_editor_test import bench  # noqa: F401,E402  (fixture)
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -98,7 +99,7 @@ def test_consecutive_contexts_reuse_the_same_rows(app):
 
 def test_context_handles_rtl_and_empty_neighbours_without_new_rows(app):
     host = QWidget()
-    host.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    set_layout_direction(host, Qt.LayoutDirection.RightToLeft)
     view = segment_assist.ContextView(host)
     host.show()
     app.processEvents()

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from . import i18n, style as _style
 from .workers import TaskRunner
+from .layout_direction import set_layout_direction
 
 _SEVERITY_KEYS = {
     "blocking": "必须处理",
@@ -64,7 +65,7 @@ class ConsistencyReportDialog(QDialog):
         self.setWindowTitle(i18n.tr("全书一致性报告"))
         self.resize(1120, 680)
         if i18n.is_rtl():
-            self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+            set_layout_direction(self, Qt.LayoutDirection.RightToLeft)
 
         self.hint_label = QLabel(i18n.tr(
             "按严重度和出现次数汇总跨章节的术语与实体名冲突；"
