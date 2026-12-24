@@ -680,6 +680,9 @@ class _JsonlEvents:
                                     separators=(",", ":")) + "\n")
         sys.stderr.flush()
 
+    def emit_event(self, payload: Dict[str, Any]) -> None:
+        self._write(dict(payload))
+
     def emit_started(self, *, job_id: str = "", reused: bool = False) -> None:
         if self.started:
             return

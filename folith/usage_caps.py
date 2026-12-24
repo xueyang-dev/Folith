@@ -218,6 +218,19 @@ def status(job_id: str) -> Optional[Dict[str, Any]]:
     return data if _capped_by(data) else None
 
 
+def read_counter(job_id: str) -> Optional[Dict[str, Any]]:
+    """The task's request counter, including an uncapped/cap-cleared counter.
+
+    Batch accounting needs every request a book sent (including auxiliary
+    calls that stay out of ``llm_usage``), even after a temporary cap has been
+    restored and the counter no longer carries a max.
+    """
+    try:
+        return _read(job_id)
+    except UsageCapReachedError:
+        return None
+
+
 def set_caps(job_id: str, *, max_calls: Any = None, max_tokens: Any = None) -> bool:
     """Set, change or (both empty) remove the caps of one task.
 

@@ -808,10 +808,12 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
         deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline and job_has_live_worker(job_id):
             time.sleep(0.05)
-        raise _fail("interrupted", f"运行已中断，进度已保存（任务 {job_id}）。",
-                    hint="用 folith resume 继续该任务。",
-                    next_command=resume_command(job_id, resolved,
-                                                connection=connection)) from None
+        error = _fail("interrupted", f"运行已中断，进度已保存（任务 {job_id}）。",
+                      hint="用 folith resume 继续该任务。",
+                      next_command=resume_command(job_id, resolved,
+                                                  connection=connection))
+        error.ctrl_c = True  # type: ignore[attr-defined]
+        raise error from None
     payload = _wait_status_view(job_id, resolved)
     status = str(payload.get("status") or "")
     detail = str(payload.get("error") or (payload.get("runtime") or {}).get("detail") or "")
