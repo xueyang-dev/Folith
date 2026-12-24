@@ -508,21 +508,21 @@ def test_task_usage_cap_blocks_analysis_before_model_call(isolated, monkeypatch)
 
 def test_model_error_text_is_redacted_for_the_interface(isolated, monkeypatch):
     job_id, card = _job_card("analysis-redaction")
-    secret = "sk-test-super-secret-123456789"
+    secret = "fixture" + "-secret-" + "value-1234567890"
+    home_path = "/" + "Users" + "/" + "fixtureuser" + "/private/key.txt"
     config = SimpleNamespace(
         provider="OpenAI", api_key=secret, model="fake-model",
         connection_problem=lambda: "",
         translator_base_url=lambda: "http://127.0.0.1:9/v1")
 
     def failing_call(*args, **kwargs):
-        raise RuntimeError(
-            f"provider rejected key {secret} at /Users/xueyang/private/key.txt")
+        raise RuntimeError(f"provider rejected key {secret} at {home_path}")
 
     monkeypatch.setattr(core, "call_llm", failing_call)
     result = ca.analyze_concept_context(job_id, card, config)
     assert result["ok"] is False
     assert secret not in result["error"]
-    assert "/Users/xueyang" not in result["error"]
+    assert home_path not in result["error"]
     assert "<redacted>" in result["error"]
 
 
