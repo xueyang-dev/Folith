@@ -585,7 +585,8 @@ def test_recent_result_counts_carry_units_for_every_tool(app, code):
                              "count": 12}) == "12 results"
 
 
-def test_russian_recent_columns_keep_one_line_and_scroll_to_bottom(app, _isolated):
+@pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru"])
+def test_recent_columns_keep_one_line_and_scroll_to_bottom(app, _isolated, code):
     data_dir = _isolated
     project_id = _project(data_dir, "Harbour Letters")
     access.save_access(data_dir, access.AccessConfig(
@@ -596,7 +597,7 @@ def test_russian_recent_columns_keep_one_line_and_scroll_to_bottom(app, _isolate
             data_dir, tool="submit_suggestions", result_code="ok",
             count=12, project_id=project_id, client={"name": "Claude Desktop", "version": "1.0"},
             timestamp=now, extra_secrets=())
-    i18n.set_language("ru")
+    i18n.set_language(code)
     dialog = _dialog(app, data_dir)
     try:
         dialog.resize(940, 520)

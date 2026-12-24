@@ -177,9 +177,13 @@ La CLI también incluye `init` (preparar la carpeta de datos), `run --detach` co
 
 Novedades de 0.9.0: `consistency` genera un informe de coherencia del libro completo, `bible preview` muestra a qué segmentos afectaría cambiar un nombre, y `approval` envía, aprueba o rechaza una orden de la biblia del libro. `bible apply`, `approval approve` y `approval reject` solo se ejecutan si una persona añade `--confirm`.
 
+Novedades de 0.9.1: `batch plan` / `run` / `resume` traducen una carpeta de libros uno por uno; `--max-calls` y `--max-tokens` limitan el consumo de una tarea (también desde el cliente de escritorio); al llegar al límite se detiene y se conserva lo ya traducido.
+
+**Acceso por MCP para agentes de IA (nuevo en 0.9.1).** `folith mcp serve` permite que un cliente MCP local lea los proyectos que autorices, envíe sugerencias para que las revises y exporte copias de revisión. Está **desactivado por defecto** y se activa **proyecto por proyecto** en Ajustes. Lo que el agente lea puede enviarse a sus propios servidores. Consulta la [guía de configuración](docs/agent-access.md) (en chino); solo se ha comprobado con un script local, todavía no en Claude Desktop, Cursor ni Cherry Studio.
+
 - Códigos de salida: `0` terminado · `3` detenido por una decisión humana o bloqueado por el modo privacidad · `4` interrumpido o tiempo agotado (la tarea se conserva y se reanuda con `folith resume`) · `5` aún no se puede exportar.
 - Aceptar traducciones, aceptar riesgos y crear una entrega se hace en el cliente de escritorio; la CLI solo indica el enlace `gui:` que hay que abrir.
-- Por ahora la CLI requiere una instalación desde el código fuente. Una pasarela local que reenvía a un modelo en la nube (por ejemplo, un relé en `127.0.0.1`) no es «sin conexión»: marca esa conexión como reenvío a la nube.
+- Desde 0.9.1 los paquetes de escritorio incluyen la línea de comandos: el instalador de Windows añade `folith` al terminal y en macOS se instala desde Ajustes (las versiones anteriores requieren instalar desde el código fuente). Una pasarela local que reenvía a un modelo en la nube (por ejemplo, un relé en `127.0.0.1`) no es «sin conexión»: marca esa conexión como reenvío a la nube.
 
 ---
 
@@ -311,7 +315,7 @@ Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (
 
 **Próximos pasos**:
 
-- [ ] Línea de comandos incluida en los paquetes de escritorio y acceso por MCP para agentes de IA
+- [x] Línea de comandos incluida en los paquetes de escritorio y acceso por MCP para agentes de IA (0.9.1)
 - [ ] Firma de código y notarización
 - [ ] Aceptación en más versiones de Windows y en una VM limpia
 - [ ] Verificación de lectura en Trados Studio / memoQ y pruebas con traductores reales para interoperabilidad CAT bilingüe (antes de 1.0)

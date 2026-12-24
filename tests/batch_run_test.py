@@ -14,6 +14,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
+from folith.application import batch, cli_run  # noqa: E402
 from folith.application.task_setup import STRATEGY_PRESETS, batch_params  # noqa: E402
 from folith.storage import job_repository  # noqa: E402
 from scripts import d0_fake_llm_server  # noqa: E402
@@ -410,7 +412,9 @@ def test_batch_resume_after_kill_skips_completed_and_keeps_files(tmp_path):
         resumed = _run_cli([
             "batch", "resume", batch_id, "--json",
             "--data-dir", str(data_dir)], data_dir, timeout=240.0)
-        assert resumed.returncode == 0, (resumed.stdout, resumed.stderr)
+        assert resumed.returncode == 0, (
+            [(item.get("name"), item.get("status"), item.get("error"))
+             for item in _json(resumed).get("items") or []], resumed.stderr)
         payload = _json(resumed)
         assert payload["action"] == "resume"
         assert payload["counts"]["completed"] == 2
@@ -1348,14 +1352,26 @@ def test_batch_events_emit_per_book_start_and_finish(tmp_path):
             assert book_events[1]["status"] == "completed"
 
 
-def test_batch_job_busy_marks_pending_and_continues(tmp_path):
+def test_batch_job_busy_marks_pending_and_continues(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     books = tmp_path / "books"
     _write(books / "busy.txt", "\n\n".join(
         f"Busy alpha sentence number {index}." for index in range(60)) + "\n")
     _write(books / "free.txt", "Busy beta unique sentence.\n")
     output_root = tmp_path / "out"
-    with _gateway(tmp_path, delay=0.25) as (url, log_path):
+    # Hold the busy book's requests until the batch command has finished, so
+    # the job stays running no matter how slowly that command starts.
+    arrived, release = threading.Event(), threading.Event()
+    answer = d0_fake_llm_server.build_content
+
+    def held(body):
+        if "Busy alpha" in json.dumps(body, ensure_ascii=False):
+            arrived.set()
+            release.wait(timeout=240.0)
+        return answer(body)
+
+    monkeypatch.setattr(d0_fake_llm_server, "build_content", held)
+    with _gateway(tmp_path) as (url, log_path):
         _write_provider(data_dir, url)
         busy = subprocess.Popen(
             [sys.executable, "-m", "folith.cli", "run",
@@ -1365,18 +1381,15 @@ def test_batch_job_busy_marks_pending_and_continues(tmp_path):
             cwd=str(ROOT), env=_env(data_dir), stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8")
         try:
-            deadline = time.monotonic() + 40.0
-            while time.monotonic() < deadline:
-                if _request_count(log_path, "Busy alpha") >= 1:
-                    break
-                time.sleep(0.05)
-            assert _request_count(log_path, "Busy alpha") >= 1
+            assert arrived.wait(timeout=40.0)
             ran = _run_cli([
                 "batch", "run", str(books), "--target", "English",
                 "--preset", "fast", "--connection", "stub",
                 "--output", str(output_root), "--json",
                 "--data-dir", str(data_dir)], data_dir)
+            assert busy.poll() is None
         finally:
+            release.set()
             if busy.poll() is None:
                 busy.kill()
                 busy.communicate(timeout=30)
@@ -1449,3 +1462,218 @@ def test_batch_killed_right_after_cap_set_resumes_and_restores_caps(tmp_path):
             (data_dir / job_id / "usage_caps.json").read_text(encoding="utf-8"))
         assert counter.get("max_calls") is None
         assert _read_state(data_dir, job_id).get("usage_caps") is None
+
+
+def _hold_state_lock(job_id: str, release: threading.Event) -> threading.Thread:
+    """Hold one task's state lock in another thread until ``release`` is set."""
+    held = threading.Event()
+
+    def hold() -> None:
+        with core.job_state_mutation_lock(job_id):
+            held.set()
+            release.wait(timeout=60.0)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    assert held.wait(timeout=10.0)
+    return thread
+
+
+def _batch_with_locked_export(tmp_path, monkeypatch, *, hold_for: float | None):
+    """Run a one-book batch whose state lock is taken just before its export."""
+    data_dir = tmp_path / "data"
+    books = tmp_path / "books"
+    _write(books / "locked.txt", "Locked book unique sentence.\n")
+    output_root = tmp_path / "out"
+    release = threading.Event()
+    seen: dict = {}
+    export = cli_run.export_job
+
+    def locked_first(job_id, *args, **kwargs):
+        if "job_id" not in seen:
+            seen["job_id"] = job_id
+            seen["thread"] = _hold_state_lock(job_id, release)
+            seen["requests"] = _request_count(seen["log"])
+            if hold_for is not None:
+                threading.Timer(hold_for, release.set).start()
+        return export(job_id, *args, **kwargs)
+
+    monkeypatch.setattr(cli_run, "export_job", locked_first)
+    with _gateway(tmp_path) as (url, log_path):
+        seen["log"] = log_path
+        _write_provider(data_dir, url)
+        try:
+            result = batch.run_batch(
+                [str(books)], data_dir, target_lang="English", preset="fast",
+                connection="stub", output=str(output_root))
+        finally:
+            release.set()
+            if "thread" in seen:
+                seen["thread"].join(timeout=10)
+        # Waiting for the lock must never translate the book again.
+        assert _request_count(log_path) == seen["requests"]
+    item = result["items"][0]
+    assert item["attempts"] == 1
+    leftovers = [path for path in output_root.rglob("*") if path.name.startswith(".")]
+    assert not leftovers, leftovers
+    return result, item, output_root
+
+
+def test_batch_export_waits_out_a_briefly_held_state_lock(tmp_path, monkeypatch):
+    result, item, _ = _batch_with_locked_export(tmp_path, monkeypatch, hold_for=1.0)
+    assert item["status"] == "completed", item.get("error")
+    assert item["exported_files"]
+    assert result["exit_code"] == 0
+
+
+def test_batch_export_gives_up_on_a_lock_that_stays_held(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch, "EXPORT_LOCK_WAIT_SECONDS", 0.5, raising=False)
+    result, item, output_root = _batch_with_locked_export(
+        tmp_path, monkeypatch, hold_for=None)
+    assert item["status"] == "failed"
+    assert item["error"]["code"] == "lock_timeout"
+    assert "稍后重试" in item["error"]["hint"]
+    assert result["exit_code"] == 6
+    assert not [path for path in output_root.rglob("*") if path.is_file()]
+
+
+def test_batch_export_lock_wait_can_be_interrupted(tmp_path, monkeypatch):
+    def interrupted(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(batch, "time", SimpleNamespace(
+        monotonic=time.monotonic, sleep=interrupted), raising=False)
+    result, item, _ = _batch_with_locked_export(tmp_path, monkeypatch, hold_for=None)
+    assert item["status"] == "pending"
+    assert result["status"] == "interrupted"
+    assert result["exit_code"] == 4
+
+
+def test_single_export_still_returns_at_once_when_locked(tmp_path):
+    data_dir = tmp_path / "data"
+    books = tmp_path / "books"
+    _write(books / "one.txt", "Single export unique sentence.\n")
+    release = threading.Event()
+    with _gateway(tmp_path) as (url, _log_path):
+        _write_provider(data_dir, url)
+        result = batch.run_batch(
+            [str(books)], data_dir, target_lang="English", preset="fast",
+            connection="stub", output=str(tmp_path / "out"))
+    job_id = result["items"][0]["job_id"]
+    holder = _hold_state_lock(job_id, release)
+    started = time.monotonic()
+    try:
+        with pytest.raises(cli_run.CliCommandError) as raised:
+            cli_run.export_job(job_id, data_dir, working=True,
+                               output_dir=str(tmp_path / "again"))
+    finally:
+        release.set()
+        holder.join(timeout=10)
+    assert raised.value.code == "lock_timeout"
+    assert time.monotonic() - started < 3.0
+
+
+# Exit the process right after the Nth file write inside one task's folder: the
+# same place every time, on every platform.
+_DIE_AFTER_WRITE = """
+import functools, os, sys
+job_id, limit = sys.argv[1], int(sys.argv[2])
+real, seen = os.replace, []
+def replace(src, dst, *args, **kwargs):
+    real(src, dst, *args, **kwargs)
+    if os.path.basename(os.path.dirname(os.fspath(dst))) == job_id:
+        seen.append(dst)
+        if len(seen) == limit:
+            os._exit(9)
+# A plain function would turn into a method where pathlib (3.10) stores it.
+os.replace = functools.partial(replace)
+from folith.cli.entry import main
+sys.exit(main(sys.argv[3:]))
+"""
+
+
+def _batch_killed_during_import(tmp_path: Path, url: str, write: int):
+    data_dir = tmp_path / "data"
+    books = tmp_path / "books"
+    _write_provider(data_dir, url)
+    book = _write(books / "half.txt", "Half imported unique sentence.\n")
+    job_id = core.resolve_task_id(
+        book.read_bytes(), project_id=None, target_lang="English")
+    killed = subprocess.run(
+        [sys.executable, "-c", _DIE_AFTER_WRITE, job_id, str(write),
+         "batch", "run", str(books), "--target", "English", "--preset", "fast",
+         "--connection", "stub", "--output", str(tmp_path / "out"), "--json",
+         "--data-dir", str(data_dir)],
+        cwd=str(ROOT), env=_env(data_dir), capture_output=True, text=True,
+        encoding="utf-8", timeout=120.0, check=False)
+    assert killed.returncode == 9, (killed.stdout, killed.stderr)
+    batch_id = next((data_dir / "batches").glob("*.json")).stem
+    return data_dir, book, job_id, batch_id
+
+
+def _resume_batch(data_dir: Path, batch_id: str):
+    result = _run_cli(
+        ["batch", "resume", batch_id, "--json", "--data-dir", str(data_dir)],
+        data_dir)
+    return result.returncode, _json(result)["items"][0]
+
+
+@pytest.mark.parametrize("write", [1, 2])
+def test_batch_resume_after_death_during_import(tmp_path, write):
+    with _gateway(tmp_path) as (url, _log_path):
+        data_dir, _book, _job_id, batch_id = _batch_killed_during_import(
+            tmp_path, url, write)
+        code, item = _resume_batch(data_dir, batch_id)
+    assert code == 0 and item["status"] == "completed", item.get("error")
+
+
+def _make_half_imported(data_dir: Path, job_id: str) -> Path:
+    """The state an interrupted import of an earlier version left behind."""
+    source = data_dir / job_id / "source.bin"
+    assert (data_dir / job_id / "state.json").exists()
+    source.unlink()
+    return source
+
+
+@pytest.mark.parametrize("command", ["batch resume", "run"])
+def test_half_imported_task_gets_its_source_back(tmp_path, command):
+    with _gateway(tmp_path) as (url, _log_path):
+        data_dir, book, job_id, batch_id = _batch_killed_during_import(
+            tmp_path, url, 2)
+        source = _make_half_imported(data_dir, job_id)
+        if command == "run":
+            result = _run_cli(
+                ["run", str(book), "--target", "English", "--preset", "fast",
+                 "--connection", "stub", "--json", "--data-dir", str(data_dir)],
+                data_dir)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+        else:
+            code, item = _resume_batch(data_dir, batch_id)
+            assert code == 0, item.get("error")
+    assert source.read_bytes() == book.read_bytes()
+
+
+def test_resume_of_a_half_imported_task_says_how_to_recover(tmp_path):
+    with _gateway(tmp_path) as (url, _log_path):
+        data_dir, _book, job_id, _batch_id = _batch_killed_during_import(
+            tmp_path, url, 2)
+        _make_half_imported(data_dir, job_id)
+        result = _run_cli(
+            ["resume", job_id, "--json", "--data-dir", str(data_dir)], data_dir)
+    assert "folith run 原文件" in _json(result)["error"]["hint"]
+
+
+def test_half_imported_task_refuses_a_changed_source(tmp_path):
+    with _gateway(tmp_path) as (url, log_path):
+        data_dir, book, job_id, batch_id = _batch_killed_during_import(
+            tmp_path, url, 2)
+        source = _make_half_imported(data_dir, job_id)
+        _write(book, "A different book saved over the old one.\n")
+        requests = _request_count(log_path)
+        code, item = _resume_batch(data_dir, batch_id)
+        assert _request_count(log_path) == requests
+    assert code == 6 and item["error"]["code"] == "execution_failed"
+    assert not source.exists()
+    core.OUTPUT_DIR = data_dir
+    assert cli_run.restore_missing_source(job_id, book.read_bytes()) is False
+    assert not source.exists()

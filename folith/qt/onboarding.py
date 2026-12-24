@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
@@ -189,6 +189,9 @@ class WelcomeDialog(QDialog):
         footer.addWidget(self.back_button)
         footer.addWidget(self.next_button)
         form.connectionApplied.connect(self._connection_ok)
+        self._grown = 0
+        form.connection_library.editor_scroll.verticalScrollBar(
+        ).rangeChanged.connect(self._queue_grow)
         self.go(0)
 
     # ---- 页面 ----
@@ -306,6 +309,20 @@ class WelcomeDialog(QDialog):
         return page
 
     # ---- 大小 ----
+    def _grow_for_connect(self) -> None:
+        """Make up what the estimate missed once the real layout is known."""
+        bar = self.form.connection_library.editor_scroll.verticalScrollBar()
+        if bar.maximum() <= 0 or self.stack.currentIndex() != 1 or self._grown >= 2:
+            return
+        self._grown += 1
+        self.resize(self.width(), self.height() + bar.maximum())
+        dialog_fit.fit_to_screen(self, recenter=True)
+
+    def _queue_grow(self, _minimum: int, overflow: int) -> None:
+        # Resizing while the layout is still reporting its range is not safe.
+        if overflow > 0:
+            QTimer.singleShot(0, self, self._grow_for_connect)
+
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
         if not self._sized:

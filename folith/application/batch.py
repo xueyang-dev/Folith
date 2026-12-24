@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unicodedata
 import uuid
 from contextlib import contextmanager
@@ -28,6 +29,7 @@ from folith.application.settings import SettingsSources
 from folith.command_line import schema_command
 
 _ERROR_HINT = "用 folith schema batch --json 查看命令用法。"
+EXPORT_LOCK_WAIT_SECONDS = 10.0
 
 
 def _fail(code: str, message: str, *, hint: str = "", next_command: str = "",
@@ -1337,13 +1339,31 @@ def _replan_item(record: Mapping[str, Any], item: Dict[str, Any],
     item["deferred_reason"] = ""
 
 
+def _export_when_unlocked(item: Mapping[str, Any],
+                          data_dir: Path) -> Dict[str, Any]:
+    """Export one book, waiting out a briefly held task lock (batch only)."""
+    deadline = time.monotonic() + EXPORT_LOCK_WAIT_SECONDS
+    while True:
+        try:
+            return cli_run.export_job(
+                str(item.get("job_id") or ""), data_dir,
+                working=True, output_dir=str(item.get("output_dir") or ""))
+        except cli_run.CliCommandError as exc:
+            if exc.code != "lock_timeout" or time.monotonic() >= deadline:
+                raise
+        try:
+            time.sleep(0.2)
+        except KeyboardInterrupt:
+            error = _fail("interrupted", "运行已中断，进度已保存。")
+            error.ctrl_c = True  # type: ignore[attr-defined]
+            raise error from None
+
+
 def _export_and_complete(record: Dict[str, Any], item: Dict[str, Any],
                          data_dir: Path, job_id_text: str,
                          finish: Callable[..., str]) -> str:
     try:
-        exported = cli_run.export_job(
-            str(item.get("job_id") or ""), data_dir,
-            working=True, output_dir=str(item.get("output_dir") or ""))
+        exported = _export_when_unlocked(item, data_dir)
     except cli_run.CliCommandError as exc:
         _refresh_task_fields(item, data_dir)
         if exc.code == "interrupted":
@@ -1377,6 +1397,16 @@ def _export_and_complete(record: Dict[str, Any], item: Dict[str, Any],
     _item_status(item, "completed")
     item["finished_at"] = _utc_now()
     return finish("continue")
+
+
+def _recorded_source(item: Mapping[str, Any]) -> Optional[bytes]:
+    """The item's original file, only while it is still what the batch planned."""
+    try:
+        data = Path(str(item.get("path") or "")).read_bytes()
+    except OSError:
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    return data if digest == item.get("content_sha256") else None
 
 
 def _process_item(record: Dict[str, Any], item: Dict[str, Any],
@@ -1493,6 +1523,7 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
                 vision_connection=config.get("vision_connection"),
                 max_calls=apply_calls,
                 max_tokens=apply_tokens,
+                source_bytes=_recorded_source(item),
             )
         else:
             result = cli_run.run_job(
