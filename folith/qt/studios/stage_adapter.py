@@ -7,6 +7,7 @@ used by the Living Editorial Studio stage.  It keeps zero engine logic here.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 from .. import i18n, stage
@@ -23,6 +24,20 @@ from .projection import (
 from .scene import SeatState
 
 _ACTIVE_RUNTIME_STATUSES = ("running", "waiting_external", "starting")
+_EXTERNAL_PATH_RE = re.compile(r"(?:<external>[\\/]|~[\\/])[^\s\"'<>]+")
+
+
+def _display_text(value) -> str:
+    """Redact a user-facing reason and keep only the last path component."""
+    from folith.engine.redaction import redact_error_text  # noqa: PLC0415
+
+    text = redact_error_text(str(value or ""))
+
+    def _filename(match):
+        parts = [part for part in re.split(r"[\\/]+", match.group(0)) if part]
+        return parts[-1] if parts else match.group(0)
+
+    return _EXTERNAL_PATH_RE.sub(_filename, text)
 
 
 def _operation_role(bench) -> str:
@@ -235,8 +250,6 @@ _EVENT_ROLE_LABELS = {
 def _event_basis_text(event) -> str:
     if event is None:
         return ""
-    from folith.engine.redaction import redact_error_text  # noqa: PLC0415
-
     parts = []
     operation = _event_field(event, "operation")
     if operation:
@@ -252,7 +265,7 @@ def _event_basis_text(event) -> str:
     reason = _event_field(event, "reason")
     if reason:
         # Never surface a raw host path / account name from an error reason.
-        parts.append(redact_error_text(str(reason)))
+        parts.append(_display_text(reason))
     artifacts = _event_field(event, "artifacts") or ()
     if any(isinstance(artifact, dict) for artifact in artifacts):
         parts.append(i18n.tr("已记录产物"))
@@ -305,8 +318,7 @@ def _with_role_event(state: SeatState, event, bench) -> SeatState:
            if isinstance(segment_index, int) else None)
     reason = _review_event_reason(bench, event, segment_index)
     if reason:
-        from folith.engine.redaction import redact_error_text  # noqa: PLC0415
-        reason = redact_error_text(str(reason))
+        reason = _display_text(reason)
     updates = {
         "role_event": event_dict,
         "event_basis": basis,

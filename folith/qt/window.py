@@ -2313,7 +2313,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         if not job_id:
             return
         try:
-            adapter.apply_task_setup(self.config, job_id, setup)
+            setup_launch.apply_setup_and_dismiss_prepare_tip(self, job_id, setup)
         except adapter.AdapterError as exc:
             self._failure(i18n.tr('无法保存译前设置'), str(exc))
             self.refresh_workbench(force=True)

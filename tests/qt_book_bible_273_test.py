@@ -147,3 +147,55 @@ def test_dialog_localizes_categories_and_rename_buttons(qapp, tmp_path, monkeypa
         dialog.deleteLater()
     finally:
         i18n.set_language(previous)
+
+
+def test_all_book_bible_categories_localize_without_changing_the_stored_value(qapp):
+    from folith.qt import i18n
+    from folith.qt.book_bible_dialog import _CATEGORY_KEYS, _display_category
+
+    previous = i18n.language()
+    try:
+        for code in ("zh-CN", "en", "es", "fr", "ru"):
+            i18n.set_language(code)
+            for raw, key in _CATEGORY_KEYS.items():
+                assert _display_category({"category": raw}) == i18n.tr(key)
+            assert _display_category({"category": "other_proper"}) == i18n.tr("专名")
+            assert _display_category({"entity_type": "person"}) == i18n.tr("人物")
+        i18n.set_language("en")
+        entry = {"category": "person", "source": "Undershaft"}
+        assert _display_category(entry) == "Character"
+        assert entry["category"] == "person"
+    finally:
+        i18n.set_language(previous)
+
+
+def test_rename_dialog_renders_localized_buttons(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog, QPushButton
+    from folith.qt import i18n
+
+    job_id = _make_job(tmp_path, monkeypatch, job_id="qtbookbible27304")
+    captured = []
+
+    def show_and_capture(self):
+        self.show()
+        qapp.processEvents()
+        captured.append([button.text() for button in self.findChildren(QPushButton)])
+        self.close()
+        return 0
+
+    monkeypatch.setattr(QInputDialog, "exec", show_and_capture)
+    previous = i18n.language()
+    try:
+        for code in ("zh-CN", "en", "es", "fr", "ru"):
+            i18n.set_language(code)
+            dialog = BookBibleDialog(adapter.book_bible_view(job_id), job_id=job_id)
+            dialog.tree.setCurrentItem(_items(dialog)["bad patch"])
+            captured.clear()
+            dialog._edit_selected_target()
+            assert set(captured[0]) == {i18n.tr("确定"), i18n.tr("取消")}
+            if code == "zh-CN":
+                assert "OK" not in captured[0] and "Cancel" not in captured[0]
+            dialog.close()
+            dialog.deleteLater()
+    finally:
+        i18n.set_language(previous)

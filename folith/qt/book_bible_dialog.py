@@ -28,12 +28,16 @@ _CATEGORY_KEYS = {
     "project": "项目",
     "entity": "专名",
     "named_object": "专名",
+    "other_proper": "专名",
+    "proper_noun": "专名",
     "other_proper_noun": "专名",
 }
 
 
 def _display_category(entry: dict) -> str:
-    raw = str(entry.get("category") or entry.get("kind") or "").strip()
+    raw = str(
+        entry.get("category") or entry.get("kind") or entry.get("entity_type") or ""
+    ).strip()
     key = _CATEGORY_KEYS.get(raw.casefold())
     return i18n.tr(key) if key else raw
 

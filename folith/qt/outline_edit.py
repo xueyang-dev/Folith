@@ -1,8 +1,9 @@
 """Dialogs shared by the preparation and workspace outline surfaces."""
-from PySide6.QtWidgets import QInputDialog, QMessageBox
+from PySide6.QtWidgets import QMessageBox
 
 from folith import outline_corrections
 from . import i18n
+from .input_dialogs import get_int, get_text
 
 
 def edit(parent, job_id, extracted, outline, operation, node_id):
@@ -18,13 +19,13 @@ def edit(parent, job_id, extracted, outline, operation, node_id):
         elif operation == "delete":
             outline_corrections.save(job_id, extracted, node_id, delete=True)
         elif operation == "rename":
-            value, ok = QInputDialog.getText(parent, i18n.tr('重命名'),
+            value, ok = get_text(parent, i18n.tr('重命名'),
                 i18n.tr('标题'), text=str(node.get("title") or ""))
             if not ok:
                 return False
             outline_corrections.save(job_id, extracted, node_id, title=value)
         elif operation == "level":
-            value, ok = QInputDialog.getInt(parent, i18n.tr('修改层级'),
+            value, ok = get_int(parent, i18n.tr('修改层级'),
                 i18n.tr('层级'), int(node.get("level") or 1), 1, 20)
             if not ok:
                 return False
@@ -33,7 +34,7 @@ def edit(parent, job_id, extracted, outline, operation, node_id):
             count = len(extracted.get("paragraphs") or [])
             if not count:
                 return False
-            value, ok = QInputDialog.getInt(parent, i18n.tr('移动起始段落'),
+            value, ok = get_int(parent, i18n.tr('移动起始段落'),
                 i18n.tr('起始段落编号（从 1 开始）'),
                 int(node.get("para_start") or 0) + 1, 1, count)
             if not ok:
