@@ -1538,7 +1538,7 @@ def _refresh_source_term_conflicts(state, *, reopen=False):
         if not target:
             continue
         scope = str(entry.get('scope') or '')
-        key = (entry['source'].casefold(), 'document' if scope in ('', 'global', 'document') else scope)
+        key = (entry['source'].casefold(), 'document' if _models.is_book_wide_scope(scope) else scope)
         groups.setdefault(key, []).append(entry)
     detected = {}
     for entries in groups.values():
@@ -1833,7 +1833,7 @@ def _refresh_duplicate_term_conflicts(state, *, reopen=False):
         right = by_id.get(candidate['right_id'])
         if not left or not right or left is right or left['behavior'] != 'translate' or right['behavior'] != 'translate':
             continue
-        scope = lambda e: 'document' if e.get('scope') in ('', 'global', 'document') else e.get('scope')
+        scope = lambda e: 'document' if _models.is_book_wide_scope(e.get('scope')) else e.get('scope')
         if scope(left) != scope(right) or left['source'].casefold() == right['source'].casefold():
             continue
         if not left['preferred'] or not right['preferred'] or left['preferred'].casefold() == right['preferred'].casefold():

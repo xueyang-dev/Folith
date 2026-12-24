@@ -10,6 +10,7 @@ import unicodedata
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import entity_exceptions
+from . import models
 from . import terminology
 
 
@@ -102,11 +103,9 @@ def _section_id_at(profile: Any, index: Optional[int]) -> str:
 def _scope_allows(record_scope: Any, section_id: Any,
                   segment_id: Any) -> bool:
     scope = _clean(record_scope, 80)
-    if not scope:
+    if models.is_book_wide_scope(scope):
         return True
     lowered = scope.casefold()
-    if lowered in ("document", "global"):
-        return True
     if lowered.startswith("section:"):
         wanted = scope[len("section:"):].strip()
         return bool(wanted) and section_id is not None \
@@ -675,7 +674,7 @@ class EntityRegistry:
                         segment_value = int(raw_segment)
                     except (TypeError, ValueError):
                         segment_value = raw_segment
-            elif lowered_scope not in ("document", "global") \
+            elif not models.is_book_wide_scope(lowered_scope) \
                     and section_value is None and segment_value is None:
                 section_value = scope_text
         has_range = any(value is not None for value in (

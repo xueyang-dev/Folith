@@ -345,3 +345,14 @@ def test_project_queries_are_read_only_and_never_call_a_model(tmp_path, monkeypa
         data_dir, project=PROJECT_A, query="quantum")
     cli_project_queries.style_show_view(data_dir, project=PROJECT_A)
     assert _tree_snapshot(data_dir) == before
+
+
+def test_tm_without_query_returns_no_hits_and_says_why(tmp_path):
+    data_dir = tmp_path / "data"
+    _seed_projects(data_dir)
+    for side in ("source", "both"):
+        payload = _json(_run_cli(
+            ["tm", "--project", PROJECT_A, "--direction", side,
+             "--json", "--data-dir", str(data_dir)], data_dir=data_dir))
+        assert payload["total"] == 0 and payload["results"] == []
+        assert any("--query" in warning for warning in payload["warnings"])
