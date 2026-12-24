@@ -149,12 +149,11 @@ def test_parse_response_drops_non_verbatim_clues_unknown_targets_and_bad_segment
     }, ensure_ascii=False)
     result = ca.parse_analysis_response(raw, examples, card=card)
     assert result["ok"] is True
-    assert result["saved"] is False and result["suggestion_only"] is True
+    assert result["saved"] is False
     assert result["label"] == "建议，未保存"
     assert result["recommendation"] == "split"
-    assert result["keep_variants"] is True
     assert result["preferred_target"] == ""
-    variants = {row["target"]: row for row in result["contextual_variants"]}
+    variants = {row["target"]: row for row in result["variants"]}
     assert set(variants) == {"维奥莱特", "紫罗兰"}
     assert variants["维奥莱特"]["context_cues"] == ["flower"]
     assert variants["维奥莱特"]["sense_label"] == "花"
@@ -190,11 +189,11 @@ def test_analysis_prompt_and_parse_support_unify_and_fences():
     assert result["ok"] is True
     assert result["recommendation"] == "unify"
     assert result["preferred_target"] == "维奥莱特"
-    assert result["contextual_variants"][0]["context_cues"] == ["bloomed"]
-    assert result["contextual_variants"][0]["rationale"] == "原文动词"
+    assert result["variants"][0]["context_cues"] == ["bloomed"]
+    assert result["variants"][0]["rationale"] == "原文动词"
 
 
-def test_analyze_card_context_uses_one_injected_call_and_records_ledger():
+def test_analyze_concept_context_uses_one_injected_call_and_records_ledger():
     card = {
         "card_id": "c", "members": ["Violet"], "options": [
             {"target": "维奥莱特", "evidence": [
@@ -202,8 +201,10 @@ def test_analyze_card_context_uses_one_injected_call_and_records_ledger():
                  "target": "维奥莱特花。"}], "segment_indexes": [0]},
         ], "affected_segments": [0],
     }
+    state = {
+        "pairs": [{"source": "Violet flower.", "target": "维奥莱特花。"}],
+    }
     calls = []
-    ledger = usage.empty_usage()
 
     def fake_call(provider, api_key, model, system, prompt):
         calls.append((provider, api_key, model, system, prompt))
@@ -213,15 +214,13 @@ def test_analyze_card_context_uses_one_injected_call_and_records_ledger():
                           "rationale": "原文是花"}],
         }, ensure_ascii=False)
 
-    result = ca.analyze_card_context(
-        card, call_llm=fake_call, provider="fake", api_key="k",
-        model="fake-model", ledger=ledger)
+    result = ca.analyze_concept_context(state, card, call_llm=fake_call)
     assert len(calls) == 1
     assert result["ok"] is True and result["saved"] is False
     assert result["recommendation"] == "split"
-    assert result["contextual_variants"][0]["context_cues"] == ["flower"]
-    assert ledger["calls"] == 1
-    assert ledger["total_tokens"] > 0
+    assert result["variants"][0]["context_cues"] == ["flower"]
+    assert state["llm_usage"]["calls"] == 1
+    assert state["llm_usage"]["total_tokens"] > 0
     assert result["usage"]["calls"] == 1
 
 
@@ -258,12 +257,12 @@ def test_job_analysis_persists_only_usage_ledger_and_marks_suggestion(
     result = ca.analyze_concept_context(job_id, card, config)
     assert len(calls) == 1
     assert result["ok"] is True
-    assert result["saved"] is False and result["suggestion_only"] is True
+    assert result["saved"] is False
     assert result["label"] == "建议，未保存"
     assert result["recommendation"] == "split"
-    assert {row["target"] for row in result["contextual_variants"]} == {
+    assert {row["target"] for row in result["variants"]} == {
         "维奥莱特", "紫罗兰"}
-    assert all(row["context_cues"] for row in result["contextual_variants"])
+    assert all(row["context_cues"] for row in result["variants"])
     after = core.load_job_state(job_id)
     assert after["pairs"] == before["pairs"]
     assert after["entity_registry"] == before["entity_registry"]
@@ -351,7 +350,7 @@ def test_timeout_parameter_aborts_wait_without_touching_data(isolated,
     assert after["llm_usage"]["failures"] == 1
 
 
-def test_state_dict_path_and_aliases_are_supported(isolated, monkeypatch):
+def test_state_dict_path_is_supported(isolated, monkeypatch):
     state = {
         "pairs": [{"source": "Violet bloomed.", "target": "维奥莱特开了。"}],
         "entity_registry": [], "concept_decisions": {},
@@ -374,3 +373,195 @@ def test_state_dict_path_and_aliases_are_supported(isolated, monkeypatch):
     assert result["recommendation"] == "unify"
     assert state["pairs"] == before["pairs"]
     assert state["llm_usage"]["calls"] == 1
+
+
+# ---- Context analysis validation regressions --------------------------------
+def _single_target_card(source: str, target: str, *, target_text: str = "",
+                        segment_index=0):
+    evidence = {"source": source, "target": target_text or target}
+    if segment_index is not None:
+        evidence["segment_index"] = segment_index
+    card = {
+        "card_id": "c", "members": ["Violet"], "member_keys": ["violet"],
+        "options": [{"target": target, "evidence": [evidence],
+                     "segment_indexes": ([segment_index]
+                                         if segment_index is not None else [])}],
+        "affected_segments": [0],
+    }
+    return card
+
+
+def test_parse_accepts_only_source_cues_matching_term_spans_rules():
+    from folith import terminology
+    card = _single_target_card(
+        "The partial bloom was early.", "紫罗兰",
+        target_text="部分放贷的紫罗兰开得很早。")
+    examples = ca.select_context_examples(card)
+    raw = json.dumps({
+        "recommendation": "unify", "preferred_target": "紫罗兰",
+        "variants": [{"target": "紫罗兰",
+                      "context_cues": ["bloom", "放贷", "art"],
+                      "rationale": "只看原文"}],
+    }, ensure_ascii=False)
+    result = ca.parse_analysis_response(raw, examples, card=card)
+    assert result["ok"] is True
+    assert result["variants"][0]["context_cues"] == ["bloom"]
+
+    try:
+        from folith import contextual_terms
+    except ImportError:  # A4 lives on its own branch in this worktree
+        contextual_terms = None
+    for variant in result["variants"]:
+        for cue in variant["context_cues"]:
+            matched_example = next(
+                row["source"] for row in examples
+                if terminology.term_spans(cue, row["source"]))
+            assert terminology.term_spans(cue, matched_example)
+            if contextual_terms is not None:
+                matched = contextual_terms.match({
+                    "contextual_variants": [{
+                        "target": variant["target"],
+                        "context_cues": [cue],
+                    }]}, matched_example)
+                assert matched == {"status": "matched",
+                                   "variant": variant["target"],
+                                   "cues": [cue]}
+
+
+def test_parse_drops_unregistered_preferred_target_like_variants():
+    card = _single_target_card("Violet bloomed.", "维奥莱特")
+    examples = ca.select_context_examples(card)
+    raw = json.dumps({
+        "recommendation": "unify", "preferred_target": "堤坝",
+        "variants": [{"target": "维奥莱特", "context_cues": ["Violet"]}],
+    }, ensure_ascii=False)
+    result = ca.parse_analysis_response(raw, examples, card=card)
+    assert result["ok"] is True
+    assert result["preferred_target"] == ""
+
+
+def test_parse_reports_no_usable_suggestion_when_all_clues_are_fabricated():
+    card = _single_target_card("Violet bloomed.", "维奥莱特")
+    examples = ca.select_context_examples(card)
+    raw = json.dumps({
+        "recommendation": "split",
+        "variants": [{"target": "维奥莱特",
+                      "context_cues": ["放贷", "fabricated"]}],
+    }, ensure_ascii=False)
+    result = ca.parse_analysis_response(raw, examples, card=card)
+    assert result["ok"] is False
+    assert "没有可用建议" in result["error"]
+    assert result["variants"] == []
+    assert result["recommendation"] == ""
+    assert result["preferred_target"] == ""
+
+
+def test_examples_without_segment_number_do_not_borrow_pair_position():
+    card = _single_target_card(
+        "The river bed was dry.", "河床",
+        target_text="河床干了。", segment_index=None)
+    pairs = [{"source": "Chapter one.", "target": "第一章。"}]
+    examples = ca.select_context_examples(card, pairs)
+    assert len(examples) == 1
+    assert examples[0].get("segment_index") is None
+    assert examples[0]["source"] == "The river bed was dry."
+    assert examples[0]["target"] == "河床干了。"
+    _system, prompt = ca.analysis_prompt(card, examples=examples)
+    assert "Chapter one." not in prompt
+    assert "段 0" not in prompt and "段 None" not in prompt
+
+
+def test_task_usage_cap_blocks_analysis_before_model_call(isolated, monkeypatch):
+    job_id, card = _job_card("analysis-cap")
+    state = core.load_job_state(job_id)
+    state["llm_usage"] = usage.empty_usage()
+    state["llm_usage"]["calls"] = 1
+    core.save_job_state(job_id, state)
+    try:
+        from folith import usage_caps
+    except ImportError:
+        usage_caps = None
+    if usage_caps is not None:
+        usage_caps.set_caps(job_id, max_calls=1)
+    else:
+        state = core.load_job_state(job_id)
+        state["usage_caps"] = {"max_calls": 1, "max_tokens": None}
+        core.save_job_state(job_id, state)
+    calls = []
+
+    def fake_call(*args, **kwargs):
+        calls.append(1)
+        return json.dumps({"recommendation": "split", "variants": []})
+
+    monkeypatch.setattr(core, "call_llm", fake_call)
+    config = SimpleNamespace(
+        provider="OpenAI", api_key="synthetic-key", model="fake-model",
+        connection_problem=lambda: "",
+        translator_base_url=lambda: "http://127.0.0.1:9/v1")
+    result = ca.analyze_concept_context(job_id, card, config)
+    assert calls == []
+    assert result["ok"] is False
+    assert "上限" in result["error"]
+    assert result["variants"] == []
+    assert core.load_job_state(job_id)["llm_usage"]["calls"] == 1
+
+
+def test_model_error_text_is_redacted_for_the_interface(isolated, monkeypatch):
+    job_id, card = _job_card("analysis-redaction")
+    secret = "sk-test-super-secret-123456789"
+    config = SimpleNamespace(
+        provider="OpenAI", api_key=secret, model="fake-model",
+        connection_problem=lambda: "",
+        translator_base_url=lambda: "http://127.0.0.1:9/v1")
+
+    def failing_call(*args, **kwargs):
+        raise RuntimeError(
+            f"provider rejected key {secret} at /Users/xueyang/private/key.txt")
+
+    monkeypatch.setattr(core, "call_llm", failing_call)
+    result = ca.analyze_concept_context(job_id, card, config)
+    assert result["ok"] is False
+    assert secret not in result["error"]
+    assert "/Users/xueyang" not in result["error"]
+    assert "<redacted>" in result["error"]
+
+
+def test_module_stays_within_the_reviewed_line_budget():
+    from pathlib import Path
+    lines = Path(ca.__file__).read_text(encoding="utf-8").splitlines()
+    assert len(lines) <= 450
+
+
+def test_task_usage_cap_goes_through_shared_direct_calls_gate(
+        isolated, monkeypatch):
+    import contextlib
+    import sys
+    import folith
+
+    job_id, card = _job_card("analysis-direct-calls")
+    events, calls = [], []
+
+    class CapReached(RuntimeError):
+        pass
+
+    @contextlib.contextmanager
+    def direct_calls(target_job, role, *, record=True):
+        events.append((target_job, role, record))
+
+        def capped(*args, **kwargs):
+            raise CapReached("已到本任务的用量上限，不再发新请求；调高上限后可继续。")
+
+        yield capped
+
+    fake = SimpleNamespace(direct_calls=direct_calls)
+    monkeypatch.setattr(folith, "usage_caps", fake, raising=False)
+    monkeypatch.setitem(sys.modules, "folith.usage_caps", fake)
+    monkeypatch.setattr(core, "call_llm", lambda *a, **k: calls.append(1) or "{}")
+    result = ca.analyze_concept_context(job_id, card, None)
+    assert events == [(job_id, ca.ANALYSIS_ROLE, True)]
+    assert calls == []
+    assert result["ok"] is False
+    assert "上限" in result["error"]
+    assert result["calls"] == 0
+    assert result["variants"] == []
+    assert core.load_job_state(job_id)["llm_usage"]["calls"] == 0
