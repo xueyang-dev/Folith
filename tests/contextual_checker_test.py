@@ -83,6 +83,9 @@ def test_legal_contextual_split_has_zero_false_positives():
             "inconsistent_segments"] == 0
 
 
+UNREGISTERED_HINT = "没有找到已登记的译名，可能用了其他译名或作了省略"
+
+
 def test_unregistered_translation_is_visible_as_informational_not_actionable():
     state = _bank_state()
     decision = _card_decision(state)
@@ -98,9 +101,16 @@ def test_unregistered_translation_is_visible_as_informational_not_actionable():
 
     findings = consistency.findings(_records(), pairs, state)
     assert len(findings) == 1
-    assert findings[0]["severity"] == "informational"
-    assert findings[0]["segment_index"] == 0
-    assert "未登记" in findings[0]["reason"]
+    finding = findings[0]
+    assert finding["severity"] == "informational"
+    assert finding["segment_index"] == 0
+    assert finding["segment_indexes"] == [0]
+    assert finding["reason"] == UNREGISTERED_HINT
+    assert finding["observed_targets"] == []
+    assert finding.get("target_span") in (None, "")
+    assert pairs[0]["target"] not in finding["reason"]
+    assert pairs[0]["target"] not in finding["observed_targets"]
+    assert pairs[0]["target"] not in (finding.get("target_span") or "")
 
     glossary = [_entry()]
     compliance = terminology.check_glossary_compliance(
@@ -108,10 +118,27 @@ def test_unregistered_translation_is_visible_as_informational_not_actionable():
         concept_decisions=state)
     assert compliance
     assert all(item["severity"] == "informational" for item in compliance)
+    assert compliance[0]["reason"] == UNREGISTERED_HINT
+    assert compliance[0].get("observed_targets") == []
+    assert compliance[0].get("target_span") in (None, "")
     conflicts = terminology.detect_glossary_conflicts(
         pairs, glossary, concept_decisions=state)
     assert conflicts
     assert all(item["severity"] == "informational" for item in conflicts)
+    assert conflicts[0]["reason"] == UNREGISTERED_HINT
+    assert conflicts[0].get("observed_targets") == []
+    assert conflicts[0].get("target_span") in (None, "")
+
+
+def test_unregistered_hint_is_localized_in_all_seven_catalogs():
+    import json
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    for code in ("zh-CN", "en", "es", "ru", "ar", "fr", "de"):
+        data = json.loads(
+            (root / "folith" / "resources" / "locales" / f"{code}.json")
+            .read_text(encoding="utf-8"))
+        assert data.get(UNREGISTERED_HINT), code
 
 
 def test_unclear_context_is_condition_unclear_without_actionable_findings():
@@ -185,16 +212,112 @@ def test_finding_triage_rejects_non_single_or_mismatched_contextual_runs(source,
     assert ft.classify(state, finding)["disposition"] == "human_required"
 
 
-def test_concept_card_surfaces_contextual_segment_checks():
+def test_concept_card_does_not_embed_segment_checks():
     state = _bank_state()
     cards = cc.build_concept_cards(_records(), LEGAL_PAIRS, state)
     card = next(card for card in cards
                 if any("bank" in key for key in card["member_keys"]))
-    checks = card["segment_checks"]
+    assert "segment_checks" not in card
+    assert "contextual_counts" not in card
+    checks = cc.contextual_segment_checks(card["decision"], LEGAL_PAIRS)
     assert [item["status"] for item in checks] == ["conforms", "conforms"]
     assert [item["label"] for item in checks] == ["符合", "符合"]
-    assert card["contextual_counts"] == {
-        "conforms": 2, "conflicts": 0, "unclear": 0}
+    summary = contextual_terms.summarize_segment_checks(checks)
+    assert summary == {"conforms": 2, "conflicts": 0, "unclear": 0}
+
+
+def test_registered_translations_use_longest_match_on_target():
+    state = {}
+    cc.record_concept_decision(
+        state, member_keys=["agent"], contextual_variants=[
+            {"target": "智能体", "context_cues": ["agent"]},
+            {"target": "人工智能体", "context_cues": ["artificial intelligence"]},
+        ])
+    decision = _card_decision(state)
+    check = contextual_terms.check_segment(
+        decision, "The agent works.", "人工智能体在工作。")
+    assert check["status"] == "conflicts"
+    assert check["label"] == "不符合"
+    assert check["matched_targets"] == ["人工智能体"]
+    assert check["variant"] == "智能体"
+    assert check["unregistered"] is False
+
+
+def test_latin_target_matching_does_not_fall_back_to_substring():
+    state = {}
+    cc.record_concept_decision(
+        state, member_keys=["writer"], contextual_variants=[
+            {"target": "Ann", "context_cues": ["writer"]},
+            {"target": "Anne", "context_cues": ["sister"]},
+        ])
+    decision = _card_decision(state)
+    check = contextual_terms.check_segment(
+        decision, "The writer spoke.", "annual report")
+    assert check["status"] == "conflicts"
+    assert check["label"] == "不符合"
+    assert check["unregistered"] is True
+    assert check["matched_targets"] == []
+    assert check["variant"] == "Ann"
+
+
+def test_contextual_aliases_removed_and_result_keys_deduplicated():
+    from folith import consistency
+    for alias in ("segment_status", "segment_statuses",
+                  "check_contextual_variants", "evaluate_segments"):
+        assert not hasattr(contextual_terms, alias), alias
+    assert hasattr(cc, "contextual_segment_checks")
+    assert not hasattr(cc, "check_contextual_segments")
+    assert callable(consistency.variant_pattern)
+    assert not hasattr(consistency, "_pattern")
+    state = _bank_state()
+    check = contextual_terms.check_segment(
+        _card_decision(state), LEGAL_PAIRS[0]["source"],
+        LEGAL_PAIRS[0]["target"])
+    for duplicate in ("status_label", "display_status", "matched_variant"):
+        assert duplicate not in check, duplicate
+    assert check["label"] == "符合" and check["variant"] == "银行"
+    unified = contextual_terms.check_segment(
+        {"preferred_target": "银行", "keep_variants": False}, "x", "银行")
+    assert unified["status"] == "unclear"
+    assert unified["registered_targets"] == []
+
+
+def test_contextual_card_build_cost_stays_within_budget():
+    import time
+    records = []
+    pairs = []
+    for index in range(20):
+        source = f"term{index}"
+        records.append({
+            "id": f"rec-{index}", "source_form": source, "aliases": [],
+            "preferred_target": "", "accepted_variants": [],
+            "status": "reviewed", "provenance": "generated_observation",
+            "observations": [
+                {"target": f"甲{index}", "segment_id": index * 2},
+                {"target": f"乙{index}", "segment_id": index * 2 + 1},
+            ],
+            "occurrences": [index * 2, index * 2 + 1],
+        })
+        pairs.append({"source": f"{source} first", "target": f"甲{index}"})
+        pairs.append({"source": f"{source} second", "target": f"乙{index}"})
+    while len(pairs) < 5000:
+        pairs.append({"source": f"filler {len(pairs)}", "target": "填充"})
+    decisions = {}
+    for index in range(20):
+        cc.record_concept_decision(
+            decisions, member_keys=[f"term{index}"],
+            contextual_variants=[
+                {"target": f"甲{index}", "context_cues": ["first"]},
+                {"target": f"乙{index}", "context_cues": ["second"]},
+            ])
+    baseline_start = time.perf_counter()
+    baseline_cards = cc.build_concept_cards(records, pairs)
+    baseline = time.perf_counter() - baseline_start
+    contextual_start = time.perf_counter()
+    contextual_cards = cc.build_concept_cards(records, pairs, decisions)
+    contextual = time.perf_counter() - contextual_start
+    assert len(baseline_cards) == 20 and len(contextual_cards) == 20
+    assert contextual <= baseline * 1.5 + 0.02, (baseline, contextual)
 
 
 def test_unified_target_concept_behavior_is_unchanged():

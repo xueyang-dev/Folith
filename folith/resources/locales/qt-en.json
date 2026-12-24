@@ -2628,6 +2628,7 @@
   "没有备注或禁用译名。": "No notes or forbidden translations.",
   "没有导入": "Nothing imported",
   "没有待处理的事项。": "Nothing left to wrap up: understanding, annotation and name translations are all handled.",
+  "没有找到已登记的译名，可能用了其他译名或作了省略": "No registered translation was found; another rendering may have been used or the text may have been omitted.",
   "没有未归属的任务": "No tasks without a project",
   "没有检测到表格、页眉页脚、脚注等未纳入的内容。": "No excluded content such as tables, headers/footers or footnotes was detected.",
   "没有相邻段落。": "No neighbouring segments.",

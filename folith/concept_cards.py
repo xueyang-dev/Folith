@@ -30,7 +30,6 @@ __all__ = [
     "record_concept_decision",
     "split_concept_card",
     "contextual_segment_checks",
-    "check_contextual_segments",
 ]
 
 
@@ -444,7 +443,7 @@ def build_concept_cards(records: Any, pairs: Any,
                 if key and key not in keys:
                     keys.append(key)
         decision = decision_for_keys(decisions, keys)
-        card = {
+        cards.append({
             "card_id": card_id(keys),
             "members": forms,
             "member_keys": sorted(keys),
@@ -458,27 +457,7 @@ def build_concept_cards(records: Any, pairs: Any,
             "affected_segments": sorted({index for option in options
                                          for index in option["segment_indexes"]}),
             "decision": decision,
-        }
-        if isinstance(decision, Mapping) and decision.get("contextual_variants"):
-            from . import contextual_terms as _contextual_terms
-            from . import terminology as _terminology
-            relevant = {
-                index for option in options
-                for index in option["segment_indexes"]
-                if isinstance(index, int) and 0 <= index < len(pair_rows)
-            }
-            for index, pair in enumerate(pair_rows):
-                source = str(pair.get("source") or "")
-                if source and any(
-                        _terminology.term_matches(form, source)
-                        for form in forms if str(form or "").strip()):
-                    relevant.add(index)
-            checks = _contextual_terms.check_segments(
-                decision, pair_rows, indexes=sorted(relevant))
-            card["segment_checks"] = checks
-            card["contextual_counts"] = _contextual_terms.summarize_segment_checks(
-                checks)
-        cards.append(card)
+        })
     cards.sort(key=lambda c: c["member_keys"][0])
     return cards
 
@@ -487,12 +466,15 @@ def build_concept_cards(records: Any, pairs: Any,
 
 def contextual_segment_checks(decision: Any, pairs: Any, *,
                               indexes: Any = None) -> List[Dict[str, Any]]:
-    """Read-only per-segment status checks for a concept card decision."""
+    """Read-only per-segment status checks when a card is opened in the UI."""
     from . import contextual_terms
+    if isinstance(decision, Mapping):
+        if "decision" in decision and not decision.get("contextual_variants"):
+            nested = decision.get("decision")
+            if not isinstance(nested, Mapping):
+                return []
+            decision = nested
     return contextual_terms.check_segments(decision, pairs, indexes=indexes)
-
-
-check_contextual_segments = contextual_segment_checks
 
 # ---------------- 人工决策（唯一写路径） ----------------
 

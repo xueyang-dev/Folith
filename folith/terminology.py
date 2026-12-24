@@ -3675,22 +3675,26 @@ def _contextual_terminology_findings(entry: Mapping[str, Any],
     if check["status"] == "conforms":
         return []
     if check.get("unregistered"):
+        hint = contextual_terms.UNREGISTERED_HINT
         expected = str(check.get("variant") or "").strip()
-        reason = "译文使用了未登记的译名"
-        if expected:
-            reason += f"（当前语境应为「{expected}」）"
         return [{
             "type": "glossary", "severity": "informational",
             "kind": "contextual_variant_unregistered",
             "entry_id": entry["id"], "segment_id": segment_id,
             "category": "terminology_consistency",
-            "summary": f"术语「{entry['source']}」的译文使用了未登记译名",
-            "source_span": entry["source"], "target_span": target,
+            "summary": hint,
+            "source_span": entry["source"], "target_span": None,
+            "observed_targets": [],
             "preferred_target": expected,
-            "explanation": "当前译文使用了未登记的译名，仅供核对；不是待处理问题。",
+            "segment_index": segment_id,
+            "segment_indexes": (
+                [segment_id]
+                if isinstance(segment_id, int)
+                and not isinstance(segment_id, bool) else []),
+            "explanation": hint,
             "recommendation": "如需采用该译法，请在概念卡中登记；否则可忽略此提示。",
             "confidence": None, "detector": "Terminology QA",
-            "diagnostic_version": 1, "reason": reason,
+            "diagnostic_version": 1, "reason": hint,
             "contextual_status": check["status"],
             "unregistered": True,
         }]

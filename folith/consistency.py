@@ -145,7 +145,7 @@ def is_common_noun(source):
         and not any(char.isupper() for char in letters)
 
 
-def _pattern(variants):
+def variant_pattern(variants):
     alternatives = []
     for value in sorted(set(variants), key=len, reverse=True):
         if not value:
@@ -154,10 +154,6 @@ def _pattern(variants):
         right = r'(?![A-Za-z0-9])' if value[-1].isascii() and value[-1].isalnum() else ''
         alternatives.append(left + re.escape(value) + right)
     return re.compile('|'.join(alternatives), re.IGNORECASE) if alternatives else None
-
-
-#: 公开别名：概念批量修订（#97）复用同一个词边界替换模式。
-variant_pattern = _pattern
 
 
 def collect_known_forms(state):
@@ -322,7 +318,7 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
         form = spelling(source)
         if form:
             variants.add(form)
-    pattern = _pattern(variants)
+    pattern = variant_pattern(variants)
     if pattern is None:
         return []
     rows = []
@@ -420,10 +416,9 @@ def _contextual_decision_findings(record, pairs, decision):
                 []).append(row)
         if check.get("unregistered"):
             unregistered.append({
-                "index": index, "source": source, "target": target,
-                "variants": [target],
+                "index": index, "source": source, "target": "",
+                "variants": [],
                 "readonly": bool(pair.get("readonly")),
-                "_expected": str(check.get("variant") or "").strip(),
             })
     output = []
     card_id = str(decision.get("card_id") or "")
@@ -447,28 +442,18 @@ def _contextual_decision_findings(record, pairs, decision):
         output.append(finding)
     if unregistered:
         indexes = [row["index"] for row in unregistered]
-        targets = sorted({row["target"] for row in unregistered})
-        expected_values = sorted({
-            str(row.get("_expected") or "")
-            for row in unregistered if str(row.get("_expected") or "")
-        })
-        clean_unregistered = [
-            {key: value for key, value in row.items() if key != "_expected"}
-            for row in unregistered
-        ]
         finding = {
             "type": "entity_conflict", "severity": "informational",
             "category": "terminology_consistency",
             "kind": "contextual_variant_unregistered",
             "source": record["source_form"],
-            "reason": "译文使用了未登记的译名：" + "、".join(targets),
-            "preferred_target": (
-                expected_values[0] if len(expected_values) == 1
-                else str(decision.get("preferred_target") or "")),
-            "observed_targets": targets,
+            "reason": contextual_terms.UNREGISTERED_HINT,
+            "preferred_target": "",
+            "observed_targets": [],
+            "target_span": None,
             "segment_indexes": indexes,
             "segment_index": indexes[0], "segment_id": indexes[0],
-            "detector": "Entity Registry QA", "occurrences": clean_unregistered,
+            "detector": "Entity Registry QA", "occurrences": unregistered,
         }
         if card_id:
             finding["concept_card_id"] = card_id

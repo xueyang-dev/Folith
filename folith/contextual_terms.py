@@ -10,14 +10,14 @@ existing glossary matcher.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Mapping, Tuple
 
 from . import terminology
 
 __all__ = [
-    "match", "check_segment", "check_segments", "segment_status",
-    "segment_statuses", "check_contextual_variants", "evaluate_segments",
-    "summarize_segment_checks", "STATUS_CONFORMS", "STATUS_CONFLICTS",
+    "match", "check_segment", "check_segments", "summarize_segment_checks",
+    "UNREGISTERED_HINT", "STATUS_CONFORMS", "STATUS_CONFLICTS",
     "STATUS_UNCLEAR", "STATUS_LABELS",
 ]
 
@@ -29,6 +29,9 @@ STATUS_LABELS = {
     STATUS_CONFLICTS: "不符合",
     STATUS_UNCLEAR: "条件不明",
 }
+UNREGISTERED_HINT = "没有找到已登记的译名，可能用了其他译名或作了省略"
+_CJK_TARGET_RE = re.compile(
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
 
 
 def _normalized_variants(decision: Any) -> List[Tuple[str, List[str]]]:
@@ -135,17 +138,43 @@ def _decision_card(decision: Any) -> Mapping[str, Any]:
     return decision
 
 
-def _target_has(variant: str, target: str) -> bool:
+def _target_spans(variant: str, target: str) -> List[Tuple[int, int]]:
     variant = str(variant or "").strip()
     target_text = "" if target is None else str(target)
     if not variant or not target_text.strip():
-        return False
+        return []
     try:
-        if terminology.term_spans(variant, target_text):
-            return True
+        spans = terminology.term_spans(variant, target_text)
     except Exception:  # noqa: BLE001 - read-only checker never raises on odd text
-        pass
-    return variant.casefold() in target_text.casefold()
+        spans = []
+    if not spans and _CJK_TARGET_RE.search(variant):
+        spans = []
+        start = 0
+        while True:
+            index = target_text.find(variant, start)
+            if index < 0:
+                break
+            spans.append((index, index + len(variant)))
+            start = index + max(1, len(variant))
+    return list(spans)
+
+
+def _registered_target_hits(targets: List[str], target: str) -> List[str]:
+    raw: List[Tuple[int, int, str]] = []
+    for candidate in targets:
+        for start, end in _target_spans(candidate, target):
+            raw.append((start, end, candidate))
+    hits: List[str] = []
+    for start, end, candidate in raw:
+        covered = any(
+            len(other) > len(candidate)
+            and outer_start <= start and end <= outer_end
+            and (outer_start < start or outer_end > end)
+            for outer_start, outer_end, other in raw
+        )
+        if not covered and candidate not in hits:
+            hits.append(candidate)
+    return hits
 
 
 def _unique_targets(variants: List[Tuple[str, List[str]]]) -> List[str]:
@@ -170,27 +199,25 @@ def _check_result(*, status: str, match_result: Mapping[str, Any] | None = None,
         severity = "informational" if unregistered else "actionable"
     elif status == STATUS_UNCLEAR and unregistered:
         severity = "informational"
-    hint = "译文使用了未登记的译名" if unregistered else ""
-    reason = {
-        STATUS_CONFORMS: "译文符合当前语境下的登记译名",
-        STATUS_CONFLICTS: ("译文使用了未登记的译名" if unregistered
-                           else "译文使用了其他登记译名，与当前语境不符"),
-        STATUS_UNCLEAR: "本段语境无法唯一确定译名",
-    }[status]
+    if unregistered:
+        hint = UNREGISTERED_HINT
+        reason = UNREGISTERED_HINT
+    else:
+        hint = ""
+        reason = {
+            STATUS_CONFORMS: "译文符合当前语境下的登记译名",
+            STATUS_CONFLICTS: "译文使用了其他登记译名，与当前语境不符",
+            STATUS_UNCLEAR: "本段语境无法唯一确定译名",
+        }[status]
     return {
         "status": status,
         "label": label,
-        "status_label": label,
-        "display_status": label,
         "match": dict(match_result or {"status": "none", "variant": None, "cues": []}),
         "variant": variant,
-        "matched_variant": variant,
         "cues": list((match_result or {}).get("cues") or []),
         "registered_targets": list(registered_targets or []),
         "matched_targets": list(matched_targets or []),
         "unregistered": bool(unregistered),
-        "unregistered_target": ("" if target is None else str(target))
-        if unregistered else "",
         "severity": severity,
         "hint": hint,
         "reason": reason,
@@ -202,85 +229,48 @@ def _check_result(*, status: str, match_result: Mapping[str, Any] | None = None,
 
 def check_segment(decision: Any, source: Any, target: Any, *,
                   segment_id: Any = None) -> Dict[str, Any]:
-    """Read-only status of one segment against a concept decision.
+    """Read-only status of one segment against a contextual decision.
 
-    Contextual decisions use the contextual matcher: exactly one matched
-    variant plus a conforming target is ``conforms``; a single matched variant
-    with a different registered target is ``conflicts``; no/multiple matches
-    are ``unclear``.  A target that contains none of the registered variants is
-    flagged ``unregistered`` and only gets an informational hint.  Unified
-    decisions simply compare the target with the preferred/exception target.
+    Exactly one matched variant plus a conforming target is ``conforms``; a
+    single matched variant with a different registered target is ``conflicts``;
+    no/multiple matches are ``unclear``.  A target containing none of the
+    registered variants is flagged ``unregistered`` and only gets an
+    informational hint.  Latin target matching uses terminology.term_spans
+    only (no substring fallback); CJK literal fallback is kept for CJK text.
     """
     card = _decision_card(decision)
     variants = _normalized_variants(decision)
     target_text = "" if target is None else str(target)
     source_text = "" if source is None else str(source)
-    if variants:
-        matched = match(decision, source_text)
-        targets = _unique_targets(variants)
-        hits = [registered for registered in targets
-                if _target_has(registered, target_text)]
-        exception_target = (str(card.get("preferred_target") or "").strip()
-                            if card.get("exception") else "")
-        if exception_target and _target_has(exception_target, target_text):
-            if exception_target not in hits:
-                hits.append(exception_target)
-        expected = matched["variant"] if matched["status"] == "matched" else None
-        if exception_target:
-            expected = exception_target
-            matched = {"status": "matched", "variant": exception_target,
-                       "cues": list(matched.get("cues") or [])}
-        unregistered = bool(target_text.strip()) and not hits
-        if matched["status"] == "matched" and expected \
-                and _target_has(expected, target_text):
-            status = STATUS_CONFORMS
-        elif matched["status"] == "matched":
-            status = STATUS_CONFLICTS
-        else:
-            status = STATUS_UNCLEAR
-        return _check_result(
-            status=status, match_result=matched, variant=expected,
-            matched_targets=hits, registered_targets=targets,
-            unregistered=unregistered, source=source_text,
-            target=target_text, segment_id=segment_id)
-
-    # Unified decision (no contextual variants): keep the same conforming
-    # notion without changing existing findings/QA behaviour elsewhere.
-    preferred = str(card.get("preferred_target") or "").strip()
-    allowed: List[str] = []
-    if preferred:
-        allowed.append(preferred)
-    if segment_id is not None:
-        scope = f"segment:{segment_id}"
-        for exception in card.get("exceptions") or []:
-            if (isinstance(exception, Mapping)
-                    and str(exception.get("scope") or "") == scope):
-                target_text_exc = str(exception.get("target") or "").strip()
-                if target_text_exc and target_text_exc not in allowed:
-                    allowed.append(target_text_exc)
-    hits = [value for value in allowed if _target_has(value, target_text)]
-    if not allowed:
+    if not variants:
         return _check_result(
             status=STATUS_UNCLEAR, source=source_text, target=target_text,
             segment_id=segment_id)
+    matched = match(decision, source_text)
+    targets = _unique_targets(variants)
+    exception_target = (str(card.get("preferred_target") or "").strip()
+                        if card.get("exception") else "")
+    allowed_targets = list(targets)
+    if exception_target and exception_target not in allowed_targets:
+        allowed_targets.append(exception_target)
+    hits = _registered_target_hits(allowed_targets, target_text)
+    expected = matched["variant"] if matched["status"] == "matched" else None
+    if exception_target:
+        expected = exception_target
+        matched = {"status": "matched", "variant": exception_target,
+                   "cues": list(matched.get("cues") or [])}
     unregistered = bool(target_text.strip()) and not hits
-    if hits:
-        status = STATUS_CONFORMS
-        variant = hits[0]
-    elif target_text.strip():
-        status = STATUS_CONFLICTS
-        variant = allowed[0]
+    if matched["status"] == "matched" and expected:
+        expected_key = expected.casefold()
+        if any(hit.casefold() == expected_key for hit in hits):
+            status = STATUS_CONFORMS
+        else:
+            status = STATUS_CONFLICTS
     else:
         status = STATUS_UNCLEAR
-        variant = None
-    match_result = {
-        "status": "matched" if status == STATUS_CONFORMS else "none",
-        "variant": variant if status == STATUS_CONFORMS else None,
-        "cues": [],
-    }
     return _check_result(
-        status=status, match_result=match_result, variant=variant,
-        matched_targets=hits, registered_targets=allowed,
+        status=status, match_result=matched, variant=expected,
+        matched_targets=hits, registered_targets=allowed_targets,
         unregistered=unregistered, source=source_text, target=target_text,
         segment_id=segment_id)
 
@@ -317,9 +307,3 @@ def summarize_segment_checks(checks: Any) -> Dict[str, int]:
             if status in counts:
                 counts[status] += 1
     return counts
-
-
-segment_status = check_segment
-segment_statuses = check_segments
-check_contextual_variants = check_segments
-evaluate_segments = check_segments

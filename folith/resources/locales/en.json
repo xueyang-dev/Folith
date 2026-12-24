@@ -1679,5 +1679,6 @@
   "{v0} 个代码块/预排版块不翻译，已按原文原样写入交付。": "{v0} code/preformatted block(s) are not translated; they are written into the delivery verbatim.",
   "另有 {v0} 个被源样式隐藏的块不会重现。": "{v0} more block(s) are hidden by the source styles and will not be shown.",
   "原样保留": "Kept verbatim",
-  "源样式隐藏": "Hidden by source styles"
+  "源样式隐藏": "Hidden by source styles",
+  "没有找到已登记的译名，可能用了其他译名或作了省略": "No registered translation was found; another rendering may have been used or the text may have been omitted."
 }
