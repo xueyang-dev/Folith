@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
 from folith import consistency_repair, entity_registry, terminology  # noqa: E402
+from folith.engine import glossary_ops  # noqa: E402
 from folith import project as project_model  # noqa: E402
 from folith.application.asset_import import apply_glossary  # noqa: E402
 from scripts import d0_fake_llm_server as fake  # noqa: E402
@@ -134,3 +135,73 @@ def test_task_term_wins_and_other_direction_is_not_injected(gateway, tmp_path):
     core.save_project(project_model.set_term(core.load_project(other), SOURCE, TARGET))
     _run(url, other, name="other")
     assert not any(TARGET in text for text in seen)
+
+
+def test_book_wide_scopes_conflict_with_each_other():
+    state = {"glossary": [
+        dict(_entry("project"), id="a", source="harbour clock", preferred="港口时钟"),
+        dict(_entry("document"), id="b", source="harbour-clock", preferred="码头钟"),
+    ], "pairs": [{"source": "The harbour clock."}]}
+    glossary_ops._refresh_duplicate_term_conflicts(state)
+    assert [f["type"] for f in state["findings"]] == ["glossary_duplicate_conflict"]
+
+
+RESIDUE = "那座 harbour clock 敲响了。"
+
+
+def _old_task(tmp_path, pid):
+    """升级前翻完的任务：译文里残留了项目术语的原文。"""
+    from folith.qt import adapter as workspace
+    config = workspace.EngineConfig(target_lang="简体中文", deliver_epub=False)
+    source = tmp_path / "book.txt"
+    source.write_text("The harbour clock struck.\\n\\nIt was noon.\\n", "utf-8")
+    job_id = workspace.import_documents([source], config)[0].job_id
+    state = core.load_job_state(job_id)
+    state["project_id"] = pid
+    state["glossary"] = [_entry("project")]
+    state["paras"] = ["The harbour clock struck.", "It was noon."]
+    state["pairs"] = [
+        {"source": s, "target": t, "reviewed": True, "segment_uid": f"s{i}"}
+        for i, (s, t) in enumerate(zip(state["paras"], (RESIDUE, "正是中午。")))]
+    state["p1_done"] = state["p2_done"] = True
+    core.save_job_state(job_id, state)
+    return job_id, config
+
+
+def test_delivered_task_stays_delivered(gateway, tmp_path, monkeypatch):
+    from folith.qt import adapter as workspace
+    from folith.engine import delivery_state
+    pid = _project()
+    _add("manual", pid, tmp_path)
+    job_id, config = _old_task(tmp_path, pid)
+    with monkeypatch.context() as old_gate:
+        # 按升级前的行为交付：那时项目术语不参与检查。
+        old_gate.setattr(terminology.models, "is_book_wide_scope",
+                         lambda scope: str(scope or "") in ("", "global", "document"))
+        version = workspace.deliver(job_id, config)["version"]
+    path = core.job_dir(job_id) / "state.json"
+    before = path.read_bytes()
+
+    assert any("harbour clock" in issue
+               for issue in workspace.delivery_preview(job_id, config)["issues"])
+    assert path.read_bytes() == before
+    assert workspace.copy_delivery_assets(job_id, version, tmp_path / "saved")
+    with pytest.raises(workspace.AdapterError, match="第 1 段.*harbour clock"):
+        workspace.add_delivery_outputs(job_id, ["deliver_epub"], config)
+    status = delivery_state.delivery_snapshot_status(job_id)
+    assert status["current"] and not status["diverged"]
+    assert core.load_job_state(job_id)["delivery_status"] == "final"
+
+
+def test_blocked_task_is_cleared_by_editing_that_segment(gateway, tmp_path):
+    from folith.qt import adapter as workspace
+    _url, seen = gateway
+    pid = _project()
+    _add("manual", pid, tmp_path)
+    job_id, config = _old_task(tmp_path, pid)
+    preview = workspace.delivery_preview(job_id, config)
+    assert not preview["can_deliver"] and not preview["can_accept_risk"]
+    assert any("第 1 段" in i and "harbour clock" in i for i in preview["issues"])
+    workspace.submit_edit(job_id, 0, "港口时钟敲响了。")
+    assert workspace.delivery_preview(job_id, config)["can_deliver"]
+    assert seen == []
