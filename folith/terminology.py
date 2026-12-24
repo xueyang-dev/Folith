@@ -311,6 +311,7 @@ def _apply_concept_decision(entry: Mapping[str, Any],
         item["preferred"] = preferred
         item["target"] = preferred
     exceptions = []
+    quoted: Dict[int, str] = {}
     for local_index in local_segments:
         global_id = (segment_ids[local_index]
                      if segment_ids is not None and local_index < len(segment_ids)
@@ -322,6 +323,8 @@ def _apply_concept_decision(entry: Mapping[str, Any],
         if decision and decision.get("exception"):
             target = str(decision.get("preferred_target") or "").strip()
             if target:
+                if local_index < len(segments):
+                    quoted[global_id] = segments[local_index]
                 exceptions.append({
                     "segment_id": global_id,
                     "scope": str(decision.get("exception_scope") or ""),
@@ -331,6 +334,7 @@ def _apply_concept_decision(entry: Mapping[str, Any],
                 })
     if exceptions:
         item["concept_exceptions"] = exceptions
+        item["concept_exception_sources"] = quoted
     if preferred or exceptions:
         if card_id:
             item["concept_card_id"] = card_id
@@ -2991,6 +2995,23 @@ def select_glossary_for_segments(
     return selected, sorted(seen_ids)
 
 
+#: 例外段落在提示词里引用的原文长度。
+_EXCEPTION_QUOTE_CHARS = 60
+
+
+def _exception_label(source: Any) -> str:
+    """用段落自己的文字指认例外段。
+
+    请求里的序号是本批序号，拆批、缺段补译时还会变，全书段号对不上任何一行。
+    """
+    source = str(source or "").strip().split("\n")[0]
+    if not source:
+        return "指定段落"
+    if len(source) <= _EXCEPTION_QUOTE_CHARS:
+        return f"原文为「{source}」的段落"
+    return f"原文开头为「{source[:_EXCEPTION_QUOTE_CHARS]}」的段落"
+
+
 def glossary_block(entries: List[models.GlossaryEntry], *,
                    include_ids: bool = True, concept_decisions: Any = None,
                    state: Any = None) -> str:
@@ -3087,11 +3108,8 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
             target = str(exception.get("target") or "").strip()
             if not target:
                 continue
-            try:
-                segment_id = int(exception.get("segment_id"))
-                label = f"第 {segment_id + 1} 段（segment:{segment_id}）"
-            except (TypeError, ValueError):
-                label = f"段 {exception.get('segment_id')}"
+            label = _exception_label((e.get("concept_exception_sources") or {})
+                                     .get(exception.get("segment_id")))
             line = f"- {label}：{' / '.join(source_forms(e))} -> {target}"
             note = str(exception.get("note") or "").strip()
             if note:

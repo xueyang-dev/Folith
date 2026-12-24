@@ -145,3 +145,25 @@ def test_the_request_points_at_lines_by_their_own_words(sources, ids):
     for cues, _target in rules:
         for cue in cues.split("、"):
             assert any(cue in text and "bank" in text for text in lines), (cue, lines)
+
+
+LONG = "The bank " + "of the old river kept every ledger of the town " * 4
+
+
+@pytest.mark.parametrize("sources, ids, excepted", [
+    (SOURCES, [0, 1, 2], 1),        # 首批
+    (SOURCES, [40, 41, 42], 41),    # 第二批起点不为 0
+    (SOURCES[1:2], [41], 41),       # 拆批重试
+    (["Intro.", LONG], [7, 8], 8),  # 长段只引开头
+])
+def test_concept_exceptions_name_the_line_by_its_own_words(sources, ids, excepted):
+    decisions = _decisions(variants=False, keep_variants=False, exceptions=[
+        {"scope": f"segment:{excepted}", "target": "堤岸", "note": ""}])
+    prompt = _requests(sources, decisions, ids=ids)
+    rule = next(text for text in prompt.splitlines() if "bank -> 堤岸" in text)
+    assert not re.search(r"第 \d+ 段|segment:", rule)
+    quoted = re.search(r"原文(?:为|开头为)「(.+?)」", rule).group(1)
+    lines = [re.sub(r"^\d+\. ", "", text)
+             for text in prompt.split("待翻译", 1)[1].splitlines()
+             if re.match(r"\d+\. ", text)]
+    assert [text for text in lines if text.startswith(quoted)] == [sources[ids.index(excepted)].strip()]
