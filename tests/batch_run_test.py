@@ -14,6 +14,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
+from folith.application import batch, cli_run  # noqa: E402
 from folith.application.task_setup import STRATEGY_PRESETS, batch_params  # noqa: E402
 from folith.storage import job_repository  # noqa: E402
 from scripts import d0_fake_llm_server  # noqa: E402
@@ -1460,3 +1462,112 @@ def test_batch_killed_right_after_cap_set_resumes_and_restores_caps(tmp_path):
             (data_dir / job_id / "usage_caps.json").read_text(encoding="utf-8"))
         assert counter.get("max_calls") is None
         assert _read_state(data_dir, job_id).get("usage_caps") is None
+
+
+def _hold_state_lock(job_id: str, release: threading.Event) -> threading.Thread:
+    """Hold one task's state lock in another thread until ``release`` is set."""
+    held = threading.Event()
+
+    def hold() -> None:
+        with core.job_state_mutation_lock(job_id):
+            held.set()
+            release.wait(timeout=60.0)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    assert held.wait(timeout=10.0)
+    return thread
+
+
+def _batch_with_locked_export(tmp_path, monkeypatch, *, hold_for: float | None):
+    """Run a one-book batch whose state lock is taken just before its export."""
+    data_dir = tmp_path / "data"
+    books = tmp_path / "books"
+    _write(books / "locked.txt", "Locked book unique sentence.\n")
+    output_root = tmp_path / "out"
+    release = threading.Event()
+    seen: dict = {}
+    export = cli_run.export_job
+
+    def locked_first(job_id, *args, **kwargs):
+        if "job_id" not in seen:
+            seen["job_id"] = job_id
+            seen["thread"] = _hold_state_lock(job_id, release)
+            seen["requests"] = _request_count(seen["log"])
+            if hold_for is not None:
+                threading.Timer(hold_for, release.set).start()
+        return export(job_id, *args, **kwargs)
+
+    monkeypatch.setattr(cli_run, "export_job", locked_first)
+    with _gateway(tmp_path) as (url, log_path):
+        seen["log"] = log_path
+        _write_provider(data_dir, url)
+        try:
+            result = batch.run_batch(
+                [str(books)], data_dir, target_lang="English", preset="fast",
+                connection="stub", output=str(output_root))
+        finally:
+            release.set()
+            if "thread" in seen:
+                seen["thread"].join(timeout=10)
+        # Waiting for the lock must never translate the book again.
+        assert _request_count(log_path) == seen["requests"]
+    item = result["items"][0]
+    assert item["attempts"] == 1
+    leftovers = [path for path in output_root.rglob("*") if path.name.startswith(".")]
+    assert not leftovers, leftovers
+    return result, item, output_root
+
+
+def test_batch_export_waits_out_a_briefly_held_state_lock(tmp_path, monkeypatch):
+    result, item, _ = _batch_with_locked_export(tmp_path, monkeypatch, hold_for=1.0)
+    assert item["status"] == "completed", item.get("error")
+    assert item["exported_files"]
+    assert result["exit_code"] == 0
+
+
+def test_batch_export_gives_up_on_a_lock_that_stays_held(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch, "EXPORT_LOCK_WAIT_SECONDS", 0.5, raising=False)
+    result, item, output_root = _batch_with_locked_export(
+        tmp_path, monkeypatch, hold_for=None)
+    assert item["status"] == "failed"
+    assert item["error"]["code"] == "lock_timeout"
+    assert "稍后重试" in item["error"]["hint"]
+    assert result["exit_code"] == 6
+    assert not [path for path in output_root.rglob("*") if path.is_file()]
+
+
+def test_batch_export_lock_wait_can_be_interrupted(tmp_path, monkeypatch):
+    def interrupted(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(batch, "time", SimpleNamespace(
+        monotonic=time.monotonic, sleep=interrupted), raising=False)
+    result, item, _ = _batch_with_locked_export(tmp_path, monkeypatch, hold_for=None)
+    assert item["status"] == "pending"
+    assert result["status"] == "interrupted"
+    assert result["exit_code"] == 4
+
+
+def test_single_export_still_returns_at_once_when_locked(tmp_path):
+    data_dir = tmp_path / "data"
+    books = tmp_path / "books"
+    _write(books / "one.txt", "Single export unique sentence.\n")
+    release = threading.Event()
+    with _gateway(tmp_path) as (url, _log_path):
+        _write_provider(data_dir, url)
+        result = batch.run_batch(
+            [str(books)], data_dir, target_lang="English", preset="fast",
+            connection="stub", output=str(tmp_path / "out"))
+    job_id = result["items"][0]["job_id"]
+    holder = _hold_state_lock(job_id, release)
+    started = time.monotonic()
+    try:
+        with pytest.raises(cli_run.CliCommandError) as raised:
+            cli_run.export_job(job_id, data_dir, working=True,
+                               output_dir=str(tmp_path / "again"))
+    finally:
+        release.set()
+        holder.join(timeout=10)
+    assert raised.value.code == "lock_timeout"
+    assert time.monotonic() - started < 3.0
