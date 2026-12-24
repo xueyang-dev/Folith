@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 import core
+from folith import consistency
 from folith import concept_cards as cc
 from folith import concept_revision as cr
 from folith.entity_registry import EntityRegistry
@@ -91,6 +92,7 @@ def _make_job(job_id):
 @pytest.fixture()
 def job_env(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(tmp_path))
     return tmp_path
 
 
@@ -291,3 +293,226 @@ def test_adoption_commit_is_per_item_traced_and_atomic(job_env):
                 if r.get("status") == "adopted"]
     assert len(versions) == 2 and all(rev for _, rev in versions), \
         "每条候选带采用的 truth revision（可追溯）"
+
+
+# ---------------------------------------------------- 语境分译：预览与应用 --------
+
+_CONTEXTUAL_VARIANTS = [
+    {"target": "银行", "context_cues": ["deposit"],
+     "sense_label": "机构", "rationale": "存款机构"},
+    {"target": "河岸", "context_cues": ["river"],
+     "sense_label": "地形", "rationale": "河流边"},
+]
+
+
+def _contextual_pairs():
+    return [
+        {"source": "The bank deposit was large.", "target": "银行存款很多。",
+         "target_provenance": "generated"},                              # 符合
+        {"source": "The bank deposit was large.", "target": "河岸存款很多。",
+         "target_provenance": "generated"},                              # 不符合：可替换
+        {"source": "The river bank was quiet.", "target": "河岸很安静。",
+         "target_provenance": "generated"},                              # 符合
+        {"source": "The river bank was quiet.", "target": "银行很安静。",
+         "target_provenance": "generated"},                              # 不符合：可替换
+        {"source": "The bank was quiet.", "target": "银行很安静。",
+         "target_provenance": "generated"},                              # 条件不明：无线索
+        {"source": "The bank deposit stood near the river.",
+         "target": "银行存款很多。", "target_provenance": "generated"},  # 条件不明：双线索
+        {"source": "The bank deposit was large.", "target": "河岸存款很多。",
+         "human_edited": True, "target_provenance": "human_edit"},       # 人工保护
+        {"source": "A different sentence entirely.", "target": "河岸存款很多。",
+         "target_provenance": "generated"},                              # 原文不含概念
+        {"source": "The bank deposit was large.", "target": "河岸存款很多。",
+         "human_accepted": True, "accepted_target": "河岸存款很多。",
+         "target_provenance": "generated"},                              # 已确认保护
+    ]
+
+
+def _contextual_state():
+    registry = EntityRegistry()
+    registry.observe("bank", "银行", segment_id=0, provenance="reviewed")
+    registry.observe("bank", "河岸", segment_id=1)
+    pairs = _contextual_pairs()
+    decisions = {}
+    cc.record_concept_decision(
+        decisions, member_keys=["bank"],
+        contextual_variants=_CONTEXTUAL_VARIANTS, note="存款机构 / 河流边")
+    card = next(c for c in cc.build_concept_cards(
+        registry.to_list(), _contextual_pairs(), decisions)
+        if any(k == "bank" for k in c["member_keys"]))
+    return registry.to_list(), card, decisions, pairs
+
+
+def _make_contextual_job(job_id):
+    records, _card, decisions, pairs = _contextual_state()
+    state = core.new_job_state("contextual-revision.docx")
+    state.update({
+        "p1_done": True, "p2_done": True,
+        "paras": [pair["source"] for pair in pairs],
+        "pairs": pairs, "entity_registry": records,
+        "concept_decisions": decisions, "findings": [],
+    })
+    core.assign_missing_segment_uids(state, job_id=job_id)
+    core.save_job_state(job_id, state)
+    return core.load_job_state(job_id)
+
+
+def test_contextual_preview_lists_registered_conflicts_and_unclear_only(
+        job_env):
+    records, card, decisions, pairs = _contextual_state()
+    preview = cr.preview_concept_revision(card, records, pairs, decisions)
+    assert preview["reason"] == ""
+    rows = {row["segment_index"]: row for row in preview["rows"]}
+    assert set(rows) == {1, 3}
+    assert rows[1]["before"] == "河岸存款很多。"
+    assert rows[1]["after"] == "银行存款很多。"
+    assert rows[1]["variants"] == ["河岸"]
+    assert rows[3]["before"] == "银行很安静。"
+    assert rows[3]["after"] == "河岸很安静。"
+    assert preview["protected"] and {item["segment_index"]
+                                      for item in preview["protected"]} == {6, 8}
+    unclear = preview.get("unclear") or []
+    assert {row["segment_index"] for row in unclear} == {4, 5}
+    assert all(row.get("selectable") is False for row in unclear)
+    assert all(not row.get("after") for row in unclear)
+    assert 7 not in rows and 7 not in {r["segment_index"] for r in unclear}
+
+
+def test_contextual_preview_unclear_rows_cannot_be_selected_or_staged(job_env):
+    from folith.engine import concept_workflow as workflow
+    _make_contextual_job("job-ctx-preview")
+    state = core.load_job_state("job-ctx-preview")
+    card = next(c for c in cc.build_concept_cards(
+        state["entity_registry"], state["pairs"],
+        state["concept_decisions"])
+        if any(k == "bank" for k in c["member_keys"]))
+    snapshot = workflow.preview("job-ctx-preview", card)
+    preview = snapshot["preview"]
+    assert {r["segment_index"] for r in preview.get("unclear") or []} == {4, 5}
+    before = core.load_job_state("job-ctx-preview")
+    with pytest.raises(ValueError):
+        workflow.apply("job-ctx-preview", snapshot, [4])
+    assert core.load_job_state("job-ctx-preview") == before
+
+    staged = core.stage_concept_revision("job-ctx-preview", card)
+    assert {item["segment_index"] for item in staged["created"]} == {1, 3}
+
+
+def test_contextual_apply_changes_only_conflicts_and_can_undo(job_env):
+    from folith.engine import concept_workflow as workflow
+    _make_contextual_job("job-ctx-apply")
+    state = core.load_job_state("job-ctx-apply")
+    card = next(c for c in cc.build_concept_cards(
+        state["entity_registry"], state["pairs"],
+        state["concept_decisions"])
+        if any(k == "bank" for k in c["member_keys"]))
+    before = [pair["target"] for pair in state["pairs"]]
+    snapshot = workflow.preview("job-ctx-apply", card)
+    result = workflow.apply("job-ctx-apply", snapshot, [1, 3])
+    assert result["changed"] == 2
+    applied = core.load_job_state("job-ctx-apply")
+    targets = [pair["target"] for pair in applied["pairs"]]
+    assert targets[1] == "银行存款很多。"
+    assert targets[3] == "河岸很安静。"
+    for index in (0, 2, 4, 5, 6, 7, 8):
+        assert targets[index] == before[index], index
+
+    core.restore_translation_edit("job-ctx-apply", 1)
+    core.restore_translation_edit("job-ctx-apply", 3)
+    restored = core.load_job_state("job-ctx-apply")
+    assert restored["pairs"][1]["target"] == before[1]
+    assert restored["pairs"][3]["target"] == before[3]
+
+
+def test_contextual_preview_rejects_changed_translation_after_preview(job_env):
+    from folith.engine import concept_workflow as workflow
+    _make_contextual_job("job-ctx-stale")
+    state = core.load_job_state("job-ctx-stale")
+    card = next(c for c in cc.build_concept_cards(
+        state["entity_registry"], state["pairs"],
+        state["concept_decisions"])
+        if any(k == "bank" for k in c["member_keys"]))
+    snapshot = workflow.preview("job-ctx-stale", card)
+    assert 1 in {r["segment_index"] for r in snapshot["preview"]["rows"]}
+    # 预览后该段已被改成符合当前语境的译名：旧预览不能再用。
+    changed = core.load_job_state("job-ctx-stale")
+    changed["pairs"][1]["target"] = "银行存款很多。"
+    core.save_job_state("job-ctx-stale", changed)
+    before = core.load_job_state("job-ctx-stale")
+    with pytest.raises(ValueError):
+        workflow.apply("job-ctx-stale", snapshot, [1])
+    assert core.load_job_state("job-ctx-stale") == before
+
+
+# ------------------------------------------ 例外优先：预览与一致性检查 ----------
+
+def _contextual_exception_state(pairs, exceptions):
+    registry = EntityRegistry()
+    registry.observe("bank", "银行", segment_id=0, provenance="reviewed")
+    registry.observe("bank", "河岸", segment_id=1)
+    decisions = {}
+    cc.record_concept_decision(
+        decisions, member_keys=["bank"],
+        contextual_variants=_CONTEXTUAL_VARIANTS, exceptions=exceptions,
+        note="分译带例外")
+    card = next(c for c in cc.build_concept_cards(
+        registry.to_list(), _contextual_pairs(), decisions)
+        if any(k == "bank" for k in c["member_keys"]))
+    return registry.to_list(), card, decisions, pairs
+
+
+def test_contextual_segment_exception_conforming_is_not_previewed_or_reported(
+        job_env):
+    pairs = [{"source": "The bank deposit was large.",
+              "target": "河岸存款很多。", "target_provenance": "generated"}]
+    records, card, decisions, pairs = _contextual_exception_state(
+        pairs, [{"scope": "segment:0", "target": "河岸"}])
+    preview = cr.preview_concept_revision(card, records, pairs, decisions)
+    assert preview["rows"] == []
+    assert preview.get("unclear") == []
+    assert consistency.findings(records, pairs, decisions) == []
+
+
+def test_contextual_segment_exception_retargets_registered_conflict(
+        job_env):
+    pairs = [
+        {"source": "The bank deposit was large.", "target": "银行存款很多。",
+         "target_provenance": "generated"},
+    ]
+    records, card, decisions, pairs = _contextual_exception_state(
+        pairs, [{"scope": "segment:0", "target": "钱庄"}])
+    preview = cr.preview_concept_revision(card, records, pairs, decisions)
+    assert len(preview["rows"]) == 1
+    row = preview["rows"][0]
+    assert row["segment_index"] == 0
+    assert row["after"] == "钱庄存款很多。"
+    assert row["exception"] is True
+    findings = consistency.findings(records, pairs, decisions)
+    assert len(findings) == 1
+    assert findings[0]["preferred_target"] == "钱庄"
+    assert findings[0]["segment_index"] == 0
+
+
+def test_contextual_section_exception_uses_profile_for_preview_and_consistency(
+        job_env):
+    profile = {"sections": [
+        {"section_id": "s1", "start_segment": 0, "end_segment": 1},
+    ]}
+    pairs = [
+        {"source": "The bank deposit was large.", "target": "河岸存款很多。",
+         "target_provenance": "generated"},
+        {"source": "The bank deposit was large.", "target": "钱庄存款很多。",
+         "target_provenance": "generated"},
+    ]
+    records, card, decisions, pairs = _contextual_exception_state(
+        pairs, [{"scope": "section:s1", "target": "钱庄"}])
+    preview = cr.preview_concept_revision(
+        card, records, pairs, decisions, document_profile=profile)
+    assert [row["segment_index"] for row in preview["rows"]] == [0]
+    assert preview["rows"][0]["after"] == "钱庄存款很多。"
+    assert preview["rows"][0]["exception"] is True
+    findings = consistency.findings(
+        records, pairs, decisions, document_profile=profile)
+    assert [finding["segment_index"] for finding in findings] == [0]
+    assert findings[0]["preferred_target"] == "钱庄"

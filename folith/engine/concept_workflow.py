@@ -199,7 +199,8 @@ def _preview(state, card):
     preview = cr.preview_concept_revision(
         card, state.get("entity_registry") or [], state.get("pairs") or [],
         state.get("concept_decisions"),
-        known_forms=_consistency.collect_known_forms(state))
+        known_forms=_consistency.collect_known_forms(state),
+        document_profile=state.get("document_profile"))
     # Include pair identity/protection/review baselines, not only visible text.
     baselines = [{"index": r["segment_index"],
                   "pair": candidates.pair_signature(state["pairs"][r["segment_index"]])}

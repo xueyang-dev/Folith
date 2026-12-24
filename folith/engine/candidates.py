@@ -292,7 +292,8 @@ def stage_concept_revision(job_id: str, card: Mapping[str, Any], *,
     preview = _cr.preview_concept_revision(
         card, state.get("entity_registry") or [], pairs,
         state.get("concept_decisions"), exclusions=exclusions,
-        known_forms=_consistency.collect_known_forms(state))
+        known_forms=_consistency.collect_known_forms(state),
+        document_profile=state.get("document_profile"))
     card = dict(card) if isinstance(card, Mapping) else {}
     card_id = str(card.get("card_id") or "")
     member_forms = {str(form or "").strip().casefold()

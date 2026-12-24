@@ -362,7 +362,8 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
             state.get("entity_registry") or []
         ).consistency_findings(
             pairs, state.get("concept_decisions"),
-            known_forms=_consistency.collect_known_forms(state))
+            known_forms=_consistency.collect_known_forms(state),
+            document_profile=state.get("document_profile"))
     return {
         **report,
         "issues": issues,
