@@ -11,6 +11,54 @@ from __future__ import annotations
 from . import i18n
 
 
+def _persist_pending_usage_cap(window, job_id: str, state: dict,
+                               panel) -> None:
+    """Apply a snapshotted default usage cap before the worker starts.
+
+    The prepare panel normally resolves and saves it as soon as the async
+    estimate lands; this covers the narrow case where Start is clicked before
+    that background read returns.  Never turns an unavailable estimate into
+    zero: unresolved defaults stay uncapped.
+    """
+    rule = state.get("usage_cap_default")
+    if state.get("usage_caps") or not isinstance(rule, dict):
+        return
+    from folith.application import task_setup
+    from folith import usage_caps
+    from . import adapter
+
+    size = {}
+    if panel is not None and str(getattr(panel, "_dirty_job", "") or "") == job_id:
+        source_size = getattr(panel, "source_size", None)
+        try:
+            size = dict(source_size() or {}) if callable(source_size) else {}
+        except Exception:  # noqa: BLE001 - fall back to the shared reader
+            size = {}
+    if not size:
+        try:
+            size = dict(adapter.source_size(job_id) or {})
+        except Exception:  # noqa: BLE001 - unavailable estimate stays uncapped
+            size = {}
+    view = adapter.task_setup_view(window.config, job_id, state)
+    strategy = dict(view.get("strategy") or {})
+    estimate = {"calls": 0}
+    try:
+        estimate = adapter.strategy_estimate(
+            strategy, int(size.get("segments") or 0),
+            int(size.get("chars") or 0))
+    except Exception:  # noqa: BLE001
+        estimate = {"calls": 0}
+    resolved = task_setup.resolve_usage_cap_default(
+        rule, int(estimate.get("calls") or 0))
+    if not resolved.get("max_calls"):
+        return
+    try:
+        usage_caps.set_caps(job_id, max_calls=int(resolved["max_calls"]),
+                            max_tokens=None)
+    except Exception:  # noqa: BLE001 - do not block Start on the sidecar
+        pass
+
+
 def _dismiss_prepare_tip(window) -> None:
     marks = getattr(window, "_coach", None)
     if marks is not None and marks.showing() == "prepare":
@@ -21,6 +69,13 @@ def apply_setup_and_dismiss_prepare_tip(window, job_id: str, setup: dict) -> Non
     """Apply the preparation payload and retire the prepare tip on start."""
     from . import adapter
 
+    panel = getattr(getattr(window, "workbench", None), "setup_panel", None)
+    if panel is not None and str(
+            (getattr(panel, "_view", None) or {}).get("job_id") or "") == str(
+                job_id):
+        blocker = getattr(panel, "block_invalid_usage_cap", None)
+        if callable(blocker) and blocker():
+            return
     adapter.apply_task_setup(window.config, job_id, setup)
     _dismiss_prepare_tip(window)
 
@@ -45,6 +100,9 @@ def persist_pending_setup(window, job_id: str) -> bool:
             or panel_view.get("started"):
         _dismiss_prepare_tip(window)
         return True
+    blocker = getattr(panel, "block_invalid_usage_cap", None)
+    if callable(blocker) and blocker():
+        return False
     # The panel is filled from the task; applying an untouched payload
     # would replace import-declared delivery choices with panel defaults.
     # Persist only when the user actually edited a preparation field.
@@ -53,6 +111,7 @@ def persist_pending_setup(window, job_id: str) -> bool:
     picked_project = str(payload.get("project_id") or "")
     dirty = set(getattr(panel, "_dirty", None) or ())
     if not dirty and picked_project == saved_project:
+        _persist_pending_usage_cap(window, job_id, pending_state, panel)
         _dismiss_prepare_tip(window)
         return True
     try:
@@ -68,6 +127,9 @@ def persist_pending_setup(window, job_id: str) -> bool:
     except adapter.AdapterError as exc:
         window._failure(i18n.tr('无法保存译前设置'), str(exc))
         return False
+    current_state = adapter.load_state(job_id)
+    if isinstance(current_state, dict):
+        _persist_pending_usage_cap(window, job_id, current_state, panel)
     _dismiss_prepare_tip(window)
     return True
 

@@ -20,6 +20,8 @@ Contents:
 """
 from __future__ import annotations
 
+import math
+from fractions import Fraction
 from typing import Any, Dict, Iterable, Mapping, Tuple
 
 from folith.application import batch_size as _batch_size
@@ -45,12 +47,16 @@ __all__ = [
     "DELIVERY_RESEARCH_KEYS",
     "DELIVERY_TRANSLATION_ITEMS",
     "DELIVERY_WIDGET_KEYS",
+    "DEFAULT_USAGE_CAP_FIXED",
     "RESEARCH_STRATEGY_PRESETS",
     "STRATEGY_PRESET_LABELS",
     "STRATEGY_PRESET_KEYS",
     "STRATEGY_PRESET_SUMMARIES",
     "STRATEGY_PRESETS",
     "PANEL_STATE_KEYS",
+    "USAGE_CAP_DEFAULT_KEY",
+    "USAGE_CAP_DEFAULT_MODES",
+    "apply_new_task_usage_cap_default",
     "apply_approval_switch",
     "approval_switch_enabled",
     "batch_params",
@@ -59,8 +65,13 @@ __all__ = [
     "delivery_items_for_source",
     "delivery_preset_for",
     "expected_delivery_asset_names",
+    "calls_cap_for_multiplier",
+    "normalize_usage_caps",
     "research_outputs_visible",
+    "resolve_usage_cap_default",
     "strategy_preset_for",
+    "usage_cap_default_rule_from_state",
+    "usage_caps_from_state",
 ]
 
 # ---------------------------------------------------------------------------
@@ -444,7 +455,148 @@ PANEL_STATE_KEYS: Tuple[str, ...] = (
     "ocr_language", "ocr_mode", "ocr_backend", "ocr_quality",
     # 原文语言（「准备」页选择或由智能画像识别）：读扫描页时交给视觉模型。
     "source_lang",
+    # 本任务的调用次数 / token 上限（规范化为 {"max_calls", "max_tokens"} 或空）。
+    "usage_caps",
 )
+
+
+#: Top-level task key carrying the per-task usage caps (see ``usage_caps.py``).
+USAGE_CAP_DEFAULT_KEY = "usage_cap_default"
+USAGE_CAP_DEFAULT_MODES: Tuple[str, ...] = ("off", "1.5", "2", "fixed")
+DEFAULT_USAGE_CAP_FIXED = 50
+
+
+def _cap_value(value: Any, *, label: str) -> int | None:
+    """One cap field: empty/zero means unlimited; negative/garbage is refused."""
+    if value is None or isinstance(value, bool):
+        if isinstance(value, bool):
+            raise ValueError(f"{label} 必须是正整数，留空表示不限。")
+        return None
+    if isinstance(value, int):
+        number = value
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        if not text.lstrip("+").isdigit():
+            raise ValueError(f"{label} 必须是正整数，留空表示不限。")
+        number = int(text)
+    if number < 0:
+        raise ValueError(f"{label} 不能为负数。")
+    return number or None
+
+
+def normalize_usage_caps(value: Any) -> Dict[str, Any] | None:
+    """Normalize a panels/state cap record; ``None`` means unlimited."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ValueError("用量上限格式无效。")
+    calls = _cap_value(value.get("max_calls"), label="最多调用次数")
+    tokens = _cap_value(value.get("max_tokens"), label="最多 token")
+    if calls is None and tokens is None:
+        return None
+    return {"max_calls": calls, "max_tokens": tokens}
+
+
+def usage_caps_from_state(state: Mapping[str, Any] | None) -> Dict[str, Any] | None:
+    """The saved cap record of a task, or ``None`` when it has none."""
+    if not isinstance(state, Mapping):
+        return None
+    raw = state.get("usage_caps")
+    if raw is None:
+        return None
+    try:
+        return normalize_usage_caps(raw)
+    except ValueError:
+        return None
+
+
+def usage_cap_default_rule_from_state(
+        state: Mapping[str, Any] | None) -> Dict[str, Any] | None:
+    """The default rule snapshotted when this task was created, if any."""
+    if not isinstance(state, Mapping):
+        return None
+    raw = state.get(USAGE_CAP_DEFAULT_KEY)
+    if not isinstance(raw, Mapping):
+        return None
+    mode = str(raw.get("mode") or "").strip()
+    if mode not in ("1.5", "2", "fixed"):
+        return None
+    rule: Dict[str, Any] = {"mode": mode}
+    if mode == "fixed":
+        rule["fixed"] = raw.get("fixed")
+    return rule
+
+
+def calls_cap_for_multiplier(estimate_calls: Any, multiplier: float) -> int | None:
+    """``max(ceil(estimate × multiplier), estimate + 5)``, or ``None`` without one."""
+    try:
+        estimate = int(estimate_calls or 0)
+    except (TypeError, ValueError):
+        estimate = 0
+    if estimate <= 0:
+        return None
+    scaled = math.ceil(Fraction(estimate) * Fraction(str(multiplier)))
+    return max(scaled, estimate + 5)
+
+
+def resolve_usage_cap_default(rule: Mapping[str, Any] | None,
+                              estimate_calls: Any) -> Dict[str, Any]:
+    """Resolve a task's snapshotted default rule to concrete caps.
+
+    Factor modes depend on the estimate: without one the task stays uncapped
+    and ``reason`` says why (never a silent zero).
+    """
+    result: Dict[str, Any] = {"max_calls": None, "max_tokens": None, "reason": ""}
+    if not isinstance(rule, Mapping):
+        return result
+    mode = str(rule.get("mode") or "off").strip()
+    if mode in ("1.5", "2"):
+        calls = calls_cap_for_multiplier(estimate_calls, float(mode))
+        if calls is None:
+            result["reason"] = "no_estimate"
+        else:
+            result["max_calls"] = calls
+        return result
+    if mode == "fixed":
+        try:
+            fixed = _cap_value(rule.get("fixed"), label="固定次数")
+        except ValueError:
+            fixed = None
+        if fixed is None:
+            result["reason"] = "invalid_fixed"
+        else:
+            result["max_calls"] = int(fixed)
+        return result
+    return result
+
+
+def apply_new_task_usage_cap_default(state: dict, explicit: Mapping[str, Any]) -> None:
+    """Snapshot the default cap choice onto a newly created task.
+
+    ``off`` leaves the task shape exactly as before.  A fixed count can be
+    recorded immediately; a multiplier is recorded as a rule and resolved once
+    the document estimate is available.
+    """
+    mode = str(explicit.get("usage_cap_default_mode") or "off").strip()
+    if mode not in USAGE_CAP_DEFAULT_MODES or mode == "off":
+        state.pop(USAGE_CAP_DEFAULT_KEY, None)
+        return
+    if mode == "fixed":
+        raw_fixed = explicit.get("usage_cap_default_fixed", DEFAULT_USAGE_CAP_FIXED)
+        try:
+            fixed = _cap_value(raw_fixed, label="固定次数")
+        except ValueError:
+            fixed = None
+        if fixed is not None:
+            state["usage_caps"] = {"max_calls": int(fixed), "max_tokens": None}
+            state.pop(USAGE_CAP_DEFAULT_KEY, None)
+        else:
+            state[USAGE_CAP_DEFAULT_KEY] = {"mode": "fixed",
+                                            "fixed": raw_fixed}
+        return
+    state[USAGE_CAP_DEFAULT_KEY] = {"mode": mode}
 
 
 def approval_switch_enabled(state: Mapping[str, Any] | None) -> bool:
