@@ -306,7 +306,7 @@ class UsageCapRaiseDialog(QDialog):
         self.calls_row, self.calls_edit = self._cap_row(
             i18n.tr('最多调用次数'), i18n.tr('次'))
         self.tokens_row, self.tokens_edit = self._cap_row(
-            i18n.tr('最多 token'), i18n.tr('token'))
+            i18n.tr('最多 token'), i18n.tr('token'), maximum=2_000_000_000)
         layout.addWidget(self.calls_row)
         layout.addWidget(self.tokens_row)
 
@@ -333,7 +333,8 @@ class UsageCapRaiseDialog(QDialog):
         actions.addWidget(self.confirm_button)
         self.resize(420, 240)
 
-    def _cap_row(self, label: str, suffix: str) -> tuple[QWidget, QLineEdit]:
+    def _cap_row(self, label: str, suffix: str,
+                 maximum: int = 10_000_000) -> tuple[QWidget, QLineEdit]:
         holder = QWidget(self)
         row = QHBoxLayout(holder)
         sp = theme_module.SPACE
@@ -346,7 +347,7 @@ class UsageCapRaiseDialog(QDialog):
         edit.setPlaceholderText(i18n.tr('不限'))
         edit.setAccessibleName(label)
         edit.setMaxLength(12)
-        edit.setValidator(QIntValidator(1, 10_000_000, edit))
+        edit.setValidator(QIntValidator(1, maximum, edit))
         edit.setFixedWidth(110)
         edit.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(edit, 0)
@@ -455,8 +456,6 @@ class UsageCapUIController(QObject):
         self._dismissed_warnings: set[str] = set()
         self.last_error = ""
         self._header_touched = False
-        self._start_hidden_by_cap = False
-        self._start_visible_before_cap = False
         self._header_timer = QTimer(self)
         self._header_timer.setSingleShot(True)
         self._header_timer.setInterval(0)
@@ -533,6 +532,7 @@ class UsageCapUIController(QObject):
                        state: Mapping[str, Any] | None) -> dict[str, Any]:
         job_id = str(getattr(bench, "job_id", "") or "")
         self.on_task_switched(job_id)
+        bench.setProperty("capStop", False)
         snapshot = cap_snapshot(job_id)
         runtime = getattr(bench, "_last_runtime", None) or {}
         banner = self.banner
@@ -560,6 +560,7 @@ class UsageCapUIController(QObject):
         if cap_reached:
             done, total = cap_segments(state)
             banner.show_cap(job_id, snapshot, done=done, total=total)
+            bench.setProperty("capStop", True)
             self._sync_header()
             return snapshot
         if (snapshot.get("warning") and not snapshot.get("exceeded")
@@ -635,6 +636,8 @@ class UsageCapUIController(QObject):
             self.dialog.hide()
         if self.banner is not None:
             self.banner.clear()
+        if self.workbench is not None:
+            self.workbench.setProperty("capStop", False)
         self._sync_header()
         window = self.window
         if at_cap:
@@ -675,19 +678,12 @@ class UsageCapUIController(QObject):
             if self._header_touched:
                 self._header_touched = False
                 self._set_start_enabled(True)
-                if self._start_hidden_by_cap:
-                    self._start_hidden_by_cap = False
-                    self._set_start_visible(self._start_visible_before_cap)
                 sync = getattr(bench, "_sync_header_actions", None)
                 if callable(sync):
                     sync()
             return
         self._header_touched = True
         self._set_start_enabled(False)
-        if not self._start_hidden_by_cap:
-            self._start_hidden_by_cap = True
-            self._start_visible_before_cap = self._start_visible()
-        self._set_start_visible(False)
         try:
             if self.banner.mode == "cap":
                 header.sync_emphasis(secondary=True)
@@ -700,25 +696,6 @@ class UsageCapUIController(QObject):
         if button is not None:
             try:
                 button.setEnabled(bool(enabled))
-            except RuntimeError:
-                pass
-
-    def _start_visible(self) -> bool:
-        bench = self.workbench
-        button = getattr(bench, "start_button", None) if bench is not None else None
-        if button is None:
-            return False
-        try:
-            return bool(button.isVisible())
-        except RuntimeError:
-            return False
-
-    def _set_start_visible(self, visible: bool) -> None:
-        bench = self.workbench
-        button = getattr(bench, "start_button", None) if bench is not None else None
-        if button is not None:
-            try:
-                button.setVisible(bool(visible))
             except RuntimeError:
                 pass
 

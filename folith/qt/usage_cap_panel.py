@@ -137,7 +137,7 @@ class UsageCapEditor(QFrame):
         self.calls_field, self.calls_edit = self._number_field(
             i18n.tr('最多调用次数'), i18n.tr('次'))
         self.tokens_field, self.tokens_edit = self._number_field(
-            i18n.tr('最多 token'), i18n.tr('token'))
+            i18n.tr('最多 token'), i18n.tr('token'), maximum=2_000_000_000)
         layout.addWidget(self.calls_field)
         layout.addWidget(self.tokens_field)
         self.calls_edit.textChanged.connect(self._edited)
@@ -185,7 +185,8 @@ class UsageCapEditor(QFrame):
         self.done_button.clicked.connect(self.doneRequested.emit)
         actions.addWidget(self.done_button)
 
-    def _number_field(self, label: str, suffix: str) -> tuple[QWidget, QLineEdit]:
+    def _number_field(self, label: str, suffix: str,
+                      maximum: int = 10_000_000) -> tuple[QWidget, QLineEdit]:
         holder = QWidget(self)
         line = QHBoxLayout(holder)
         line.setContentsMargins(0, 0, 0, 0)
@@ -197,7 +198,7 @@ class UsageCapEditor(QFrame):
         edit.setPlaceholderText(i18n.tr('不限'))
         edit.setAccessibleName(label)
         edit.setMaxLength(12)
-        edit.setValidator(QIntValidator(1, 10_000_000, edit))
+        edit.setValidator(QIntValidator(1, maximum, edit))
         edit.setFixedWidth(120)
         edit.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         line.addWidget(edit, 0)

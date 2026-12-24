@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtCore import QEvent, QObject  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
 import core  # noqa: E402
@@ -902,3 +902,62 @@ def test_cap_input_unit_columns_align_in_panel_and_dialog(qt_app, isolated):
         assert calls_geo.width() == tokens_geo.width()
     finally:
         dialog.close()
+
+
+def test_cap_stop_keeps_resume_button_hidden_across_renders(qt_app, isolated):
+    from folith.qt import views
+
+    class Shows(QObject):
+        count = 0
+
+        def eventFilter(self, _obj, event):  # noqa: N802 - Qt naming
+            if event.type() == QEvent.Type.Show:
+                self.count += 1
+            return False
+
+    job_id = "capflicker00001"
+    state = _task_state(job_id, pairs=4)
+    state["llm_usage"] = {"calls": 10, "total_tokens": 0}
+    core.save_job_state(job_id, state)
+    usage_caps.set_caps(job_id, max_calls=10)
+    bench = views.WorkbenchView()
+    controller = UsageCapUIController(_FakeWindow())
+    controller.install_workbench(bench)
+    bench.job_id = job_id
+    bench._state = core.load_job_state(job_id)
+    bench._last_runtime = {
+        "status": "paused", "available_actions": ["resume"],
+        "runtime": {"status": "paused", "error": {"type": "UsageCapReachedError"}}}
+    bench.show()
+    watcher = Shows()
+    bench.start_button.installEventFilter(watcher)
+    for _ in range(5):
+        bench._render_runtime()
+        qt_app.processEvents()
+    assert controller.banner.mode == "cap"
+    assert watcher.count == 0 and bench.start_button.isHidden()
+
+    usage_caps.set_caps(job_id, max_calls=20)
+    bench._last_runtime = {"status": "paused", "available_actions": ["resume"]}
+    bench._render_runtime()
+    qt_app.processEvents()
+    assert not bench.start_button.isHidden()
+    bench._last_runtime = {"status": "running", "available_actions": []}
+    bench._render_runtime()
+    qt_app.processEvents()
+    assert bench.start_button.isHidden()
+    bench.close()
+
+
+def test_token_cap_above_ten_million_can_be_raised(qt_app, isolated):
+    dialog = UsageCapRaiseDialog()
+    dialog.set_state("bigtokenjob0001", {
+        "configured": True, "calls": 1, "tokens": 8_000_000,
+        "max_calls": None, "max_tokens": 8_000_000}, done=1, total=4, at_cap=True)
+    assert dialog.tokens_edit.text() == "12000000"
+    assert dialog.tokens_edit.hasAcceptableInput()
+    sent: list[tuple] = []
+    dialog.submitted.connect(lambda *args: sent.append(args))
+    assert dialog.confirm() is True
+    assert sent[0][2] == 12_000_000
+    dialog.close()
