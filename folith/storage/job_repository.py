@@ -602,6 +602,9 @@ def save_job_state_atomic(
     if cold_state.is_view_or_cold(state):
         raise cold_state.ColdStateError("不能保存省略布局数据的工作台视图或原始快照。")
 
+    from folith import concept_cards as _concept_cards
+    _concept_cards.refresh_decisions_backup(state)
+
     _pprof.count_save()
 
     # Resolving and creating the write target is idempotent and independent of
