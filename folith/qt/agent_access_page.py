@@ -315,13 +315,11 @@ class AgentAccessPage(QWidget):
         self.recent_grid.setHorizontalSpacing(theme_module.SPACE["sm"])
         self.recent_grid.setVerticalSpacing(theme_module.SPACE["sm"])
         self.recent_grid.setColumnStretch(0, 0)
-        # 操作列按文字宽度保底；空间不够时让客户端名和项目名省略。
-        self.recent_grid.setColumnStretch(1, 2)
+        self.recent_grid.setColumnStretch(0, 0)
+        self.recent_grid.setColumnStretch(1, 1)
         self.recent_grid.setColumnStretch(2, 0)
-        self.recent_grid.setColumnStretch(3, 3)
-        self.recent_grid.setColumnStretch(4, 0)
+        self.recent_grid.setColumnStretch(3, 0)
         self.recent_grid.setColumnMinimumWidth(1, 40)
-        self.recent_grid.setColumnMinimumWidth(3, 40)
         self.recent_group.add_row(self.recent_empty, line=False)
         self.recent_group.add_row(self.recent_holder, line=False)
         self.recent_limit_label = QLabel(i18n.tr('只显示最近 100 条'))
@@ -802,18 +800,25 @@ class AgentAccessPage(QWidget):
                 self._recent_project_text(row),
                 _result_text(row),
             )
-            for column, text in enumerate(values):
-                if column in (1, 3):
-                    label = style_module.ElideLabel(text)
-                else:
-                    label = QLabel(text)
-                    label.setWordWrap(column != 2)
-                    label.setSizePolicy(
-                        QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+            stamp, client, action, project, result = values
+            # 客户端和项目叠在一列里单行省略，把宽度留给操作列。
+            who = QWidget()
+            who_box = QVBoxLayout(who)
+            who_box.setContentsMargins(0, 0, 0, 0)
+            who_box.setSpacing(0)
+            for text in (client, project):
+                line = style_module.ElideLabel(text)
+                line.setObjectName("rowHint")
+                who_box.addWidget(line)
+            self.recent_grid.addWidget(who, index, 1)
+            for column, text in ((0, stamp), (2, action), (3, result)):
+                label = QLabel(text)
                 label.setObjectName("rowHint")
-                if column == 4 and _result_denied(row):
+                label.setWordWrap(column != 2)
+                label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+                if column == 3 and _result_denied(row):
                     label.setProperty("state", "danger")
-                self.recent_grid.addWidget(label, index, column)
+                self.recent_grid.addWidget(label, index, column, Qt.AlignmentFlag.AlignTop)
         self.recent_grid.invalidate()
 
     def _toggle_all_recent(self) -> None:
