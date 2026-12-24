@@ -1139,7 +1139,8 @@ def entity_consistency_queue(state):
     return _entity_registry.EntityRegistry(
         state.get("entity_registry") or []).consistency_findings(
             state.get("pairs") or [], state.get("concept_decisions"),
-            known_forms=consistency.collect_known_forms(state))
+            known_forms=consistency.collect_known_forms(state),
+            document_profile=state.get("document_profile"))
 
 
 def preview_entity_repair(state, source_form, target, *, usage=None):

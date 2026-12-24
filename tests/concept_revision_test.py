@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 import core
+from folith import consistency
 from folith import concept_cards as cc
 from folith import concept_revision as cr
 from folith.entity_registry import EntityRegistry
@@ -338,7 +339,7 @@ def _contextual_state():
         decisions, member_keys=["bank"],
         contextual_variants=_CONTEXTUAL_VARIANTS, note="存款机构 / 河流边")
     card = next(c for c in cc.build_concept_cards(
-        registry.to_list(), pairs, decisions)
+        registry.to_list(), _contextual_pairs(), decisions)
         if any(k == "bank" for k in c["member_keys"]))
     return registry.to_list(), card, decisions, pairs
 
@@ -442,3 +443,76 @@ def test_contextual_preview_rejects_changed_translation_after_preview(job_env):
     with pytest.raises(ValueError):
         workflow.apply("job-ctx-stale", snapshot, [1])
     assert core.load_job_state("job-ctx-stale") == before
+
+
+# ------------------------------------------ 例外优先：预览与一致性检查 ----------
+
+def _contextual_exception_state(pairs, exceptions):
+    registry = EntityRegistry()
+    registry.observe("bank", "银行", segment_id=0, provenance="reviewed")
+    registry.observe("bank", "河岸", segment_id=1)
+    decisions = {}
+    cc.record_concept_decision(
+        decisions, member_keys=["bank"],
+        contextual_variants=_CONTEXTUAL_VARIANTS, exceptions=exceptions,
+        note="分译带例外")
+    card = next(c for c in cc.build_concept_cards(
+        registry.to_list(), _contextual_pairs(), decisions)
+        if any(k == "bank" for k in c["member_keys"]))
+    return registry.to_list(), card, decisions, pairs
+
+
+def test_contextual_segment_exception_conforming_is_not_previewed_or_reported(
+        job_env):
+    pairs = [{"source": "The bank deposit was large.",
+              "target": "河岸存款很多。", "target_provenance": "generated"}]
+    records, card, decisions, pairs = _contextual_exception_state(
+        pairs, [{"scope": "segment:0", "target": "河岸"}])
+    preview = cr.preview_concept_revision(card, records, pairs, decisions)
+    assert preview["rows"] == []
+    assert preview.get("unclear") == []
+    assert consistency.findings(records, pairs, decisions) == []
+
+
+def test_contextual_segment_exception_retargets_registered_conflict(
+        job_env):
+    pairs = [
+        {"source": "The bank deposit was large.", "target": "银行存款很多。",
+         "target_provenance": "generated"},
+    ]
+    records, card, decisions, pairs = _contextual_exception_state(
+        pairs, [{"scope": "segment:0", "target": "钱庄"}])
+    preview = cr.preview_concept_revision(card, records, pairs, decisions)
+    assert len(preview["rows"]) == 1
+    row = preview["rows"][0]
+    assert row["segment_index"] == 0
+    assert row["after"] == "钱庄存款很多。"
+    assert row["exception"] is True
+    findings = consistency.findings(records, pairs, decisions)
+    assert len(findings) == 1
+    assert findings[0]["preferred_target"] == "钱庄"
+    assert findings[0]["segment_index"] == 0
+
+
+def test_contextual_section_exception_uses_profile_for_preview_and_consistency(
+        job_env):
+    profile = {"sections": [
+        {"section_id": "s1", "start_segment": 0, "end_segment": 1},
+    ]}
+    pairs = [
+        {"source": "The bank deposit was large.", "target": "河岸存款很多。",
+         "target_provenance": "generated"},
+        {"source": "The bank deposit was large.", "target": "钱庄存款很多。",
+         "target_provenance": "generated"},
+    ]
+    records, card, decisions, pairs = _contextual_exception_state(
+        pairs, [{"scope": "section:s1", "target": "钱庄"}])
+    preview = cr.preview_concept_revision(
+        card, records, pairs, decisions, document_profile=profile)
+    assert [row["segment_index"] for row in preview["rows"]] == [0]
+    assert preview["rows"][0]["after"] == "钱庄存款很多。"
+    assert preview["rows"][0]["exception"] is True
+    findings = consistency.findings(
+        records, pairs, decisions, document_profile=profile)
+    assert [finding["segment_index"] for finding in findings] == [0]
+    assert findings[0]["preferred_target"] == "钱庄"

@@ -619,3 +619,62 @@ if __name__ == "__main__":
     test_split_after_extension_removes_card_stored_under_old_id()
     test_split_concept_card_preserves_new_fields_without_materializing_missing()
     print("\n全部通过 ✅")
+
+
+def test_contextual_split_decision_keeps_single_variant_card_visible():
+    records = [{
+        "id": "bank-1", "source_form": "bank", "aliases": [],
+        "preferred_target": "银行", "observed_target": "银行",
+        "status": "reviewed", "provenance": "generated_observation",
+        "observations": [{"target": "银行", "segment_id": 0}],
+        "occurrences": [0],
+    }]
+    pairs = [{"source": "The bank deposit was large.",
+              "target": "银行存款很多。"}]
+    decisions = {}
+    cc.record_concept_decision(
+        decisions, member_keys=["bank"], contextual_variants=[
+            {"target": "银行", "context_cues": ["deposit"],
+             "evidence_segments": [0]},
+            {"target": "河岸", "context_cues": ["river"],
+             "evidence_segments": [0]},
+        ])
+    cards = cc.build_concept_cards(records, pairs, decisions)
+    assert len(cards) == 1
+    assert cards[0]["decision"]["contextual_variants"]
+
+    plain = {}
+    cc.record_concept_decision(plain, member_keys=["bank"], keep_variants=True)
+    assert cc.build_concept_cards(records, pairs, plain) == []
+    assert cc.build_concept_cards(records, pairs, {}) == []
+
+
+def test_contextual_split_card_does_not_increase_pending_attention_count():
+    from folith.application import task_attention
+
+    records = [{
+        "id": "bank-1", "source_form": "bank", "aliases": [],
+        "preferred_target": "银行", "observed_target": "银行",
+        "status": "reviewed", "provenance": "generated_observation",
+        "observations": [{"target": "银行", "segment_id": 0}],
+        "occurrences": [0],
+    }]
+    pairs = [{"source": "The bank deposit was large.",
+              "target": "银行存款很多。"}]
+    decisions = {}
+    cc.record_concept_decision(
+        decisions, member_keys=["bank"], contextual_variants=[
+            {"target": "银行", "context_cues": ["deposit"],
+             "evidence_segments": [0]},
+            {"target": "河岸", "context_cues": ["river"],
+             "evidence_segments": [0]},
+        ])
+    state = {
+        "pairs": pairs, "paras": [pairs[0]["source"]],
+        "entity_registry": records, "concept_decisions": decisions,
+        "findings": [], "document_profile": {},
+    }
+    assert cc.build_concept_cards(records, pairs, decisions)
+    facts = task_attention.state_facts(state)
+    assert facts["entities"] == []
+    assert facts["attention_count"] == 0

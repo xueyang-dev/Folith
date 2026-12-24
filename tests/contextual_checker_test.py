@@ -332,3 +332,50 @@ def test_unified_target_concept_behavior_is_unchanged():
     assert terminology.check_glossary_compliance(
         pairs[0]["source"], pairs[0]["target"], glossary, segment_id=0,
         concept_decisions=state)
+
+
+def _bank_decision_with_exception(exceptions):
+    state = {}
+    cc.record_concept_decision(
+        state, member_keys=["bank"], contextual_variants=VARIANTS,
+        exceptions=exceptions)
+    return state
+
+
+def test_consistency_honors_segment_exception_in_contextual_split():
+    decision = _bank_decision_with_exception([
+        {"scope": "segment:0", "target": "钱庄"}])
+    pairs = [{"source": "The bank deposit was large.",
+              "target": "钱庄存款很多。"}]
+    assert consistency.findings(_records(), pairs, decision) == []
+    conflict_pairs = [{"source": "The bank deposit was large.",
+                       "target": "河岸存款很多。"}]
+    findings = consistency.findings(_records(), conflict_pairs, decision)
+    assert len(findings) == 1
+    assert findings[0]["preferred_target"] == "钱庄"
+    assert findings[0]["segment_index"] == 0
+
+
+def test_consistency_honors_section_exception_in_contextual_split():
+    decision = _bank_decision_with_exception([
+        {"scope": "section:s1", "target": "钱庄"}])
+    profile = {"sections": [
+        {"section_id": "s1", "start_segment": 0, "end_segment": 1}]}
+    pairs = [{"source": "The bank deposit was large.",
+              "target": "钱庄存款很多。"}]
+    assert consistency.findings(
+        _records(), pairs, decision, document_profile=profile) == []
+
+
+def test_triage_contextual_evidence_honors_segment_and_section_exceptions():
+    profile = {"sections": [
+        {"section_id": "s1", "start_segment": 0, "end_segment": 0}]}
+    for exception in ({"scope": "segment:0", "target": "河岸"},
+                      {"scope": "section:s1", "target": "河岸"}):
+        state = _triage_state("The bank deposit was large.",
+                              "河岸存款很多。")
+        state["document_profile"] = profile
+        state["concept_decisions"] = _bank_decision_with_exception([exception])
+        result = ft.classify(state, _bank_finding("河岸"))
+        assert result["disposition"] == "verified_safe", exception
+        assert result["evidence"][0]["kind"] == "concept_decision"

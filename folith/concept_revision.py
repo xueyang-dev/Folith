@@ -18,7 +18,7 @@
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from . import consistency
 from . import concept_cards as cc
@@ -42,6 +42,8 @@ def preview_concept_revision(
     preferred_target: str = "",
     exclusions: Sequence[int] = (),
     known_forms: Sequence[str] = (),
+    document_profile: Optional[Mapping[str, Any]] = None,
+    sections: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """一次概念决策的受影响段落预览（纯函数，不写任何状态）。
 
@@ -95,6 +97,10 @@ def preview_concept_revision(
 
     members = [_spelling(form) for form in card.get("members") or [] if _spelling(form)]
     excluded = set(exclusions or ())
+    profile = document_profile
+    if profile is None and sections is not None:
+        profile = {"sections": list(sections)}
+    resolver = _terminology._concept_input(decisions) if contextual else None
 
     # Use caller-supplied known_forms (collected once per operation from the
     # full state via consistency.collect_known_forms).  Fall back to collecting
@@ -129,8 +135,24 @@ def preview_concept_revision(
         target = str(pair.get("target") or "")
         exception = None
         if contextual:
+            section_id = str(pair.get("section_id") or "").strip()
+            if not section_id:
+                section_id = _terminology._section_id_for_segment(
+                    profile, None, index)
+            segment_decision = hit
+            if resolver is not None:
+                decision_entry = {
+                    "id": card.get("card_id") or "",
+                    "source": members[0] if members else "",
+                    "source_aliases": members[1:],
+                }
+                resolved = resolver.for_entry(
+                    decision_entry, segment_id=index, section_id=section_id)
+                if resolved is not None:
+                    segment_decision = resolved
+            exception = True if segment_decision.get("exception") else None
             check = contextual_terms.check_segment(
-                hit, source, target, segment_id=index)
+                segment_decision, source, target, segment_id=index)
             status = str(check.get("status") or "")
             if status == "unclear":
                 result["unclear"].append({

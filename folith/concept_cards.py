@@ -428,8 +428,6 @@ def build_concept_cards(records: Any, pairs: Any,
     for group, tier in _record_groups(normalized, decisions["manual_splits"]):
         options = _options_for_group(group, pair_rows)
         distinct = {consistency.spelling(o["target"]).casefold() for o in options}
-        if len(group) < 2 and len(distinct) < 2:
-            continue  # 单记录且译法唯一：没有需要决策的东西
         forms: List[str] = []
         keys: List[str] = []
         record_ids = []
@@ -443,6 +441,10 @@ def build_concept_cards(records: Any, pairs: Any,
                 if key and key not in keys:
                     keys.append(key)
         decision = decision_for_keys(decisions, keys)
+        contextual = bool(
+            isinstance(decision, Mapping) and decision.get("contextual_variants"))
+        if len(group) < 2 and len(distinct) < 2 and not contextual:
+            continue  # 单记录且译法唯一：没有需要决策的东西
         cards.append({
             "card_id": card_id(keys),
             "members": forms,

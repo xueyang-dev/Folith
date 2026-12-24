@@ -376,7 +376,8 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
     return rows
 
 
-def _contextual_decision_findings(record, pairs, decision):
+def _contextual_decision_findings(record, pairs, decision, *,
+                                  resolver=None, document_profile=None):
     """Read-only contextual split check for one registry record.
 
     Legal context-guided variants produce no finding.  A wrong *registered*
@@ -392,6 +393,11 @@ def _contextual_decision_findings(record, pairs, decision):
     ]
     if not forms:
         return []
+    decision_entry = {
+        "id": record.get("id") or "",
+        "source": record.get("source_form") or "",
+        "source_aliases": list(record.get("aliases") or []),
+    }
     conflicts = {}
     unregistered = []
     for index, pair in enumerate(pairs or []):
@@ -403,8 +409,18 @@ def _contextual_decision_findings(record, pairs, decision):
             continue
         if not any(terminology.term_matches(form, source) for form in forms):
             continue
+        section_id = str(pair.get("section_id") or "").strip()
+        if not section_id:
+            section_id = terminology._section_id_for_segment(
+                document_profile, None, index)
+        segment_decision = decision
+        if resolver is not None:
+            resolved = resolver.for_entry(
+                decision_entry, segment_id=index, section_id=section_id)
+            if resolved is not None:
+                segment_decision = resolved
         check = contextual_terms.check_segment(
-            decision, source, target, segment_id=index)
+            segment_decision, source, target, segment_id=index)
         if check["status"] == "conflicts" and not check.get("unregistered"):
             row = {
                 "index": index, "source": source, "target": target,
@@ -460,8 +476,8 @@ def _contextual_decision_findings(record, pairs, decision):
         output.append(finding)
     return output
 
-
-def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None):
+def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None,
+             *, document_profile=None, sections=None):
     """产出 entity_conflict。
 
     ``concept_decisions``（issue #96）可选：记录所属概念已有决策时（按
@@ -479,6 +495,11 @@ def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None)
             keys = [_tv.casefold_key(record.get('source_form'))]
             keys += [_tv.casefold_key(alias) for alias in record.get('aliases') or []]
             return _cc.decision_for_keys(concept_decisions, keys)
+    profile = document_profile
+    if profile is None and sections is not None:
+        profile = {"sections": list(sections)}
+    resolver = terminology._concept_input(concept_decisions) \
+        if concept_decisions else None
     known_forms = list(known_forms or ())
     for candidate in records:
         for value in [candidate.get('preferred_target')] + [
@@ -493,7 +514,9 @@ def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None)
         decision = concept_of(record) if concept_of else None
         if decision and decision.get('keep_variants'):
             if decision.get('contextual_variants'):
-                output.extend(_contextual_decision_findings(record, pairs, decision))
+                output.extend(_contextual_decision_findings(
+                    record, pairs, decision, resolver=resolver,
+                    document_profile=profile))
             continue  # 文字游戏/多义/各自符合语境：概念级“保持原样”
         record_usage = usage if usage is not None else _sibling_usage(record, records)
         rows = current_occurrences(record, pairs, known_forms=known_forms,
