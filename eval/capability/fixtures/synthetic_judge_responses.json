@@ -1,0 +1,226 @@
+{
+  "syn-context-01": {
+    "DeepSeek": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "这里的“regime”指一种观看方式，而非政府。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    },
+    "OpenAI": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "这里的“regime”指一种观看方式，而非政府。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    }
+  },
+  "syn-term-01": {
+    "DeepSeek": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "“行星性”指的是行星归属，而不是一个共同体。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    },
+    "OpenAI": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "“行星性”指的是行星归属，而不是一个共同体。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    }
+  },
+  "syn-syntax-01": {
+    "DeepSeek": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "历史学家穿过档案时，发现了前任藏起的信件。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    },
+    "OpenAI": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "历史学家穿过档案时，发现了前任藏起的信件。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    }
+  },
+  "syn-contrast-01": {
+    "DeepSeek": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "档案并非中立的容器，而是一种选择性的记忆技术。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    },
+    "OpenAI": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "档案并非中立的容器，而是一种选择性的记忆技术。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    }
+  },
+  "syn-imagery-01": {
+    "DeepSeek": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "前文中的刀锋已被磨利。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    },
+    "OpenAI": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "前文中的刀锋已被磨利。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    }
+  },
+  "syn-intertext-01": {
+    "DeepSeek": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "正如尼采所写，概念的“potential”并非其本质。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    },
+    "OpenAI": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "正如尼采所写，概念的“potential”并非其本质。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    }
+  },
+  "syn-modality-01": {
+    "DeepSeek": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "这些数据可能提示一种潜在风险，但不足以据此下结论。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    },
+    "OpenAI": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "这些数据可能提示一种潜在风险，但不足以据此下结论。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    }
+  },
+  "syn-context-02": {
+    "DeepSeek": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "“可见性”的机制塑造了共同体能感知的内容。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    },
+    "OpenAI": {
+      "verdict": "pass",
+      "criteria": [
+        {
+          "criterion_id": "c1",
+          "verdict": "pass",
+          "quote": "“可见性”的机制塑造了共同体能感知的内容。",
+          "quote_source": "target",
+          "reason": "The candidate satisfies the rubric criterion."
+        }
+      ],
+      "score": 1.0
+    }
+  }
+}
