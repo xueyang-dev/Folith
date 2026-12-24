@@ -237,6 +237,12 @@ def leaked_scripts(source: str, target: str, target_lang: str) -> dict:
     return {script: count for script, count in candidate.items() if script in seen}
 
 
+def is_chinese_target(target_lang: str) -> bool:
+    """Whether the target is written the way Chinese is (simplified or traditional)."""
+    allowed = allowed_scripts(target_lang)
+    return allowed is not None and allowed == allowed_scripts("简体中文")
+
+
 def target_off_script(source: str, translation: str, target_lang: str) -> bool:
     """Whether a term translation is written in another language's script.
 

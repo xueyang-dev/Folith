@@ -1579,8 +1579,7 @@ def get_provider(name: str = "noop") -> TermEvidenceProvider:
 
 def _example_translation(target_lang: str) -> str:
     """示例译名跟随目标语言；写死中文会让别的目标语言也返回中文。"""
-    allowed = script_leak.allowed_scripts(target_lang)
-    if allowed is not None and allowed == script_leak.allowed_scripts("简体中文"):
+    if script_leak.is_chinese_target(target_lang):
         return "中文专业译名1"
     return f"<{target_lang} 译名 1>"
 

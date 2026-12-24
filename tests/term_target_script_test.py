@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
-from folith import script_leak, terminology  # noqa: E402
+from folith import document_profile, script_leak, terminology  # noqa: E402
 from folith.glossary_human_edits import (  # noqa: E402
     HUMAN_GLOSSARY_ACTION_NAMES, human_modified_glossary_ids)
 from folith.engine import glossary_ops  # noqa: E402
@@ -125,3 +125,12 @@ def test_auto_term_edited_by_the_user_is_not_touched(tmp_path, monkeypatch):
     assert "Mr Fogg" in human_modified_glossary_ids(state)
     status, block = _freeze(state, _auto("Mr Fogg", "福克"))
     assert status["Mr Fogg"] == "locked" and "福克" in block
+
+
+def test_section_topics_stay_in_the_source_language_for_other_targets():
+    neutral = document_profile._profile_system_prompt("")
+    chinese = document_profile._profile_system_prompt("简体中文")
+    assert chinese == neutral.replace("【文档画像】", "【文档画像】（目标语言：简体中文）")
+    assert "不要译成中文" not in chinese
+    for language in ("English", "日语", "俄语"):
+        assert "topic 用原文语言书写" in document_profile._profile_system_prompt(language)
