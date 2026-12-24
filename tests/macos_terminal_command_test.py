@@ -65,7 +65,7 @@ def test_install_location_treats_applications_as_installed_and_everything_else_a
     home = tmp_path / "home"
     assert tc.macos_install_location_state("/Applications/Folith.app", home=home) == "applications"
     assert tc.macos_install_location_state(home / "Applications" / "Folith.app", home=home) == "applications"
-    for transient in ("/Volumes/Folith/Folith.app", "/Users/me/Downloads/Folith.app",
+    for transient in ("/Volumes/Folith/Folith.app", str(home / "Downloads" / "Folith.app"),
                       home / "Desktop" / "Folith.app", "/private/tmp/Folith.app"):
         assert tc.macos_install_location_state(transient, home=home) == "transient", transient
 

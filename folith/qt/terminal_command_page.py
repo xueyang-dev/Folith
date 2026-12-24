@@ -57,7 +57,7 @@ class TerminalCommandPanel(QWidget):
         self.row = components.FormRow(
             i18n.tr('终端命令'), actions,
             hint=i18n.tr(
-                '在 {v0} 里建立指向 Folith.app 的 folith 命令；不改 shell 配置文件，也不自动执行。',
+                '在 {v0} 里建立指向 Folith.app 的 folith 命令；不会改动你的终端配置。',
                 v0=shown_dir))
         self.group.add_row(self.row)
 
@@ -126,7 +126,7 @@ class TerminalCommandPanel(QWidget):
             return i18n.tr('终端命令只能在打包后的 Folith.app 里安装。'), "muted"
         if not self._status.get("writable"):
             return i18n.tr(
-                '尚未安装。没有写入 {v0} 的权限；Folith 不会提权，请复制下面的命令自行执行。',
+                '尚未安装。没有写入 {v0} 的权限；Folith 不会自行获取管理员权限，请复制下面的命令自行执行。',
                 v0=link_dir), "muted"
         return i18n.tr('尚未安装。点「安装终端命令」会在 {v0} 建立链接。',
                        v0=link_path), "muted"
@@ -202,7 +202,7 @@ class TerminalCommandPanel(QWidget):
         manual = str(result.get("manual_command") or "")
         if action == "permission_required":
             return i18n.tr(
-                '没有写入 {v0} 的权限；Folith 不会提权，请复制下面的命令自行执行。',
+                '没有写入 {v0} 的权限；Folith 不会自行获取管理员权限，请复制下面的命令自行执行。',
                 v0=link_dir), "muted", manual
         if action == "conflict":
             return i18n.tr('没有覆盖 {v0}：它已存在，且不是指向 Folith 的链接。',
@@ -226,7 +226,7 @@ class TerminalCommandPanel(QWidget):
         manual = str(result.get("manual_command") or "")
         if action == "permission_required":
             return i18n.tr(
-                '没有写入 {v0} 的权限；Folith 不会提权，请复制下面的命令自行执行。',
+                '没有写入 {v0} 的权限；Folith 不会自行获取管理员权限，请复制下面的命令自行执行。',
                 v0=link_dir), "muted", manual
         if action == "conflict":
             return i18n.tr('没有移除 {v0}：它不是指向 Folith 的链接。', v0=link_path), "danger", ""
