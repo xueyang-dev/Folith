@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 DEFAULT_GLOSSARY_LIMIT = 100
+_EMPTY_TM_QUERY = "未给检索词，没有列出任何记忆；请用 --query 指定要找的词。"
 DEFAULT_TM_LIMIT = 500
 DEFAULT_STYLE_LIMIT = 100
 
@@ -307,6 +308,8 @@ def tm_search_view(
             str(row.get("source") or ""),
             str(row.get("target") or ""),
         ))
+        if not query_text:
+            warnings.append(_EMPTY_TM_QUERY)
         selected = rows[:limit_value]
         return {
             "action": "search",
@@ -334,6 +337,8 @@ def tm_search_view(
         items = [item.as_dict() for item in report.items]
         total = int(report.total)
         warnings = [str(warning) for warning in report.warnings]
+        if not query_text:
+            warnings.append(_EMPTY_TM_QUERY)
     return {
         "action": "search",
         **_project_meta(record, project_direction),

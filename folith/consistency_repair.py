@@ -114,7 +114,7 @@ def _section_for(profile: Mapping[str, Any], index: int) -> Optional[str]:
 def _scope_applies(entry: Mapping[str, Any], index: int,
                    section_id: Optional[str]) -> bool:
     scope = str(entry.get("scope") or "").strip()
-    if not scope or scope in ("global", "document"):
+    if models.is_book_wide_scope(scope):
         return True
     if scope.startswith("section:"):
         return section_id == scope[8:]
@@ -527,7 +527,7 @@ def _entity_source_keys(record: Mapping[str, Any]) -> set:
 
 def _scope_key(entry: Mapping[str, Any]) -> str:
     scope = str(entry.get("scope") or "").strip()
-    return "document" if scope in ("", "global", "document") else scope
+    return "document" if models.is_book_wide_scope(scope) else scope
 
 
 def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],

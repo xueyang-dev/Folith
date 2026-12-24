@@ -277,7 +277,7 @@ def search_concordance_report(
     """
     q = str(query or "").strip()
     if not q:
-        return []
+        return ConcordanceReport(limit=limit)
 
     dir_key = "target" if str(direction or "").lower() == "target" else "source"
     warnings: List[str] = []
