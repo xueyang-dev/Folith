@@ -588,9 +588,10 @@ class AboutPage(QWidget):
                          "danger" if "failed" in update.state else "muted")
         self.update_status.setToolTip(update.detail)
         self._download_url = update.url
-        self.download_link.setVisible(update.state == "newer" and not getattr(update, "manifest", None))
+        one_click = bool(getattr(update, "manifest", None) or getattr(update, "one_click", False))
+        self.download_link.setVisible(update.state == "newer" and not one_click)
         self.install_button.setVisible(update.state == "ready" or (
-            update.state in {"newer", "download-failed", "cancelled"} and bool(getattr(update, "manifest", None))))
+            update.state in {"newer", "download-failed", "cancelled"} and one_click))
         self.install_button.setText(i18n.tr('重启并更新') if update.state == "ready" else i18n.tr('下载更新'))
         self.cancel_update_button.setVisible(update.state == "downloading")
         show_dialog_btn = update.state in {
