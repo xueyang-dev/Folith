@@ -108,3 +108,51 @@ def test_failed_edit_during_update_keeps_window_open(app, monkeypatch):
     MainWindow._acquire_close(window)
     assert calls == ["failed"] and window._edit_queue == [("job", 0, "draft")]
     assert not window._pending_update
+
+
+def test_macos_offers_one_click_and_hands_over_to_sparkle(app, tmp_path, monkeypatch):
+    from folith.qt import sparkle, update_dialog
+    from folith.qt.settings_pages import AboutPage
+    checks = []
+
+    class Native:
+        def __init__(self, restart):
+            self.restart = restart
+
+        def check(self):
+            checks.append(True)
+
+    monkeypatch.setattr(updates, "macos_available", lambda: True)
+    monkeypatch.setattr(updates, "windows_available", lambda: False)
+    monkeypatch.setattr(sparkle, "SparkleUpdater", Native)
+    controller = UpdateController(Runner(), cache_dir=tmp_path)
+    controller.seed_from_notice("0.9.0.1", "https://example.org", "notes")
+    assert controller.state == "newer" and controller.message == "有新版本 0.9.0.1。"
+    page = AboutPage(controller.runner, updater=controller)
+    assert not page.install_button.isHidden() and page.download_link.isHidden()
+    dialog = update_dialog.UpdateDialog(controller)
+    dialog.present()
+    assert dialog.primary_button.text() == "下载并安装"
+    dialog.primary_button.click()
+    assert checks == [True] and controller.state == "native" and not dialog.isVisible()
+    page.close()
+
+
+def test_macos_without_a_working_sparkle_falls_back_to_the_download_page(app, tmp_path, monkeypatch):
+    from folith.qt import sparkle
+    from folith.qt.settings_pages import AboutPage
+
+    def broken(_restart):
+        raise RuntimeError("no framework")
+
+    monkeypatch.setattr(updates, "macos_available", lambda: True)
+    monkeypatch.setattr(updates, "windows_available", lambda: False)
+    monkeypatch.setattr(sparkle, "SparkleUpdater", broken)
+    monkeypatch.setattr(support, "check_for_update", lambda _: {
+        "state": "newer", "latest": "0.9.0.1", "notes": "", "url": "https://example.org"})
+    controller = UpdateController(Runner(), cache_dir=tmp_path)
+    page = AboutPage(controller.runner, updater=controller)
+    page.check_update()
+    assert controller.state == "newer" and not controller.one_click
+    assert not page.download_link.isHidden() and page.install_button.isHidden()
+    page.close()
