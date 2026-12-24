@@ -882,3 +882,17 @@ def test_page_does_not_touch_other_clients_config_files(app, _isolated, tmp_path
         page.deleteLater()
     assert {str(path) for path in home.rglob("*")} == before
     assert not (data_dir / access.ACCESS_FILENAME).exists()
+
+
+def test_choose_folder_button_keeps_its_text_width(app, _isolated):
+    data_dir = _isolated
+    access.save_access(data_dir, access.AccessConfig(enabled=True))
+    dialog = _dialog(app, data_dir)
+    try:
+        dialog.resize(940, 760)
+        _settle(app, 8)
+        button = dialog.agent_page.choose_export_button
+        assert button.isVisible()
+        assert button.width() <= button.sizeHint().width()
+    finally:
+        dialog.close()

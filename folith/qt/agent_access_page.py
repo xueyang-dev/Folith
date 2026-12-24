@@ -457,6 +457,7 @@ class AgentAccessPage(QWidget):
         row.addWidget(self.export_path_label, 1)
         row.addWidget(self.change_export_button, 0)
         row.addWidget(self.choose_export_button, 0)
+        row.addStretch(0)
         return self.export_controls
 
     def choose_export_dir(self) -> Optional[str]:
