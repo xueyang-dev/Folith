@@ -22,6 +22,7 @@ from . import protocol as p
 from . import tools_export
 from . import tools_read
 from . import tools_suggest
+from folith.job_ids import is_valid_job_id
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_LINE_BYTES = MAX_MESSAGE_BYTES
@@ -343,7 +344,7 @@ class MCPServer:
             raw = arguments.get("task_id")
             if not isinstance(raw, str) or not raw.strip():
                 raw = arguments.get("job_id")
-            if isinstance(raw, str) and raw.strip():
+            if isinstance(raw, str):
                 return None, raw.strip()
             return None, None
         if tool.access_kind in ("project_optional", "project"):
@@ -355,10 +356,16 @@ class MCPServer:
         return None, None
 
     def _execute_tool(self, name: str, arguments: Mapping[str, Any]) -> str:
-        from . import access  # noqa: PLC0415
-
         tool = _TOOL_REGISTRY[name]
         project_id, task_id = self._tool_target(tool, arguments)
+        if task_id is not None and not is_valid_job_id(task_id):
+            raise _ToolErrorResult(json.dumps(
+                {"ok": False, "error": {
+                    "code": "job_not_found",
+                    "message": "任务不存在或任务 ID 无效。"}},
+                ensure_ascii=False, separators=(",", ":")))
+        from . import access  # noqa: PLC0415
+
         try:
             base = self._data_directory()
         except Exception as exc:  # noqa: BLE001 - no data directory, closed access

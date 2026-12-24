@@ -11,6 +11,20 @@ from __future__ import annotations
 from . import i18n
 
 
+def _dismiss_prepare_tip(window) -> None:
+    marks = getattr(window, "_coach", None)
+    if marks is not None and marks.showing() == "prepare":
+        marks.close()
+
+
+def apply_setup_and_dismiss_prepare_tip(window, job_id: str, setup: dict) -> None:
+    """Apply the preparation payload and retire the prepare tip on start."""
+    from . import adapter
+
+    adapter.apply_task_setup(window.config, job_id, setup)
+    _dismiss_prepare_tip(window)
+
+
 def persist_pending_setup(window, job_id: str) -> bool:
     """Persist the preparation panel before the top Translate action.
 
@@ -23,11 +37,13 @@ def persist_pending_setup(window, job_id: str) -> bool:
 
     pending_state = adapter.load_state(job_id)
     if pending_state.get("p1_done") or pending_state.get("pipeline_config"):
+        _dismiss_prepare_tip(window)
         return True
     panel = getattr(window.workbench, "setup_panel", None)
     panel_view = getattr(panel, "_view", None) or {}
     if panel is None or str(panel_view.get("job_id") or "") != job_id \
             or panel_view.get("started"):
+        _dismiss_prepare_tip(window)
         return True
     # The panel is filled from the task; applying an untouched payload
     # would replace import-declared delivery choices with panel defaults.
@@ -37,6 +53,7 @@ def persist_pending_setup(window, job_id: str) -> bool:
     picked_project = str(payload.get("project_id") or "")
     dirty = set(getattr(panel, "_dirty", None) or ())
     if not dirty and picked_project == saved_project:
+        _dismiss_prepare_tip(window)
         return True
     try:
         adapter.apply_task_setup(
@@ -51,6 +68,7 @@ def persist_pending_setup(window, job_id: str) -> bool:
     except adapter.AdapterError as exc:
         window._failure(i18n.tr('无法保存译前设置'), str(exc))
         return False
+    _dismiss_prepare_tip(window)
     return True
 
 

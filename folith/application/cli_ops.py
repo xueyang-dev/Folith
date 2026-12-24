@@ -19,6 +19,7 @@ from folith.application.inspection import (_collect_secret_values, _raw_provider
 from folith.application.read_models import job_has_live_worker
 from folith.application.settings import SettingsSources
 from folith.command_line import schema_command, status_command
+from folith.job_ids import require_job_id
 
 _HUMAN_STATUSES = frozenset({"paused", "waiting_manual", "idle_incomplete"})
 _DONE_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted", "stalled"})
@@ -81,8 +82,8 @@ def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
                 next_command=schema_recovery, exit_code=2)
     else:
         timeout_value = None
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
-    job_id = str(job_id or "").strip()
     deadline = None if timeout_value is None else time.monotonic() + timeout_value
     last_seen = None
     try:

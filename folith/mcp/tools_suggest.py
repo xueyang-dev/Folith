@@ -48,12 +48,21 @@ def _task_id(arguments: Mapping[str, Any]) -> str:
     if not present:
         raise _invalid("缺少必填参数 task_id。")
     values = [arguments[name] for name in present]
-    if any(not isinstance(value, str) or not value.strip() for value in values):
+    if any(not isinstance(value, str) for value in values):
         raise _invalid("task_id 必须是非空字符串。")
     normalized = {value.strip() for value in values}
     if len(normalized) > 1:
         raise _invalid("task_id 与 job_id 指向不同任务。")
-    return next(iter(normalized))
+    job_id = next(iter(normalized))
+    from folith.job_ids import is_valid_job_id  # noqa: PLC0415
+
+    if not is_valid_job_id(job_id):
+        from folith.application.cli_run import CliCommandError  # noqa: PLC0415
+
+        raise CliCommandError(
+            "job_not_found", "任务不存在或任务 ID 无效。",
+            hint="用 list_tasks 查看可访问的任务 ID。", exit_code=2)
+    return job_id
 
 
 def _reject_human_authors(content: Any, data_dir: Path) -> None:

@@ -33,6 +33,7 @@ try:  # #1055 lightweight polling context when that branch is present
 except ImportError:  # pragma: no cover - the branch is being merged separately
     wait_poll_context = None
 from folith.application.read_models import get_job
+from folith.job_ids import require_job_id
 
 _JOB_SORTS = frozenset({"updated", "filename", "job_id", "status", "project"})
 _ORDERS = frozenset({"asc", "desc"})
@@ -182,8 +183,8 @@ def watch_job(
                         next_command="folith schema watch --json")
     else:
         timeout_value = None
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
-    job_id = str(job_id or "").strip()
     if get_job(job_id, output_dir=resolved) is None:
         raise _fail("job_not_found", f"任务 {job_id} 不存在。",
                     hint="用 folith jobs --json 找回任务 ID。",
@@ -300,8 +301,8 @@ def logs_view(job_id: str, data_dir: Path, *,
         raise _fail("invalid_arguments", "--tail 必须是非负整数。",
                     hint="例如 --tail 20；--tail 0 只显示统计。",
                     next_command="folith schema logs --json")
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
-    job_id = str(job_id or "").strip()
     if get_job(job_id, output_dir=resolved) is None:
         raise _fail("job_not_found", f"任务 {job_id} 不存在。",
                     hint="用 folith jobs --json 找回任务 ID。",

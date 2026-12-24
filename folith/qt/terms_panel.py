@@ -14,7 +14,7 @@ import re
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QBoxLayout, QDialog, QFormLayout, QHeaderView, QInputDialog, QLabel, QMessageBox,
+    QAbstractItemView, QBoxLayout, QDialog, QFormLayout, QHeaderView, QLabel, QMessageBox,
     QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from . import components
 from . import i18n
 from . import icons
+from . import input_dialogs
 from . import style as style_module
 from .style import Card
 from .workers import TaskRunner
@@ -655,8 +656,8 @@ class TermsPanel(QWidget):
                 self.impact_heading.setText(i18n.tr('请先选择一个相关段落。'))
                 return
             indexes = [int(item.data(Qt.ItemDataRole.UserRole))]
-        old, ok = QInputDialog.getText(self, i18n.tr('替换原有译名'),
-                                       i18n.tr('请输入译文中需要替换的原有译名：'))
+        old, ok = input_dialogs.get_text(self, i18n.tr('替换原有译名'),
+                                         i18n.tr('请输入译文中需要替换的原有译名：'))
         if ok and old.strip():
             self.replacementRequested.emit(str(self._rows[position].get('id') or ''), old.strip(), indexes)
 

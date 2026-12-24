@@ -181,10 +181,10 @@ def _load_json_mapping(path: Path) -> tuple[Mapping[str, Any] | None, str]:
 
 
 def _safe_task_id(job_id: object) -> str:
-    text = str(job_id or "").strip()
-    if not text or ".." in text or not _SAFE_ID.match(text):
-        return ""
-    return text
+    from folith.job_ids import is_valid_job_id, normalize_job_id  # noqa: PLC0415
+
+    text = normalize_job_id(job_id)
+    return text if is_valid_job_id(text) else ""
 
 
 def _load_task_state(data_dir: Path, task_id: object) -> Mapping[str, Any] | None:

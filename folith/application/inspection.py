@@ -27,6 +27,7 @@ from urllib.parse import unquote, urlsplit
 from folith import model_roles
 from folith.application.commands import ApplicationError, JobNotFoundError
 from folith.application.read_models import get_job, get_job_runtime, list_jobs
+from folith.job_ids import require_job_id
 from folith.application.settings import (
     SECRET_FIELDS,
     SettingsSources,
@@ -969,8 +970,8 @@ def _job_status_view_impl(job_id: str, data_dir: Path) -> Dict[str, Any]:
     whole-book validation.  Completed delivery judgments stay authoritative
     and are cached until any task/input file changes.
     """
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
-    job_id = str(job_id or "").strip()
     summary = get_job(job_id, output_dir=resolved)
     if summary is None:
         raise JobNotFoundError(f"任务 {job_id} 不存在。")
@@ -989,8 +990,8 @@ def _page_range_value(state: Any) -> str:
 
 def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Full read-only view: summary, runtime, blockers, actions and settings."""
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
-    job_id = str(job_id or "").strip()
     summary = get_job(job_id, output_dir=resolved)
     if summary is None:
         raise JobNotFoundError(f"任务 {job_id} 不存在。")
@@ -1062,8 +1063,8 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
 
 def job_usage_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Usage separated into provider-reported and estimated numbers."""
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
-    job_id = str(job_id or "").strip()
     summary = get_job(job_id, output_dir=resolved)
     if summary is None:
         raise JobNotFoundError(f"任务 {job_id} 不存在。")
