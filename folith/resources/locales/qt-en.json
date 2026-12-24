@@ -3202,7 +3202,7 @@
   "译文（可直接编辑；切换段落或退出时自动保留草稿）": "Translation (editable; drafts are saved automatically when you switch segments or quit)",
   "译文：{v0} 词 / {v1} 字符": "Target: {v0} words / {v1} chars",
   "译社": "Editorial Studio",
-  "译页翻译社": "Folio Editorial Studio",
+  "译页翻译社": "Folith Editorial Studio",
   "询问": "Ask",
   "该工位出现运行错误，请打开工作台查看并重试。": "This desk hit a runtime error; open the workbench to review and retry.",
   "该建议不需要人工决定，也不会阻止交付；可修改译文，或处理下一项。": "This suggestion needs no manual decision and does not block delivery. You can edit the translation or move on to the next item.",
