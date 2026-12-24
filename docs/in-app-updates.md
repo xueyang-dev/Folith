@@ -21,13 +21,13 @@ Windows 仅支持已安装的 frozen x64 构建。NSIS 从已登记的每用户�
 - 公钥：`folith/resources/update-public-key.txt`，随安装包发布，是客户端唯一信任的来源。发布后必须保持不变；换钥只能由旧钥签名的版本迁移。
 - 私钥：GitHub `release` 环境的 secret `FOLITH_UPDATE_PRIVATE_KEY`，该环境只允许 `v*` 标签使用。维护者另存一份离线备份。**私钥丢失后，已安装的版本再也收不到应用内更新。** 私钥不得入库、写进日志或放进发行包。
 
-首次设置（目标文件必须不存在）：
+首次设置由维护者运行一次：
 
 ```sh
-python scripts/create_update_manifest.py --generate-key folith-update-key.pem
+bash scripts/setup_update_key.sh
 ```
 
-命令只打印公钥。签名工具会核对私钥与仓库里的公钥，不一致就停止。
+它在仓库外生成私钥、存入 GitHub `release` 环境，并把公钥写进仓库；不打印私钥，也不覆盖已有的密钥。签名工具会核对私钥与仓库里的公钥，不一致就停止。
 
 ## 发布
 
