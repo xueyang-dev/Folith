@@ -1552,6 +1552,7 @@
   "当前 {v0}": "Actual {v0}",
   "当前产出": "Resultado actual",
   "当前仍有 {v0} 个必须处理的问题。继续交付不会删除这些问题；系统会保存本次风险接受记录，并写进交付版本。": "Quedan {v0} problemas obligatorios. Entregar igualmente no los elimina; la aceptación del riesgo se registra en la versión de entrega.",
+  "当前任务已切换，未启动任何任务；请回到原任务后重试。": "La tarea actual ha cambiado y no se ha iniciado nada. Vuelve a la tarea original e inténtalo de nuevo.",
   "当前任务未启用独立审校": "La revisión independiente está desactivada para esta tarea",
   "当前使用「{label}」默认配置": "Usando la configuración predeterminada de {label}",
   "当前内容": "Contenido actual",

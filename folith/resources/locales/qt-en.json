@@ -1551,6 +1551,7 @@
   "当前 {v0}": "Current {v0}",
   "当前产出": "Current output",
   "当前仍有 {v0} 个必须处理的问题。继续交付不会删除这些问题；系统会保存本次风险接受记录，并写进交付版本。": "{v0} must-fix issue(s) remain. Delivering anyway does not delete them; the risk acceptance is recorded and written into the delivery version.",
+  "当前任务已切换，未启动任何任务；请回到原任务后重试。": "The current task has changed, so nothing was started. Go back to the original task and try again.",
   "当前任务未启用独立审校": "Independent review is off for this task",
   "当前使用「{label}」默认配置": "Using the {label} defaults",
   "当前内容": "Current item",
