@@ -579,3 +579,27 @@ def test_connect_step_needs_no_scroll_at_125_percent_laptop_work_area(
     for row in rows:
         assert row["width"] == 860, row
         assert row["scroll_max"] == 0, row
+
+
+def test_connect_step_grows_when_the_height_estimate_falls_short(
+        app, settings, monkeypatch):
+    """Wrapped text can end up taller than estimated (seen with Linux fonts)."""
+    from PySide6.QtCore import QRect
+
+    from folith.qt import dialog_fit, onboarding
+
+    monkeypatch.setattr(dialog_fit, "available_area",
+                        lambda _widget: QRect(0, 0, 1800, 1400))
+    estimate = onboarding.WelcomeDialog._connect_shortfall
+    monkeypatch.setattr(onboarding.WelcomeDialog, "_connect_shortfall",
+                        lambda self: max(0, estimate(self) - 40))
+    form = dialogs.EngineDialog(adapter.EngineConfig(), _SyncRunner())
+    wizard = onboarding.WelcomeDialog(form)
+    wizard.show()
+    wizard.go(1)
+    for _ in range(20):
+        app.processEvents()
+    try:
+        assert form.connection_library.editor_scroll.verticalScrollBar().maximum() == 0
+    finally:
+        wizard.close()

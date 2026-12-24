@@ -1576,7 +1576,7 @@ def test_single_export_still_returns_at_once_when_locked(tmp_path):
 # Exit the process right after the Nth file write inside one task's folder: the
 # same place every time, on every platform.
 _DIE_AFTER_WRITE = """
-import os, sys
+import functools, os, sys
 job_id, limit = sys.argv[1], int(sys.argv[2])
 real, seen = os.replace, []
 def replace(src, dst, *args, **kwargs):
@@ -1585,7 +1585,8 @@ def replace(src, dst, *args, **kwargs):
         seen.append(dst)
         if len(seen) == limit:
             os._exit(9)
-os.replace = replace
+# A plain function would turn into a method where pathlib (3.10) stores it.
+os.replace = functools.partial(replace)
 from folith.cli.entry import main
 sys.exit(main(sys.argv[3:]))
 """
