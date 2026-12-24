@@ -785,8 +785,10 @@ def test_approval_concept_with_contextual_variants_refuses_silent_unify(outputs)
     }
     submitted = _submit(job_id, [proposal])
     before = core.job_state_path(job_id).read_bytes()
-    with pytest.raises(ValueError, match="contextual_variants"):
+    with pytest.raises(ValueError, match="contextual_variants") as error:
         _approve(job_id, submitted)
+    assert "审批单" in str(error.value)
+    assert "人工" in str(error.value)
     assert core.job_state_path(job_id).read_bytes() == before
     loaded = core.load_job_state(job_id)
     assert loaded["book_bible_approval"]["work_order"]["status"] == "pending_approval"

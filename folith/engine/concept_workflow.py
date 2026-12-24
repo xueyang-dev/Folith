@@ -39,12 +39,63 @@ def _card(state, expected):
     return card
 
 
+def _validate_contextual_variants(card, variants):
+    targets = {cc._casefold(item.get("target")) for item in variants}
+    if len(targets) < 2:
+        raise ValueError("按语境分译至少需要两个不同的译名。")
+    forms = {cc._casefold(form) for form in card.get("members") or []}
+    forms.update(cc._casefold(key) for key in card.get("member_keys") or [])
+    affected = set(card.get("affected_segments") or [])
+    cue_owner = {}
+    for variant in variants:
+        target_key = cc._casefold(variant.get("target"))
+        cues = variant.get("context_cues") or []
+        if not cues:
+            raise ValueError("每个译名至少需要一条非空的语境线索。")
+        for cue in cues:
+            cue_key = cc._casefold(cue)
+            if cue_key in forms:
+                raise ValueError("语境线索不能等于概念词形。")
+            owner = cue_owner.setdefault(cue_key, target_key)
+            if owner != target_key:
+                raise ValueError("同一条语境线索不能重复用于两个译名。")
+        if any(segment not in affected
+               for segment in variant.get("evidence_segments") or []):
+            raise ValueError("证据段不属于当前概念。")
+
+
+def _unlock_entity_locks(registry, keys):
+    from folith import entity_registry as _entity_registry
+    wanted = {cc._casefold(key) for key in keys or [] if str(key or "").strip()}
+    for record in registry.records:
+        if str(record.get("status") or "").casefold() != "locked":
+            continue
+        forms = {cc._casefold(record.get("source_form"))}
+        forms.update(cc._casefold(alias)
+                     for alias in record.get("aliases") or [])
+        if not (wanted & forms):
+            continue
+        record["status"] = "reviewed"
+        record["provenance"] = "reviewed"
+        record["observations"] = [
+            item for item in record.get("observations") or []
+            if not (isinstance(item, dict)
+                    and item.get("provenance") == "human_locked")]
+        _entity_registry._refresh_preferred(record)
+
+
 @_serialized_job_mutation
 def save_decision(job_id, expected, fields):
     state = _state(job_id, writing=True)
     card = _card(state, expected)
     preferred = str(fields.get("preferred_target") or "").strip()
     keep = bool(fields.get("keep_variants"))
+    has_contextual = "contextual_variants" in fields
+    contextual = (cc._normalize_contextual_variants(
+        fields.get("contextual_variants")) if has_contextual else None)
+    if has_contextual and fields.get("contextual_variants"):
+        _validate_contextual_variants(card, contextual)
+        keep = True
     if not keep and (not preferred or len(preferred) > 300):
         raise ValueError("首选译名不能为空，且不能超过 300 个字符。")
     exceptions = fields.get("exceptions") or []
@@ -63,10 +114,25 @@ def save_decision(job_id, expected, fields):
     if len({e["scope"] for e in exceptions}) != len(exceptions):
         raise ValueError("同一段落只能有一个例外译名。")
     decisions = cc.normalize_concept_decisions(state.get("concept_decisions"))
+    old_decision = cc.decision_for_keys(decisions, card.get("member_keys") or [])
     registry = EntityRegistry(state.get("entity_registry") or [])
+    optional = {
+        key: fields[key] for key in (
+            "contextual_variants", "rejected_alternatives", "related_terms",
+            "scope_note", "evidence_anchors", "status") if key in fields
+    }
     cc.record_concept_decision(decisions, card=card, registry=registry,
                                preferred_target=preferred, keep_variants=keep,
-                               exceptions=exceptions, note=fields.get("note") or "")
+                               exceptions=exceptions,
+                               note=fields.get("note") or "", **optional)
+    new_decision = cc.decision_for_keys(
+        decisions, card.get("member_keys") or []) or {}
+    was_unified = bool(old_decision and old_decision.get("preferred_target")
+                       and not old_decision.get("keep_variants"))
+    new_split = bool(new_decision.get("keep_variants")
+                     or new_decision.get("contextual_variants"))
+    if was_unified and new_split:
+        _unlock_entity_locks(registry, card.get("member_keys") or [])
     state["concept_decisions"] = decisions
     state["entity_registry"] = registry.to_list()
     # A decision is not a text adoption or a review approval.

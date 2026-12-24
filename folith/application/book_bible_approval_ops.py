@@ -585,6 +585,11 @@ def _materialize_approved(
             decisions = _concept_cards.normalize_concept_decisions(
                 state.get("concept_decisions") or {})
             keys = [source, *aliases]
+            existing_decision = _concept_cards.decision_for_keys(decisions, keys)
+            if existing_decision and existing_decision.get("contextual_variants"):
+                raise ValueError(
+                    "该概念已有分译条件（contextual_variants），审批单的统一译名"
+                    "与之冲突；未保存，请人工处理。")
             exceptions = []
             for raw in proposal.get("exceptions") or ():
                 if isinstance(raw, Mapping) and raw.get("scope") \

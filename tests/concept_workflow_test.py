@@ -12,6 +12,7 @@ from folith.entity_registry import EntityRegistry
 @pytest.fixture
 def concept_job(tmp_path, monkeypatch):
     monkeypatch.setattr(core, 'OUTPUT_DIR', tmp_path)
+    monkeypatch.setenv('FOLITH_OUTPUT_DIR', str(tmp_path))
     monkeypatch.setattr(core, 'call_llm', lambda *a, **k: pytest.fail('No model calls'))
     registry = EntityRegistry()
     pairs = []
@@ -154,3 +155,119 @@ def test_changed_card_rejects_outdated_decision(concept_job):
     with pytest.raises(ValueError):
         workflow.save_decision(concept_job, card, {'preferred_target': 'x'})
     assert core.load_job_state(concept_job) == before
+
+
+# ---- contextual split decisions -------------------------------------------------
+
+def _contextual_fields():
+    return {
+        "keep_variants": True,
+        "contextual_variants": [
+            {"target": "维奥莱特", "context_cues": ["spoke"],
+             "sense_label": "称呼", "rationale": "日常",
+             "evidence_segments": [0]},
+            {"target": "薇奥莱特", "context_cues": ["formal"],
+             "sense_label": "称呼", "rationale": "正式",
+             "evidence_segments": [2]},
+        ],
+        "note": "按语境分译",
+    }
+
+
+def _invalid_contextual_cases():
+    good = _contextual_fields()["contextual_variants"]
+    return [
+        [good[0]],
+        [good[0], dict(good[1], target="维奥莱特")],
+        [dict(good[0], context_cues=[]), good[1]],
+        [dict(good[0], context_cues=["Violet"]), good[1]],
+        [dict(good[0], context_cues=["same"]),
+         dict(good[1], context_cues=["same"])],
+        [dict(good[0], evidence_segments=[99]), good[1]],
+    ]
+
+
+@pytest.mark.parametrize("variants", _invalid_contextual_cases())
+def test_save_decision_rejects_invalid_contextual_variants(
+        concept_job, variants):
+    card = workflow.view(concept_job)["cards"][0]
+    before = core.load_job_state(concept_job)
+    with pytest.raises(ValueError):
+        workflow.save_decision(concept_job, card, {
+            "keep_variants": True, "contextual_variants": variants})
+    assert core.load_job_state(concept_job) == before
+
+
+def test_save_decision_persists_valid_contextual_variants(concept_job):
+    card = workflow.view(concept_job)["cards"][0]
+    fields = _contextual_fields()
+    workflow.save_decision(concept_job, card, fields)
+    state = core.load_job_state(concept_job)
+    hit = cc.decision_for_form(state["concept_decisions"], "Violet")
+    assert hit["keep_variants"] is True
+    assert hit["preferred_target"] == ""
+    assert hit["contextual_variants"] == fields["contextual_variants"]
+    assert state["pairs"][0]["target"] == "维奥莱特说了0。"
+
+
+def _proper_name_section(state, source="Violet spoke 0."):
+    from folith import context
+    from folith.entity_registry import EntityRegistry
+    registry = EntityRegistry(state["entity_registry"])
+    hints = registry.hints_for([source])
+    packet = context.compile_context_packet(
+        {}, {}, {}, "", [], [], [], [source], entity_hints=hints)
+    rendered = context.render_context_packet(packet)
+    marker = "【专名/实体连续性提示（仅作建议；人工实体选择优先）】"
+    return rendered.split(marker, 1)[1].split("【", 1)[0]
+
+
+def test_switch_to_contextual_split_unlocks_entity_and_prompt(concept_job):
+    from folith.entity_registry import EntityRegistry
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, {"preferred_target": "薇奥莱特"})
+    locked = core.load_job_state(concept_job)
+    record = EntityRegistry(locked["entity_registry"])._find("Violet")
+    assert record["status"] == "locked"
+    assert record["preferred_target"] == "薇奥莱特"
+
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, _contextual_fields())
+    state = core.load_job_state(concept_job)
+    hit = cc.decision_for_form(state["concept_decisions"], "Violet")
+    assert hit["keep_variants"] is True
+    assert len(hit["contextual_variants"]) == 2
+    record = EntityRegistry(state["entity_registry"])._find("Violet")
+    assert record["status"] != "locked"
+    section = _proper_name_section(state)
+    assert "薇奥莱特" not in section
+
+
+def test_switch_to_plain_keep_variants_also_unlocks_entity(concept_job):
+    from folith.entity_registry import EntityRegistry
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, {"preferred_target": "薇奥莱特"})
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, {"keep_variants": True})
+    state = core.load_job_state(concept_job)
+    record = EntityRegistry(state["entity_registry"])._find("Violet")
+    assert record["status"] != "locked"
+    assert "薇奥莱特" not in _proper_name_section(state)
+
+
+def test_contextual_split_invalidates_final_delivery(concept_job):
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, {"preferred_target": "薇奥莱特"})
+    state = core.load_job_state(concept_job)
+    state.update(delivery_status="final", stage="FINAL",
+                 delivery_approved_by_human=True, delivery_approval={"ok": True})
+    core.save_job_state(concept_job, state)
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, _contextual_fields())
+    reopened = core.load_job_state(concept_job)
+    assert reopened["delivery_status"] == "draft"
+    assert reopened["delivery_approved_by_human"] is False
+    assert reopened["delivery_approval"] is None
+    assert reopened["stage"] != "FINAL"
+    hit = cc.decision_for_form(reopened["concept_decisions"], "Violet")
+    assert len(hit["contextual_variants"]) == 2
