@@ -124,6 +124,7 @@ folith export JOB --snapshot 2 --output "./v2" --json
 ```
 
 成功后根据实际导出结果中的 `frozen`、`snapshot_version` 和 `files` 报告版本及文件路径。
+
 ## 让 AI Agent 通过 MCP 访问项目（可选）
 
 Folith 还提供一个默认关闭的 stdio MCP 服务（`folith mcp serve`），供 Claude Desktop、Cursor、Cherry Studio 等客户端在用户授权后读取项目和提交建议。只有用户明确要求接入时才处理；不要在用户不知情时开启，也不要替用户直接改客户端配置文件。
