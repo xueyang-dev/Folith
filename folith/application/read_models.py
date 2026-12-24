@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from folith.status_labels import snapshot_status_label
+from folith.job_ids import is_valid_job_id, normalize_job_id
 from folith.storage import cold_state, job_repository, json_codec
 
 #: Runtime status given to a task directory whose state cannot be parsed.
@@ -393,8 +394,8 @@ def list_jobs(*, output_dir: Optional[Path] = None) -> List[JobSummary]:
 
 def get_job(job_id: str, *, output_dir: Optional[Path] = None) -> Optional[JobSummary]:
     """One canonical summary row, or ``None`` when the task does not exist."""
-    job_id = str(job_id or "").strip()
-    if not job_id:
+    job_id = normalize_job_id(job_id)
+    if not is_valid_job_id(job_id):
         return None
     entry = _output_dir(output_dir) / job_id
     summary = _cached_summary(job_id, entry) or _rebuilt_summary(job_id)

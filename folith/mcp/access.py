@@ -24,6 +24,7 @@ from typing import Any, Mapping
 from folith import privacy_mode
 from folith import project as project_model
 from folith.engine.credential_file import write_credential_json
+from folith.job_ids import is_valid_job_id, normalize_job_id
 
 from . import sanitize
 
@@ -34,6 +35,7 @@ ERROR_DISABLED = "access_disabled"
 ERROR_PRIVACY = "privacy_mode"
 ERROR_PROJECT = "project_denied"
 ERROR_TASK = "task_denied"
+ERROR_JOB_NOT_FOUND = "job_not_found"
 ERROR_SUGGESTIONS = "suggestions_disabled"
 ERROR_EXPORT = "export_disabled"
 
@@ -266,12 +268,8 @@ def _safe_project_id(value: Any) -> str:
 
 
 def _safe_task_id(value: Any) -> str:
-    text = str(value or "").strip()
-    if not text or ".." in text or "/" in text or "\\" in text:
-        return ""
-    if any(ch.isspace() for ch in text):
-        return ""
-    return text
+    text = normalize_job_id(value)
+    return text if is_valid_job_id(text) else ""
 
 
 def _task_project_id(state: Mapping[str, Any]) -> str:
@@ -353,6 +351,8 @@ def authorize_task(data_dir: str | Path, task_id: Any, *,
     Missing tasks, unclassified tasks, tasks under unauthorized/deleted
     projects and malformed ids all receive the same sentence.
     """
+    if not is_valid_job_id(task_id):
+        raise AccessDenied(ERROR_JOB_NOT_FOUND, _TASK_MESSAGE)
     base = _data_dir(data_dir)
     config = _enabled_config(base)
     job_id = _safe_task_id(task_id)
@@ -380,6 +380,8 @@ def authorize_tool(data_dir: str | Path, *, project_id: Any = None,
     must then filter with :func:`visible_project_ids`.  Passing an explicit
     empty id is treated as an invalid target, not "all projects".
     """
+    if task_id is not None and not is_valid_job_id(task_id):
+        raise AccessDenied(ERROR_JOB_NOT_FOUND, _TASK_MESSAGE)
     base = _data_dir(data_dir)
     config = _enabled_config(base)
     target_project = ""
@@ -501,6 +503,7 @@ __all__ = [
     "AccessGrant",
     "ERROR_DISABLED",
     "ERROR_EXPORT",
+    "ERROR_JOB_NOT_FOUND",
     "ERROR_PRIVACY",
     "ERROR_PROJECT",
     "ERROR_SUGGESTIONS",

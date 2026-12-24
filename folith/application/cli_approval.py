@@ -13,6 +13,7 @@ from typing import Any, Dict, Mapping, Optional
 from folith.application import operations as _operations
 from folith.application.cli_run import CliCommandError
 from folith.application.inspection import pin_data_dir
+from folith.job_ids import require_job_id
 
 
 def _read_json_file(path_value: Any, *, label: str) -> Any:
@@ -99,9 +100,9 @@ def _operation_error(exc: Exception) -> CliCommandError:
 
 def approval_command(ns: Any, data_dir: Path) -> Dict[str, Any]:
     """Dispatch one ``folith approval`` action to the typed operations."""
+    job_id = require_job_id(getattr(ns, "job", ""))
     resolved = pin_data_dir(data_dir)
     action = str(getattr(ns, "action", "") or "").strip().lower()
-    job_id = str(getattr(ns, "job", "") or "").strip()
     actor = str(getattr(ns, "actor", None) or "user").strip()
     note = str(getattr(ns, "note", "") or "")
     try:

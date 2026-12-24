@@ -77,6 +77,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from folith import critical_path as _critical_path
+from folith.job_ids import validate_job_id
 from folith.storage import json_codec
 
 #: Version 2 adds the ``candidates`` delta.  A reader that only knows version 1
@@ -123,7 +124,7 @@ def _output_dir(output_dir: Optional[Path] = None) -> Path:
 
 
 def journal_path(job_id: str, output_dir: Optional[Path] = None) -> Path:
-    return _output_dir(output_dir) / str(job_id) / JOURNAL_FILE
+    return _output_dir(output_dir) / validate_job_id(job_id) / JOURNAL_FILE
 
 
 def reset_dir_cache() -> None:

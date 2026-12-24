@@ -31,6 +31,7 @@ from folith.application.commands import JobNotFoundError
 from folith.application.inspection import pin_data_dir
 from folith.application import operations as _operations
 from folith.command_line import propose_command, schema_command, status_command
+from folith.job_ids import require_job_id
 
 CHANGESET_SOURCE = "changeset"
 GUI_TARGET_SUFFIX = "workbench"
@@ -610,6 +611,7 @@ def _propose_changes_impl(job_id: str, data_dir: Path,
                           content: Any = None,
                           changes: Any = None) -> Dict[str, Any]:
     """Validate a changeset and import valid changes as pending candidates."""
+    job_id = require_job_id(job_id)
     if content is None and changes is not None:
         content = changes
     resolved = pin_data_dir(data_dir)
@@ -718,6 +720,7 @@ def propose_repair(job_id: str, data_dir: Path, repair_id: str, *,
     from folith import command_line as _command_line  # noqa: PLC0415
     from folith.application import operations as _operations  # noqa: PLC0415
 
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     _job, state = _state_or_raise(job_id, resolved)
     wanted_id = str(repair_id or "").strip()
@@ -792,6 +795,7 @@ def propose_repair(job_id: str, data_dir: Path, repair_id: str, *,
 
 def candidates_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Read-only projection of all candidate records for one task."""
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, state = _state_or_raise(job_id, resolved)
     from folith import translation_candidates as _candidates  # noqa: PLC0415

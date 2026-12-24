@@ -8578,7 +8578,7 @@ def load_provider_config():
 
 
 def job_dir(job_id):
-    return OUTPUT_DIR / job_id
+    return _job_repo.job_dir(OUTPUT_DIR, job_id)
 
 
 def job_state_path(job_id):

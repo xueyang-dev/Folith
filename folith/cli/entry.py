@@ -30,6 +30,7 @@ from folith.command_line import (
     jobs_command, propose_command, resume_command, schema_command,
     shell_token, status_command,
 )
+from folith.job_ids import is_valid_job_id
 
 #: Implemented in this slice.
 IMPLEMENTED_COMMANDS = tuple(COMMANDS)
@@ -1666,6 +1667,16 @@ def _dispatch(ns: argparse.Namespace) -> int:
 
 def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                    emitter: Optional[_JsonlEvents]) -> int:
+    job_value = getattr(ns, "job", None)
+    if job_value is not None and not is_valid_job_id(job_value):
+        if emitter is not None:
+            emitter.error_code = "job_not_found"
+        data_dir_hint = str(getattr(ns, "data_dir", "") or "").strip() or None
+        return _emit_error(
+            "job_not_found", "任务不存在或任务 ID 无效。",
+            json_mode=json_mode, command=command,
+            hint=_HINTS["job_not_found"],
+            next_command=jobs_command(data_dir_hint))
     if command == "schema":
         return _handle_schema(ns, json_mode, emitter)
     if command == "bench":
