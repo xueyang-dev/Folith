@@ -28,7 +28,7 @@
 
 ---
 
-**Folith · 译页** («páginas traducidas») es un banco de trabajo de escritorio para traducir libros, informes técnicos, monografías académicas y otros documentos largos. Es de código abierto, prioriza el trabajo local y funciona en Windows y macOS. Trata un documento como un trabajo completo: importas un PDF / DOCX / EPUB / TXT / Markdown (escaneados incluidos), primero lee todo el texto y construye un perfil y un glosario, y después traduce por lotes con contexto. Un revisor independiente comprueba cada segmento y tú decides en cada caso. Cuando la puerta de entrega se supera, todo se congela en un paquete de entrega trazable.
+**Folith · 译页** («páginas traducidas») es un banco de trabajo de escritorio para traducir libros, informes técnicos, monografías académicas y otros documentos largos. Es de código abierto, prioriza el trabajo local y funciona en Windows y macOS. Trata un documento como un trabajo completo: importas un PDF / DOCX / EPUB / TXT / Markdown (escaneados incluidos), primero lee todo el texto y construye un perfil y un glosario, y después traduce por lotes con contexto. Un revisor independiente comprueba cada segmento y tú decides en cada caso. Cuando se supera la puerta de entrega, Folith crea un paquete de entrega trazable.
 
 Traducir un pasaje es fácil. Lo difícil es usar las mismas palabras en el capítulo nueve que en el dos, que tus propias ediciones nunca se sobrescriban, dejar constancia de cada cambio y poder explicar el origen de un archivo entregado. Folith está hecho para eso.
 
@@ -38,21 +38,21 @@ Traducir un pasaje es fácil. Lo difícil es usar las mismas palabras en el cap�
 
 https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8
 
-Un libro, desde la importación, pasando por la preparación, la traducción y la revisión humana, hasta la entrega, en un minuto. Las imágenes de la interfaz se capturaron fuera de pantalla desde el cliente de Folith con un libro de ejemplo sintético de dominio público (*Los hermanos Karamázov*) y no contienen archivos reales de usuarios; las tomas marcadas como «Illustration» son explicaciones animadas.
+Un libro, desde la importación, pasando por la preparación, la traducción y la revisión humana, hasta la entrega, en un minuto. Las imágenes de la interfaz se capturaron fuera de pantalla desde el cliente de Folith con un libro de ejemplo sintético de dominio público (*Los hermanos Karamázov*) y no contienen archivos reales de usuarios; las tomas marcadas como «Illustration» son explicaciones animadas. El vídeo se grabó antes del rediseño de 0.9.0: el proceso es el mismo, pero las pantallas actuales son distintas.
 
 ---
 
 ## 📸 Capturas de pantalla
 
 ### Biblioteca de tareas
-Las tareas se agrupan por proyecto. Cada tarjeta muestra una miniatura de la primera página original, el número de segmentos, los idiomas y la etapa actual. Puedes filtrar por estado, buscar en todo el texto y reanudar una tarea interrumpida con un clic.
+Las tareas se muestran como portadas, con su estado y su número de segmentos. La barra lateral filtra por en ejecución, listo para entregar, entregado y con errores; también puedes filtrar por proyecto, buscar o cambiar a la vista de lista. Una tarea interrumpida se puede abrir y continuar.
 
 <p align="center">
   <img src="docs/assets/qt-01-tasks.es.png" alt="Biblioteca de tareas de Folith" width="1000">
 </p>
 
 ### Proyectos: base terminológica y memoria de traducción
-La base terminológica y la memoria de traducción se guardan por proyecto. Los términos confirmados se usan automáticamente en las tareas nuevas; los pares de oraciones que superan la revisión entran en la memoria del proyecto y no se mezclan con proyectos ajenos. Se admite importar y exportar XLSX / TBX / TMX.
+La base terminológica y la memoria de traducción se guardan por proyecto. Los términos confirmados se usan automáticamente en las tareas nuevas; los pares de oraciones que superan la revisión entran en la memoria del proyecto y no se mezclan con proyectos ajenos. Cada proyecto puede tener además su propia guía de estilo. Se admite importar y exportar XLSX / TBX / TMX.
 
 <p align="center">
   <img src="docs/assets/qt-02-projects.es.png" alt="Base terminológica de proyecto de Folith" width="1000">
@@ -66,7 +66,7 @@ Las conexiones se añaden en Ajustes → Modelo; ahí también eliges cuál se u
 </p>
 
 ### Preparar una tarea
-Tras importar, la página de preparación permite elegir idioma de origen y de destino y el modo de traducción. Cada tarjeta de modo muestra, antes de empezar, las llamadas, los tokens y el tiempo estimados.
+Tras importar, la página de preparación permite elegir los idiomas de origen y destino y el modo de traducción, y muestra las llamadas, los tokens y el tiempo que se prevén para ese modo. Aquí también se eligen los formatos de entrega, el proyecto y el estilo de traducción. En los ajustes avanzados, un control deslizante fija el tamaño del lote entre 1200 y 8000 caracteres.
 
 <p align="center">
   <img src="docs/assets/qt-06-prepare.es.png" alt="Página de preparación de Folith" width="1000">
@@ -79,6 +79,13 @@ Original y traducción lado a lado, segmento a segmento; la barra de pasos super
   <img src="docs/assets/qt-03-workbench.es.png" alt="Banco de traducción de Folith" width="1000">
 </p>
 
+### Estudio editorial Folio (vista opcional)
+Muestra el avance de un libro por funciones: archivo, términos, traductor, revisores y entrega tienen cada uno su puesto, así que se ve de un vistazo cuánto se ha hecho y dónde está detenido el trabajo. Al elegir una función, a la derecha aparecen su contenido actual y el siguiente paso. Elige Estudio editorial en Ajustes → General → Espacio de trabajo; se aplica la próxima vez que abras una tarea. El banco de traducción sigue siendo la vista por defecto.
+
+<p align="center">
+  <img src="docs/assets/qt-08-studio.es.png" alt="Estudio editorial Folio en Folith" width="1000">
+</p>
+
 ### Puerta de entrega
 Mientras queden segmentos sin revisar o problemas bloqueantes, la entrega se detiene y se explica el motivo. Aun así puedes exportar una copia de trabajo de la traducción actual.
 
@@ -86,11 +93,11 @@ Mientras queden segmentos sin revisar o problemas bloqueantes, la entrega se det
   <img src="docs/assets/qt-04-delivery-gate.es.png" alt="Puerta de entrega de Folith" width="1000">
 </p>
 
-### Entrega congelada
-Tras la revisión, el resultado se congela en una versión de entrega inmutable con su manifiesto. Después se pueden generar PDF, EPUB, TMX, TBX y JSONL a partir de la traducción terminada, sin volver a traducir.
+### Crear la entrega
+La página de entrega muestra una miniatura de cada archivo que se va a crear, así que es fácil distinguir formatos y contenidos. Tras la revisión, el resultado pasa a ser una versión de entrega inmutable con su manifiesto. Después se pueden generar PDF, EPUB, TMX, TBX y JSONL a partir de la traducción terminada, sin volver a traducir.
 
 <p align="center">
-  <img src="docs/assets/qt-05-delivery-ready.es.png" alt="Entrega congelada de Folith" width="1000">
+  <img src="docs/assets/qt-05-delivery-ready.es.png" alt="Crear una entrega en Folith" width="1000">
 </p>
 
 > Las capturas las genera `scripts/qt_showcase_screenshots.py` con documentos de demostración sintéticos; no contienen archivos reales de usuarios.
@@ -140,10 +147,10 @@ El paquete `foliothread` existe en PyPI (el módulo del código se llama `folith
 ## ⚡ Inicio rápido
 
 1. **Añade una conexión de modelo**: abre Ajustes → Modelo, pulsa Añadir conexión, elige un proveedor, introduce la clave de API y el nombre del modelo y pulsa Probar y guardar; la conexión solo se guarda si la prueba tiene éxito.
-2. **Importa un documento**: en la biblioteca de tareas pulsa Importar documento… y elige un archivo PDF / DOCX / EPUB / TXT / Markdown.
-3. **Elige un modo**: en la página de preparación, Rápido, Estándar o Exhaustivo. Cada tarjeta muestra el número estimado de llamadas, los tokens de entrada y el tiempo para este documento.
-4. **Traduce y revisa**: pulsa Iniciar traducción. Al terminar, revisa segmento a segmento en el banco y atiende los elementos de Revisar y corregir, a la derecha.
-5. **Congela la entrega**: cuando los problemas estén resueltos y la puerta se supere, pulsa Congelar y guardar entrega…, elige dónde guardar y obtendrás la traducción, la copia bilingüe, el glosario, la memoria de traducción y el manifiesto.
+2. **Importa un documento**: en la biblioteca de tareas pulsa Importar o arrastra un archivo PDF / DOCX / EPUB / TXT / Markdown.
+3. **Elige un modo**: en la página de preparación, Rápido, Estándar o Exhaustivo. Debajo del modo elegido aparecen las llamadas, los tokens de entrada y el tiempo estimados para este documento.
+4. **Traduce y revisa**: pulsa Iniciar traducción. Al terminar, comprueba el texto segmento a segmento en el banco y después atiende los problemas de la página de revisión.
+5. **Crea la entrega**: cuando los problemas estén resueltos y se supere la puerta, pulsa Crear entrega en la página de entrega y obtendrás la traducción, la copia bilingüe, el glosario y el manifiesto. La memoria de traducción y otros formatos se marcan en la página de preparación. Una versión creada ya no cambia; los cambios posteriores se guardan como la versión siguiente.
 
 ---
 
@@ -166,10 +173,12 @@ folith export <job_id> --working --output ./draft
 folith doctor --json                            # data folder, connections, privacy, OCR
 ```
 
-Desde 0.8.9 la CLI también incluye: `init` (preparar la carpeta de datos), `run --detach` con `pause` / `cancel` / `retry` / `watch` / `logs`, `run --pages` para rangos de páginas PDF, `export --format` y `snapshots`, búsqueda en `jobs` y `projects`, los comandos de solo lectura `segments` / `findings` / `names` / `validate` / `glossary` / `tm` / `style`, y `propose` / `candidates` para enviar cambios como candidatos que una persona aprueba en el cliente de escritorio.
+La CLI también incluye `init` (preparar la carpeta de datos), `run --detach` con `pause` / `cancel` / `retry` / `watch` / `logs`, `run --pages` para rangos de páginas PDF, `export --format` y `snapshots`, búsqueda en `jobs` y `projects`, los comandos de solo lectura `segments` / `findings` / `names` / `validate` / `glossary` / `tm` / `style`, y `propose` / `candidates` para enviar cambios como candidatos que una persona aprueba en el cliente de escritorio.
+
+Novedades de 0.9.0: `consistency` genera un informe de coherencia del libro completo, `bible preview` muestra a qué segmentos afectaría cambiar un nombre, y `approval` envía, aprueba o rechaza una orden de la biblia del libro. `bible apply`, `approval approve` y `approval reject` solo se ejecutan si una persona añade `--confirm`.
 
 - Códigos de salida: `0` terminado · `3` detenido por una decisión humana o bloqueado por el modo privacidad · `4` interrumpido o tiempo agotado (la tarea se conserva y se reanuda con `folith resume`) · `5` aún no se puede exportar.
-- Aprobar traducciones, aceptar riesgos y congelar una entrega se hace en el cliente de escritorio; la CLI solo indica el enlace `gui:` que hay que abrir.
+- Aceptar traducciones, aceptar riesgos y crear una entrega se hace en el cliente de escritorio; la CLI solo indica el enlace `gui:` que hay que abrir.
 - Por ahora la CLI requiere una instalación desde el código fuente. Una pasarela local que reenvía a un modelo en la nube (por ejemplo, un relé en `127.0.0.1`) no es «sin conexión»: marca esa conexión como reenvío a la nube.
 
 ---
@@ -181,7 +190,7 @@ Desde 0.8.9 la CLI también incluye: `init` (preparar la carpeta de datos), `run
 | **Preparar** | Extrae segmentos y descarta ruido como encabezados y pies; las páginas escaneadas las lee el modelo de visión y Tesseract local solo da la posición de cada línea; genera el perfil del documento y candidatos a término, e incorpora los términos y la memoria del proyecto |
 | **Traducir** | Lotes según el modo (Rápido / Estándar / Exhaustivo), cada uno con contexto circundante y términos bloqueados; el progreso se guarda continuamente y se puede pausar y reanudar |
 | **Revisar** | Un modelo revisor distinto comprueba cada segmento frente al original y ve las traducciones vecinas; edición manual, retraducción según indicaciones, preguntas sobre un segmento; las retraducciones y sugerencias de revisión llegan como candidatos que aceptas o descartas; los segmentos editados se vuelven a revisar |
-| **Entregar** | La puerta verifica la integridad y los problemas bloqueantes; se congela una versión inmutable; se exportan traducción, copia bilingüe, términos, memoria y manifiesto |
+| **Entregar** | La puerta verifica la integridad y los problemas bloqueantes; se crea una versión inmutable; se exportan traducción, copia bilingüe, términos, memoria y manifiesto |
 
 
 <p align="center">
@@ -190,13 +199,15 @@ Desde 0.8.9 la CLI también incluye: `init` (preparar la carpeta de datos), `run
 
 - **📚 Importación de documentos largos y actualización incremental**: PDF / DOCX / EPUB (sin DRM) / TXT / Markdown; tabla virtualizada para manuscritos extensos y retraducción incremental cuando cambia el archivo fuente, sin volver a traducir todo el libro.
 - **🧠 Contexto de todo el libro**: antes de traducir se hace un perfil del documento (con muestreo adaptativo para textos largos) y una extracción de términos, de modo que pronombres, abreviaturas y términos concuerden entre páginas.
-- **💎 Recursos lingüísticos por proyecto y concordancia**: los términos bloqueados se inyectan en cada solicitud con concordancia morfológica controlada y verificación estricta en la salida; la memoria de traducción y la búsqueda de concordancia bilingüe se mantienen aisladas por proyecto; la propagación de textos fuente idénticos permite previsualizar y aplicar cambios en un clic.
+- **📖 Biblia del libro**: personas, lugares, términos y conceptos de todo el libro en una sola lista, donde aceptas candidatos y cambias traducciones; las entradas bloqueadas automáticamente se marcan aparte. Las relaciones y las formas de tratamiento se incluyen en la indicación de traducción. Se abre desde el panel de términos del banco.
+- **🧭 Informe de coherencia y corrección en todo el libro**: encuentra traducciones distintas de un mismo nombre o término; nada cambia hasta que lo previsualizas y lo confirmas.
+- **💎 Recursos lingüísticos por proyecto y concordancia**: los términos bloqueados se inyectan en cada solicitud con concordancia morfológica controlada y verificación estricta en la salida; la memoria de traducción y la búsqueda de concordancia bilingüe se mantienen aisladas por proyecto; la guía de estilo del proyecto se incluye en las indicaciones de traducción y revisión y tiene sus propias comprobaciones; la propagación de textos fuente idénticos permite previsualizar y aplicar cambios en un clic.
 - **🔍 Revisión independiente, explicación con IA y comprobaciones entre segmentos**: la revisión la hace un modelo aparte, no el traductor evaluándose a sí mismo; los lotes se agrupan por oraciones, así que una oración nunca se parte. La tabla muestra marcadores de QA por fila y el panel de revisión ofrece explicación con IA de solo lectura bajo demanda (con entidades relacionadas e historial de decisiones, sin editar el texto). Los problemas se clasifican por categoría y gravedad, y solo los bloqueantes detienen la entrega.
 - **🛡️ Traducciones protegidas**: las retraducciones y sugerencias de revisión se muestran como candidatos junto al texto actual y las diferencias, y solo lo sustituyen si las aceptas; el reemplazo por lotes omite por defecto las traducciones editadas o confirmadas a mano; los segmentos bloqueados permanecen en solo lectura y pueden desbloquearse explícitamente si hace falta. Las decisiones de revisión (problema confirmado, corrección confirmada, conservar la traducción actual) se registran por separado de la edición del texto.
 - **🧾 Auditable y reanudable**: las ediciones manuales se registran fielmente y se revisan de nuevo antes de aceptarse; una decisión de revisión entra en la memoria de traducción del proyecto solo después de guardarse; el estado de la tarea se guarda continuamente, y una tarea interrumpida se reanuda desde el último lote completado.
 - **📍 Posición en el original**: en las tareas de PDF el banco de trabajo muestra la página original y resalta el segmento seleccionado, así que los escaneados se pueden cotejar línea a línea; en DOCX, EPUB, TXT y Markdown lo resalta dentro de su contexto en la fuente (sin el formato original).
-- **📦 Entrega trazable**: DOCX solo con traducción, DOCX bilingüe, EPUB (más EPUB bilingüe experimental, desactivado por defecto), PDF, glosario, TMX, TBX, JSONL y un manifiesto `delivery_manifest.json`; una versión congelada no se puede modificar.
-- **🔐 Modo de privacidad sin salida a red**: permite restringir la red únicamente a puntos locales de bucle invertido (`127.0.0.1` / `::1` / `localhost`) y bloquear todas las llamadas a modelos remotos y las comprobaciones de actualización en línea (en Mac requiere macOS 15.8.2+).
+- **📦 Entrega trazable**: DOCX solo con traducción, DOCX bilingüe, EPUB (más EPUB bilingüe experimental, desactivado por defecto), PDF, glosario, TMX, TBX, JSONL y un manifiesto `delivery_manifest.json`; una versión creada no se puede modificar.
+- **🔐 Modo de privacidad sin salida a red**: permite restringir la red únicamente a puntos locales de bucle invertido (`127.0.0.1` / `::1` / `localhost`) y bloquear todas las llamadas a modelos remotos y las comprobaciones de actualización en línea.
 - **🎓 Modo académico** (desactivado por defecto): exporta el proceso de traducción, la comparación de casos y la reflexión como informe de prácticas, para contextos como la evaluación de másteres de traducción (MTI).
 
 Aquí «agéntico» significa concretamente: un rol de revisor independiente, retraducir un segmento según tus indicaciones y preguntar al modelo sobre un segmento. No cambia tu documento por su cuenta; cada cambio lo confirmas tú y queda registrado.
@@ -230,9 +241,9 @@ El idioma de origen también guía la ubicación de líneas en las páginas esca
 
 ## 🔒 Privacidad y datos
 
-- **Modo de privacidad sin salida a red**: al activarlo en Ajustes (en Mac requiere macOS 15.8.2+), Folith solo permite puntos locales de bucle invertido (`127.0.0.1` / `::1` / `localhost`) y bloquea todas las llamadas a modelos remotos y las comprobaciones de actualización en línea. El indicador «totalmente local» se basa en el recuento real de llamadas y se retira si el modo se desactiva a mitad de la tarea.
+- **Modo de privacidad sin salida a red**: al activarlo en Ajustes, Folith solo permite puntos locales de bucle invertido (`127.0.0.1` / `::1` / `localhost`) y bloquea todas las llamadas a modelos remotos y las comprobaciones de actualización en línea. El indicador «totalmente local» se basa en el recuento real de llamadas y se retira si el modo se desactiva a mitad de la tarea. Una pasarela local que reenvía a la nube debe marcarse en su conexión como «Pasarela local · reenvía a la nube»; si no, el modo de privacidad no la bloquea.
 - **Quién recibe qué**: en modo normal, el texto del documento y las imágenes de las páginas escaneadas se envían a los proveedores de modelos **que tú configures**, y se tratan según sus condiciones de privacidad. La explicación con IA de solo lectura del panel de revisión envía únicamente campos permitidos (origen, traducción, tipo de problema y resumen de evidencia) y no escribe resultados en la entrega. Asegúrate de que puedes procesar el documento de ese modo.
-- **No se sube nada más**: la aplicación no tiene telemetría, analítica ni cuentas. Aparte de los proveedores de modelos, la única petición externa es consultar en GitHub Releases la información de la última versión (comprobación en segundo plano al iniciar, desactivable en Ajustes y omitida en modo de privacidad, o manual con Buscar actualizaciones); no se descarga ni instala nada automáticamente ni se envían datos de documentos.
+- **No se sube nada más**: la aplicación no tiene telemetría, analítica ni cuentas. Aparte de los proveedores de modelos, la única petición externa es consultar en GitHub Releases la información de la última versión (comprobación en segundo plano al iniciar, desactivable en Ajustes y omitida en modo de privacidad, o manual con Buscar actualizaciones); los paquetes actuales no descargan ni instalan actualizaciones automáticamente, y no se envían datos de documentos.
 - **Los datos se quedan en tu equipo**: tareas, términos, memoria de traducción y ajustes están en el directorio de datos local — macOS: `~/Library/Application Support/Folith/data`; Windows: `%LOCALAPPDATA%\Folith\data`.
 - **Cómo se guardan las claves de API**: en un archivo de configuración JSON local dentro del directorio de datos (permisos 0600, legible solo por el usuario actual). **No** están en el llavero del sistema y no tienen cifrado adicional. Las copias de seguridad completas excluyen por defecto los archivos de credenciales de conexión; no sincronices el directorio de datos en lugares compartidos ni lo compartas con otras personas. Consulta el [aviso de privacidad](https://folith.de/privacy/) en el sitio web.
 
@@ -240,21 +251,26 @@ El idioma de origen también guía la ubicación de líneas en las páginas esca
 
 ## 💰 Coste
 
-Folith es gratuito y de código abierto. Las llamadas a modelos que se hacen al traducir las factura tu proveedor, con tu propia clave de API. La página de preparación estima llamadas, tokens de entrada y tiempo para cada modo (Rápido / Estándar / Exhaustivo) para que puedas compararlos antes de empezar. La estimación es orientativa; el consumo real depende del documento y del modelo.
+Folith es gratuito y de código abierto. Las llamadas a modelos que se hacen al traducir las factura tu proveedor, con tu propia clave de API. La página de preparación estima llamadas, tokens de entrada y tiempo para cada modo (Rápido / Estándar / Exhaustivo) para que puedas compararlos antes de empezar. La estimación es orientativa; el consumo real depende del documento y del modelo. La biblia del libro alarga las indicaciones, así que los tokens de entrada pueden ser más que en 0.8.9.
 
 ---
 
 ## ⚠️ Limitaciones conocidas
 
 - El triaje inteligente de QA es experimental y está desactivado por defecto.
-- La interoperabilidad con archivos bilingües (ida y vuelta segura de XLIFF 1.2 y manejo restringido de XLIFF 2.0 / SDLXLIFF / MQXLIFF sobre muestras sintéticas y conjuntos públicos) no ha pasado pruebas de lectura en los clientes de escritorio Trados Studio o memoQ ni pruebas con traductores reales (aplazado a antes de 1.0); no se leen ni escriben archivos `.ttb` / `.sdltb`. Véase la [declaración de límites de soporte](docs/v0.9.0-acceptance/support-boundary.md) y las [notas de la versión 0.8.7](docs/release-notes-0.8.7.md) (en chino).
+- La interoperabilidad con archivos bilingües (ida y vuelta segura de XLIFF 1.2 y manejo restringido de XLIFF 2.0 / SDLXLIFF / MQXLIFF sobre muestras sintéticas y conjuntos públicos) no ha pasado pruebas de lectura en los clientes de escritorio Trados Studio o memoQ ni pruebas con traductores reales (aplazado a antes de 1.0); no se leen ni escriben archivos `.ttb` / `.sdltb`. Véase la [declaración de límites de soporte](docs/v0.9.0-acceptance/support-boundary.md) (en chino).
 - El paquete de macOS solo es compatible con Apple silicon y macOS 15.8.2 o posterior; no está firmado ni notarizado.
 - El paquete de Windows no está firmado; no se ha verificado la compatibilidad con Windows 10 x64, Windows en ARM64 ni máquinas virtuales limpias.
-- Algunos elementos de aceptación manual de los paquetes finales (paneles de archivos del sistema, método de entrada chino, suspensión / reactivación, aprobación del primer arranque, un servicio de modelo real, etc.) pueden completarse después de la publicación; lo verificado y lo pendiente de cada versión figura en las [notas de la versión](docs/release-notes-0.8.7.md) (en chino) correspondientes.
+- Algunos elementos de aceptación manual de los paquetes finales (paneles de archivos del sistema, método de entrada chino, suspensión / reactivación, aprobación del primer arranque, un servicio de modelo real, etc.) pueden completarse después de la publicación; lo verificado y lo pendiente de cada versión figura en las [notas de la versión](docs/release-notes-0.9.0.md) (en chino) correspondientes.
 - No se admiten EPUB con DRM; el EPUB bilingüe (`bilingual.epub`) es experimental y está desactivado por defecto.
 - Las imágenes dentro de tablas y cuadros de texto no se conservan en el DOCX traducido; el DOCX bilingüe no contiene imágenes.
 - Por defecto se generan archivos nuevos y no se reescribe la maquetación del DOCX original. Con fuente DOCX puede activarse «Traducción en formato original» en las opciones de entrega (`original_format.docx`): escribe la traducción en el archivo original conservando estilos, tablas, notas al pie, encabezados y pies de página. Desactivado por defecto; aún sin aceptación manual nativa en macOS / Windows.
-- Los idiomas de interfaz distintos del chino simplificado son experimentales.
+- Los idiomas de interfaz distintos del chino simplificado son experimentales; algunos textos de estado del estudio editorial y de la biblia del libro siguen apareciendo en chino.
+- Las tareas grandes (unos 10 000 segmentos) aún se detienen un momento al guardar: una mediana de unos 1,9 s ejecutando desde el código fuente en Windows. Abrir una desde la biblioteca tarda unos 3,5 s.
+- La biblia del libro no garantiza nombres más coherentes: las comparaciones con muestras pequeñas no mostraron una diferencia estable.
+- Si cambias la traducción de un nombre después de traducir, todos los segmentos cuyo original contiene esa entrada pasan a ser obligatorios y bloquean la entrega hasta que los confirmes uno a uno en la página de revisión.
+- El panel derecho del estudio editorial puede mostrar rutas locales completas, con el nombre de tu cuenta del ordenador; compruébalo antes de compartir capturas.
+- La actualización con un clic dentro de la aplicación aún no está activa: hay que descargar el paquete a mano.
 - Las páginas escaneadas las reconoce el modelo de visión y pueden contener errores; compáralas con la página original.
 
 ---
@@ -275,7 +291,9 @@ La interfaz está en chino simplificado por defecto. English, Español, Русс
 
 **¿Se interrumpió una tarea?** El progreso se guarda continuamente. Abre la tarea en la biblioteca y pulsa Continuar traducción; se reanuda desde el último lote completado y los lotes que tuvieron éxito no se repiten.
 
-**¿Cómo actualizo, desinstalo o borro mis datos?** Folith puede comprobar en segundo plano al iniciar si hay una nueva versión en GitHub Releases y mostrar un aviso en la barra lateral (se puede desactivar en Ajustes y se omite en modo de privacidad), o puedes pulsar Buscar actualizaciones manualmente. No descarga ni instala nada automáticamente: descárgala tú mismo desde [folith.de](https://folith.de) o la [página de Releases](https://github.com/xueyang-dev/Folith/releases/latest). Exporta antes las traducciones y los TMX / TBX que quieras conservar.
+**¿Cómo actualizo, desinstalo o borro mis datos?** Folith puede comprobar en segundo plano al iniciar si hay una nueva versión en GitHub Releases y mostrar un aviso en la barra lateral (se puede desactivar en Ajustes y se omite en modo de privacidad), o puedes pulsar Buscar actualizaciones manualmente. Los paquetes actuales todavía no pueden actualizarse solos, y el interruptor «Descargar actualizaciones automáticamente» no tiene efecto por ahora: descarga el paquete nuevo desde [folith.de](https://folith.de) o la [página de Releases](https://github.com/xueyang-dev/Folith/releases/latest). En macOS, arrástralo a Aplicaciones para sustituir la versión anterior; en Windows, ejecuta el nuevo instalador. Las tareas y los ajustes se conservan.
+
+Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (su ubicación está en la sección de privacidad). En 0.8.9 y versiones anteriores, al guardar se podía sobrescribir una memoria de traducción que no se pudiera leer en ese momento, por lo que recomendamos pasar a 0.9.0; después no es recomendable volver a una versión anterior. Antes de desinstalar o borrar nada, exporta las traducciones y los TMX / TBX que quieras conservar.
 
 - macOS: arrastrar `Folith.app` a la Papelera elimina solo la aplicación; las tareas y los ajustes se conservan. Para borrar todo, cierra la aplicación y elimina `~/Library/Application Support/Folith`, `~/Library/Logs/Folith` y `~/Library/Preferences/com.folith.QtDesktop.plist`.
 - Windows: desinstalar la versión instalada desde Configuración → Aplicaciones, o borrar la carpeta de la versión portátil, elimina solo la aplicación. Para borrar todo, cierra la aplicación y elimina `%LOCALAPPDATA%\Folith`.
@@ -290,10 +308,12 @@ La interfaz está en chino simplificado por defecto. English, Español, Русс
 
 ## 🗺️ Hoja de ruta
 
-**Disponible hoy**: un cliente de escritorio nativo en Qt (instalador / portátil para Windows x64, macOS en Apple silicon); importación de PDF (incluidos escaneados) / DOCX / EPUB / TXT / Markdown con retraducción incremental al actualizar la fuente; tabla virtualizada para documentos largos; el modelo de visión como lector principal de páginas escaneadas; términos, memoria de traducción y concordancia bilingüe por proyecto; modo de privacidad sin salida a red y conexión directa con Ollama / LM Studio locales; varias conexiones de modelo con razonamiento por rol; revisión entre segmentos, marcadores de QA por fila y explicación con IA de solo lectura; propagación de textos fuente idénticos; candidatos que protegen las traducciones humanas; navegación por el contexto original; puerta de entrega y entregas congeladas; avisos de actualización al iniciar. Los cambios de cada versión están en el [registro de cambios](CHANGELOG.md).
+**Disponible hoy**: un cliente de escritorio nativo en Qt (instalador / portátil para Windows x64, macOS en Apple silicon); importación de PDF (incluidos escaneados) / DOCX / EPUB / TXT / Markdown con retraducción incremental al actualizar la fuente; tabla virtualizada para documentos largos; el modelo de visión como lector principal de páginas escaneadas; términos, memoria de traducción y concordancia bilingüe por proyecto; modo de privacidad sin salida a red y conexión directa con Ollama / LM Studio locales; varias conexiones de modelo con razonamiento por rol; revisión entre segmentos, marcadores de QA por fila y explicación con IA de solo lectura; propagación de textos fuente idénticos; candidatos que protegen las traducciones humanas; navegación por el contexto original; puerta de entrega y versiones de entrega inmutables; el estudio editorial Folio; la biblia del libro, el informe de coherencia y la guía de estilo del proyecto; la línea de comandos; avisos de actualización al iniciar. Los cambios de cada versión están en el [registro de cambios](CHANGELOG.md).
 
 **Próximos pasos**:
 
+- [ ] Actualización con un clic dentro de la aplicación
+- [ ] Línea de comandos incluida en los paquetes de escritorio y acceso por MCP para agentes de IA
 - [ ] Firma de código y notarización
 - [ ] Aceptación en más versiones de Windows y en una VM limpia
 - [ ] Verificación de lectura en Trados Studio / memoQ y pruebas con traductores reales para interoperabilidad CAT bilingüe (antes de 1.0)
@@ -308,8 +328,8 @@ La interfaz está en chino simplificado por defecto. English, Español, Русс
 (La mayoría de los documentos del repositorio están en chino.)
 
 - [Sitio web oficial (folith.de)](https://folith.de) · [Guía rápida en línea](https://folith.de/guide/) · [Privacidad](https://folith.de/privacy/)
-- [Notas de la última versión (v0.8.7)](docs/release-notes-0.8.7.md)
-- [Declaración de límites de soporte (v0.8.7)](docs/v0.9.0-acceptance/support-boundary.md)
+- [Notas de la última versión (v0.9.0)](docs/release-notes-0.9.0.md)
+- [Declaración de límites de soporte para archivos bilingües](docs/v0.9.0-acceptance/support-boundary.md)
 - [Plan de publicación](docs/release-plan.md)
 - [Proyectos y memoria a largo plazo](docs/project-memory.md)
 - [Compatibilidad de TBX y Trados Studio 2026 `.ttb` (en chino)](docs/tbx-trados-ttb-compatibility.md)

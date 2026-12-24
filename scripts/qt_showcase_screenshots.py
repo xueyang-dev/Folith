@@ -5,8 +5,8 @@
     venv/bin/python scripts/qt_showcase_screenshots.py --lang en
 
 演示文档与译文是为截图专门写的，不含任何真实用户文件；数据目录放在 tmp/ 下，
-跑之前会清空。窗口会写真实的 QSettings（主题、语言），脚本在开头导出、结尾还原
-``com.folith.QtDesktop``，不会改掉本机的偏好。
+跑之前会清空。界面偏好（主题、语言、工作区）写进同一目录下的独立设置
+（``FOLITH_QT_SETTINGS_DIR``），不读也不写本机的 Folith 偏好。
 
 ``--lang`` 决定界面语言与演示数据（语言代码取自 ``folith/qt/i18n.py``）：
 
@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -584,10 +583,8 @@ def main() -> int:
     data_dir.mkdir(parents=True)
     demo = DEMOS[args.lang]
 
-    backup = work / "qsettings-backup.plist"
-    had_prefs = subprocess.run(["defaults", "export", "com.folith.QtDesktop", str(backup)],
-                               capture_output=True).returncode == 0
-
+    # 必须在导入界面模块之前设好：所有偏好都从这里读写。
+    os.environ["FOLITH_QT_SETTINGS_DIR"] = str(work / "settings")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("QT_SCALE_FACTOR", "2")
     os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
@@ -600,12 +597,12 @@ def main() -> int:
     paths = bootstrap.prepare_environment(data_dir=data_dir, log_dir=work / "logs")
     from folith.qt import adapter
     from folith.qt import window as window_module
-    from PySide6.QtCore import QSettings
+    from folith.qt import preferences
 
     ids = seed(adapter.core, data_dir, demo)
     app = window_module.build_application([])
     app.setStyleSheet(app.styleSheet())
-    settings = QSettings("Folith", "QtDesktop")
+    settings = preferences.settings()
     settings.setValue("appearance/theme", args.theme)
     settings.setValue("appearance/language", args.lang)
     settings.sync()
@@ -616,65 +613,68 @@ def main() -> int:
             app.processEvents()
             time.sleep(0.02)
 
-    try:
-        config = adapter.EngineConfig(provider="DeepSeek", model="deepseek-v4-flash",
-                                      api_key="demo", target_lang=demo.target_lang)
-        window = window_module.MainWindow(config, paths, None)
-        width, height = (WINDOW_SIZE if args.lang == "zh-CN" else WINDOW_SIZE_LOCALIZED)
-        window.resize(width, height)
-        window.show()
-        pump(2.0)
-        suffix = "" if args.theme == "light" else "-dark"
-        lang_suffix = LANG_SUFFIX[args.lang]
+    config = adapter.EngineConfig(provider="DeepSeek", model="deepseek-v4-flash",
+                                  api_key="demo", target_lang=demo.target_lang)
+    window = window_module.MainWindow(config, paths, None)
+    width, height = (WINDOW_SIZE if args.lang == "zh-CN" else WINDOW_SIZE_LOCALIZED)
+    window.resize(width, height)
+    window.show()
+    pump(2.0)
+    suffix = "" if args.theme == "light" else "-dark"
+    lang_suffix = LANG_SUFFIX[args.lang]
 
-        def shot(name: str) -> None:
-            pump(1.2)
-            image = window.grab()
-            menu = window.menuBar()
-            if menu is not None and menu.isVisible():
-                ratio = image.devicePixelRatio()
-                top = int(menu.height() * ratio)
-                image = image.copy(0, top, image.width(), image.height() - top)
-            image.save(str(out / f"{name}{lang_suffix}{suffix}.png"))
-            print("saved", out / f"{name}{lang_suffix}{suffix}.png", image.width(), image.height())
-
-        window.show_home()
-        shot("qt-01-tasks")
-        window.home.manage_projects_button.click()
-        pump(1.0)
-        window.projects.select(ids["book"])
-        pump(1.5)
-        window.projects._tab_changed("terms")
-        shot("qt-02-projects")
-        open_job_and_wait(window, "showcase-book")
-        pump(1.5)
-        window.workbench.show_page("translate")
-        shot("qt-03-workbench")
-        window.workbench.show_page("translate")
-        window.workbench.show_page("deliver")
-        shot("qt-04-delivery-gate")
-        open_job_and_wait(window, "showcase-fin")
-        pump(1.5)
-        window.workbench.show_page("deliver")
-        shot("qt-05-delivery-ready")
-        open_job_and_wait(window, "showcase-prep")
-        pump(1.5)
-        window.workbench.show_page("translate")
-        shot("qt-06-prepare")
-        window.open_settings("models")
-        dialog = window._settings_window
-        dialog.resize(900, 420)
+    def shot(name: str) -> None:
         pump(1.2)
-        image = dialog.grab()
-        image.save(str(out / f"qt-07-settings{lang_suffix}{suffix}.png"))
-        print("saved", out / f"qt-07-settings{lang_suffix}{suffix}.png", image.width(), image.height())
-        window.close()
-        pump(0.5)
-    finally:
-        if had_prefs:
-            subprocess.run(["defaults", "import", "com.folith.QtDesktop", str(backup)])
-        else:
-            subprocess.run(["defaults", "delete", "com.folith.QtDesktop"], capture_output=True)
+        image = window.grab()
+        menu = window.menuBar()
+        if menu is not None and menu.isVisible():
+            ratio = image.devicePixelRatio()
+            top = int(menu.height() * ratio)
+            image = image.copy(0, top, image.width(), image.height() - top)
+        image.save(str(out / f"{name}{lang_suffix}{suffix}.png"))
+        print("saved", out / f"{name}{lang_suffix}{suffix}.png", image.width(), image.height())
+
+    window.show_home()
+    shot("qt-01-tasks")
+    window.home.manage_projects_button.click()
+    pump(1.0)
+    window.projects.select(ids["book"])
+    pump(1.5)
+    window.projects.tab_bar.set_value("terms")
+    window.projects._tab_changed("terms")
+    shot("qt-02-projects")
+    open_job_and_wait(window, "showcase-book")
+    pump(1.5)
+    window.workbench.show_page("translate")
+    shot("qt-03-workbench")
+    window.workbench.show_page("translate")
+    window.workbench.show_page("deliver")
+    shot("qt-04-delivery-gate")
+    open_job_and_wait(window, "showcase-fin")
+    pump(1.5)
+    window.workbench.show_page("deliver")
+    shot("qt-05-delivery-ready")
+    open_job_and_wait(window, "showcase-prep")
+    pump(1.5)
+    window.workbench.show_page("translate")
+    shot("qt-06-prepare")
+    window.show_home()
+    settings.setValue(preferences.WORKSPACE_KEY, "studio")
+    settings.sync()
+    # 0.9.0 的外语界面在「待核」状态下有两处文字未翻译，外语截图改用已审完的任务。
+    open_job_and_wait(window, "showcase-book" if args.lang == "zh-CN" else "showcase-fin")
+    pump(3.0)
+    shot("qt-08-studio")
+    settings.remove(preferences.WORKSPACE_KEY)
+    window.open_settings("models")
+    dialog = window._settings_window
+    dialog.resize(900, 560)
+    pump(1.2)
+    image = dialog.grab()
+    image.save(str(out / f"qt-07-settings{lang_suffix}{suffix}.png"))
+    print("saved", out / f"qt-07-settings{lang_suffix}{suffix}.png", image.width(), image.height())
+    window.close()
+    pump(0.5)
     return 0
 
 
