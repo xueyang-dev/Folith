@@ -235,3 +235,15 @@ def leaked_scripts(source: str, target: str, target_lang: str) -> dict:
     if not seen:
         return {}
     return {script: count for script, count in candidate.items() if script in seen}
+
+
+def target_off_script(source: str, translation: str, target_lang: str) -> bool:
+    """Whether a term translation uses a script neither side accounts for.
+
+    Scripts of the target language and of the source term are fine (so ``BERT``
+    stays ``BERT`` in a Chinese book).  An unknown target language is not judged.
+    """
+    allowed = allowed_scripts(target_lang)
+    if allowed is None:
+        return False
+    return bool(set(script_counts(translation)) - allowed - set(script_counts(source)))

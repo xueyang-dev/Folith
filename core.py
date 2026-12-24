@@ -13686,7 +13686,7 @@ def _extend_streaming_knowledge(job_id, state, start, end, *, auxiliary_config,
         state["auto_term_entries"] = list(state.get("auto_term_entries") or []) + fresh
         state["auto_terms"] = {**(state.get("auto_terms") or {}),
                                **{e["source"]: e["target"] for e in fresh
-                                  if str(e.get("target") or "").strip()}}
+                                  if str(e.get("target") or "").strip() and e.get("source_status") != "unapproved"}}
         for warning in extract_warnings:
             if warning not in warnings:
                 warnings.append(warning)
@@ -14621,7 +14621,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         state["auto_term_entries"] = entries
         state["auto_terms"] = {
             e["source"]: e["target"] for e in entries
-            if str(e.get("target") or "").strip()}
+            if str(e.get("target") or "").strip() and e.get("source_status") != "unapproved"}
         if entries and on_caption:
             on_caption(f"成功提取 {len(entries)} 个候选术语（全部出现位置已记录）")
         for w in extract_warnings:
