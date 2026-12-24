@@ -1530,13 +1530,20 @@ class TaskSetupPanel(QWidget):
         if hasattr(self, "usage_cap_panel") and self.usage_cap_panel.isHidden():
             self._toggle_usage_cap_panel()
 
+    def block_invalid_usage_cap(self) -> bool:
+        """Refuse Start while a cap field holds an unacceptable value."""
+        panel = getattr(self, "usage_cap_panel", None)
+        if panel is None or not panel.invalid():
+            return False
+        self.open_usage_cap_panel()
+        panel.focus_invalid()
+        return True
+
     def _on_usage_cap_changed(self) -> None:
         if self._loading:
             return
         self._dirty.add("usage_caps")
-        error_note = (self.usage_cap_panel.note_label.property("error") == "true")
-        self._usage_cap_note = (self.usage_cap_panel.note_label.text()
-                                if error_note else "")
+        self._usage_cap_note = str(self.usage_cap_panel.reason or "")
         self._sync_usage_cap_summary()
 
     def _usage_cap_estimate_calls(self) -> int:
@@ -1598,7 +1605,8 @@ class TaskSetupPanel(QWidget):
         current = self.usage_cap_panel.caps
         if force or current != caps or reason != self._usage_cap_note:
             self._usage_cap_note = reason
-            self.usage_cap_panel.set_caps(caps, note=note, error=bool(reason))
+            self.usage_cap_panel.set_caps(
+                caps, note=note, error=bool(reason), reason=reason)
         self._sync_usage_cap_summary()
         if caps and caps != self._usage_cap_default_persisted:
             job_id = str(self._view.get("job_id") or "")
@@ -1984,6 +1992,8 @@ class TaskSetupPanel(QWidget):
             self.start_button.setToolTip(i18n.tr('至少选择一个交付文件'))
 
     def _start_clicked(self) -> None:
+        if self.block_invalid_usage_cap():
+            return
         remember_selection(self.delivery_selector.config(),
                            usable_keys=self.delivery_selector.usable_keys())
         self.startRequested.emit(self.payload())
@@ -1999,7 +2009,7 @@ class TaskSetupPanel(QWidget):
         theory = self.theory_box.currentData()
         if theory is None:
             theory = str(self._view.get("translation_theory") or "")
-        return {
+        payload = {
             "filename": str(self._view.get("filename") or ""),
             "is_pdf": bool(self._view.get("is_pdf")),
             "target_lang": self.target_box.currentText().strip(),
@@ -2023,8 +2033,6 @@ class TaskSetupPanel(QWidget):
                 "knowledge_feedback": self.knowledge_box.isChecked(),
             },
             "delivery": delivery,
-            "usage_caps": self.usage_cap_panel.caps
-            if hasattr(self, "usage_cap_panel") else None,
             "translation_theory": str(theory),
             "style_rules": (adapter.style_rules_from_selection(self.style_selection())
                             if self.style_selection() else str(self._view.get("style_rules") or "")),
@@ -2036,6 +2044,10 @@ class TaskSetupPanel(QWidget):
                 "quality": str(self.ocr_quality_box.currentData() or "standard"),
             },
         }
+        if ("usage_caps" in self._dirty
+                and hasattr(self, "usage_cap_panel")):
+            payload["usage_caps"] = self.usage_cap_panel.caps
+        return payload
 
     # ================= 小工具 =================
 

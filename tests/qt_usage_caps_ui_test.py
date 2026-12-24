@@ -167,7 +167,8 @@ def test_settings_default_cap_is_persisted_and_read_by_engine_config(qt_app):
     from folith.qt.dialogs import EngineDialog
     from folith.qt.workers import TaskRunner
 
-    dialog = EngineDialog(adapter.EngineConfig(), TaskRunner())
+    dialog = EngineDialog(adapter.EngineConfig(
+        usage_cap_default_mode="1.5"), TaskRunner())
     try:
         dialog.show_page("defaults")
         dialog.resize(860, 600)
@@ -176,14 +177,20 @@ def test_settings_default_cap_is_persisted_and_read_by_engine_config(qt_app):
         assert dialog.usage_cap_title.text() == "新任务自动带上的上限"
         assert dialog.usage_cap_hint.text() == "到 80% 提醒，到上限停下，译好的都保留"
         assert dialog.usage_cap_example.text() == "例：预计 38 次的书，上限会填 57 次。"
+        assert dialog.usage_cap_example.isVisible()
         assert (dialog.usage_cap_mode.mapTo(
             dialog.usage_cap_block, dialog.usage_cap_mode.rect().topLeft()).y()
             >= dialog.usage_cap_hint.mapTo(
                 dialog.usage_cap_block,
                 dialog.usage_cap_hint.rect().bottomLeft()).y())
         assert not dialog.usage_cap_fixed_row.isVisible()
+        dialog.usage_cap_mode.button("2").click()
+        qt_app.processEvents()
+        assert dialog.usage_cap_example.text() == "例：预计 38 次的书，上限会填 76 次。"
+        assert dialog.usage_cap_example.isVisible()
         dialog.usage_cap_mode.button("fixed").click()
         assert dialog.usage_cap_fixed_row.isVisible()
+        assert dialog.usage_cap_example.isHidden()
         dialog.usage_cap_fixed_edit.setText("37")
         dialog.flush_preferences()
         collected = dialog._collect()
@@ -205,7 +212,8 @@ def test_settings_default_cap_is_persisted_and_read_by_engine_config(qt_app):
 def test_fixed_count_options_in_all_seven_languages():
     labels = ['2 倍', '不设', '固定次数', '预计的 1.5 倍', '用量上限',
               '失败重试也算次数。', '预计约 {v0} 次',
-              '例：预计 38 次的书，上限会填 57 次。',
+              '例：预计 38 次的书，上限会填 {v0} 次。',
+              '用量到上限已暂停',
               '译好的部分不会重译，也不会再占次数。']
     for code, _label in i18n.available_languages():
         path = i18n.catalog_path("qt", code)
@@ -214,6 +222,7 @@ def test_fixed_count_options_in_all_seven_languages():
             assert data.get(text), (code, text)
         if code != "zh-CN":
             assert data["固定次数"] != "固定次数", code
+            assert data["用量到上限已暂停"] != "用量到上限已暂停", code
 
 
 # --------------------------------------------------------------------------
@@ -391,9 +400,11 @@ def test_library_status_distinguishes_cap_stop_from_paused():
 
 
 class _FakeWindow:
-    def __init__(self):
+    def __init__(self, current_job_id=None):
         self.resumed = 0
         self.refreshed = 0
+        if current_job_id is not None:
+            self._current_job_id = current_job_id
 
     def start_or_resume(self):
         self.resumed += 1
@@ -437,6 +448,17 @@ def test_banner_warns_once_dismisses_and_cap_dialog_raises(qt_app, isolated):
     assert controller.banner.action_button.text() == "调整上限"
     assert not controller.banner.progress.isHidden()
     assert controller.banner.progress.value() == 80
+    # A later poll updates the numbers in place instead of returning early.
+    state = core.load_job_state(job_id)
+    state["llm_usage"] = {"calls": 9, "total_tokens": 0}
+    core.save_job_state(job_id, state)
+    usage_caps.set_caps(job_id, max_calls=10)
+    bench._state = core.load_job_state(job_id)
+    bench.widget._state = bench._state
+    controller.sync_workbench(bench.widget, bench._state)
+    assert controller.banner.mode == "warning"
+    assert "9 / 10" in controller.banner.detail_label.text()
+    assert controller.banner.progress.value() == 90
     controller.banner.dismiss_button.click()
     qt_app.processEvents()
     assert controller.banner.isHidden()
@@ -560,6 +582,11 @@ def test_real_pipeline_cap_stop_raise_continue_does_not_retranslate(isolated):
         done_first = sum(1 for pair in state["pairs"]
                          if str(pair.get("target") or "").strip())
         assert 0 < done_first < len(texts)
+        stage_progress = runtime.get("stage_progress") or {}
+        assert stage_progress.get("total")
+        assert round(100 * int(stage_progress.get("completed") or 0)
+                     / int(stage_progress["total"])) == round(
+                         100 * done_first / len(texts))
         row = next(row for row in adapter.list_jobs() if row.job_id == job_id)
         assert library_text.status_of(row).text == "已到用量上限"
 
@@ -658,3 +685,220 @@ def test_start_path_applies_a_pending_default_cap_without_waiting_for_the_panel(
         window, no_estimate, empty_state,
         SimpleNamespace(_dirty_job=no_estimate, source_size=lambda: {}))
     assert core.load_job_state(no_estimate).get("usage_caps") is None
+
+
+def _panel_without_estimate(qt_app, config, job_id):
+    from folith.qt.setup_panel import TaskSetupPanel
+
+    panel = TaskSetupPanel()
+    panel.set_choices(adapter.setup_choices())
+    panel._request_source_size = lambda _job_id: None
+    panel.load(adapter.task_setup_view(config, job_id))
+    qt_app.processEvents()
+    assert panel._size == {}
+    assert panel.usage_cap_panel.caps is None
+    return panel
+
+
+def test_default_multiplier_cap_survives_start_before_estimate(qt_app, isolated):
+    from types import SimpleNamespace
+
+    from folith.qt import setup_launch
+
+    config = adapter.EngineConfig(
+        target_lang="简体中文", usage_cap_default_mode="1.5")
+    expected_size = None
+
+    for name, path in (("top", "top-default.docx"),
+                       ("panel", "panel-default.docx")):
+        marker = f"{name} sentence"
+        job_id = _import(isolated, path,
+                         [f"A {marker} about the harbour."] * 10, config=config)
+        state = core.load_job_state(job_id)
+        assert state.get("usage_caps") is None
+        assert state.get("usage_cap_default") == {"mode": "1.5"}
+        panel = _panel_without_estimate(qt_app, config, job_id)
+        assert "usage_caps" not in panel.payload()
+        window = SimpleNamespace(
+            config=config,
+            workbench=SimpleNamespace(setup_panel=panel),
+            _coach=None,
+            _failure=lambda *args, **kwargs: None,
+            refresh_workbench=lambda *args, **kwargs: None)
+        try:
+            # The user edits another preparation field before the async
+            # estimate returns; the untouched cap must not be cleared.
+            panel._dirty.add("project")
+            if path == "top-default.docx":
+                assert setup_launch.persist_pending_setup(window, job_id)
+            else:
+                setup_launch.apply_setup_and_dismiss_prepare_tip(
+                    window, job_id, panel.payload())
+                assert setup_launch.persist_pending_setup(window, job_id)
+        finally:
+            panel.close()
+            panel.deleteLater()
+        saved = core.load_job_state(job_id)
+        size = adapter.source_size(job_id)
+        strategy = dict(adapter.task_setup_view(config, job_id)["strategy"])
+        calls = adapter.strategy_estimate(
+            strategy, size.get("segments", 0), size.get("chars", 0))["calls"]
+        expected = task_setup.calls_cap_for_multiplier(calls, 1.5)
+        expected_size = expected
+        assert saved.get("usage_cap_default") == {"mode": "1.5"}, name
+        assert saved.get("usage_caps") == {
+            "max_calls": expected, "max_tokens": None}, name
+    assert expected_size
+
+
+def test_raise_dialog_closes_on_task_switch_and_never_starts_the_new_task(
+        qt_app, isolated):
+    job_a = "switchjob000000a"
+    job_b = "switchjob000000b"
+    state_a = _task_state(job_a, pairs=8)
+    state_a["llm_usage"] = {"calls": 10, "total_tokens": 0}
+    core.save_job_state(job_a, state_a)
+    usage_caps.set_caps(job_a, max_calls=10)
+    state_b = _task_state(job_b, pairs=8)
+    core.save_job_state(job_b, state_b)
+
+    window = _FakeWindow(current_job_id=job_a)
+    controller = UsageCapUIController(window)
+    dialog = controller.open_raise_dialog(job_a, True)
+    assert dialog is not None and dialog.isVisible()
+    assert dialog.job_id == job_a
+
+    # Switching the window to B closes the dialog at once.
+    window._current_job_id = job_b
+    controller.on_task_switched(job_b)
+    qt_app.processEvents()
+    assert dialog.isHidden()
+
+    # Even a racing submit for A must not start the current task B.
+    dialog.calls_edit.setText("15")
+    dialog.confirm_button.click()
+    qt_app.processEvents()
+    assert window.resumed == 0
+    assert "已切换" in controller.last_error
+    assert "已切换" in dialog.error_label.text()
+    assert "usage_caps" not in core.load_job_state(job_b)
+    assert usage_caps.status(job_a)["max_calls"] == 10
+    dialog.close()
+
+
+def test_raise_submit_is_refused_when_window_switched_without_close_hook(
+        qt_app, isolated):
+    job_a = "switchrace00000a"
+    job_b = "switchrace00000b"
+    state_a = _task_state(job_a, pairs=8)
+    state_a["llm_usage"] = {"calls": 10, "total_tokens": 0}
+    core.save_job_state(job_a, state_a)
+    usage_caps.set_caps(job_a, max_calls=10)
+    core.save_job_state(job_b, _task_state(job_b, pairs=4))
+
+    window = _FakeWindow(current_job_id=job_a)
+    controller = UsageCapUIController(window)
+    dialog = controller.open_raise_dialog(job_a, True)
+    window._current_job_id = job_b
+    assert dialog.confirm() is True  # emitted; controller refuses the submit
+    assert window.resumed == 0
+    assert "已切换" in controller.last_error
+    assert "usage_caps" not in core.load_job_state(job_b)
+    dialog.close()
+
+
+def test_invalid_usage_cap_input_blocks_both_start_buttons(qt_app, isolated):
+    from PySide6.QtGui import QIntValidator
+    from types import SimpleNamespace
+
+    from folith.qt import setup_launch
+
+    config = adapter.EngineConfig(target_lang="简体中文")
+    job_id = _import(isolated, "invalid-cap.docx", ["A sentence."],
+                     config=config)
+    panel = _panel_for(qt_app, job_id, config=config)
+    panel.show()
+    panel.activateWindow()
+    qt_app.processEvents()
+    try:
+        assert isinstance(panel.usage_cap_panel.calls_edit.validator(),
+                          QIntValidator)
+        assert isinstance(panel.usage_cap_panel.tokens_edit.validator(),
+                          QIntValidator)
+        panel.open_usage_cap_panel()
+        panel.usage_cap_panel.calls_edit.setText("50次")
+        qt_app.processEvents()
+        assert panel.usage_cap_panel.invalid()
+        assert panel.usage_cap_panel.invalid_field() == "calls"
+        emitted = []
+        panel.startRequested.connect(emitted.append)
+        panel.start_button.click()
+        qt_app.processEvents()
+        assert emitted == []
+        assert panel.usage_cap_panel.calls_edit.hasFocus()
+        assert "usage_caps" not in core.load_job_state(job_id)
+
+        # "0" is rejected too and the tokens field can be the invalid one.
+        panel.usage_cap_panel.calls_edit.setText("")
+        panel.usage_cap_panel.tokens_edit.setText("0")
+        qt_app.processEvents()
+        assert panel.usage_cap_panel.invalid_field() == "tokens"
+        panel.start_button.click()
+        qt_app.processEvents()
+        assert emitted == []
+        assert panel.usage_cap_panel.tokens_edit.hasFocus()
+
+        # The top-bar path refuses the same invalid state and does not save.
+        window = SimpleNamespace(
+            config=config,
+            workbench=SimpleNamespace(setup_panel=panel),
+            _coach=None,
+            _failure=lambda *args, **kwargs: None,
+            refresh_workbench=lambda *args, **kwargs: None)
+        panel._dirty.add("project")
+        before = core.load_job_state(job_id)
+        assert not setup_launch.persist_pending_setup(window, job_id)
+        setup_launch.apply_setup_and_dismiss_prepare_tip(
+            window, job_id, panel.payload())
+        after = core.load_job_state(job_id)
+        assert after.get("usage_caps") == before.get("usage_caps")
+        assert after.get("usage_cap_default") == before.get("usage_cap_default")
+        assert panel.usage_cap_panel.tokens_edit.hasFocus()
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
+def test_cap_input_unit_columns_align_in_panel_and_dialog(qt_app, isolated):
+    job_id = _import(isolated, "align-cap.docx", ["A sentence."])
+    panel = _panel_for(qt_app, job_id)
+    panel.show()
+    panel.open_usage_cap_panel()
+    qt_app.processEvents()
+    try:
+        panel.usage_cap_panel.calls_edit.setText("12")
+        panel.usage_cap_panel.tokens_edit.setText("34")
+        qt_app.processEvents()
+        calls_geo = panel.usage_cap_panel.calls_edit.geometry()
+        tokens_geo = panel.usage_cap_panel.tokens_edit.geometry()
+        assert calls_geo.x() == tokens_geo.x()
+        assert calls_geo.width() == tokens_geo.width()
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+    window = _FakeWindow(current_job_id=job_id)
+    controller = UsageCapUIController(window)
+    dialog = controller.open_raise_dialog(job_id, True)
+    dialog.show()
+    qt_app.processEvents()
+    try:
+        dialog.calls_edit.setText("12")
+        dialog.tokens_edit.setText("34")
+        qt_app.processEvents()
+        calls_geo = dialog.calls_edit.geometry()
+        tokens_geo = dialog.tokens_edit.geometry()
+        assert calls_geo.x() == tokens_geo.x()
+        assert calls_geo.width() == tokens_geo.width()
+    finally:
+        dialog.close()

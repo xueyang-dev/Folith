@@ -35,6 +35,7 @@ from .style import Card
 from .settings_nav import SettingsNav, SettingsPlane, fit_minimum_width, titled
 from . import theme as theme_module
 from .workers import TaskRunner
+from folith.application.task_setup import calls_cap_for_multiplier
 
 
 def _panel(title: str, hint: str = "") -> tuple[QWidget, QVBoxLayout]:
@@ -703,11 +704,11 @@ class EngineDialog(QDialog):
             self.usage_cap_mode.value() == "fixed")
         cap_layout.addWidget(self.usage_cap_fixed_row)
         usage.add_row(self.usage_cap_block)
-        self.usage_cap_example = components.RowLabel(
-            i18n.tr('例：预计 38 次的书，上限会填 57 次。'))
+        self.usage_cap_example = components.RowLabel("")
         self.usage_cap_example.setObjectName("rowHint")
         self.usage_cap_example.setWordWrap(True)
         usage.add_row(self.usage_cap_example, line=False)
+        self._sync_usage_cap_example()
         outer.addWidget(usage)
 
         self.delivery_defaults = DeliveryDefaults(self.config)
@@ -724,7 +725,19 @@ class EngineDialog(QDialog):
 
     def _usage_cap_mode_changed(self, value: str) -> None:
         self.usage_cap_fixed_row.setVisible(str(value) == "fixed")
+        self._sync_usage_cap_example()
         self._immediate_changed()
+
+    def _sync_usage_cap_example(self) -> None:
+        mode = str(self.usage_cap_mode.value() or "off")
+        if mode not in ("1.5", "2"):
+            self.usage_cap_example.setVisible(False)
+            return
+        calls = calls_cap_for_multiplier(38, float(mode))
+        self.usage_cap_example.setText(i18n.tr(
+            '例：预计 38 次的书，上限会填 {v0} 次。',
+            v0=f"{int(calls or 0)}"))
+        self.usage_cap_example.setVisible(True)
 
     def _usage_cap_fixed_changed(self, _text: str) -> None:
         self._immediate_changed()

@@ -69,6 +69,13 @@ def apply_setup_and_dismiss_prepare_tip(window, job_id: str, setup: dict) -> Non
     """Apply the preparation payload and retire the prepare tip on start."""
     from . import adapter
 
+    panel = getattr(getattr(window, "workbench", None), "setup_panel", None)
+    if panel is not None and str(
+            (getattr(panel, "_view", None) or {}).get("job_id") or "") == str(
+                job_id):
+        blocker = getattr(panel, "block_invalid_usage_cap", None)
+        if callable(blocker) and blocker():
+            return
     adapter.apply_task_setup(window.config, job_id, setup)
     _dismiss_prepare_tip(window)
 
@@ -93,6 +100,9 @@ def persist_pending_setup(window, job_id: str) -> bool:
             or panel_view.get("started"):
         _dismiss_prepare_tip(window)
         return True
+    blocker = getattr(panel, "block_invalid_usage_cap", None)
+    if callable(blocker) and blocker():
+        return False
     # The panel is filled from the task; applying an untouched payload
     # would replace import-declared delivery choices with panel defaults.
     # Persist only when the user actually edited a preparation field.
@@ -117,6 +127,9 @@ def persist_pending_setup(window, job_id: str) -> bool:
     except adapter.AdapterError as exc:
         window._failure(i18n.tr('无法保存译前设置'), str(exc))
         return False
+    current_state = adapter.load_state(job_id)
+    if isinstance(current_state, dict):
+        _persist_pending_usage_cap(window, job_id, current_state, panel)
     _dismiss_prepare_tip(window)
     return True
 

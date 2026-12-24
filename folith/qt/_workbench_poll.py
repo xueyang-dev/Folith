@@ -206,6 +206,9 @@ class _WorkbenchPollMixin:
         """
         from . import usage_cap_ui
         usage_cap_ui.ensure_workbench(self, self.workbench)
+        controller = getattr(self, "_usage_cap_ui", None)
+        if controller is not None:
+            controller.on_task_switched(job_id)
         if self._state_started(state):
             self.workbench.set_setup(None)
             return

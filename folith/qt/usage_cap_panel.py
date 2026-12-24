@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
     QVBoxLayout, QWidget,
@@ -116,6 +117,8 @@ class UsageCapEditor(QFrame):
         self._caps: dict[str, Any] | None = None
         self._estimate_calls = 0
         self._syncing = False
+        self._invalid_field_name = ""
+        self.reason = ""
 
         layout = QVBoxLayout(self)
         sp = theme_module.SPACE
@@ -194,11 +197,13 @@ class UsageCapEditor(QFrame):
         edit.setPlaceholderText(i18n.tr('不限'))
         edit.setAccessibleName(label)
         edit.setMaxLength(12)
+        edit.setValidator(QIntValidator(1, 10_000_000, edit))
         edit.setFixedWidth(120)
         edit.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         line.addWidget(edit, 0)
         unit = QLabel(suffix)
         unit.setObjectName("hint")
+        unit.setFixedWidth(64)
         line.addWidget(unit, 0, Qt.AlignmentFlag.AlignVCenter)
         edit.setMinimumWidth(96)
         return holder, edit
@@ -217,12 +222,15 @@ class UsageCapEditor(QFrame):
             self.hint_label.setText(i18n.tr('还没有预估'))
 
     def set_caps(self, caps: Mapping[str, Any] | None, *,
-                 note: str = "", error: bool = False) -> None:
+                 note: str = "", error: bool = False,
+                 reason: str = "") -> None:
         try:
             normalized = task_setup.normalize_usage_caps(caps)
         except ValueError:
             normalized = None
         self._caps = normalized
+        self._invalid_field_name = ""
+        self.reason = str(reason or "")
         self._syncing = True
         try:
             calls = (normalized or {}).get("max_calls")
@@ -244,39 +252,76 @@ class UsageCapEditor(QFrame):
     def _edited(self, *_args) -> None:
         if self._syncing:
             return
-        try:
-            calls = _parse_cap_text(self.calls_edit.text())
-            tokens = _parse_cap_text(self.tokens_edit.text())
-        except ValueError as exc:
-            self._set_note(str(exc), error=True)
+        field, error = self._validation()
+        if field:
+            self._invalid_field_name = field
+            self.reason = ""
+            self._set_note(error, error=True)
+            self.changed.emit()
             return
+        self._invalid_field_name = ""
+        self.reason = ""
+        calls = _parse_cap_text(self.calls_edit.text())
+        tokens = _parse_cap_text(self.tokens_edit.text())
         caps = ({"max_calls": calls, "max_tokens": tokens}
                 if calls is not None or tokens is not None else None)
         self._caps = caps
         self._set_note("")
         self.changed.emit()
 
+    def _validation(self) -> tuple[str, str]:
+        for field, edit in (("calls", self.calls_edit),
+                            ("tokens", self.tokens_edit)):
+            try:
+                _parse_cap_text(edit.text())
+            except ValueError as exc:
+                return field, str(exc)
+        return "", ""
+
+    def invalid_field(self) -> str:
+        return self._validation()[0] or self._invalid_field_name
+
+    def invalid(self) -> bool:
+        return bool(self._validation()[0])
+
+    def focus_invalid(self) -> None:
+        field = self._validation()[0] or self._invalid_field_name or "calls"
+        edit = self.calls_edit if field == "calls" else self.tokens_edit
+        edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        edit.selectAll()
+
     def apply_multiplier(self) -> bool:
         """Fill only the calls cap from the current strategy estimate."""
         estimate = self._estimate_calls
         if estimate <= 0:
             self.set_caps(None, note=i18n.tr(
-                '没有预估，暂不设上限；开始前可手动填写。'), error=True)
+                '没有预估，暂不设上限；开始前可手动填写。'), error=True,
+                reason="no_estimate")
             self.changed.emit()
             return False
         calls = task_setup.calls_cap_for_multiplier(estimate, 1.5)
         if calls is None:
             self.set_caps(None, note=i18n.tr(
-                '没有预估，暂不设上限；开始前可手动填写。'), error=True)
+                '没有预估，暂不设上限；开始前可手动填写。'), error=True,
+                reason="no_estimate")
             self.changed.emit()
             return False
-        tokens = (self._caps or {}).get("max_tokens")
-        self._caps = {"max_calls": int(calls), "max_tokens": tokens}
         self._syncing = True
         try:
             self.calls_edit.setText(str(int(calls)))
         finally:
             self._syncing = False
+        field, error = self._validation()
+        if field:
+            self._invalid_field_name = field
+            self.reason = ""
+            self._set_note(error, error=True)
+            self.changed.emit()
+            return False
+        self._invalid_field_name = ""
+        self.reason = ""
+        tokens = _parse_cap_text(self.tokens_edit.text())
+        self._caps = {"max_calls": int(calls), "max_tokens": tokens}
         self._set_note(i18n.tr('已按预计的 1.5 倍填入 {v0} 次',
                                v0=f"{int(calls):,}"))
         self.changed.emit()

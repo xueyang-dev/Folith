@@ -9,6 +9,7 @@ import math
 from typing import Any, Mapping
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
     QWidget,
@@ -345,11 +346,13 @@ class UsageCapRaiseDialog(QDialog):
         edit.setPlaceholderText(i18n.tr('不限'))
         edit.setAccessibleName(label)
         edit.setMaxLength(12)
+        edit.setValidator(QIntValidator(1, 10_000_000, edit))
         edit.setFixedWidth(110)
         edit.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(edit, 0)
         unit = QLabel(suffix)
         unit.setObjectName("hint")
+        unit.setFixedWidth(64)
         row.addWidget(unit, 0)
         return holder, edit
 
@@ -449,9 +452,11 @@ class UsageCapUIController(QObject):
         self.workbench: QWidget | None = None
         self.banner: UsageCapBanner | None = None
         self.dialog: UsageCapRaiseDialog | None = None
-        self._warned_jobs: set[str] = set()
         self._dismissed_warnings: set[str] = set()
+        self.last_error = ""
         self._header_touched = False
+        self._start_hidden_by_cap = False
+        self._start_visible_before_cap = False
         self._header_timer = QTimer(self)
         self._header_timer.setSingleShot(True)
         self._header_timer.setInterval(0)
@@ -473,7 +478,28 @@ class UsageCapUIController(QObject):
         signal = getattr(bench, "runtimeRendered", None)
         if signal is not None:
             signal.connect(self.sync_current)
+        back = getattr(bench, "backRequested", None)
+        connect = getattr(back, "connect", None)
+        if callable(connect):
+            connect(self._close_open_dialog)
         return bench
+
+    def _close_open_dialog(self) -> None:
+        if self.dialog is not None:
+            self.dialog.hide()
+
+    def _window_job_id(self) -> str | None:
+        for name in ("_current_job_id", "current_job_id"):
+            if hasattr(self.window, name):
+                return str(getattr(self.window, name) or "")
+        return None
+
+    def on_task_switched(self, job_id: str) -> None:
+        """Close a non-modal raise dialog that belongs to another task."""
+        job_id = str(job_id or "")
+        dialog = self.dialog
+        if dialog is not None and dialog.job_id and dialog.job_id != job_id:
+            dialog.hide()
 
     def _ensure_dialog(self) -> UsageCapRaiseDialog:
         if self.dialog is None:
@@ -506,6 +532,7 @@ class UsageCapUIController(QObject):
     def sync_workbench(self, bench: QWidget,
                        state: Mapping[str, Any] | None) -> dict[str, Any]:
         job_id = str(getattr(bench, "job_id", "") or "")
+        self.on_task_switched(job_id)
         snapshot = cap_snapshot(job_id)
         runtime = getattr(bench, "_last_runtime", None) or {}
         banner = self.banner
@@ -538,15 +565,9 @@ class UsageCapUIController(QObject):
         if (snapshot.get("warning") and not snapshot.get("exceeded")
                 and runtime_status not in ("completed", "failed", "cancelled")
                 and job_id not in self._dismissed_warnings):
-            if (banner.mode == "warning" and banner.job_id == job_id):
-                return snapshot
-            if job_id not in self._warned_jobs:
-                self._warned_jobs.add(job_id)
-                banner.show_warning(job_id, snapshot)
-                self._sync_header()
-                return snapshot
-            if banner.mode:
-                banner.clear()
+            banner.show_warning(job_id, snapshot)
+            self._sync_header()
+            return snapshot
         elif banner.mode:
             banner.clear()
         self._sync_header()
@@ -588,6 +609,17 @@ class UsageCapUIController(QObject):
         job_id = str(job_id or "")
         if not job_id:
             return False
+        window_job = self._window_job_id()
+        opening = str(getattr(self.window, "_opening_job_id", "") or "")
+        if window_job is not None and (
+                window_job != job_id or (opening and opening != job_id)):
+            message = i18n.tr(
+                '当前任务已切换，未启动任何任务；请回到原任务后重试。')
+            self.last_error = message
+            if self.dialog is not None:
+                self.dialog.show_error(message)
+            return False
+        self.last_error = ""
         try:
             saved = usage_caps.set_caps(
                 job_id, max_calls=max_calls, max_tokens=max_tokens)
@@ -643,12 +675,19 @@ class UsageCapUIController(QObject):
             if self._header_touched:
                 self._header_touched = False
                 self._set_start_enabled(True)
+                if self._start_hidden_by_cap:
+                    self._start_hidden_by_cap = False
+                    self._set_start_visible(self._start_visible_before_cap)
                 sync = getattr(bench, "_sync_header_actions", None)
                 if callable(sync):
                     sync()
             return
         self._header_touched = True
         self._set_start_enabled(False)
+        if not self._start_hidden_by_cap:
+            self._start_hidden_by_cap = True
+            self._start_visible_before_cap = self._start_visible()
+        self._set_start_visible(False)
         try:
             if self.banner.mode == "cap":
                 header.sync_emphasis(secondary=True)
@@ -661,6 +700,25 @@ class UsageCapUIController(QObject):
         if button is not None:
             try:
                 button.setEnabled(bool(enabled))
+            except RuntimeError:
+                pass
+
+    def _start_visible(self) -> bool:
+        bench = self.workbench
+        button = getattr(bench, "start_button", None) if bench is not None else None
+        if button is None:
+            return False
+        try:
+            return bool(button.isVisible())
+        except RuntimeError:
+            return False
+
+    def _set_start_visible(self, visible: bool) -> None:
+        bench = self.workbench
+        button = getattr(bench, "start_button", None) if bench is not None else None
+        if button is not None:
+            try:
+                button.setVisible(bool(visible))
             except RuntimeError:
                 pass
 
