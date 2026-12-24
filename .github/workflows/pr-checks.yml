@@ -190,11 +190,15 @@ jobs:
     uses: ./.github/workflows/shared-qt.yml
 
   windows-risk:
-    name: pytest (Windows, risk slice)
+    name: pytest (Windows, risk slice ${{ matrix.shard }}/2)
     needs: changes
     if: needs.changes.outputs.risk == 'true'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
@@ -220,12 +224,12 @@ jobs:
       - name: Run the risk tests this change touches
         # 只跑与改动相交的风险测试（ci_changes.py 的 risk_tests）；没有映射时是
         # 一个约 3 分钟的固定冒烟集。17 分钟的全风险集只在 main 的 Windows 全量里跑。
-        run: python scripts/run_regression.py -k "${{ needs.changes.outputs.risk_tests }}" --tsv risk-regression-windows.tsv
+        run: python scripts/run_regression.py -k "${{ needs.changes.outputs.risk_tests }}" --tsv risk-regression-windows.tsv --shard ${{ matrix.shard }}/2
       - name: Upload regression diagnostics
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: regression-windows-risk-slice
+          name: regression-windows-risk-slice-${{ matrix.shard }}
           path: |
             .regression-logs/
             risk-regression-windows.tsv
