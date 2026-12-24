@@ -1538,7 +1538,7 @@ def _refresh_source_term_conflicts(state, *, reopen=False):
         if not target:
             continue
         scope = str(entry.get('scope') or '')
-        key = (entry['source'].casefold(), 'document' if scope in ('', 'global', 'document') else scope)
+        key = (entry['source'].casefold(), 'document' if _models.is_book_wide_scope(scope) else scope)
         groups.setdefault(key, []).append(entry)
     detected = {}
     for entries in groups.values():
