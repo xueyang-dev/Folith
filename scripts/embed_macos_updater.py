@@ -46,7 +46,10 @@ def embed(app: Path, framework: Path, public_key: str, feed: str):
     subprocess.run(["xcrun", "clang", "-dynamiclib", "-fobjc-arc", "-fblocks", "-arch", "arm64",
                     "-mmacosx-version-min=" + plist["LSMinimumSystemVersion"], str(source),
                     "-F", str(destination), "-framework", "Cocoa", "-framework", "Sparkle",
-                    "-Wl,-rpath,@loader_path", "-o", str(destination / "FolithUpdater.dylib")], check=True)
+                    "-Wl,-rpath,@loader_path",
+                    # Without this the library records the build machine's path as its own name.
+                    "-install_name", "@rpath/FolithUpdater.dylib",
+                    "-o", str(destination / "FolithUpdater.dylib")], check=True)
     # Sparkle compares CFBundleVersion, so use the release version, not git:SHA.
     plist["CFBundleVersion"] = plist["CFBundleShortVersionString"]
     plist.update({"SUFeedURL": feed, "SUPublicEDKey": public_key,
