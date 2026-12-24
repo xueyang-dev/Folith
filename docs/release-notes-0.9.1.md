@@ -5,7 +5,7 @@
 本版主题是「让 AI Agent 和终端用上 Folith」：安装包自带命令行，本机的 AI Agent 可以在你授权的范围内读取项目，多本书可以排队翻译，任务可以设用量上限。
 
 ### 新功能
-- **AI Agent 访问（MCP）**：Claude Desktop、Cursor、Cherry Studio 等客户端可以读取你授权的项目和任务、查术语与翻译记忆，并按你的设置提交待处理的修改建议、导出审阅稿。**默认关闭**，在「设置 › AI Agent 访问」里按项目开启。Agent 不能直接改定稿、接受风险或生成交付；每次访问都有记录。读到的内容可能被 Agent 发到它自己的服务器。见[接入说明](agent-access.md)。
+- **AI Agent 访问（MCP）**：Claude Desktop、Cursor、Cherry Studio 等客户端可以读取你授权的项目和任务、查术语与翻译记忆，并按你的设置提交待处理的修改建议、导出审阅稿。**默认关闭**，在「设置 › AI Agent 访问」里按项目开启。Agent 不能直接改定稿、接受风险或生成交付；每次访问都有记录。读到的内容可能被 Agent 发到它自己的服务器。见[接入说明](https://github.com/xueyang-dev/Folith/blob/v0.9.1/docs/agent-access.md)。
 - **安装包自带命令行**：Windows 安装版把 `folith` 加进当前用户的终端；macOS 在设置里安装或移除终端命令。安装 Python 不再是前提。
 - **批量翻译**：`folith batch plan` / `run` / `resume` 按文件夹或清单逐本处理，单本失败不影响其他，可只重试失败项。
 - **用量上限**：按调用次数和 token 给任务设上限（准备页或命令行），到 80% 提醒，到 100% 暂停，已译内容保留，提高上限后继续。只算用量，不显示金额。
@@ -29,7 +29,7 @@
 - **用量估算只在英译中任务上核对过**，其他语言方向可能偏差较大。
 - `folith resume <任务ID>` 无法恢复导入到一半的任务（没有原文件），需用原文件重新 `folith run`。
 - 原生窗口与屏幕阅读器（VoiceOver 等）未做专门验收。
-- [0.9.0 发布说明](release-notes-0.9.0.md)列出的已知限制仍然适用。
+- [0.9.0 发布说明](https://github.com/xueyang-dev/Folith/blob/v0.9.1/docs/release-notes-0.9.0.md)列出的已知限制仍然适用。
 
 ## English
 
@@ -38,7 +38,7 @@
 This release lets AI agents and terminals use Folith: the installers ship a command line, a local AI agent can read the projects you authorise, several books can be queued, and a task can have a usage cap.
 
 ### New
-- **AI agent access (MCP)**: clients such as Claude Desktop, Cursor and Cherry Studio can read the projects and tasks you authorise, look up terms and translation memory and, if you allow it, submit suggestions for you to decide on and export a review copy. **Off by default**; turn it on per project in Settings › AI Agent access. An agent cannot change final translations, accept risks or generate a delivery, and every access is logged. What it reads may be sent to the agent's own servers. See the [setup guide](agent-access.md) (in Chinese).
+- **AI agent access (MCP)**: clients such as Claude Desktop, Cursor and Cherry Studio can read the projects and tasks you authorise, look up terms and translation memory and, if you allow it, submit suggestions for you to decide on and export a review copy. **Off by default**; turn it on per project in Settings › AI Agent access. An agent cannot change final translations, accept risks or generate a delivery, and every access is logged. What it reads may be sent to the agent's own servers. See the [setup guide](https://github.com/xueyang-dev/Folith/blob/v0.9.1/docs/agent-access.md) (in Chinese).
 - **Command line in the installers**: the Windows installer adds `folith` to your user terminal; on macOS you install or remove the terminal command in Settings. Python is no longer required.
 - **Batch translation**: `folith batch plan` / `run` / `resume` work through a folder or a list one book at a time; one failure does not stop the others, and you can retry only the failed ones.
 - **Usage caps**: cap a task by calls and tokens (on the setup page or the command line). You are warned at 80%, the task pauses at 100%, translated work is kept and you can raise the cap and continue. No money amounts are shown.
@@ -62,4 +62,4 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - **The usage estimate has only been checked on English to Chinese**; other directions may differ considerably.
 - `folith resume <task id>` cannot recover a half-imported task, which has no source file; run `folith run` on the original file.
 - Native windows and screen readers such as VoiceOver have not had a dedicated acceptance pass.
-- The known limitations in the [0.9.0 release notes](release-notes-0.9.0.md) still apply.
+- The known limitations in the [0.9.0 release notes](https://github.com/xueyang-dev/Folith/blob/v0.9.1/docs/release-notes-0.9.0.md) still apply.
