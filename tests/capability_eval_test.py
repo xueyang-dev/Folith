@@ -466,10 +466,13 @@ def test_load_hypotheses_keeps_all_runs_and_reports_per_item_consistency(tmp_pat
     assert sorted(row["run_index"] for row in scored["results"]) == [0, 1, 2]
     entry = scored["summary"]["item_consistency"]["runs-1"]
     assert entry["run_count"] == 3
-    assert entry["passed_runs"] == 2
-    assert entry["failed_runs"] == 1
-    assert entry["consistent"] is False
-    assert "runs-1" in scored["summary"]["inconsistent_items"]
+    assert entry["evaluated_runs"] == 0
+    assert entry["passed_runs"] == 0
+    assert entry["failed_runs"] == 0
+    assert entry["deterministic_only_runs"] == 3
+    assert entry["consistent"] is None
+    assert entry["complete"] is False
+    assert "runs-1" not in scored["summary"]["inconsistent_items"]
 
 
 def test_load_hypotheses_rejects_duplicate_item_run_index(tmp_path):
@@ -622,3 +625,269 @@ def test_cli_scores_three_runs_for_same_item_and_reports_consistency(tmp_path):
     assert entry["consistent"] is True
     assert entry["complete"] is True
     assert payload["summary"]["inconsistent_items"] == []
+
+
+# ---------------------------------------------------------------------------
+# rework 2: evaluated-only consistency, run-aware replay, required verdicts,
+# exact allowed-span exemption, single run_index parser and slim summary keys
+# ---------------------------------------------------------------------------
+
+def _judged_pass_transport(_spec, _system, user):
+    payload = json.loads(user)
+    return {
+        "verdict": "pass",
+        "criteria": [{
+            "criterion_id": "c1", "verdict": "pass",
+            "quote": payload["hypothesis"], "quote_source": "target",
+            "reason": "ok",
+        }],
+    }
+
+
+def test_consistency_excludes_non_evaluated_runs_and_uses_expected_runs():
+    from eval.capability.scorer import summarize_results
+    item = _item(id="eval-runs")
+    good = "可见性的机制。"
+    pass_run = score_item(item, good, transport=_judged_pass_transport, run_index=0)
+    judge_fail_run = score_item(
+        item, good,
+        transport=lambda _spec, _system, _user: (_ for _ in ()).throw(
+            TimeoutError("judge timeout")),
+        run_index=1)
+    missing_run = score_item(item, "", run_index=1)
+    deterministic_run = score_item(item, good, run_index=2)
+    assert pass_run["status"] == "pass"
+    assert judge_fail_run["status"] == "judge_failed"
+    assert missing_run["status"] == "missing_translation"
+    assert deterministic_run["status"] == "deterministic_only_pass"
+
+    summary = summarize_results([pass_run, judge_fail_run])
+    entry = summary["item_consistency"]["eval-runs"]
+    assert entry["evaluated_runs"] == 1
+    assert entry["expected_runs"] == 3
+    assert entry["passed_runs"] == 1
+    assert entry["failed_runs"] == 0
+    assert entry["consistent"] is True
+    assert entry["complete"] is False
+    assert entry["judge_failures"] == 1
+    assert entry["missing_translations"] == 0
+    assert entry["deterministic_only_runs"] == 0
+
+    mixed = summarize_results([pass_run, judge_fail_run, missing_run, deterministic_run])
+    mixed_entry = mixed["item_consistency"]["eval-runs"]
+    assert mixed_entry["evaluated_runs"] == 1
+    assert mixed_entry["passed_runs"] == 1
+    assert mixed_entry["failed_runs"] == 0
+    assert mixed_entry["consistent"] is True
+    assert mixed_entry["complete"] is False
+    assert mixed_entry["missing_translations"] == 1
+    assert mixed_entry["judge_failures"] == 1
+    assert mixed_entry["deterministic_only_runs"] == 1
+    assert "eval-runs" not in mixed["inconsistent_items"]
+
+    complete = summarize_results([pass_run, judge_fail_run], expected_runs=1)
+    assert complete["item_consistency"]["eval-runs"]["expected_runs"] == 1
+    assert complete["item_consistency"]["eval-runs"]["complete"] is True
+
+
+def test_consistency_reports_actual_disagreement_between_evaluated_runs():
+    from eval.capability.scorer import summarize_results
+    item = _item(id="split-runs")
+    good = "可见性的机制。"
+    first = score_item(item, good, transport=_judged_pass_transport, run_index=1)
+    def fail_transport(_spec, _system, user):
+        payload = json.loads(user)
+        return {
+            "verdict": "fail",
+            "failure_attribution": "needs_context_decision",
+            "criteria": [{
+                "criterion_id": "c1", "verdict": "fail",
+                "quote": payload["hypothesis"], "quote_source": "target",
+                "reason": "bad",
+                "failure_attribution": "needs_context_decision",
+            }],
+        }
+    second = score_item(item, good, transport=fail_transport, run_index=2)
+    timeout = score_item(item, good,
+                         transport=lambda _spec, _system, _user: (_ for _ in ()).throw(
+                             TimeoutError("judge timeout")),
+                         run_index=3)
+    summary = summarize_results([first, second, timeout])
+    entry = summary["item_consistency"]["split-runs"]
+    assert entry["evaluated_runs"] == 2
+    assert entry["passed_runs"] == 1
+    assert entry["failed_runs"] == 1
+    assert entry["judge_failures"] == 1
+    assert entry["consistent"] is False
+    assert entry["complete"] is False
+    assert "split-runs" in summary["inconsistent_items"]
+
+
+def test_replay_transport_matches_identical_hypothesis_runs_by_run_index(tmp_path):
+    item = _item(id="replay-runs", rubric=[_criterion()])
+    items_path = tmp_path / "items.jsonl"
+    items_path.write_text(json.dumps(item, ensure_ascii=False) + "\n",
+                          encoding="utf-8")
+    hypothesis = "可见性的机制。"
+    hyps_path = tmp_path / "hyps.jsonl"
+    hyps_path.write_text("\n".join(json.dumps({
+        "item_id": "replay-runs", "run_index": index,
+        "hypothesis": hypothesis,
+    }, ensure_ascii=False) for index in (1, 2)) + "\n", encoding="utf-8")
+    response_pass = {
+        "verdict": "pass",
+        "criteria": [{
+            "criterion_id": "c1", "verdict": "pass",
+            "quote": hypothesis, "quote_source": "target", "reason": "pass",
+        }],
+    }
+    response_fail = {
+        "verdict": "fail",
+        "failure_attribution": "needs_context_decision",
+        "criteria": [{
+            "criterion_id": "c1", "verdict": "fail",
+            "quote": hypothesis, "quote_source": "target", "reason": "fail",
+            "failure_attribution": "needs_context_decision",
+        }],
+    }
+    responses = {
+        "replay-runs": {
+            "1": {"DeepSeek": response_pass, "OpenAI": response_pass},
+            "2": {"DeepSeek": response_fail, "OpenAI": response_fail},
+        },
+    }
+    responses_path = tmp_path / "responses.json"
+    responses_path.write_text(json.dumps(responses, ensure_ascii=False),
+                              encoding="utf-8")
+    output = tmp_path / "out.json"
+    rc = capability_run.main([
+        "score", "--items", str(items_path),
+        "--hypotheses", str(hyps_path),
+        "--judge-responses", str(responses_path),
+        "--output", str(output),
+    ])
+    assert rc == 0
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    by_run = {row["run_index"]: row for row in payload["results"]}
+    assert by_run[1]["status"] == "pass"
+    assert by_run[2]["status"] == "fail"
+    entry = payload["summary"]["item_consistency"]["replay-runs"]
+    assert entry["evaluated_runs"] == 2
+    assert entry["passed_runs"] == 1
+    assert entry["failed_runs"] == 1
+    assert entry["consistent"] is False
+
+
+def test_transport_receives_explicit_run_index_when_supported():
+    item = _item()
+    seen = []
+
+    def transport(spec, _system, user, run_index=0):
+        seen.append(run_index)
+        return _judged_pass_transport(spec, _system, user)
+
+    result = score_item(item, "可见性的机制。", transport=transport, run_index=4)
+    assert result["status"] == "pass"
+    assert seen == [4, 4]
+
+
+def test_judge_fail_with_only_optional_fail_and_required_pass_is_judge_failure():
+    item = _item(rubric=[
+        _criterion("req", required=True),
+        _criterion("opt", description="Optional criterion.", required=False),
+    ])
+    raw = {
+        "verdict": "fail",
+        "criteria": [
+            {"criterion_id": "req", "verdict": "pass", "quote": "候选译文",
+             "quote_source": "target", "reason": "required passes"},
+            {"criterion_id": "opt", "verdict": "fail", "quote": "候选译文",
+             "quote_source": "target", "reason": "only optional fails"},
+        ],
+    }
+    parsed, errors = validate_judge_response(raw, item, "候选译文")
+    assert parsed is None
+    assert any("inconsistent_verdict" in error for error in errors)
+
+
+def test_judge_with_no_required_criteria_uses_all_criteria_for_consistency():
+    item = _item(rubric=[
+        _criterion("c1", required=False),
+        _criterion("c2", description="Second optional.", required=False),
+    ])
+    raw = {
+        "verdict": "pass",
+        "criteria": [
+            {"criterion_id": "c1", "verdict": "fail", "quote": "候选译文",
+             "quote_source": "target", "reason": "fails"},
+            {"criterion_id": "c2", "verdict": "pass", "quote": "候选译文",
+             "quote_source": "target", "reason": "passes"},
+        ],
+    }
+    parsed, errors = validate_judge_response(raw, item, "候选译文")
+    assert parsed is None
+    assert any("inconsistent_verdict" in error for error in errors)
+
+
+def test_forbidden_term_spanning_two_allowed_terms_is_not_exempt():
+    assertion = {
+        "id": "span-across", "type": "term_set",
+        "terms": [{"name": "pair", "allowed": ["甲乙", "丙丁"],
+                   "forbidden": ["乙丙"]}],
+    }
+    assert score_assertion(assertion, "甲乙丙丁")["passed"] is False
+    assert score_assertion(assertion, "甲乙")["passed"] is True
+
+
+def test_only_run_index_is_read_and_aliases_are_not_run_numbers(tmp_path):
+    path = tmp_path / "alias.jsonl"
+    rows = [
+        {"item_id": "alias-item", "run": 1, "hypothesis": "可见性。"},
+        {"item_id": "alias-item", "run": 2, "hypothesis": "可见性。"},
+    ]
+    path.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+                    encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate"):
+        load_hypotheses(path)
+    item = _item(id="alias-item")
+    with pytest.raises(ValueError, match="duplicate"):
+        score_items([item], {"alias-item": [
+            {"run": 1, "hypothesis": "可见性。"},
+            {"run": 2, "hypothesis": "可见性。"},
+        ]})
+    canonical = tmp_path / "canonical.jsonl"
+    canonical.write_text(json.dumps({
+        "item_id": "alias-item", "run_index": 5, "hypothesis": "可见性。",
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
+    loaded = load_hypotheses(canonical)
+    assert loaded["alias-item"]["run_index"] == 5
+
+
+def test_summary_has_single_canonical_keys_and_run_and_item_totals():
+    item = _item(id="one")
+    item2 = _item(id="two")
+    hypotheses = {
+        "one": [
+            {"hypothesis": "可见性。", "run_index": 1},
+            {"hypothesis": "可见性。", "run_index": 2},
+        ],
+        "two": [
+            {"hypothesis": "可见性。", "run_index": 1},
+            {"hypothesis": "可见性。", "run_index": 2},
+            {"hypothesis": "可见性。", "run_index": 3},
+        ],
+    }
+    summary = score_items([item, item2], hypotheses)["summary"]
+    assert "judged" not in summary
+    assert "per_item" not in summary
+    assert "items" not in summary
+    assert "two_judge" in summary
+    assert "item_consistency" in summary
+    assert summary["total"] == 5
+    assert summary["item_total"] == 2
+    assert summary["deterministic_only"]["total"] == 5
+    assert summary["item_consistency"]["one"]["run_count"] == 2
+    assert summary["item_consistency"]["two"]["run_count"] == 3
+    assert summary["item_consistency"]["one"]["evaluated_runs"] == 0
+    assert summary["item_consistency"]["one"]["deterministic_only_runs"] == 2
+    assert summary["item_consistency"]["one"]["complete"] is False

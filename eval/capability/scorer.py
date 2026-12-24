@@ -1,11 +1,11 @@
 """Combined capability item scorer: deterministic assertions + rubric judges."""
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from .contract import (
     CAPABILITY_KEYS, FAILURE_ATTRIBUTION_KEYS, FAILURE_ATTRIBUTIONS,
-    CapabilityItemError,
+    CapabilityItemError, hypothesis_runs, run_sort_key,
 )
 from .deterministic import score_deterministic
 from .judges import score_rubric
@@ -79,7 +79,8 @@ def score_item(item: Mapping[str, Any], hypothesis: str, *,
     use_judges = judge_specs is not None or transport is not None
     if rubric_items and use_judges:
         rubric = score_rubric(item, hypothesis_text,
-                              judge_specs=judge_specs, transport=transport)
+                              judge_specs=judge_specs, transport=transport,
+                              run_index=run_index)
     else:
         rubric = {
             "required": bool(rubric_items), "ran": False,
@@ -183,20 +184,21 @@ def _finish_bucket(bucket: Dict[str, Any]) -> Dict[str, Any]:
     return bucket
 
 
-def _run_sort_key(value: Any) -> Tuple[int, Any]:
-    return (0, value) if isinstance(value, int) and not isinstance(value, bool) else (1, str(value))
-
-
-def summarize_results(results: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
+def summarize_results(results: Iterable[Mapping[str, Any]],
+                      expected_runs: int = 3) -> Dict[str, Any]:
     """Aggregate results with separate two-judge and deterministic-only rates.
 
-    ``total`` counts every result row (including missing translations and
-    judge failures).  The top-level ``pass_rate`` covers only completed
-    two-judge evaluations; deterministic-only rows are summarized separately
-    under ``deterministic_only``.  Missing translations and judge failures are
-    counted in their own columns and excluded from the pass-rate denominator
-    and the four failure-attribution buckets.
+    ``total`` counts every result row/run (including missing translations,
+    judge failures and deterministic-only rows); ``item_total`` counts distinct
+    items.  The top-level ``pass_rate`` covers only completed two-judge
+    evaluations; deterministic-only rows are summarized separately under
+    ``deterministic_only``.  Missing translations, judge failures and
+    deterministic-only runs are listed separately per item and do not affect
+    the per-item pass/fail consistency calculation.
     """
+    if (isinstance(expected_runs, bool) or not isinstance(expected_runs, int)
+            or expected_runs < 1):
+        raise ValueError("expected_runs must be a positive integer")
     rows = [dict(result) for result in results]
     attribution_counts = {key: 0 for key in FAILURE_ATTRIBUTION_KEYS}
     capabilities: Dict[str, Dict[str, Any]] = {
@@ -248,40 +250,70 @@ def summarize_results(results: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
         by_item.setdefault(item_id, []).append(row)
     item_consistency: Dict[str, Dict[str, Any]] = {}
     for item_id, item_rows in by_item.items():
-        ordered = sorted(item_rows, key=lambda r: _run_sort_key(r.get("run_index", 0)))
-        passed_runs = sum(1 for row in ordered if row.get("passed"))
-        failed_runs = len(ordered) - passed_runs
-        verdicts = [bool(row.get("passed")) for row in ordered]
-        consistent = len(set(verdicts)) <= 1
-        item_consistency[item_id] = {
-            "run_count": len(ordered),
-            "complete": len(ordered) == 3,
-            "passed_runs": passed_runs,
-            "failed_runs": failed_runs,
-            "consistent": consistent,
-            "runs": [{
+        ordered = sorted(item_rows, key=lambda r: run_sort_key(r.get("run_index", 0)))
+        passed_runs = 0
+        failed_runs = 0
+        missing_item = 0
+        judge_failed_item = 0
+        deterministic_item = 0
+        run_rows: List[Dict[str, Any]] = []
+        for row in ordered:
+            missing = _is_missing_translation(row)
+            judge_failed = (not missing) and _is_judge_failed(row)
+            deterministic = (not missing) and (not judge_failed) and not _is_two_judge(row)
+            evaluated = not (missing or judge_failed or deterministic)
+            if missing:
+                missing_item += 1
+            elif judge_failed:
+                judge_failed_item += 1
+            elif deterministic:
+                deterministic_item += 1
+            elif row.get("passed"):
+                passed_runs += 1
+            else:
+                failed_runs += 1
+            run_rows.append({
                 "run_index": row.get("run_index", 0),
                 "passed": bool(row.get("passed")),
                 "status": str(row.get("status") or ""),
                 "failure_attribution": str(row.get("failure_attribution") or ""),
-            } for row in ordered],
+                "evaluated": evaluated,
+            })
+        evaluated_runs = passed_runs + failed_runs
+        if evaluated_runs:
+            verdicts = [run["passed"] for run in run_rows if run["evaluated"]]
+            consistent: Any = len(set(verdicts)) <= 1
+        else:
+            consistent = None
+        item_consistency[item_id] = {
+            "run_count": len(ordered),
+            "evaluated_runs": evaluated_runs,
+            "expected_runs": expected_runs,
+            "complete": evaluated_runs >= expected_runs,
+            "passed_runs": passed_runs,
+            "failed_runs": failed_runs,
+            "consistent": consistent,
+            "missing_translations": missing_item,
+            "judge_failures": judge_failed_item,
+            "deterministic_only_runs": deterministic_item,
+            "excluded_runs": missing_item + judge_failed_item + deterministic_item,
+            "runs": run_rows,
         }
     inconsistent_items = [
         item_id for item_id, entry in item_consistency.items()
-        if not entry["consistent"]
+        if entry["consistent"] is False
     ]
 
     total = len(rows)
     summary: Dict[str, Any] = {
         "total": total,
+        "item_total": len(by_item),
         "passed": two_judge["passed"],
         "failed": two_judge["failed"],
         "pass_rate": two_judge["pass_rate"],
         "evaluated": two_judge["total"],
         "two_judge": dict(two_judge),
-        "judged": dict(two_judge),
         "deterministic_only": dict(deterministic_only),
-        "deterministic_only_pass_rate": deterministic_only["pass_rate"],
         "judge_failures": judge_failure_count,
         "missing_translations": missing_count,
         "excluded_from_pass_rate": judge_failure_count + missing_count,
@@ -289,71 +321,9 @@ def summarize_results(results: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
         "failure_attributions": attribution_counts,
         "failure_attribution_labels": dict(FAILURE_ATTRIBUTIONS),
         "item_consistency": item_consistency,
-        "per_item": item_consistency,
-        "items": item_consistency,
         "inconsistent_items": inconsistent_items,
     }
     return summary
-
-
-def _run_index_from_mapping(row: Mapping[str, Any]) -> Any:
-    for key in ("run_index", "run", "run_id", "run_number", "repeat", "attempt"):
-        if key in row and row[key] not in (None, ""):
-            value = row[key]
-            if isinstance(value, bool):
-                raise CapabilityItemError(
-                    "run_index must be a non-negative number or non-empty string")
-            return value
-    return 0
-
-
-def _normalise_runs(entry: Any, item_id: str) -> List[Dict[str, Any]]:
-    if entry is None:
-        return []
-    raw: List[Any]
-    default_group = ""
-    if isinstance(entry, str):
-        raw = [entry]
-    elif isinstance(entry, Mapping):
-        if "runs" in entry and isinstance(entry["runs"], list):
-            raw = list(entry["runs"])
-            default_group = str(entry.get("group") or "")
-        else:
-            raw = [entry]
-    elif isinstance(entry, (list, tuple)):
-        raw = list(entry)
-    else:
-        raise CapabilityItemError(
-            f"hypothesis entry for item {item_id!r} must be an object, string, or list")
-    runs: List[Dict[str, Any]] = []
-    for position, item in enumerate(raw):
-        if isinstance(item, str):
-            candidate: Mapping[str, Any] = {"hypothesis": item}
-        elif isinstance(item, Mapping):
-            candidate = item
-        else:
-            raise CapabilityItemError(
-                f"hypothesis run {position} for item {item_id!r} must be an object or string")
-        hypothesis = candidate.get("hypothesis")
-        if hypothesis is None:
-            hypothesis = ""
-        if not isinstance(hypothesis, str):
-            raise CapabilityItemError(
-                f"hypothesis for item {item_id!r} must be a string")
-        runs.append({
-            "hypothesis": hypothesis,
-            "run_index": _run_index_from_mapping(candidate),
-            "group": str(candidate.get("group") or default_group or ""),
-        })
-    seen: set[str] = set()
-    for run in runs:
-        key = str(run["run_index"])
-        if key in seen:
-            raise CapabilityItemError(
-                f"duplicate hypothesis for item {item_id!r} run {run['run_index']!r}")
-        seen.add(key)
-    runs.sort(key=lambda run: _run_sort_key(run["run_index"]))
-    return runs
 
 
 def _hypotheses_lookup(hypotheses: Any) -> Mapping[str, Any]:
@@ -380,14 +350,15 @@ def _hypotheses_lookup(hypotheses: Any) -> Mapping[str, Any]:
 def score_items(items: Sequence[Mapping[str, Any]],
                 hypotheses: Mapping[str, Any], *,
                 judge_specs: Optional[Sequence[Mapping[str, str]]] = None,
-                transport: Any = None) -> Dict[str, Any]:
+                transport: Any = None,
+                expected_runs: int = 3) -> Dict[str, Any]:
     """Score every item/run and return per-run rows plus the summary."""
     rows: List[Dict[str, Any]] = []
     lookup = _hypotheses_lookup(hypotheses)
     for item in items:
         item_id = str(item.get("id") or "")
         entry = lookup.get(item_id)
-        runs = _normalise_runs(entry, item_id)
+        runs = hypothesis_runs(entry, item_id)
         if not runs:
             runs = [{"hypothesis": "", "run_index": 0, "group": ""}]
         for run in runs:
@@ -396,4 +367,5 @@ def score_items(items: Sequence[Mapping[str, Any]],
                 judge_specs=judge_specs, transport=transport,
                 group=str(run.get("group") or ""),
                 run_index=run.get("run_index", 0)))
-    return {"results": rows, "summary": summarize_results(rows)}
+    return {"results": rows,
+            "summary": summarize_results(rows, expected_runs=expected_runs)}

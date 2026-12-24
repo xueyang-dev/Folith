@@ -74,19 +74,13 @@ def _matches_term(term: Mapping[str, Any], hypothesis: str) -> Dict[str, Any]:
         if spans:
             hits.append(item)
             allowed_spans.extend(spans)
-    merged: List[tuple[int, int]] = []
-    for start, end in sorted(allowed_spans):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
     bad: List[str] = []
     for item in forbidden:
         spans = _find_spans(hypothesis, item)
         outside = [
             span for span in spans
             if not any(start <= span[0] and span[1] <= end
-                       for start, end in merged)
+                       for start, end in allowed_spans)
         ]
         if outside:
             bad.append(item)

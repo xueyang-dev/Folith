@@ -56,28 +56,47 @@ def _replay_transport(responses: Mapping[str, Mapping[str, Any]],
             else:
                 hypothesis = run or ""
                 run_index = 0
-            lookup[(str(item.get("source") or ""), str(hypothesis))] = (
-                item_id, run_index)
+            lookup[(
+                str(item.get("source") or ""),
+                str(hypothesis),
+                str(run_index),
+            )] = item_id
 
-    def transport(spec, _system: str, user: str):
-        payload = json.loads(user)
-        found = lookup.get((str(payload.get("source") or ""),
-                            str(payload.get("hypothesis") or "")))
-        if found is None:
-            raise KeyError("no matching item for judge replay")
-        item_id, run_index = found
-        rows = responses.get(item_id)
+    def _vendor_response(rows: Any, spec: Mapping[str, str]) -> Any:
         if not isinstance(rows, Mapping):
-            raise KeyError(f"no judge responses for {item_id!r}")
+            return None
         for key in (spec.get("judge_id"), spec.get("vendor")):
             if key and key in rows:
                 return rows[key]
+        return None
+
+    def transport(spec, _system: str, user: str, run_index: Any = 0):
+        payload = json.loads(user)
+        item_id = lookup.get((
+            str(payload.get("source") or ""),
+            str(payload.get("hypothesis") or ""),
+            str(run_index),
+        ))
+        if item_id is None:
+            raise KeyError("no matching item/run for judge replay")
+        rows = None
+        for key in (item_id, f"{item_id}#{run_index}", f"{item_id}:{run_index}"):
+            candidate = responses.get(key)
+            if isinstance(candidate, Mapping):
+                rows = candidate
+                break
+        if not isinstance(rows, Mapping):
+            raise KeyError(f"no judge responses for {item_id!r} run {run_index!r}")
+        direct = _vendor_response(rows, spec)
+        if direct is not None:
+            return direct
         nested = rows.get(str(run_index))
-        if isinstance(nested, Mapping):
-            for key in (spec.get("judge_id"), spec.get("vendor")):
-                if key and key in nested:
-                    return nested[key]
-        raise KeyError(f"no response for judge {spec.get('judge_id')!r} on {item_id!r}")
+        nested_response = _vendor_response(nested, spec)
+        if nested_response is not None:
+            return nested_response
+        raise KeyError(
+            f"no response for judge {spec.get('judge_id')!r} on {item_id!r} "
+            f"run {run_index!r}")
     return transport
 
 
@@ -99,6 +118,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     score.add_argument("--items", required=True)
     score.add_argument("--hypotheses", required=True)
     score.add_argument("--judge-responses", default=None)
+    score.add_argument("--expected-runs", type=int, default=3)
     score.add_argument("--output", default=None)
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
@@ -123,7 +143,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             judge_specs = list(DEFAULT_JUDGE_SPECS)
             transport = _replay_transport(responses, items, hypotheses)
         scored = score_items(items, hypotheses, judge_specs=judge_specs,
-                             transport=transport)
+                             transport=transport,
+                             expected_runs=args.expected_runs)
         _emit(scored, args.output)
         return 0
     except (CapabilityItemError, ValueError, OSError, KeyError, json.JSONDecodeError) as exc:

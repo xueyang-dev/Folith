@@ -10,6 +10,7 @@ the cited text.
 """
 from __future__ import annotations
 
+import inspect
 import json
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -192,20 +193,22 @@ def validate_judge_response(raw: Any, item: Mapping[str, Any],
     missing = sorted(required_ids - seen)
     if missing:
         errors.append("missing_required_criteria: " + ", ".join(missing))
-    failed_required = sorted({
+    governing_ids = required_ids or {
+        str(row.get("criterion_id")) for row in (item.get("rubric") or [])
+        if isinstance(row, Mapping) and row.get("criterion_id")
+    }
+    failed_governing = sorted({
         row["criterion_id"] for row in criteria
-        if row["verdict"] == "fail" and row["criterion_id"] in required_ids
+        if row["verdict"] == "fail" and row["criterion_id"] in governing_ids
     })
-    failed_any = sorted({
-        row["criterion_id"] for row in criteria if row["verdict"] == "fail"
-    })
-    if verdict == "pass" and failed_required:
+    if verdict == "pass" and failed_governing:
         errors.append(
             "inconsistent_verdict: overall pass contradicts failed required "
-            "criteria: " + ", ".join(failed_required))
-    elif verdict == "fail" and not failed_any:
+            "criteria: " + ", ".join(failed_governing))
+    elif verdict == "fail" and not failed_governing:
         errors.append(
-            "inconsistent_verdict: overall fail contradicts all criteria passing")
+            "inconsistent_verdict: overall fail contradicts required criteria "
+            "passing (and all criteria when there are no required criteria)")
     score = _optional_score(raw.get("score"), errors)
     if errors:
         return None, errors
@@ -251,8 +254,23 @@ def _optional_score(value: Any, errors: List[str]) -> Optional[float]:
 Transport = Callable[[Mapping[str, str], str, str], Any]
 
 
+def _call_transport(transport: Transport, spec: Mapping[str, str],
+                    system_prompt: str, user_prompt: str, run_index: Any) -> Any:
+    """Pass run_index explicitly when the transport accepts it."""
+    try:
+        params = inspect.signature(transport).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "run_index" in params or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD
+            for param in params.values()):
+        return transport(spec, system_prompt, user_prompt, run_index=run_index)
+    return transport(spec, system_prompt, user_prompt)
+
+
 def score_judge(spec: Mapping[str, str], item: Mapping[str, Any], hypothesis: str,
-                transport: Optional[Transport]) -> Dict[str, Any]:
+                transport: Optional[Transport], *,
+                run_index: Any = 0) -> Dict[str, Any]:
     """Call one judge and validate its structured response; never raise."""
     base = {
         "judge_id": spec["judge_id"],
@@ -266,7 +284,8 @@ def score_judge(spec: Mapping[str, str], item: Mapping[str, Any], hypothesis: st
                 "failure_attribution": ""}
     system_prompt, user_prompt = build_judge_prompt(item, hypothesis)
     try:
-        raw = transport(spec, system_prompt, user_prompt)
+        raw = _call_transport(transport, spec, system_prompt, user_prompt,
+                              run_index)
     except Exception as exc:  # noqa: BLE001 - a failed judge is recorded, not fatal
         return {**base, "status": "error", "verdict": "",
                 "errors": [f"judge_call_failed: {type(exc).__name__}: {exc}"],
@@ -286,11 +305,13 @@ def score_judge(spec: Mapping[str, str], item: Mapping[str, Any], hypothesis: st
 
 def score_rubric(item: Mapping[str, Any], hypothesis: str, *,
                  judge_specs: Optional[Sequence[Mapping[str, str]]] = None,
-                 transport: Optional[Transport] = None) -> Dict[str, Any]:
+                 transport: Optional[Transport] = None,
+                 run_index: Any = 0) -> Dict[str, Any]:
     """Run both different-vendor judges and aggregate conservatively."""
     specs = validate_judge_specs(DEFAULT_JUDGE_SPECS if judge_specs is None
                                  else judge_specs)
-    judges = [score_judge(spec, item, hypothesis, transport) for spec in specs]
+    judges = [score_judge(spec, item, hypothesis, transport,
+                          run_index=run_index) for spec in specs]
     errors = [judge for judge in judges if judge["status"] == "error"]
     if any(judge["status"] == "error" for judge in judges):
         passed = False
