@@ -1652,6 +1652,16 @@ def test_half_imported_task_gets_its_source_back(tmp_path, command):
     assert source.read_bytes() == book.read_bytes()
 
 
+def test_resume_of_a_half_imported_task_says_how_to_recover(tmp_path):
+    with _gateway(tmp_path) as (url, _log_path):
+        data_dir, _book, job_id, _batch_id = _batch_killed_during_import(
+            tmp_path, url, 2)
+        _make_half_imported(data_dir, job_id)
+        result = _run_cli(
+            ["resume", job_id, "--json", "--data-dir", str(data_dir)], data_dir)
+    assert "folith run 原文件" in _json(result)["error"]["hint"]
+
+
 def test_half_imported_task_refuses_a_changed_source(tmp_path):
     with _gateway(tmp_path) as (url, log_path):
         data_dir, book, job_id, batch_id = _batch_killed_during_import(

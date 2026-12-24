@@ -1120,7 +1120,11 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
     try:
         resume_job_command(job_id, sources)
     except ApplicationError as exc:
-        raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
+        half = not (state.get("p1_done") or state.get("source_paras")
+                    or core.load_source(job_id))
+        hint = ("用 folith run 原文件 重新运行即可恢复。" if half
+                else "查看任务状态或在桌面端打开任务。")
+        raise _fail("execution_failed", str(exc), hint=hint,
                     next_command=status_command(job_id, resolved)) from exc
     return _wait(job_id, resolved, on_started, reused=True,
                  on_progress=on_progress, connection=connection)
