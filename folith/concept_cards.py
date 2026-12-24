@@ -263,6 +263,50 @@ def normalize_concept_decisions(raw: Any) -> Dict[str, Any]:
     return decisions
 
 
+# 旧版本（0.9.1）归一化时会丢掉卡片里它不认识的字段，但保留未知的顶层键。
+# 整份保存时另存一份顶层副本，读盘时补回；副本只用于恢复，不参与任何判断。
+_BACKUP_KEY = "concept_decisions_backup"
+_BACKUP_FIELDS = ("contextual_variants", "rejected_alternatives", "related_terms",
+                  "scope_note", "evidence_anchors", "status")
+
+
+def restore_decisions_from_backup(decisions: Dict[str, Any], backup: Any) -> Dict[str, Any]:
+    """按 ``decided_at`` 补回旧版本丢掉的字段；旧版里做过的新决定保持原样。"""
+    saved = backup.get("cards") if isinstance(backup, dict) else None
+    for copy in (saved or {}).values():
+        if not isinstance(copy, dict) or not copy.get("decided_at"):
+            continue
+        members = set(copy.get("member_keys") or [])
+        for card in decisions["cards"].values():
+            # 旧版拆分卡片会换卡片 ID、成员变少，decided_at 不变。
+            if card["decided_at"] != copy["decided_at"] \
+                    or not set(card["member_keys"]) <= members:
+                continue
+            # 分译只在卡片仍是「保留变体」时补回。
+            contextual_ok = card["keep_variants"] and not card["preferred_target"]
+            for field in _BACKUP_FIELDS:
+                if field in copy and field not in card \
+                        and (field != "contextual_variants" or contextual_ok):
+                    card[field] = copy[field]
+    return decisions
+
+
+def refresh_decisions_backup(state: Dict[str, Any]) -> None:
+    """整份保存前按当前决策重建副本；没有新字段的任务不写这个键。"""
+    decisions = state.get("concept_decisions")
+    cards = decisions.get("cards") if isinstance(decisions, dict) else None
+    saved = {}
+    for key, card in (cards or {}).items():
+        fields = {field: card[field] for field in _BACKUP_FIELDS if field in card}
+        if fields:
+            saved[key] = {"decided_at": card.get("decided_at", ""),
+                          "member_keys": list(card.get("member_keys") or []), **fields}
+    if saved:
+        state[_BACKUP_KEY] = {"cards": saved}
+    else:
+        state.pop(_BACKUP_KEY, None)
+
+
 def card_id(member_keys: Sequence[str]) -> str:
     """概念身份：member casefold 键集合的哈希。继承按键交集，不靠它精确命中。"""
     digest = hashlib.sha1()

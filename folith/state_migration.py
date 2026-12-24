@@ -259,8 +259,9 @@ def migrate_state(state: Any) -> Dict[str, Any]:
         terminology_variants.normalize_variant_decisions(
             out.get("terminology_variant_decisions"))
     from . import concept_cards
-    out["concept_decisions"] = concept_cards.normalize_concept_decisions(
-        out.get("concept_decisions"))
+    out["concept_decisions"] = concept_cards.restore_decisions_from_backup(
+        concept_cards.normalize_concept_decisions(out.get("concept_decisions")),
+        out.get("concept_decisions_backup"))
     from . import book_bible_approval_state
     book_bible_approval_state.normalize_state_book_bible_approval(out)
 
