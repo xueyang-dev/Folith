@@ -118,6 +118,8 @@ RISK_TESTS = (
     # Batch records, the batch lock and the usage counter are replaced and
     # locked across processes; both lost counts only ever showed up on Windows.
     "batch_run_test", "usage_caps_test", "cli_usage_caps_test",
+    # Task ID validation guards CLI/operations/MCP against path escapes.
+    "job_id_validation",
 )
 
 #: 没有映射到具体风险测试的改动跑的固定小冒烟（Windows 上实测合计约 193s，

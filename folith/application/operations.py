@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from folith import operation_log as _journal
 from folith.application.commands import ApplicationError
+from folith.job_ids import require_job_id
 
 PERMISSION_READ_ONLY = _journal.PERMISSION_READ_ONLY
 PERMISSION_WRITE_CANDIDATE = _journal.PERMISSION_WRITE_CANDIDATE
@@ -311,6 +312,7 @@ def lookup_task_terms(job_id: str, state: Optional[Mapping[str, Any]] = None, *,
                       count_occurrences: bool = True,
                       source: str = SOURCE_GUI) -> Dict[str, Any]:
     """Read-only task glossary view (Qt terms panel)."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_LOOKUP_TERMS, source=source)
     from folith.application import workspace as _workspace  # noqa: PLC0415
 
@@ -347,6 +349,7 @@ def lookup_segment_tm(job_id: str, index: int,
                       state: Optional[Mapping[str, Any]] = None, *,
                       source: str = SOURCE_GUI) -> List[Dict[str, Any]]:
     """Read-only translation-memory suggestions for one segment."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_LOOKUP_TM, source=source)
     from folith.application import workspace as _workspace  # noqa: PLC0415
 
@@ -357,6 +360,7 @@ def read_segments(job_id: str, data_dir: Any, *, range_spec: Optional[str] = Non
                   fields: Optional[str] = None,
                   source: str = SOURCE_CLI) -> Dict[str, Any]:
     """Read-only segment projection for the CLI (``folith segments``)."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_READ_SEGMENTS, source=source)
     from folith.application import cli_review  # noqa: PLC0415
 
@@ -367,6 +371,7 @@ def read_segments(job_id: str, data_dir: Any, *, range_spec: Optional[str] = Non
 def read_segment_rows(job_id: str, state: Optional[Mapping[str, Any]] = None, *,
                       source: str = SOURCE_GUI) -> List[Any]:
     """Read-only workbench segment rows for Qt."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_READ_SEGMENTS, source=source)
     from folith.application import workspace as _workspace  # noqa: PLC0415
 
@@ -376,6 +381,7 @@ def read_segment_rows(job_id: str, state: Optional[Mapping[str, Any]] = None, *,
 def read_status(job_id: str, data_dir: Any, *,
                 source: str = SOURCE_CLI) -> Dict[str, Any]:
     """Read-only compact task status projection for the CLI."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_READ_STATUS, source=source)
     from folith.application import inspection  # noqa: PLC0415
 
@@ -385,6 +391,7 @@ def read_status(job_id: str, data_dir: Any, *,
 def read_task_runtime(job_id: str, state: Optional[Mapping[str, Any]] = None, *,
                       source: str = SOURCE_GUI) -> Dict[str, Any]:
     """Read-only canonical runtime view for Qt."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_READ_STATUS, source=source)
     from folith.application import read_models  # noqa: PLC0415
 
@@ -395,6 +402,7 @@ def read_available_actions(job_id: str,
                            state: Optional[Mapping[str, Any]] = None, *,
                            source: str = SOURCE_GUI) -> tuple[str, ...]:
     """Read-only canonical action policy for one task."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_READ_STATUS, source=source)
     from folith.application import read_models  # noqa: PLC0415
 
@@ -405,6 +413,8 @@ def consistency_repair_suggestions(job_id: Any = "",
                                     state: Optional[Mapping[str, Any]] = None, *,
                                     source: str = SOURCE_GUI) -> List[Dict[str, Any]]:
     """Read-only targeted consistency repair suggestions (#794)."""
+    if not isinstance(job_id, Mapping):
+        job_id = require_job_id(job_id)
     authorize_operation(OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS, source=source)
     current = state
     if isinstance(job_id, Mapping) and current is None:
@@ -419,6 +429,8 @@ def preview_consistency_repair(job_id: Any, repair_id: str = "", *,
                                state: Optional[Mapping[str, Any]] = None,
                                source: str = SOURCE_GUI) -> Dict[str, Any]:
     """Read-only live preview of one suggestion; stale ids raise ``ValueError``."""
+    if not isinstance(job_id, Mapping):
+        job_id = require_job_id(job_id)
     authorize_operation(OPERATION_PREVIEW_CONSISTENCY_REPAIR, source=source)
     current = state
     if isinstance(job_id, Mapping) and current is None:
@@ -434,6 +446,8 @@ def consistency_report(job_id: Any = "",
                        state: Optional[Mapping[str, Any]] = None, *,
                        source: str = SOURCE_GUI) -> Dict[str, Any]:
     """Read-only whole-book consistency report (#479)."""
+    if not isinstance(job_id, Mapping):
+        job_id = require_job_id(job_id)
     authorize_operation(OPERATION_CONSISTENCY_REPORT, source=source)
     current = state
     resolved_job = str(job_id or "") if not isinstance(job_id, Mapping) else ""
@@ -484,6 +498,7 @@ def record_candidate_operation(state: Dict[str, Any], *, job_id: str,
     ``submit_candidates``.  ``core.save_job_state`` flushes it to the sidecar
     after the snapshot commits.
     """
+    job_id = require_job_id(job_id)
     return _journal.append_operation(
         state,
         operation=operation,
@@ -515,6 +530,7 @@ def submit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
     when at least one candidate was created; rejected-only or empty batches
     leave the journal untouched.
     """
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_SUBMIT_CANDIDATES, source=source)
     metadata = {
         "operation": str(operation or "stage_candidates"),
@@ -545,6 +561,7 @@ def submit_changeset(job_id: str, data_dir: Any, changes_path: Any = None, *,
     ``changes``): a list of change objects, a JSON array/object string, JSON
     Lines text, or a single change mapping.
     """
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_SUBMIT_CANDIDATES, source=source)
     from folith.application import cli_propose as _propose  # noqa: PLC0415
 
@@ -565,6 +582,7 @@ def apply_consistency_repair(job_id: str, preview: Mapping[str, Any],
     caller must carry explicit human confirmation.  The core re-derives and
     compares the whole preview under the task lock before writing anything.
     """
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_APPLY_CONSISTENCY_REPAIR, source=source,
                         confirmed=confirmed)
     repair_id = str((preview or {}).get("repair_id") or "")
@@ -598,6 +616,7 @@ def apply_book_bible_ripple(
     explicit human confirmation is required and model actors are rejected
     through the shared Book Bible guard before the engine transaction runs.
     """
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_APPLY_BOOK_BIBLE_RIPPLE, source=source,
                         actor=actor, confirmed=confirmed)
     from folith import book_bible_guard as _guard
@@ -662,6 +681,7 @@ def submit_book_bible_approval(
     actor_type: str = "",
 ) -> Dict[str, Any]:
     """Submit proposals as a pending Book Bible approval work order."""
+    job_id = require_job_id(job_id)
     if actor_type:
         from folith import book_bible_guard as _guard  # noqa: PLC0415
         if _guard.is_model_actor(actor, actor_type) or (
@@ -694,6 +714,7 @@ def approve_book_bible_approval(
     actor_type: str = "",
 ) -> Dict[str, Any]:
     """Approve a pending Book Bible work order (human confirmation required)."""
+    job_id = require_job_id(job_id)
     if actor_type:
         from folith import book_bible_guard as _guard  # noqa: PLC0415
         if _guard.is_model_actor(actor, actor_type) or (
@@ -725,6 +746,7 @@ def reject_book_bible_approval(
     actor_type: str = "",
 ) -> Dict[str, Any]:
     """Reject a pending Book Bible work order (human confirmation required)."""
+    job_id = require_job_id(job_id)
     if actor_type:
         from folith import book_bible_guard as _guard  # noqa: PLC0415
         if _guard.is_model_actor(actor, actor_type) or (
@@ -754,6 +776,7 @@ def start_task(job_id: str, values: Any, *, filename: Optional[str] = None,
                confirmed: bool = False,
                source: str = SOURCE_GUI) -> bool:
     """Start a new task or resume one from its saved source."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_START_TASK, source=source, confirmed=confirmed)
     from folith.application import commands as _commands  # noqa: PLC0415
 
@@ -765,6 +788,7 @@ def start_task(job_id: str, values: Any, *, filename: Optional[str] = None,
 def continue_task(job_id: str, values: Any = None, *, confirmed: bool = False,
                   source: str = SOURCE_GUI) -> bool:
     """Continue a paused task (possibly restarting its worker connection)."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_START_TASK, source=source, confirmed=confirmed)
     from folith.application import commands as _commands  # noqa: PLC0415
 
@@ -774,6 +798,7 @@ def continue_task(job_id: str, values: Any = None, *, confirmed: bool = False,
 def pause_task(job_id: str, *, confirmed: bool = False,
                source: str = SOURCE_GUI) -> bool:
     """Ask a running task's worker to pause after the current operation."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_PAUSE_TASK, source=source, confirmed=confirmed)
     from folith.application import commands as _commands  # noqa: PLC0415
 
@@ -786,6 +811,7 @@ def export_delivery(job_id: str, data_dir: Any, *, working: bool = False,
                     confirmed: bool = False,
                     source: str = SOURCE_CLI) -> Dict[str, Any]:
     """CLI export of a working copy or frozen delivery snapshot."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_EXPORT_DELIVERY, source=source,
                         confirmed=confirmed)
     from folith.application import cli_run as _cli_run  # noqa: PLC0415
@@ -804,6 +830,7 @@ def export_review_copy(job_id: str, data_dir: Any, *, export_dir: Any,
     renamed into a new unique subfolder only after every file is complete, so
     failures or an interrupted caller never leave a half-written folder.
     """
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_EXPORT_REVIEW_COPY, source=source)
     from folith.application import cli_run as _cli_run  # noqa: PLC0415
 
@@ -906,6 +933,7 @@ def export_working_assets(job_id: str, destination: Any, config: Any = None, *,
                           overwrite: bool = False, confirmed: bool = False,
                           source: str = SOURCE_GUI) -> List[Any]:
     """Qt export of the currently configured working deliverables."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_EXPORT_DELIVERY, source=source,
                         confirmed=confirmed)
     from folith.application import workspace as _workspace  # noqa: PLC0415
@@ -918,6 +946,7 @@ def save_delivery_assets(job_id: str, version: int, destination: Any, *,
                          overwrite: bool = False, confirmed: bool = False,
                          source: str = SOURCE_GUI) -> List[Any]:
     """Qt save of all files in one frozen delivery snapshot."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_EXPORT_DELIVERY, source=source,
                         confirmed=confirmed)
     from folith.application import workspace as _workspace  # noqa: PLC0415
@@ -930,6 +959,7 @@ def save_delivery_archive(job_id: str, version: int, destination: Any, *,
                           confirmed: bool = False,
                           source: str = SOURCE_GUI) -> Any:
     """Qt save of one frozen delivery snapshot as a ZIP archive."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_EXPORT_DELIVERY, source=source,
                         confirmed=confirmed)
     from folith.application import workspace as _workspace  # noqa: PLC0415
@@ -942,6 +972,7 @@ def save_delivery_asset_copy(job_id: str, version: int, name: str,
                              confirmed: bool = False,
                              source: str = SOURCE_GUI) -> Any:
     """Qt save-as of one file from a frozen delivery snapshot."""
+    job_id = require_job_id(job_id)
     authorize_operation(OPERATION_EXPORT_DELIVERY, source=source,
                         confirmed=confirmed)
     from folith.application import workspace as _workspace  # noqa: PLC0415
@@ -958,6 +989,8 @@ def operation_log_entries(state: Any, *, source: str = "",
                           operation: str = "", job_id: Any = "",
                           output_dir: Any = None) -> List[Dict[str, Any]]:
     """Read-only view of a task's operation log (future ``folith log`` base)."""
+    if job_id not in ("", None):
+        job_id = require_job_id(job_id)
     return _journal.operation_entries(
         state, source=source, operation=operation, job_id=job_id,
         output_dir=output_dir)

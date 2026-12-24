@@ -17,6 +17,7 @@ from folith.application.cli_run import CliCommandError
 from folith.application.commands import JobNotFoundError
 from folith.application.inspection import _load_state, pin_data_dir
 from folith.application.read_models import get_job
+from folith.job_ids import require_job_id
 
 
 def _fail(code: str, message: str, **kw: Any) -> CliCommandError:
@@ -175,9 +176,9 @@ def _manifest_for_version(root: Path, job_id: str, version: Any
 def snapshots_view(job_id: str, data_dir: Path, *,
                    version: Optional[int] = None) -> Dict[str, Any]:
     """List frozen delivery snapshots for one task, or project one version."""
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
-    job_id = str(job_id or "").strip()
-    if not job_id or get_job(job_id, output_dir=resolved) is None:
+    if get_job(job_id, output_dir=resolved) is None:
         raise JobNotFoundError(f"任务 {job_id} 不存在。")
     core = _core()
     root = core.job_dir(job_id)

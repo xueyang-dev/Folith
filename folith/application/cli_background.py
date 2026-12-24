@@ -51,6 +51,7 @@ from folith.application.inspection import job_status_view, pin_data_dir
 from folith.application.job_config import DEFAULT_TARGET_LANG
 from folith.application.read_models import get_job
 from folith.application.settings import SettingsSources
+from folith.job_ids import require_job_id
 from folith.command_line import (
     connections_command, doctor_command, jobs_command, status_command,
 )
@@ -526,8 +527,8 @@ def _invalid_operation(job_id: str, view: Mapping[str, Any], *,
 
 
 def _prepare_control(job_id: str, data_dir: Path) -> tuple[str, Path, Dict[str, Any]]:
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
-    job_id = str(job_id or "").strip()
     if get_job(job_id, output_dir=resolved) is None:
         raise _fail("job_not_found", f"任务 {job_id} 不存在。",
                     hint="用 folith jobs --json 找回任务 ID。",
@@ -541,6 +542,7 @@ def pause_job_command(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Request pause for a running worker; illegal states return a stable error."""
     from folith.application.commands import pause_job as pause_command  # noqa: PLC0415
 
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, resolved, view = _prepare_control(job_id, resolved)
     actions = list((view.get("runtime") or {}).get("available_actions") or [])
@@ -557,6 +559,7 @@ def cancel_job_command(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Request cancellation; completed/failed tasks are rejected explicitly."""
     from folith.application.commands import cancel_job as cancel_command  # noqa: PLC0415
 
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, resolved, view = _prepare_control(job_id, resolved)
     actions = list((view.get("runtime") or {}).get("available_actions") or [])
@@ -584,6 +587,7 @@ def retry_job_command(
     from folith.application.commands import retry_job as retry_command  # noqa: PLC0415
 
     max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, resolved, view = _prepare_control(job_id, resolved)
     core = _core()

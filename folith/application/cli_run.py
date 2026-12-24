@@ -30,6 +30,7 @@ from folith.application.settings import (
 )
 from folith.application.task_setup import STRATEGY_PRESETS, batch_params
 from folith.application.working_export import working_export_plan
+from folith.job_ids import require_job_id
 from folith.command_line import (
     connections_command, doctor_command, export_command, jobs_command,
     resume_command, schema_command, show_command, status_command,
@@ -1027,8 +1028,8 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
                on_started: Optional[Callable[[str, bool], None]] = None,
                on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
+    job_id = require_job_id(job_id)
     resolved, core = pin_data_dir(data_dir), _core()
-    job_id = str(job_id or "").strip()
     summary, state = get_job(job_id, output_dir=resolved), (core.load_job_state(job_id) if job_id else None)
     if summary is None or not isinstance(state, Mapping):
         raise _fail("job_not_found", f"任务 {job_id} 不存在。", hint="用 folith jobs --json 找回任务 ID。",
@@ -1396,9 +1397,9 @@ def _export_job_impl(job_id: str, data_dir: Path, *, working: bool = False,
                      snapshot: Optional[int] = None, output_dir: str,
                      dry_run: bool = False,
                      formats: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    job_id = require_job_id(job_id)
     resolved, core = pin_data_dir(data_dir), _core()
     from folith.store_lock import StoreLockTimeout  # noqa: PLC0415
-    job_id = str(job_id or "").strip()
     schema_recovery = schema_command("export", resolved)
     if bool(working) == (snapshot is not None):
         raise _fail("invalid_arguments", "必须且只能指定 --working 或 --snapshot N。",
