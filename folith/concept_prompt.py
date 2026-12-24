@@ -22,16 +22,20 @@ def matches(decision: Any, segments: Sequence[tuple]) -> List[Dict[str, Any]]:
 
 
 def line(entry: Dict[str, Any]) -> str:
-    """一个概念的提示词行，不含 ``- 词形`` 前缀。"""
+    """一个概念的提示词行，不含 ``- 词形`` 前缀。
+
+    段落靠原文里的线索指认，不靠序号：拆批、缺段补译和修复时序号会变。
+    """
     single: Dict[str, List[str]] = {}
     unclear = False
     for hit in entry.get("concept_matches") or []:
         if hit.get("status") == "matched":
-            single.setdefault(hit["variant"], []).append(str(int(hit["segment_id"]) + 1))
+            cues = single.setdefault(hit["variant"], [])
+            cues.extend(cue for cue in hit.get("cues") or [] if cue not in cues)
         else:
             unclear = True
-    parts = [f"第 {'、'.join(numbers)} 段倾向用「{target}」"
-             for target, numbers in single.items()]
+    parts = [f"原文含「{'、'.join(cues)}」的段落倾向用「{target}」"
+             for target, cues in single.items()]
     if unclear or not parts:
         choices = []
         for variant in entry.get("concept_contextual") or []:

@@ -1,10 +1,14 @@
 """分译条件写进提示词（#976）：单一命中说倾向，其余列全部；没有分译条件时逐字节不变。"""
+import json
 import logging
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+import pytest  # noqa: E402
 
 import core  # noqa: E402
 from folith import concept_prompt, terminology  # noqa: E402
@@ -58,7 +62,9 @@ def test_without_contextual_variants_every_path_is_byte_identical():
 
 def test_single_hit_states_a_preference_and_never_locks():
     block, _selected, injected = _batch(SOURCES[:2], [_entry()], _decisions())
-    assert "第 1 段倾向用「河岸」" in block and "第 2 段倾向用「银行」" in block
+    assert "原文含「river」的段落倾向用「河岸」" in block
+    assert "原文含「money、lent」的段落倾向用「银行」" in block or \
+        "原文含「lent、money」的段落倾向用「银行」" in block
     assert "锁定术语" not in block and "按语境选择：" not in block
     assert injected == ["t-bank"]
 
@@ -73,7 +79,7 @@ def test_no_hit_or_several_hits_list_every_target_with_cues():
 def test_concept_missing_from_the_glossary_is_prompt_only():
     glossary = []
     block, selected, injected = _batch([SOURCES[0]], glossary, _decisions())
-    assert "第 1 段倾向用「河岸」" in block
+    assert "原文含「river」的段落倾向用「河岸」" in block
     assert injected == [] and glossary == []
     assert selected[0]["id"] == "concept:c1"
     assert _batch(["Nothing here."], [], _decisions())[0] == ""
@@ -84,7 +90,7 @@ def test_retranslation_uses_the_same_lines():
     glossary = [_entry(), _entry("river", "河")]
     block = concept_prompt.retranslate_block(
         _render, glossary, _decisions(), SOURCES[0], 4)
-    assert "第 5 段倾向用「河岸」" in block
+    assert "原文含「river」的段落倾向用「河岸」" in block
     assert "- river -> 河" in block and "bank -> 银行" not in block
 
 
@@ -101,3 +107,41 @@ def test_locked_terms_keep_their_room():
     source = "bank " + " ".join(f"word{i:03d}" for i in range(60))
     block = _batch([source], glossary, _decisions())[0]
     assert "word059" in block and "按语境选择" not in block
+
+
+def _requests(sources, decisions, **kwargs):
+    """经真实的组包和发送函数，拿到模型实际收到的整段用户请求。"""
+    sent = []
+
+    def llm(provider, api_key, model, system_prompt, user_prompt, *args, **kw):
+        sent.append(user_prompt)
+        return json.dumps(["译"] * len(sources), ensure_ascii=False)
+
+    block = _batch(sources, [_entry()], decisions, **kwargs)[0]
+    packet = core._context.compile_context_packet(
+        document_profile={}, document_synopsis={}, section_digest={},
+        glossary_text=block, previous_source=[], previous_target=[],
+        next_source=[], current_batch=list(sources), style_rules="")
+    if len(sources) > 1:
+        packet["current_paragraphs"] = [index // 2 for index in range(len(sources))]
+    core.translate_batch(sources, [], [], block, "", "简体中文", "p", "k", "m",
+                         context_packet=packet, call_llm_fn=llm)
+    return sent[0]
+
+
+@pytest.mark.parametrize("sources, ids", [
+    (SOURCES, [0, 1, 2]),           # 首批、分组显示
+    (SOURCES, [40, 41, 42]),        # 第二批起点不为 0
+    (SOURCES[1:2], [41]),           # 拆批重试
+    (SOURCES[:1], [40]),            # 单段
+])
+def test_the_request_points_at_lines_by_their_own_words(sources, ids):
+    prompt = _requests(sources, _decisions(), ids=ids)
+    assert not re.search(r"第 [\d、]+ 段倾向", prompt)
+    body = prompt.split("待翻译", 1)[1]
+    lines = [text for text in body.splitlines() if re.match(r"\d+\. ", text)]
+    rules = re.findall(r"原文含「([^」]+)」的段落倾向用「([^」]+)」", prompt)
+    assert rules
+    for cues, _target in rules:
+        for cue in cues.split("、"):
+            assert any(cue in text and "bank" in text for text in lines), (cue, lines)
