@@ -235,3 +235,25 @@ def leaked_scripts(source: str, target: str, target_lang: str) -> dict:
     if not seen:
         return {}
     return {script: count for script, count in candidate.items() if script in seen}
+
+
+def is_chinese_target(target_lang: str) -> bool:
+    """Whether the target is written the way Chinese is (simplified or traditional)."""
+    allowed = allowed_scripts(target_lang)
+    return allowed is not None and allowed == allowed_scripts("简体中文")
+
+
+def target_off_script(source: str, translation: str, target_lang: str) -> bool:
+    """Whether a term translation is written in another language's script.
+
+    Only scripts some registered language is written in count: Greek letters,
+    ``µ`` or ``Ω`` are notation in scholarly text, not a wrong language.  Scripts
+    of the target and of the source term are fine, and an unknown target language
+    is not judged.
+    """
+    allowed = allowed_scripts(target_lang)
+    if allowed is None:
+        return False
+    registered = frozenset().union(*_SCRIPTS_BY_KEY.values())
+    foreign = set(script_counts(translation)) & registered
+    return bool(foreign - allowed - set(script_counts(source)))

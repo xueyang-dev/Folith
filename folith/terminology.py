@@ -21,6 +21,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
 from . import models
+from . import script_leak
 from . import terminology_variants as _terminology_variants
 from .document_profile import _is_title_like_phrase, distributed_sample
 from .request_control import get_request_controller as _get_request_controller
@@ -1576,6 +1577,13 @@ def get_provider(name: str = "noop") -> TermEvidenceProvider:
 
 # ---------------- 自动抽取 ----------------
 
+def _example_translation(target_lang: str) -> str:
+    """示例译名跟随目标语言；写死中文会让别的目标语言也返回中文。"""
+    if script_leak.is_chinese_target(target_lang):
+        return "中文专业译名1"
+    return f"<{target_lang} 译名 1>"
+
+
 def _extract_system_prompt(target_lang: str, n_windows: int) -> str:
     return f"""你是长文翻译的术语编辑。
     用户会提供同一文档的多个分布样本。仅提取原文中确实出现、且对后文翻译一致性有帮助的
@@ -1589,7 +1597,7 @@ def _extract_system_prompt(target_lang: str, n_windows: int) -> str:
 
     请严格输出合法的 JSON 数组格式，绝对不要包含任何其他多余的解释文字，格式如下：
     [
-        {{"Source": "英文专业术语1", "Target": "中文专业译名1",
+        {{"Source": "英文专业术语1", "Target": "{_example_translation(target_lang)}",
           "domain": "可选：所属领域", "scope": "可选：document 或 section:<id>"}}
     ]"""
 
@@ -2211,7 +2219,10 @@ def extract_auto_terms_v2(
                 "domain": str(item.get("domain") or "").strip() or profile_domain,
                 "scope": str(item.get("scope") or "").strip(),
                 "status": "candidate",
-                "source_status": "auto",
+                "source_status": (
+                    "unapproved"
+                    if script_leak.target_off_script(src, tgt, target_lang)
+                    else "auto"),
                 "occurrences": occurrences,
                 "evidence": [{
                     "evidence_type": "model_knowledge",
