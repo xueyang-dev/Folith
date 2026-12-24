@@ -25,6 +25,10 @@ from . import tools_suggest
 from folith.job_ids import is_valid_job_id
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+_INSTRUCTIONS = (
+    "Folith MCP stdio Agent access service. Access is off by default; "
+    "available capabilities depend on settings."
+)
 MAX_LINE_BYTES = MAX_MESSAGE_BYTES
 _READ_CHUNK = 64 * 1024
 
@@ -224,7 +228,7 @@ class MCPServer:
             "protocolVersion": negotiated,
             "capabilities": {"tools": {}},
             "serverInfo": p.server_info(),
-            "instructions": "Folith MCP stdio read tools.",
+            "instructions": _INSTRUCTIONS,
         }
 
     def _legacy_request(self, method: str, params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -247,7 +251,7 @@ class MCPServer:
                 "supportedVersions": list(p.MODERN_PROTOCOL_VERSIONS),
                 "capabilities": {"tools": {}},
                 "_meta": p.server_meta(),
-                "instructions": "Folith MCP stdio read tools.",
+                "instructions": _INSTRUCTIONS,
                 "ttlMs": p.DISCOVER_TTL_MS,
                 "cacheScope": p.CACHE_SCOPE,
             }

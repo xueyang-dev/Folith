@@ -11,11 +11,12 @@ import dataclasses
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QIntValidator
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
-    QPushButton, QScrollArea, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QTextBrowser,
+    QVBoxLayout, QWidget,
 )
 
 from . import i18n, platform_ui
@@ -34,6 +35,7 @@ from .style import Card
 from .settings_nav import SettingsNav, SettingsPlane, fit_minimum_width, titled
 from . import theme as theme_module
 from .workers import TaskRunner
+from folith.application.task_setup import calls_cap_for_multiplier
 
 
 def _panel(title: str, hint: str = "") -> tuple[QWidget, QVBoxLayout]:
@@ -358,10 +360,17 @@ class EngineDialog(QDialog):
 
     def _apply_preferences(self) -> None:
         self._defaults_timer.stop()
+        previous_cap = (self.config.usage_cap_default_mode,
+                        self.config.usage_cap_default_fixed)
         self.config = self._defaults_config()
         self.academic_preference = self.academic_box.isChecked()
         self.theme_preference = str(self.theme_box.currentData() or theme_module.FOLLOW_SYSTEM)
         self.language_preference = str(self.language_box.currentData() or i18n.DEFAULT_LANGUAGE)
+        if (self.config.usage_cap_default_mode,
+                self.config.usage_cap_default_fixed) != previous_cap:
+            preferences.set_usage_cap_default(
+                self.config.usage_cap_default_mode,
+                self.config.usage_cap_default_fixed)
         self.preferencesChanged.emit()
 
     def flush_preferences(self) -> None:
@@ -649,6 +658,59 @@ class EngineDialog(QDialog):
         outer.addWidget(general)
         self._academic_toggled(self.academic_box.isChecked())
 
+        usage = components.FormGroup(i18n.tr('用量上限'))
+        usage.header_label.setToolTip(i18n.tr('只影响之后新建的任务，开始前还能改。'))
+        self.usage_cap_block = QWidget()
+        cap_layout = QVBoxLayout(self.usage_cap_block)
+        cap_layout.setContentsMargins(
+            0, theme_module.SPACE["xs"] + 2, 0,
+            theme_module.SPACE["xs"] + 2)
+        cap_layout.setSpacing(theme_module.SPACE["xs"])
+        self.usage_cap_title = components.RowLabel(
+            i18n.tr('新任务自动带上的上限'))
+        self.usage_cap_title.setObjectName("rowTitle")
+        self.usage_cap_title.setWordWrap(True)
+        cap_layout.addWidget(self.usage_cap_title)
+        self.usage_cap_hint = components.RowLabel(
+            i18n.tr('到 80% 提醒，到上限停下，译好的都保留'))
+        self.usage_cap_hint.setObjectName("rowHint")
+        self.usage_cap_hint.setWordWrap(True)
+        cap_layout.addWidget(self.usage_cap_hint)
+        self.usage_cap_mode = style_module.SegmentedControl([
+            ("off", i18n.tr('不设')),
+            ("1.5", i18n.tr('预计的 1.5 倍')),
+            ("2", i18n.tr('2 倍')),
+            ("fixed", i18n.tr('固定次数')),
+        ])
+        self.usage_cap_mode.setAccessibleName(i18n.tr('新任务自动带上的上限'))
+        self.usage_cap_mode.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.usage_cap_mode.set_value(
+            str(self.config.usage_cap_default_mode or "off"))
+        self.usage_cap_mode.changed.connect(self._usage_cap_mode_changed)
+        cap_layout.addWidget(self.usage_cap_mode)
+        self.usage_cap_fixed_edit = QLineEdit()
+        self.usage_cap_fixed_edit.setValidator(
+            QIntValidator(1, 10_000_000, self.usage_cap_fixed_edit))
+        self.usage_cap_fixed_edit.setFixedWidth(96)
+        self.usage_cap_fixed_edit.setAccessibleName(i18n.tr('固定次数'))
+        self.usage_cap_fixed_edit.setText(str(
+            int(self.config.usage_cap_default_fixed or 50)))
+        self.usage_cap_fixed_edit.textChanged.connect(self._usage_cap_fixed_changed)
+        self.usage_cap_fixed_row = components.FormRow(
+            i18n.tr('固定次数'), self.usage_cap_fixed_edit,
+            hint=i18n.tr('新任务最多调用模型的次数'))
+        self.usage_cap_fixed_row.setVisible(
+            self.usage_cap_mode.value() == "fixed")
+        cap_layout.addWidget(self.usage_cap_fixed_row)
+        usage.add_row(self.usage_cap_block)
+        self.usage_cap_example = components.RowLabel("")
+        self.usage_cap_example.setObjectName("rowHint")
+        self.usage_cap_example.setWordWrap(True)
+        usage.add_row(self.usage_cap_example, line=False)
+        self._sync_usage_cap_example()
+        outer.addWidget(usage)
+
         self.delivery_defaults = DeliveryDefaults(self.config)
         for name, chip in self.delivery_defaults.chips.items():
             setattr(self, name, chip)
@@ -660,6 +722,32 @@ class EngineDialog(QDialog):
         """开关和它下面那一行跟着数据走：这一档会做哪几步。"""
         self.mode_switch.set_value(str(self.default_mode_box.currentData() or "标准"))
         self.mode_note.setText(steps_text(self.mode_switch.steps()))
+
+    def _usage_cap_mode_changed(self, value: str) -> None:
+        self.usage_cap_fixed_row.setVisible(str(value) == "fixed")
+        self._sync_usage_cap_example()
+        self._immediate_changed()
+
+    def _sync_usage_cap_example(self) -> None:
+        mode = str(self.usage_cap_mode.value() or "off")
+        if mode not in ("1.5", "2"):
+            self.usage_cap_example.setVisible(False)
+            return
+        calls = calls_cap_for_multiplier(38, float(mode))
+        self.usage_cap_example.setText(i18n.tr(
+            '例：预计 38 次的书，上限会填 {v0} 次。',
+            v0=f"{int(calls or 0)}"))
+        self.usage_cap_example.setVisible(True)
+
+    def _usage_cap_fixed_changed(self, _text: str) -> None:
+        self._immediate_changed()
+
+    def _usage_cap_fixed_value(self) -> int:
+        text = self.usage_cap_fixed_edit.text().strip()
+        if text.isdigit() and int(text) > 0:
+            return int(text)
+        return int(self.config.usage_cap_default_fixed
+                   or preferences.DEFAULT_USAGE_CAP_FIXED)
 
     def _make_academic_box(self) -> None:
         # 实践报告 / 案例 / 终稿 QA 是专用能力：默认不出现，用户主动打开"学术专业模式"才显示。
@@ -1012,6 +1100,7 @@ class EngineDialog(QDialog):
         "deliver_evidence", "deliver_pdf", "deliver_original_pdf", "deliver_original_docx",
         "deliver_epub", "deliver_bilingual_epub", "connections", "connection_roles", "connection_models",
         "connection_levels", "default_translation_mode",
+        "usage_cap_default_mode", "usage_cap_default_fixed",
     })
 
     def _collect(self) -> adapter.EngineConfig:
@@ -1050,6 +1139,9 @@ class EngineDialog(QDialog):
                                   self.ocr_mode_box.currentText()))
         config.ocr_backend = str(self.ocr_backend_box.currentData()
                                  or self.ocr_backend_box.currentText())
+        config.usage_cap_default_mode = str(
+            self.usage_cap_mode.value() or "off")
+        config.usage_cap_default_fixed = self._usage_cap_fixed_value()
         config.deliver_plain_docx = self.deliver_plain_box.isChecked()
         config.deliver_bilingual_docx = self.deliver_bilingual_box.isChecked()
         config.deliver_terms_xlsx = self.deliver_terms_box.isChecked()

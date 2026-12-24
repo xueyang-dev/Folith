@@ -3673,7 +3673,7 @@ class WorkbenchView(QWidget):
         # * 停滞任务核心也提供 cancel，因此取消按钮必须跟着动作走——否则用户
         #   在"暂无运行信号"时反而看不到取消入口。
         actions = set(runtime.get("available_actions") or [])
-        self.start_button.setVisible("resume" in actions and not self._state.get("xliff"))
+        self.start_button.setVisible("resume" in actions and not (self._state.get("xliff") or self.property("capStop")))
         self.start_button.setText(start_button_label(self._state), start_button_short(self._state))
         # 暂停只在"管线确实在跑"时出现，但不能只认 `running`：每次请求模型时状态会
         # 在 running ⇄ waiting_external 之间来回切换，按钮于是一闪一闪、时有时无。

@@ -2335,6 +2335,7 @@ def test_every_dialog_field_reaches_the_core_with_a_key_it_accepts(adapter_env):
     # （核心靠这些键是否存在判断"独立审校"），本身不是核心参数。
     control_only = {"reviewer_mode", "connections", "connection_roles", "connection_models",
                     "connection_levels", "default_translation_mode",
+                    "usage_cap_default_mode", "usage_cap_default_fixed",
                     "may_forward", "reviewer_may_forward"}
     for field in sorted(EngineDialog.OWNED_FIELDS):
         if field in delivered_in_container:
