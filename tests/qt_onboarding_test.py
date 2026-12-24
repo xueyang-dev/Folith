@@ -492,8 +492,10 @@ def wide(*args, **kwargs):
     font = QFont(plain(*args, **kwargs))
     font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 130)
     return font
-style.font_for = wide
-app.setFont(wide("light"))
+# 只在 macOS 上模拟更宽的字形；Linux/Windows 的真实字体本来就宽，再加宽是双倍。
+if sys.platform == "darwin":
+    style.font_for = wide
+app.setFont(style.font_for("light"))
 style.apply_theme(app, "light")
 height = int(sys.argv[3])
 dialog_fit.available_area = lambda _widget: QRect(0, 0, 1800, height)
