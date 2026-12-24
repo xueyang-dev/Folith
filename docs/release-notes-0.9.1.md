@@ -22,6 +22,7 @@
 - 选「保留变体」后，交付检查会立即按新决定更新；撤销决定也一样。
 - 审校资料很长时不再丢掉目标语言和风格要求；此前整批审校失败的段落可以重试。
 - 目标是英文等非中文语言时，自动术语不再被译成中文并锁定；已经锁定的术语不会自动改动，请在术语表里检查。
+- 非中文目标的交付文件，标题、图例、目录等固定文字改用目标语言；英文等界面补译了残留的中文。
 
 ### 升级须知
 - 从 0.9.0.1 起可在应用内一键更新（Windows 便携版需手动下载）。升级前请退出 Folith 并备份整个数据文件夹。
@@ -61,6 +62,7 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - Choosing to keep variants now updates the delivery check at once, and so does withdrawing that choice.
 - Large review requests no longer lose the target language and style rules; segments that failed review this way can be retried.
 - For English and other non-Chinese targets, automatic terms are no longer translated into Chinese and locked. Terms already locked are not changed; check your glossary.
+- For non-Chinese targets, the fixed text in delivered files (headings, legends, contents and the like) is now in the target language; leftover Chinese in the English and other interfaces has been translated.
 
 ### Upgrading
 - From 0.9.0.1 the app can update itself in one click (the Windows portable ZIP still needs a manual download). Quit Folith and back up the whole data folder first.
