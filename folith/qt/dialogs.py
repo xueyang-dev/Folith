@@ -264,6 +264,8 @@ class EngineDialog(QDialog):
         self.setWindowTitle(i18n.tr(label))
         if key == "storage":
             self.storage_page.refresh()
+        if key == "general" and getattr(self, "terminal_command_panel", None) is not None:
+            self.terminal_command_panel.refresh()
         _set_status(self._status, "")
         if not self.isVisible():
             self._clamp_to_screen()
@@ -919,6 +921,10 @@ class EngineDialog(QDialog):
             i18n.tr('自动下载更新'), self.update_auto_download_switch, hint=i18n.tr(
                 '发现可用更新后自动在后台下载安装包；安装与重启仍需你确认。隐私模式下不会联网。')))
         page_layout.addWidget(update_group)
+        from .terminal_command_page import TerminalCommandPanel
+        self.terminal_command_panel = TerminalCommandPanel(page)
+        self.terminal_command_panel.setVisible(platform_ui.is_macos())
+        page_layout.addWidget(self.terminal_command_panel)
         page_layout.addStretch(1)
         return page
 

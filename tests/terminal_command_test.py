@@ -257,6 +257,23 @@ def test_module_cli_version_runs_without_qt(tmp_path):
     assert "PySide6" not in result.stderr
 
 
+def test_mistyped_command_reports_usage_and_exits_2_without_gui(capsys, monkeypatch):
+    from folith.qt import app as qt_app
+
+    assert tc.main(["languages"]) == 2
+    wrapper = capsys.readouterr()
+    assert "usage: folith" in wrapper.err
+    assert "languages" in wrapper.err
+
+    opened = []
+    monkeypatch.setattr(qt_app, "_main", lambda *args, **kwargs: opened.append(args) or 0)
+    assert qt_app.main(["languages"]) == 2
+    desktop = capsys.readouterr()
+    assert not opened
+    assert "usage: folith" in desktop.err
+    assert "languages" in desktop.err
+
+
 def test_malformed_existing_entries_are_preserved_and_do_not_block_install():
     original = r'"";C:\Keep;%USERPROFILE%\bin;"";C:\Weird "x";;'
     entry = r"C:\Program Files\Folith 中文\bin"

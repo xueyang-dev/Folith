@@ -42,12 +42,32 @@ _ROOT_CLI_FLAGS = frozenset({"-h", "--help", "--version", "-V"})
 
 
 def is_cli_invocation(argv: Optional[Sequence[str]]) -> bool:
-    """True for a CLI subcommand or a root CLI flag (not desktop launch/args)."""
+    """True for a CLI subcommand, a root CLI flag, or a mistyped command word.
+
+    A bare word that names no existing/plausible document is treated as a
+    mistyped subcommand so it reports a usage error instead of launching the
+    desktop app.  Paths and file-like names still open in the desktop app.
+    """
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
         return False
     first = str(args[0])
-    return first in CLI_COMMAND_NAMES or first in _ROOT_CLI_FLAGS
+    if first in CLI_COMMAND_NAMES or first in _ROOT_CLI_FLAGS:
+        return True
+    if first.startswith("-"):
+        return False
+    return not _looks_like_document_argument(first)
+
+
+def _looks_like_document_argument(value: str) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    if os.path.exists(os.path.expanduser(text)):
+        return True
+    if text.startswith((".", "~")) or "/" in text or "\\" in text:
+        return True
+    return bool(os.path.splitext(text)[1])
 
 
 def _cli_version() -> str:
@@ -806,6 +826,20 @@ def _emit_argparse_error(args: Sequence[str]) -> int:
         exit_code=2,
         hint="可用 folith schema --json 查看命令和参数说明。",
         next_command=schema_command(command or None, _argv_data_dir(args)),
+    )
+
+
+def _emit_unknown_command(args: Sequence[str]) -> int:
+    command = str(args[0])
+    message = f"未知子命令：{command}"
+    hint = _HINTS["command_not_available"]
+    json_mode = "--json" in args or "--jsonl" in args
+    if not json_mode:
+        build_parser().print_usage(sys.stderr)
+    return _emit_error(
+        "invalid_arguments", message, json_mode=json_mode,
+        command=command, exit_code=2, hint=hint,
+        next_command=schema_command(None, _argv_data_dir(args)),
     )
 
 
@@ -2215,6 +2249,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hint=_HINTS["command_not_available"],
             next_command=schema_command(None, _argv_data_dir(args)),
         )
+    if not args[0].startswith("-") and args[0] not in COMMANDS:
+        return _emit_unknown_command(args)
     parser = build_parser()
     parse_stderr = io.StringIO()
     try:
