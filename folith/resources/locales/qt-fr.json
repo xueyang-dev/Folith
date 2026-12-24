@@ -2630,6 +2630,7 @@
   "没有备注或禁用译名。": "Aucune note ni traduction interdite.",
   "没有导入": "Rien n'a été importé",
   "没有待处理的事项。": "Aucun élément en attente : compréhension, annotations et traductions de noms sont toutes traitées.",
+  "没有找到已登记的译名，可能用了其他译名或作了省略": "Aucune traduction enregistrée n’a été trouvée ; une autre formulation a peut-être été utilisée ou le texte a été omis.",
   "没有未归属的任务": "Aucune tâche sans projet",
   "没有检测到表格、页眉页脚、脚注等未纳入的内容。": "Aucun tableau, en-tête, pied de page, note de bas de page ou contenu similaire omis détecté.",
   "没有相邻段落。": "Aucun segment adjacent.",

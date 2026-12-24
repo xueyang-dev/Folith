@@ -2629,6 +2629,7 @@
   "没有备注或禁用译名。": "Sin notas ni traducciones prohibidas.",
   "没有导入": "No se importó nada",
   "没有待处理的事项。": "No queda nada por cerrar: comprensión, anotación y traducción de nombres están resueltas.",
+  "没有找到已登记的译名，可能用了其他译名或作了省略": "No se encontró ninguna traducción registrada; puede que se haya usado otra variante o que se haya omitido.",
   "没有未归属的任务": "Ninguna tarea sin proyecto",
   "没有检测到表格、页眉页脚、脚注等未纳入的内容。": "No se detectó contenido excluido como tablas, encabezados/pies de página o notas al pie.",
   "没有相邻段落。": "No hay segmentos contiguos.",

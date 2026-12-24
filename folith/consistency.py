@@ -1,5 +1,6 @@
 """Review current entity spellings and preview narrowly scoped human repairs."""
 import re
+from collections.abc import Mapping
 
 from . import entity_exceptions
 from . import terminology
@@ -144,7 +145,7 @@ def is_common_noun(source):
         and not any(char.isupper() for char in letters)
 
 
-def _pattern(variants):
+def variant_pattern(variants):
     alternatives = []
     for value in sorted(set(variants), key=len, reverse=True):
         if not value:
@@ -153,10 +154,6 @@ def _pattern(variants):
         right = r'(?![A-Za-z0-9])' if value[-1].isascii() and value[-1].isalnum() else ''
         alternatives.append(left + re.escape(value) + right)
     return re.compile('|'.join(alternatives), re.IGNORECASE) if alternatives else None
-
-
-#: 公开别名：概念批量修订（#97）复用同一个词边界替换模式。
-variant_pattern = _pattern
 
 
 def collect_known_forms(state):
@@ -321,7 +318,7 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
         form = spelling(source)
         if form:
             variants.add(form)
-    pattern = _pattern(variants)
+    pattern = variant_pattern(variants)
     if pattern is None:
         return []
     rows = []
@@ -379,6 +376,91 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
     return rows
 
 
+def _contextual_decision_findings(record, pairs, decision):
+    """Read-only contextual split check for one registry record.
+
+    Legal context-guided variants produce no finding.  A wrong *registered*
+    variant is actionable; an unregistered rendering is only an informational
+    hint.  Ambiguous/absent context cues are never reported as errors.
+    """
+    from . import contextual_terms
+
+    forms = [
+        str(form or "").strip()
+        for form in [record.get("source_form"), *(record.get("aliases") or [])]
+        if str(form or "").strip()
+    ]
+    if not forms:
+        return []
+    conflicts = {}
+    unregistered = []
+    for index, pair in enumerate(pairs or []):
+        if not isinstance(pair, Mapping):
+            continue
+        source = str(pair.get("source") or "")
+        target = str(pair.get("target") or "")
+        if not target.strip():
+            continue
+        if not any(terminology.term_matches(form, source) for form in forms):
+            continue
+        check = contextual_terms.check_segment(
+            decision, source, target, segment_id=index)
+        if check["status"] == "conflicts" and not check.get("unregistered"):
+            row = {
+                "index": index, "source": source, "target": target,
+                "variants": list(check.get("matched_targets") or []),
+                "readonly": bool(pair.get("readonly")),
+            }
+            conflicts.setdefault(
+                str(check.get("variant") or record.get("preferred_target") or ""),
+                []).append(row)
+        if check.get("unregistered"):
+            unregistered.append({
+                "index": index, "source": source, "target": "",
+                "variants": [],
+                "readonly": bool(pair.get("readonly")),
+            })
+    output = []
+    card_id = str(decision.get("card_id") or "")
+    for expected, rows in sorted(conflicts.items()):
+        indexes = [row["index"] for row in rows]
+        observed = sorted({variant for row in rows for variant in row["variants"]})
+        finding = {
+            "type": "entity_conflict", "severity": "actionable",
+            "category": "terminology_consistency",
+            "kind": "contextual_variant_mismatch",
+            "source": record["source_form"],
+            "reason": f"实体「{record['source_form']}」在当前语境下应使用「{expected}」",
+            "preferred_target": expected,
+            "observed_targets": observed,
+            "segment_indexes": indexes,
+            "segment_index": indexes[0], "segment_id": indexes[0],
+            "detector": "Entity Registry QA", "occurrences": rows,
+        }
+        if card_id:
+            finding["concept_card_id"] = card_id
+        output.append(finding)
+    if unregistered:
+        indexes = [row["index"] for row in unregistered]
+        finding = {
+            "type": "entity_conflict", "severity": "informational",
+            "category": "terminology_consistency",
+            "kind": "contextual_variant_unregistered",
+            "source": record["source_form"],
+            "reason": contextual_terms.UNREGISTERED_HINT,
+            "preferred_target": "",
+            "observed_targets": [],
+            "target_span": None,
+            "segment_indexes": indexes,
+            "segment_index": indexes[0], "segment_id": indexes[0],
+            "detector": "Entity Registry QA", "occurrences": unregistered,
+        }
+        if card_id:
+            finding["concept_card_id"] = card_id
+        output.append(finding)
+    return output
+
+
 def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None):
     """产出 entity_conflict。
 
@@ -409,6 +491,10 @@ def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None)
         if record.get('status') == 'rejected':
             continue
         decision = concept_of(record) if concept_of else None
+        if decision and decision.get('keep_variants'):
+            if decision.get('contextual_variants'):
+                output.extend(_contextual_decision_findings(record, pairs, decision))
+            continue  # 文字游戏/多义/各自符合语境：概念级“保持原样”
         record_usage = usage if usage is not None else _sibling_usage(record, records)
         rows = current_occurrences(record, pairs, known_forms=known_forms,
                                    usage=record_usage)
@@ -448,8 +534,6 @@ def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None)
             and str(record.get('behavior') or '') != 'preserve'
             and bool(variants & source_forms)
             and bool(translations))
-        if decision and decision.get('keep_variants'):
-            continue  # 文字游戏/多义/各自符合语境：概念级“保持原样”
         decided = spelling((decision or {}).get('preferred_target')).casefold()
         if decided:
             exceptions = {e['scope']: spelling(e['target']).casefold()

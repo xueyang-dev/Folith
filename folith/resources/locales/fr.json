@@ -1679,5 +1679,6 @@
   "{v0} 个代码块/预排版块不翻译，已按原文原样写入交付。": "{v0} bloc(s) de code/préformaté(s) ne sont pas traduits et sont repris tels quels dans la livraison.",
   "另有 {v0} 个被源样式隐藏的块不会重现。": "{v0} autre(s) bloc(s) sont masqués par les styles source et ne seront pas affichés.",
   "原样保留": "Conservé tel quel",
-  "源样式隐藏": "Masqué par les styles source"
+  "源样式隐藏": "Masqué par les styles source",
+  "没有找到已登记的译名，可能用了其他译名或作了省略": "Aucune traduction enregistrée n’a été trouvée ; une autre formulation a peut-être été utilisée ou le texte a été omis."
 }

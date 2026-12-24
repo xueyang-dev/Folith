@@ -400,11 +400,41 @@ def _concept_decision_evidence(state: Optional[Mapping[str, Any]],
     card = concept_cards.decision_for_keys(decisions, probes)
     if not card or not str(card.get("card_id") or "").strip():
         return None
-    # keep_variants-only (a card with no preferred target) settles nothing about
-    # a concrete observed spelling, so it can never produce this evidence.
     preferred = str(card.get("preferred_target") or "").strip()
+    contextual_variants = card.get("contextual_variants")
     if not preferred:
-        return None
+        # A contextual split can settle a segment only when that segment
+        # matches exactly one registered variant and its translation uses that
+        # variant.  keep_variants-only cards without contextual variants have
+        # no concrete target to compare and stay non-evidence.
+        if not isinstance(contextual_variants, (list, tuple)) or not contextual_variants:
+            return None
+        from . import contextual_terms
+        observed: List[str] = []
+        for row in live["occurrences"]:
+            source = str(row.get("source") or "")
+            target = str(row.get("target") or "")
+            index = row.get("index")
+            check = contextual_terms.check_segment(
+                card, source, target, segment_id=index)
+            if check.get("status") != "conforms":
+                return None
+            match_result = check.get("match") or {}
+            if match_result.get("status") != "matched":
+                return None
+            variant = str(check.get("variant") or "").strip()
+            if not variant:
+                return None
+            observed.append(consistency.spelling(variant))
+        if not observed:
+            return None
+        spelled = " | ".join(sorted(dict.fromkeys(observed)))
+        card_id = str(card["card_id"])
+        return {
+            "kind": CONCEPT_DECISION,
+            "ref": (f"{card_id}|contextual={spelled}|observed={spelled}"),
+            "detail": f"contextual {spelled}",
+        }
 
     preferred_key = _spell_fold(preferred)
     accepted = _accepted_variants(state, finding)

@@ -29,6 +29,7 @@ __all__ = [
     "decision_for_form",
     "record_concept_decision",
     "split_concept_card",
+    "contextual_segment_checks",
 ]
 
 
@@ -460,6 +461,20 @@ def build_concept_cards(records: Any, pairs: Any,
     cards.sort(key=lambda c: c["member_keys"][0])
     return cards
 
+
+
+
+def contextual_segment_checks(decision: Any, pairs: Any, *,
+                              indexes: Any = None) -> List[Dict[str, Any]]:
+    """Read-only per-segment status checks when a card is opened in the UI."""
+    from . import contextual_terms
+    if isinstance(decision, Mapping):
+        if "decision" in decision and not decision.get("contextual_variants"):
+            nested = decision.get("decision")
+            if not isinstance(nested, Mapping):
+                return []
+            decision = nested
+    return contextual_terms.check_segments(decision, pairs, indexes=indexes)
 
 # ---------------- 人工决策（唯一写路径） ----------------
 

@@ -1679,5 +1679,6 @@
   "{v0} 个代码块/预排版块不翻译，已按原文原样写入交付。": "{v0} Code-/vorformatierte Blöcke werden nicht übersetzt und unverändert in die Lieferung übernommen.",
   "另有 {v0} 个被源样式隐藏的块不会重现。": "{v0} weitere Blöcke sind durch die Quellstile ausgeblendet und werden nicht angezeigt.",
   "原样保留": "Unverändert übernommen",
-  "源样式隐藏": "Durch Quellstile ausgeblendet"
+  "源样式隐藏": "Durch Quellstile ausgeblendet",
+  "没有找到已登记的译名，可能用了其他译名或作了省略": "Keine eingetragene Übersetzung gefunden; möglicherweise wurde eine andere Übersetzung verwendet oder etwas ausgelassen."
 }
