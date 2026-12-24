@@ -492,11 +492,14 @@ def check_quality_rules(
     Kept here (not in ``core.py``) so the four giant files do not grow.  #793
     Chinese literary QA and #867 metalinguistic QA share this orchestration.
     """
+    from folith import garble_check as _garble
     from folith import metalinguistic as _meta
     from folith import zh_literary_qa as _zh_qa
 
     findings: List[Dict[str, Any]] = []
     findings.extend(check_quote_preservation(src, tgt, target_lang, segment_index))
+    findings.extend(_garble.check_garbled_output(
+        src, tgt, target_lang, segment_index, glossary=glossary))
     findings.extend(check_partial_copy_through(
         src, tgt, target_lang, segment_index, preserve_re=preserve_re))
     meta_findings = _meta.check_metalinguistic_preservation(

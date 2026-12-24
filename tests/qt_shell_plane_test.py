@@ -10,6 +10,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication
 
 from folith.qt import frame_clock, style, theme
+from folith.qt.layout_direction import set_layout_direction
 from qt_shell_previews_test import app, window  # noqa: F401,F811
 
 
@@ -25,9 +26,9 @@ def look(request, app):  # noqa: F811
 @pytest.fixture(params=[Qt.LayoutDirection.LeftToRight, Qt.LayoutDirection.RightToLeft],
                 ids=["ltr", "rtl"])
 def direction(request, app):  # noqa: F811
-    app.setLayoutDirection(request.param)
+    set_layout_direction(app, request.param)
     yield request.param
-    app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(app, Qt.LayoutDirection.LeftToRight)
 
 
 def _show(main, page) -> None:
@@ -101,9 +102,8 @@ def test_coming_back_does_not_widen_the_window(window, app):  # noqa: F811
     """工作台的最小宽度比任务库大：返回时不能拿「侧栏 + 工作台的最小宽度」把窗口撑开。"""
     main = window["window"]
     _show(main, main.workbench)
-    main.workbench.run_status.setMinimumWidth(500)      # 一条很长的状态
-    app.processEvents()
     need = main.workbench.minimumSizeHint().width()
+    assert need > main.home.minimumSizeHint().width()
     main.resize(need + 20, 800)
     app.processEvents()
     main.sheet.minimumSizeHint()    # 用一会儿总会走到：外壳的布局记住了工作台的下限

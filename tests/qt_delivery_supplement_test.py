@@ -137,7 +137,7 @@ def test_a_failed_delivery_puts_the_choice_back(env, monkeypatch):
 
 def test_delivery_page_sends_chip_selection_through_the_supplement_flow(env):
     app = QApplication.instance() or QApplication([])
-    from folith.qt import views
+    from folith.qt import delivery_panel, views
     from folith.qt.delivery_selector import DeliverySelector
 
     adapter, core = env["adapter"], env["core"]
@@ -149,19 +149,23 @@ def test_delivery_page_sends_chip_selection_through_the_supplement_flow(env):
     emitted: list[list[str]] = []
     bench.supplementRequested.connect(emitted.append)
     pane = bench.delivery
+    # 还没有交付时不给这个入口：要什么格式在「准备」页选。
     pane.set_supplements(job, view)
-    pane.supplement_header.toggled.emit(True)
+    assert pane.supplement_header.isHidden()
+    manifest = core.list_delivery_snapshots(job)[-1]
+    pane.set_model(delivery_panel.build_model(manifest))
+    pane.set_supplements(job, view)
+    pane.supplement_header.click()
 
     assert isinstance(pane.delivery_selector, DeliverySelector)
     assert type(pane.delivery_selector) is type(bench.setup_panel.delivery_selector)
-    assert not pane.supplement_card.isHidden()
+    assert not pane.supplement_header.isHidden()
+    assert not pane.supplement_body.isHidden()
     selector = pane.delivery_selector
     already_delivered = selector.buttons["deliver_bilingual_docx"]
     assert already_delivered.isChecked() and not already_delivered.isEnabled()
-    delivered_cell = selector.cells[("bilingual", "DOCX")]
-    assert delivered_cell.check is not None and not delivered_cell.check.isEnabled()
-    assert delivered_cell.check.accessibleDescription()
-    # #759: the offer is a matrix, so pick the extra outputs directly.
+    assert already_delivered.accessibleDescription()
+    # #759: every offered output has its own chip, so pick the extra outputs directly.
     selector.buttons["deliver_tmx"].click()
     selector.buttons["deliver_pdf"].click()
     assert selector.buttons["deliver_tmx"].isChecked()
@@ -185,7 +189,7 @@ def test_delivery_page_sends_chip_selection_through_the_supplement_flow(env):
     assert not pane.supplement_button.isEnabled()
 
     pane.set_supplements("other-task", None)
-    assert pane.supplement_card.isHidden()
+    assert pane.supplement_header.isHidden()
     pane.set_supplements(job, view)
     assert pane.supplement_body.isHidden()
     assert not selector.buttons["deliver_epub"].isChecked()

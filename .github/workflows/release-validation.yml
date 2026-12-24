@@ -92,6 +92,11 @@ jobs:
           venv/bin/python -m pip install -r requirements-desktop-build.txt PySide6==6.11.2 "pytest>=8,<9"
       - name: Install the OCR engine used to stage the bundled payload
         run: brew install tesseract
+      - name: Fetch the pinned Sparkle framework for in-app updates
+        if: hashFiles('folith/resources/update-public-key.txt') != ''
+        run: |
+          framework=$(bash scripts/fetch_sparkle.sh "$RUNNER_TEMP/sparkle")
+          echo "FOLITH_SPARKLE_FRAMEWORK=$framework" >> "$GITHUB_ENV"
       - name: Build the Qt bundle
         run: bash scripts/build_qt_desktop.sh
       - name: Frozen main flow (import/translate/edit/review/deliver/exit/reopen)
@@ -389,9 +394,51 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
+  # Version tags only: sign the exact packages built above. The key lives in the
+  # "release" environment, which only v* tags may use. A tag without a complete,
+  # signed update feed is not releasable: installed copies could not see it.
+  update-feed:
+    needs: [qt-macos, qt-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    name: Signed in-app update feed
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install cryptography packaging
+      - uses: actions/download-artifact@v4
+        with:
+          name: folith-qt-macos
+          path: macos
+      - uses: actions/download-artifact@v4
+        with:
+          name: folith-qt-windows
+          path: windows
+      - name: Sign with the release key
+        env:
+          FOLITH_UPDATE_PRIVATE_KEY: ${{ secrets.FOLITH_UPDATE_PRIVATE_KEY }}
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          python scripts/create_update_manifest.py --version "$version" --out update-feed \
+            --dmg "$(find macos -name "Folith-Qt-$version-macos-arm64.dmg")" \
+            --build-info "$(find macos -name desktop_build_info.json)" \
+            --notes "docs/release-notes-$version.md" \
+            --installer "$(find windows -name "Folith-Setup-$version-windows-x64.exe")"
+          test "$(ls update-feed | sort | tr '\n' ' ')" = \
+            "appcast.xml folith-update-windows-x64.json folith-update-windows-x64.json.sig "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folith-update-feed
+          path: update-feed
+          if-no-files-found: error
+
   gate:
     name: Release Validation
-    needs: [select, full-regression, qt-macos, qt-windows, frozen-rounds]
+    needs: [select, full-regression, qt-macos, qt-windows, update-feed, frozen-rounds]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -420,6 +467,10 @@ jobs:
               # run; a skipped job there is expected, not a failure.
               if (k == "frozen-rounds" and v["result"] == "skipped"
                       and os.environ["EVENT"] not in ("schedule", "workflow_dispatch")):
+                  continue
+              # Only a version tag may use the signing key.
+              if (k == "update-feed" and v["result"] == "skipped"
+                      and not os.environ["GITHUB_REF"].startswith("refs/tags/v")):
                   continue
               bad[k] = v["result"]
           if bad:

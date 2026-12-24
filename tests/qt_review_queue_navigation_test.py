@@ -59,7 +59,7 @@ def test_spans_highlighted_only_when_evidence_backed(panel):
     panel.apply(_view(_item(source_span="%s", target_span="世界")))
     html = panel.item_body.toHtml()
     assert "%s" in html and "世界" in html
-    # QTextBrowser 会把 <mark> 渲染成背景色；这里直接检查我们生成的高亮标记
+    assert "background-color" in html
     body_html = panel.item_body.toPlainText()
     assert "%s" in body_html and "世界" in body_html
 
@@ -71,7 +71,10 @@ def test_unbacked_span_is_not_highlighted(panel):
 
 
 def test_highlight_wraps_only_the_span(panel):
-    assert panel._highlight("Hello %s world", "%s") == "Hello <mark>%s</mark> world"
+    # Qt 的富文本不认 <mark>（以前写了也画不出来），所以是带底色的 span。
+    marked = panel._highlight("Hello %s world", "%s")
+    assert marked.startswith('Hello <span style="background-color:')
+    assert marked.endswith(">%s</span> world")
 
 
 # ------------------------------------------------------------ 键盘连续处理 --------
@@ -87,12 +90,29 @@ def test_next_moves_selection_through_the_queue(panel):
                       _item(id="finding:2", finding_id="2"),
                       _item(id="finding:3", finding_id="3")))
     assert panel.selected_item()["id"] == "finding:1"
-    panel._goto_next_item()
+    panel.shortcut_handlers()["next"]()
     assert panel.selected_item()["id"] == "finding:2"
-    panel._goto_next_item()
+    panel.shortcut_handlers()["next"]()
     assert panel.selected_item()["id"] == "finding:3"
-    panel._goto_next_item()          # 队列末尾：停在最后一项
+    panel.shortcut_handlers()["next"]()          # 队列末尾：停在最后一项
     assert panel.selected_item()["id"] == "finding:3"
+
+
+def test_previous_goes_back_and_the_bar_says_where_you_are(panel):
+    panel.apply(_view(_item(id="finding:1", finding_id="1"),
+                      _item(id="finding:2", finding_id="2"),
+                      _item(id="finding:3", finding_id="3")))
+    assert panel.action_bar.position.fullText() == "第 1 项，共 3 项"
+    assert not panel.previous_button.isEnabled() and panel.next_button.isEnabled()
+    panel.next_button.click()
+    assert panel.selected_item()["id"] == "finding:2"
+    assert panel.action_bar.position.fullText() == "第 2 项，共 3 项"
+    panel.shortcut_handlers()["previous"]()
+    assert panel.selected_item()["id"] == "finding:1"
+    panel.shortcut_handlers()["previous"]()      # 队列开头：停在第一项
+    assert panel.selected_item()["id"] == "finding:1"
+    panel.select_item_id("finding:3")
+    assert panel.previous_button.isEnabled() and not panel.next_button.isEnabled()
 
 
 def test_action_shortcuts_emit_for_selected_item(panel):
@@ -127,7 +147,7 @@ def test_typing_in_the_note_field_does_not_trigger_actions(panel):
     panel.note_edit.setFocus()
     QApplication.processEvents()
     assert panel._typing() is True
-    panel._goto_next_item()
+    panel.shortcut_handlers()["next"]()
     assert panel.selected_item()["id"] == "finding:1", "打字时不跳到下一项"
     seen = {}
     panel.resolveRequested.connect(

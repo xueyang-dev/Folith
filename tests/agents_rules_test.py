@@ -316,7 +316,6 @@ PLATFORM_BRANCH_ALLOWED: dict[str, str] = {
     "folith/qt/selftest_rounds.py": "自检脚本的平台分支",
     "folith/qt/settings_pages.py": "设置页的平台文案/路径（待改走 platform_ui）",
     "folith/qt/ui_health.py": "界面健康检查的平台判据",
-    "folith/qt/updater.py": "更新器的平台分支（Windows 安装包）",
     "folith/qt/window.py": "原生菜单栏 is_macos 判据（待改走 platform_ui）",
 }
 

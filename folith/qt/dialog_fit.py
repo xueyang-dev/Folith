@@ -85,10 +85,12 @@ class FittedDialog(QDialog):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
+        if not self.isWindow():
+            return      # embedded in a page (first-run guide): its layout places it
         fit_to_screen(self, recenter=not self._fitted_once)
         self._fitted_once = True
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
-        if self.isVisible():
+        if self.isWindow() and self.isVisible():
             fit_to_screen(self)

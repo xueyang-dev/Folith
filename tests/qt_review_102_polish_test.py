@@ -72,7 +72,7 @@ def _view(*items, **extra):
 @pytest.mark.parametrize("lang", ["zh-CN", "en", "de", "ar"])
 def test_long_unbroken_title_keeps_page_width_and_exposes_full_text(app, lang):
     i18n.set_language(lang)
-    item = _item(identity_detail=LONG_TOKEN,
+    item = _item(identity_detail=LONG_TOKEN, summary="",
                  title="第 1 段 · " + LONG_TOKEN,
                  source=LONG_TOKEN, target=LONG_TOKEN,
                  suggested_target=LONG_TOKEN)
@@ -80,7 +80,8 @@ def test_long_unbroken_title_keeps_page_width_and_exposes_full_text(app, lang):
     panel.resize(720, 760)
     panel.apply(_view(item))
     panel.show()
-    app.processEvents()
+    for _ in range(3):          # 第一帧还是隐藏时的宽度，等布局落定再量
+        app.processEvents()
     try:
         # An unbreakable title/token must not set a multi-thousand-pixel page minimum.
         assert panel.minimumSizeHint().width() <= 720, panel.minimumSizeHint().width()
@@ -142,7 +143,7 @@ def test_finding_group_summary_keeps_default_chinese(app):
         app.processEvents()
 
 
-def test_group_headers_are_keyboard_focusable_and_announce_state(app):
+def test_group_rows_are_keyboard_focusable_and_announce_their_count(app):
     panel = ReviewPanel()
     panel.resize(980, 760)
     panel.apply(_view(_item(),
@@ -154,25 +155,22 @@ def test_group_headers_are_keyboard_focusable_and_announce_state(app):
     panel.show()
     app.processEvents()
     try:
-        header = panel._group_buttons["must"]
-        assert header.focusPolicy() != Qt.FocusPolicy.NoFocus
-        assert header.accessibleName() == header.text()
-        assert header.accessibleDescription() == i18n.tr("已展开，按空格或回车收起")
-        assert panel._expanded["must"] is True
-        header.setFocus()
+        row = panel.nav["suggested"]
+        assert row.focusPolicy() != Qt.FocusPolicy.NoFocus
+        assert row.accessibleName().endswith("1")
+        assert not row.isChecked()
+        row.setFocus()
         app.processEvents()
-        QTest.keyClick(header, Qt.Key.Key_Space)
+        QTest.keyClick(row, Qt.Key.Key_Space)
         app.processEvents()
-        assert panel._expanded["must"] is False
-        header = panel._group_buttons["must"]
-        assert header.accessibleDescription() == i18n.tr("已收起，按空格或回车展开")
+        assert row.isChecked() and not panel.nav["must"].isChecked()
     finally:
         panel.close()
         panel.deleteLater()
         app.processEvents()
 
 
-def test_batch_unify_button_exposes_guidance_and_accessible_description(app):
+def test_batch_unify_entry_exposes_guidance(app):
     i18n.set_language("en")
     entities = [
         {"source": "Emily", "preferred_target": "艾米丽",
@@ -183,11 +181,10 @@ def test_batch_unify_button_exposes_guidance_and_accessible_description(app):
     panel = ReviewPanel()
     panel.apply(_view(entities=entities))
     try:
-        assert not panel.batch_unify_button.isHidden()
-        assert "2" in panel.batch_unify_button.text()
-        guidance = panel.batch_unify_button.toolTip()
+        assert panel.batch_unify_action.isVisible()
+        assert "2" in panel.batch_unify_action.text()
+        guidance = panel.batch_unify_action.toolTip()
         assert guidance and "confirm" in guidance.lower()
-        assert panel.batch_unify_button.accessibleDescription() == guidance
         assert not CJK.search(guidance)
     finally:
         panel.close()

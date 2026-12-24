@@ -41,6 +41,7 @@ from folith.application import (
 )
 from folith.application import commands as _commands
 from folith.application import read_models as _read_models
+from folith.application import batch_size as _batch_size
 from folith.application import task_setup as _task_setup
 from folith.application.settings import (
     DEFAULT_STYLE_RULES as _DEFAULT_STYLE_RULES,
@@ -55,12 +56,7 @@ import core
 # importing a second copy of the product's status vocabulary.
 ACTIVE_STATUSES = exit_flow.ACTIVE_STATUSES
 
-TARGET_LANGUAGES: tuple[str, ...] = (
-    "简体中文", "繁体中文", "English", "日本語", "한국어", "Deutsch",
-    "Français", "Español", "Русский", "Português", "Italiano", "Nederlands",
-    "Polski", "Українська", "Tiếng Việt", "Türkçe", "العربية", "فارسی",
-    "עברית", "اردو", "ئۇيغۇرچە",
-)
+from .target_languages import TARGET_LANGUAGES
 
 DEFAULT_STYLE_RULES = _DEFAULT_STYLE_RULES
 
@@ -659,6 +655,8 @@ def job_config_values(config: EngineConfig, state: dict | None = None) -> dict:
         "reviewer_api_key": config.reviewer_api_key,
         "reviewer_base_url": config.reviewer_base_url,
         "target_lang": config.target_lang,
+        "usage_cap_default_mode": str(getattr(config, "usage_cap_default_mode", "off") or "off"),
+        "usage_cap_default_fixed": int(getattr(config, "usage_cap_default_fixed", 50) or 50),
         "auto_term": config.auto_term,
         "translation_theory": config.translation_theory,
         "user_glossary": state.get("glossary") or [],
@@ -1356,7 +1354,7 @@ def task_details(config: EngineConfig, job_id: str,
         ("译后自动审校", _yes(strategy.get("enable_review"))),
         ("严格术语治理", _yes(strategy.get("strict_terminology_governance"))),
         ("并发", strategy.get("translation_concurrency")),
-        ("批次", strategy.get("batch_profile")),
+        ("批次", _batch_size.custom_chars(strategy.get("batch_profile")) or strategy.get("batch_profile")),
         ("翻译理论", setup.get("translation_theory")),
         ("补充风格约束", setup.get("style_rules")),
     ])
@@ -1446,10 +1444,13 @@ def task_setup_view(config: EngineConfig, job_id: str,
     return {
         "job_id": job_id,
         "filename": filename,
+        "usage_caps": _task_setup.usage_caps_from_state(state),
+        "usage_cap_default": _task_setup.usage_cap_default_rule_from_state(state),
         "started": started,
         # #759: the panel needs to know a task is brand new so a remembered
         # delivery selection can seed it (a started task keeps its saved config).
         "pending": pending,
+        "book_bible_approval_enabled": _task_setup.approval_switch_enabled(state),
         "is_pdf": filename.lower().endswith(".pdf"),
         "is_docx": core.original_format_docx_applicable(filename),
         "target_lang": str(_pick(state, "target_lang", config.target_lang)),
@@ -1523,6 +1524,8 @@ def apply_task_setup(config: EngineConfig, job_id: str, setup: dict, *,
         "delivery_config": delivery,
         # 空串 = 自动识别（不给视觉模型语言提示）。
         "source_lang": str(setup.get("source_lang") or ""),
+        **{key: setup[key] for key in (_task_setup.APPROVAL_SWITCH_KEY, "usage_caps")
+           if key in setup},
     }
     if setup.get("is_pdf"):
         ocr = dict(setup.get("ocr") or {})
@@ -1605,8 +1608,6 @@ def delivery_output_choices() -> dict:
 
 def setup_choices() -> dict:
     """译前准备面板需要的目录（预设 / 交付项 / OCR / 项目 / 目标语言）。"""
-    from folith.application import mode_bench
-
     return {
         "strategy_presets": [
             {"key": key,
@@ -1635,5 +1636,4 @@ def setup_choices() -> dict:
         "source_languages": [value for value, _english, _code in
                              _source_languages.SOURCE_LANGUAGES],
         "projects": project_options(),
-        "mode_bench": mode_bench.bench_report(),
     }

@@ -14,7 +14,7 @@ import re
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QBoxLayout, QDialog, QFormLayout, QHeaderView, QInputDialog, QLabel, QMessageBox,
+    QAbstractItemView, QBoxLayout, QDialog, QFormLayout, QHeaderView, QLabel, QMessageBox,
     QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from . import components
 from . import i18n
 from . import icons
+from . import input_dialogs
 from . import style as style_module
 from .style import Card
 from .workers import TaskRunner
@@ -484,7 +485,8 @@ class TermsPanel(QWidget):
                 # disappear from the term column.
                 item_source = str(item.get('source') or '')
                 ids = {str(row.get('id') or '') for row in self._rows
-                       if item_source and entry_matches(row, item_source)}
+                       if item_source and entry_matches(
+                           row, item_source, entries=self._rows)}
                 ids.discard('')
             for entry_id in ids:
                 if entry_id:
@@ -587,10 +589,12 @@ class TermsPanel(QWidget):
         if self._compact or position < 0:
             return
         row = self._rows[position]
+        entries = [row.get('entry') or row for row in self._rows]
         generation = self._impact_generation
         self._impact_runner.submit(term_impact, {'source': row.get('source'),
                                                 'source_aliases': row.get('source_aliases') or []},
                                    str(row.get('preferred') or ''), self._pairs,
+                                   entries=entries,
                                    on_done=lambda result: self._show_impact(generation, result),
                                    on_error=lambda message, _detail: self._impact_error(generation, message))
 
@@ -652,8 +656,8 @@ class TermsPanel(QWidget):
                 self.impact_heading.setText(i18n.tr('请先选择一个相关段落。'))
                 return
             indexes = [int(item.data(Qt.ItemDataRole.UserRole))]
-        old, ok = QInputDialog.getText(self, i18n.tr('替换原有译名'),
-                                       i18n.tr('请输入译文中需要替换的原有译名：'))
+        old, ok = input_dialogs.get_text(self, i18n.tr('替换原有译名'),
+                                         i18n.tr('请输入译文中需要替换的原有译名：'))
         if ok and old.strip():
             self.replacementRequested.emit(str(self._rows[position].get('id') or ''), old.strip(), indexes)
 
@@ -713,7 +717,8 @@ class TermsPanel(QWidget):
         return [index for index, row in enumerate(self._rows)
                 if (not query or query in f"{row.get('source')}\n{row.get('preferred')}\n{' '.join(row.get('source_aliases') or [])}".casefold())
                 and (not status or row.get("status") == status)
-                and (not current_only or entry_matches(row, self._segment_source))
+                and (not current_only or entry_matches(
+                    row, self._segment_source, entries=self._rows))
                 and (not conflicts or self._conflict_counts.get(str(row.get('id') or '')))]
 
     def _fill_table(self, *_args) -> None:

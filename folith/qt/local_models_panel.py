@@ -245,26 +245,10 @@ class LocalModelsPanel(QWidget):
             self._expanded.add(service_id)
         self._render()
 
-    def _build_header(self) -> QWidget:
-        holder = QWidget()
-        row = QHBoxLayout(holder)
-        row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],
-                               theme_module.SPACE["sm"], theme_module.SPACE["xs"])
-        row.setSpacing(theme_module.SPACE["sm"])
-        title = QLabel(i18n.tr('本地模型'))
-        style.set_text_role(title, "section")
-        row.addWidget(title)
-        badge = style.Chip(i18n.tr('本地 · 0 费用'), "muted")
-        row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
-        row.addStretch(1)
-        row.addWidget(self.refresh_button)
-        return holder
-
     def _build_ports_row(self) -> QWidget:
         holder = QWidget()
         row = QHBoxLayout(holder)
-        row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
-                               theme_module.SPACE["md"], theme_module.SPACE["xs"])
+        row.setContentsMargins(0, theme_module.SPACE["sm"], 0, theme_module.SPACE["sm"])
         row.setSpacing(theme_module.SPACE["sm"])
 
         ollama_label = QLabel(i18n.tr('Ollama 端口'))
@@ -289,8 +273,7 @@ class LocalModelsPanel(QWidget):
         """
         holder = QWidget()
         row = QHBoxLayout(holder)
-        row.setContentsMargins(theme_module.SPACE["md"], 0,
-                               theme_module.SPACE["md"], theme_module.SPACE["xs"])
+        row.setContentsMargins(0, 0, 0, theme_module.SPACE["sm"])
         row.setSpacing(theme_module.SPACE["sm"])
         label = QLabel(i18n.tr(
             '隐私模式只放行本机回环（localhost / 127.0.0.1），局域网地址会被拦截。'))
@@ -303,8 +286,7 @@ class LocalModelsPanel(QWidget):
     def _build_service_block(self, service: local_models.ServiceDetection) -> QWidget:
         holder = QWidget()
         col = QVBoxLayout(holder)
-        col.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],
-                               theme_module.SPACE["sm"], theme_module.SPACE["sm"])
+        col.setContentsMargins(0, theme_module.SPACE["sm"], 0, theme_module.SPACE["sm"])
         col.setSpacing(theme_module.SPACE["xs"])
 
         # Attach before filling: see tests/qt_layout_item_wrapper_test.py.
@@ -326,10 +308,8 @@ class LocalModelsPanel(QWidget):
             tone = "idle"
             state_text = i18n.tr('未启动')
 
-        head.addWidget(components.StatusDot(theme_module.STATUS_TONES[tone]), 0,
-                       Qt.AlignmentFlag.AlignVCenter)
         name_label = QLabel(service.name)
-        style.set_text_role(name_label, "name")
+        name_label.setObjectName("rowTitle")
         head.addWidget(name_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         endpoint = style.ElideLabel(
@@ -347,7 +327,7 @@ class LocalModelsPanel(QWidget):
         if not service.running or not service.models:
             offline_row = QHBoxLayout()
             col.addLayout(offline_row)
-            offline_row.setContentsMargins(16, 0, 0, 0)
+            offline_row.setContentsMargins(0, 0, 0, 0)
             offline_row.setSpacing(theme_module.SPACE["sm"])
 
             reason = QLabel(_service_reason_text(service))
@@ -375,7 +355,7 @@ class LocalModelsPanel(QWidget):
         if len(service.models) > self.COLLAPSE_AFTER:
             more_row = QHBoxLayout()
             col.addLayout(more_row)
-            more_row.setContentsMargins(16, 0, 0, 0)
+            more_row.setContentsMargins(0, 0, 0, 0)
             toggle_text = (i18n.tr('收起') if expanded
                            else i18n.tr('展开全部 ({v0})', v0=len(service.models)))
             toggle_btn = QPushButton(toggle_text)
@@ -395,7 +375,7 @@ class LocalModelsPanel(QWidget):
         holder = QWidget()
         holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         row = QHBoxLayout(holder)
-        row.setContentsMargins(16, 2, 0, 2)
+        row.setContentsMargins(0, theme_module.SPACE["xs"], 0, theme_module.SPACE["xs"])
         row.setSpacing(theme_module.SPACE["sm"])
 
         info = QVBoxLayout()
@@ -404,7 +384,7 @@ class LocalModelsPanel(QWidget):
         info.setSpacing(2)
 
         model_label = style.ElideLabel(model.id, mode=Qt.TextElideMode.ElideRight)
-        style.set_text_role(model_label, "name")
+        model_label.setObjectName("rowTitle")
         model_label.setToolTip(model.id)
         info.addWidget(model_label)
 
@@ -449,9 +429,10 @@ class LocalModelsPanel(QWidget):
                 persistent.hide()
                 persistent.setParent(self)
         self.group.clear()
-        self.group.add_row(self._build_header())
+        self.group.add_header(i18n.tr('本地模型'), style.Chip(i18n.tr('本地 · 0 费用'), "muted"),
+                              self.refresh_button)
         self.group.add_row(self._build_ports_row())
-        self.group.add_row(self._build_privacy_hint())
+        self.group.add_row(self._build_privacy_hint(), line=False)
         self.refresh_button.show()
         self.ollama_port_box.show()
         self.lm_studio_port_box.show()

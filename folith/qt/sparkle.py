@@ -5,7 +5,8 @@ import ctypes
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtWidgets import QApplication
 
 
 class SparkleUpdater:
@@ -32,6 +33,10 @@ class SparkleUpdater:
             raise RuntimeError("Sparkle could not start; check the signed appcast configuration")
 
     def check(self):
+        from . import macwindow
+        for widget in QApplication.topLevelWidgets():
+            if widget.isVisible() and widget.windowFlags() & Qt.WindowType.WindowStaysOnTopHint:
+                macwindow.use_normal_level(widget)
         self.library.folith_updater_check()
 
     def resume(self):

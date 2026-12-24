@@ -188,19 +188,15 @@ def test_the_window_really_shrinks_to_720(lang):
 
 @pytest.mark.parametrize("lang", LANGS)
 def test_the_confirm_action_is_reachable_at_720(lang):
-    """Either pinned in the action bar or reachable by scrolling the detail area."""
+    """Pinned in the action bar: no scrolling however long the detail is."""
     app, window, _stack, panel = _open_conflict_item(app=None, lang=lang)
     try:
         window.resize(1280, 720)
         _settle(app)
-        if _on_screen(window, panel.conflict.confirm_button):
-            return
-        # Not visible yet: scrolling the detail column must bring it into view.
-        bar = panel.content_scroll.verticalScrollBar()
-        bar.setValue(bar.maximum())
-        _settle(app)
-        assert _on_screen(window, panel.conflict.confirm_button), \
-            f"{lang}: 滚到底部后仍看不到译名冲突的「确认」"
+        # 固定在底栏，内容多长都不用滚动。
+        assert not panel.unify_button.isHidden()
+        assert _on_screen(window, panel.unify_button), f"{lang}: 看不到译名冲突的「确认」"
+        assert not panel.content_scroll.isAncestorOf(panel.unify_button)
     finally:
         window.close()
 

@@ -1,6 +1,6 @@
 ---
 name: folith-cli
-description: 用 Folith 命令行翻译书稿、查看进度、恢复中断任务或导出工作稿和已有冻结版本。适用于操作已安装的 Folith，不用于修改程序源码。
+description: 用 Folith 命令行翻译书稿、查看进度、恢复中断任务或导出工作稿和已有冻结版本；也说明如何让 AI Agent 通过 folith mcp serve 访问已授权的项目。适用于操作已安装的 Folith，不用于修改程序源码。
 ---
 
 # 操作 Folith 翻译任务
@@ -124,3 +124,15 @@ folith export JOB --snapshot 2 --output "./v2" --json
 ```
 
 成功后根据实际导出结果中的 `frozen`、`snapshot_version` 和 `files` 报告版本及文件路径。
+
+## 让 AI Agent 通过 MCP 访问项目（可选）
+
+Folith 还提供一个默认关闭的 stdio MCP 服务（`folith mcp serve`），供 Claude Desktop、Cursor、Cherry Studio 等客户端在用户授权后读取项目和提交建议。只有用户明确要求接入时才处理；不要在用户不知情时开启，也不要替用户直接改客户端配置文件。
+
+- 开关和权限都在桌面端 **设置 › AI Agent 访问**：总开关打开即生效（不弹确认），项目勾选、「提交修改建议」、导出文件夹的改动也立即写入当前数据目录的 `mcp_access.json`。刚打开时默认一个项目都不勾、提交建议关、没有导出文件夹；没勾项目的 Agent 什么也读不到。
+- 只授权用户明确允许的项目；系统工作区「未分类」不能授权。`submit_suggestions` 还要打开「提交修改建议」，提交的内容只进入待处理候选，不修改工作译文，锁定段、人工改过的段和基线过期段会被保护或拒绝。
+- `export_review_copy` 需要用户先选好导出文件夹（不能是数据目录本身、其中或其上级，也不能是符号链接或不可写目录）；每次导出新建唯一子文件夹，不覆盖旧文件、不冻结交付、不改任务状态，返回文件清单不含绝对路径。
+- 隐私模式开启时整页不可用、所有 MCP 调用都被拒绝；`mcp_access.json` 缺失、损坏或字段不合法时也按关闭处理。
+- 三个客户端的配置都使用同一个 `mcpServers` JSON 片段（`command` 指向 Folith 程序的完整路径，`args` 为 `["mcp", "serve"]`；源码运行时为解释器完整路径加 `qt_client.py` 路径）。在设置页点「复制配置」只会写入剪贴板，由用户粘贴到客户端并重启；Folith 不会读写客户端自己的配置文件。
+- 进入 `serve` 后 stdout 只输出 MCP JSON-RPC 消息，日志和错误走 stderr；stdin 关闭（EOF）后退出码 0。完整命令参数、协议版本（握手 `2025-11-25` 等与 `2026-07-28` 信封）、工具清单与参数上限（10 个工具：`list_projects`、`list_tasks`、`get_task_status`、`get_segments`、`get_findings`、`lookup_terms`、`search_memory`、`get_style_guide`、`export_review_copy`、`submit_suggestions`）见 `docs/agent-access.md`。
+- 最近访问只记时间、客户端、工具、项目和任务 ID、条数、结果码等元数据，不记正文、查询词、路径或密钥；设置页默认显示最近 4 条，展开最多最近 100 条。

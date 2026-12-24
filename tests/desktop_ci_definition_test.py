@@ -39,7 +39,7 @@ def test_windows_uninstaller_removes_only_what_it_installed():
     # The build fails if the bundle grows a top-level entry the uninstaller
     # would not remove, and CI proves the round trip on the real installer.
     build = (ROOT / "scripts" / "build_qt_windows.ps1").read_text(encoding="utf-8")
-    assert '@("Folith.exe", "_internal")' in build
+    assert '@("Folith.exe", "_internal", "bin")' in build
     assert "scripts/check_windows_installer_roundtrip.py" in _workflow_text()
 
 

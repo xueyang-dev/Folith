@@ -1764,10 +1764,6 @@ def build_studio_snapshot(
                             state_map.get("batch_size"))
     zero_based = bool(batches and 0 in batches)
 
-    runtime_progress = _mapping(runtime_map.get("stage_progress"))
-    stage_completed = _int(runtime_progress.get("completed"))
-    stage_total = _int(runtime_progress.get("total"))
-
     def _range_for(batch_values: Tuple[int, ...]) -> Optional[Tuple[int, int]]:
         ranges = [
             _batch_segment_range(
@@ -1787,11 +1783,12 @@ def build_studio_snapshot(
         section_ids, chapter_range = _section_info_for_ranges(
             sections, segment_range)
         done, total, percent = _progress_for_ranges(pairs, segment_range)
-        if percent is None and active and stage_total and stage_total > 0 \
-                and stage_completed is not None:
-            done = stage_completed
-            total = stage_total
-            percent = int(round(100 * min(done, total) / total))
+        if percent is None and active:
+            book_range = (0, len(pairs) - 1) if pairs else None
+            book_done, book_total, book_percent = _progress_for_ranges(
+                pairs, book_range)
+            if book_percent is not None:
+                done, total, percent = book_done, book_total, book_percent
         return {
             "segment_range": segment_range,
             "section_ids": section_ids,

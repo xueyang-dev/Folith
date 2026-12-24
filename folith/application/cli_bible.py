@@ -26,6 +26,7 @@ from folith.application.cli_review import _state_or_raise
 from folith.application.inspection import pin_data_dir
 from folith.cli.schema import SCHEMA_VERSION
 from folith.command_line import format_cli, schema_command
+from folith.job_ids import require_job_id
 
 CATEGORY_NAMES = (
     "applicable", "protected", "exception", "changed", "needs_review",
@@ -349,18 +350,13 @@ def _error_from_operation(exc: Exception, *, job_id: str,
 
 def bible_command(ns: Any, data_dir: Path) -> Dict[str, Any]:
     """Dispatch ``folith bible preview|apply`` to the shared application APIs."""
-    resolved = pin_data_dir(data_dir)
     action = str(getattr(ns, "action", "") or "").strip().lower()
-    job_id = str(getattr(ns, "job", "") or "").strip()
+    job_id = require_job_id(getattr(ns, "job", ""))
+    resolved = pin_data_dir(data_dir)
     if action not in {"preview", "apply"}:
         raise _fail(
             "invalid_arguments", "bible 只支持 preview 或 apply。",
             hint="用法：folith bible preview JOB --json 或 folith bible apply JOB --confirm --json。",
-            next_command=schema_command("bible", resolved))
-    if not job_id:
-        raise _fail(
-            "invalid_arguments", "bible 缺少任务 ID。",
-            hint="传入 JOB：folith bible preview <job> --json。",
             next_command=schema_command("bible", resolved))
     job_id, state = _state_or_raise(job_id, resolved)
     options = _parsed_options(ns, resolved)

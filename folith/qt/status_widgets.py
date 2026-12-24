@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
-                              QToolButton, QVBoxLayout, QWidget)
+                              QStyle, QToolButton, QWidget)
 
 from . import (components, i18n, icons, motion,
                style as style_module, theme as theme_module)
@@ -110,55 +110,48 @@ class StatusLineLabel(QLabel):
         painter = QPainter(self)
         self.style().drawItemText(
             painter, self.contentsRect(),
-            int(self.alignment() | Qt.AlignmentFlag.AlignVCenter),
+            QStyle.visualAlignment(self.layoutDirection(),
+                                   self.alignment() | Qt.AlignmentFlag.AlignVCenter),
             self.palette(), self.isEnabled(), self.elided_text(),
             self.foregroundRole())
 
 
 class RunStatusGroup(QFrame):
-    """顶栏的运行状态组：进度条 + 百分比，下面一行写「阶段 · 进度 · 正在做什么」。
+    """顶栏的运行状态：一行「正在做什么 42%」；进度条是顶栏下沿的细线，由顶栏传进来。
 
     整组是一个可点区域（鼠标、回车 / 空格），点开运行记录浮窗。颜色只是辅助：
-    同一个状态在下面那行文字里总会写出来（见 acceptance-feedback 第 11 条）。
+    同一个状态在这行文字里总会写出来（见 acceptance-feedback 第 11 条）。
     """
 
     clicked = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    #: 内容到状态组四边的距离（左、上、右、下）：展开运行记录时这一块是「凸」字的上半截。
+    PADDING = (14, 6, 14, 6)
+
+    def __init__(self, parent: QWidget | None = None, *, track=None) -> None:
         super().__init__(parent)
         self.setObjectName("runStatus")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setToolTip(i18n.tr('查看运行记录'))
         self.setAccessibleName(i18n.tr('运行状态'))
-        self.track = components.ProgressTrack()
+        self.track = track if track is not None else components.ProgressTrack()
         self.percent = QLabel("")
         self.percent.setObjectName("runStatusPercent")
         self.line = StatusLineLabel("")
         self.line.setObjectName("runStatusLine")
+        self.line.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         # 兼容旧调用点：状态行本身就是那个「视图」，不再套一层滚动容器。
         self.line_view = self.line
-        layout = QVBoxLayout(self)
-        # 四周留够白：展开运行记录时这一块是「凸」字的上半截，进度条贴着它的上、左、右
-        # 边会显得局促（试用反馈）。
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(*self.PADDING)
-        layout.setSpacing(3)
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        top = QHBoxLayout()
-        layout.addLayout(top)
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(theme_module.SPACE["xs"] + 2)
-        top.addWidget(self.track, 1, Qt.AlignmentFlag.AlignVCenter)
-        top.addWidget(self.percent, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.line)
-        # 状态行自己会省略，所以只有进度那一行需要硬下限。让整组可以缩到 144，
-        # 窄窗口下才不至于把统一工具栏撑宽。
-        self.setMinimumWidth(144)
+        layout.setSpacing(theme_module.SPACE["xs"] + 2)
+        layout.addWidget(self.line, 1)
+        layout.addWidget(self.percent, 0, Qt.AlignmentFlag.AlignVCenter)
+        # 状态行自己会省略，整组可以缩得很窄，窄窗口下才不至于把顶栏撑宽。
+        self.setMinimumWidth(80)
         self.setMaximumWidth(256)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-
-    #: 内容到状态组四边的距离（左、上、右、下）。
-    PADDING = (14, 9, 14, 6)
 
     def set_state(self, *, tone: str, line: str, line_tone: str | None = None,
                   quiet: bool = False) -> None:

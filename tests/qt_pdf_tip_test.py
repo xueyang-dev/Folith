@@ -95,14 +95,17 @@ def test_opening_a_pdf_task_offers_the_pdf_tip_on_the_view_source_button(window,
     assert not getattr(bench, "_showing_setup", False), "已有译文的任务应直接进入翻译页"
     bench.select_segment(0)
     qt_app.processEvents()
-    assert bench.view_source_button.isVisible(), "选中段落后检查器里应有「查看原位置」"
+    assert bench.segment_more_button.isVisible(), "选中段落后右侧栏应有「···」"
+    menu = bench.segment_more_button.menu()
+    menu.aboutToShow.emit()
+    assert any(action.isVisible() and "原位置" in action.text() for action in menu.actions())
 
     marks = main.coach_marks()
     offered = []
     real_offer = marks.offer
     marks.offer = lambda tip, anchor: offered.append((tip, anchor)) or real_offer(tip, anchor)
     assert main._offer_tips({"status": "idle"}) == "pdf"
-    assert offered[-1] == ("pdf", bench.view_source_button)
+    assert offered[-1] == ("pdf", bench.segment_more_button)
     assert "pdf" in marks.seen()
     # 每个提示只出现一次；第二次打开不再提示，也不抛错。
     marks._popover.close() if marks._popover is not None else None

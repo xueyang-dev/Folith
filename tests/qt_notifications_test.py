@@ -113,6 +113,10 @@ def test_summary_count_matches_drawer_without_loading_state_for_listing(window, 
                  source_quality_gate={'flags': [{'segment_index': 0}]})
     core.save_job_state('one', state)
     open_job_and_wait(main, 'one')
+    # The panel is filled in small idle steps, which may still be pending here.
+    deadline = time.monotonic() + 5
+    while main.workbench.followup_panel.issue_count() != 5 and time.monotonic() < deadline:
+        QTest.qWait(10)
     count = main.workbench.followup_panel.issue_count()
     tone = main.workbench.followup_panel.worst_tone()
     assert count == 5 and tone == 'danger'

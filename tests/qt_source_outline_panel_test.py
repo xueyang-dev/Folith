@@ -32,7 +32,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 import core  # noqa: E402
 from folith.application import commands as cmd  # noqa: E402
 from folith.application.settings import SettingsSources  # noqa: E402
-from folith.qt import adapter  # noqa: E402
+from folith.qt import adapter, outline_edit  # noqa: E402
 from folith.qt.source_outline_panel import (  # noqa: E402
     SourceOutlineSection, node_item_text, node_preview_text, outline_summary)
 from folith.qt import source_outline_panel as panel_module  # noqa: E402
@@ -159,14 +159,13 @@ def test_outline_summary_counts_and_scanned_case():
 
 
 def test_preparation_rename_persists_and_is_used_by_scope(data_env, qt_app, monkeypatch):
-    from PySide6.QtWidgets import QInputDialog
     job_id = _new_task(data_env)
     _patch_loader(monkeypatch)
     section = SourceOutlineSection()
     view = adapter.task_setup_view(adapter.EngineConfig(), job_id)
     section.load(job_id, "sample.docx", view)
     _wait(qt_app)
-    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("手动名称", True))
+    monkeypatch.setattr(outline_edit, "get_text", lambda *args, **kwargs: ("手动名称", True))
     section._edit_outline("rename")
     assert section.outline()["nodes"][0]["title"] == "手动名称"
     reopened = SourceOutlineSection()

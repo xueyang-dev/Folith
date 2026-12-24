@@ -74,9 +74,8 @@ ZH_RULES = (
 #: 术语状态那种「已确认」已经在上面按 `已确认的术语` / `条已确认` 这类组合拦住。
 ZH_EXACT_RULES: tuple[tuple[str, str, str], ...] = ()
 
-#: 交付快照保留「冻结」（词表 1.3）；这些串只有「交付 / 快照」语境，或本身就是
-#: stage 步骤条在交付阶段显示的标签，所以不判为术语冻结。
-ZH_DELIVERY_ALLOWED = frozenset({'已冻结', '已冻结 v{v0}'})
+#: 「可以冻结交付」等是 core 的状态值，以键的形式留在中文目录里（显示时换成
+#: 「可以交付」，词表 1.3），所以带「交付 / 快照」的串不判为术语冻结。
 _ZH_DELIVERY_CONTEXT = ('交付', '快照')
 
 #: Call sites that still carry a retired wording. Key: repo-relative path,
@@ -129,8 +128,6 @@ _REVIEW_KEYS = re.compile(r'审校')
 
 def _zh_freeze_is_a_term_glossary(text):
     """「冻结」只在术语语境里被废弃；交付快照保留（词表 1.3）。"""
-    if text in ZH_DELIVERY_ALLOWED:
-        return False
     if '冻结' not in text:
         return False
     return not any(context in text for context in _ZH_DELIVERY_CONTEXT)

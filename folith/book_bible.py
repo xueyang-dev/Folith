@@ -4,7 +4,8 @@ The view is derived on demand from state that already exists:
 
 * locked glossary entries (terms and titles), distinguishing human-confirmed
   entries from automatically frozen terms (``provenance=auto_frozen``);
-* confirmed entity-registry records (locked / human_accepted / human-reviewed);
+* confirmed entity-registry records (locked / human_accepted); model-reviewed
+  records (``reviewed``) stay pending until a human confirms them;
 * human concept-card decisions;
 * ``section_digests`` key entities/terms and the deterministic proper-noun
   scan as **pending** candidates, never as confirmed translations.
@@ -70,7 +71,7 @@ __all__ = [
 
 BIBLE_VERSION = 1
 CANDIDATE_LIMIT = terminology.DOCUMENT_CANDIDATE_LIMIT
-_CONFIRMED_ENTITY_STATUSES = frozenset({"locked", "human_accepted", "reviewed"})
+_CONFIRMED_ENTITY_STATUSES = frozenset({"locked", "human_accepted"})
 _MERGE_STOPWORDS = frozenset({
     "the", "a", "an", "of", "and", "or", "in", "on", "at", "to", "for",
     "chapter", "part", "book", "volume", "section", "prologue", "epilogue",

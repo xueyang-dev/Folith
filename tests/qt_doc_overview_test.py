@@ -106,7 +106,11 @@ def test_overview_widget_fills_in_from_the_background(app, tmp_path, monkeypatch
         app.processEvents()
     assert "第 5 页没有文字层，需要识别" in view.note_texts()
     assert view.meta_label.text().startswith("PDF · 6 页")
-    assert view.name_label.text() == "book.pdf"
+    # 文件名在封面上，悬停和读屏给全名；篇幅数完以后补在第一行。
+    assert view.cover.toolTip() == "book.pdf"
+    assert view.cover.accessibleName() == "book.pdf"
+    view.set_size({"segments": 1204, "chars": 53210})
+    assert view.meta_label.text().splitlines()[0] == "1,204 段 · 53,210 字符"
     assert view.loading.isHidden()
 
 

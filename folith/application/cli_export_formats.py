@@ -343,7 +343,7 @@ def snapshot_format_selection(state: Mapping[str, Any], job_id: str, version: in
             "export_not_ready",
             f"冻结快照 v{int(version)} 不包含所选格式所需的文件："
             + "、".join(sorted(dict.fromkeys(missing))),
-            hint="按原冻结版本的全部文件导出，或重新冻结后再导出。",
+            hint="按原冻结版本的全部文件导出，或重新生成交付后再导出。",
             next_command=f"folith snapshots {job_id} --json",
         )
     allowed = sorted(dict.fromkeys(allowed))

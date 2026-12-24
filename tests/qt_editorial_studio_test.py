@@ -1,17 +1,24 @@
 """The Studio is a second navigation surface on the same live job."""
 from __future__ import annotations
 
+import re
+import sys
 import time
 
 # ruff: noqa: F811 - pytest fixtures imported from the window suite
 
+import pytest
 from qt_client_window_test import client, qt_app  # noqa: F401
 from qt_workbench_poll_test import _book_job
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from folith.qt import preferences
 from folith.qt.selftest import open_job_and_wait
+
+# The 20% margin is for the wider Linux and Windows fonts; there the text only
+# has to fit.
+_ROOM_SHARE = 0.80 if sys.platform == "darwin" else 1.0
 
 
 def _open(client, **fields):
@@ -140,13 +147,20 @@ def test_layout_and_reduced_motion(client, monkeypatch):
     translate = desk.members["translate"]
     review = desk.members["review"]
     assert not review.fraction and "未启用" in review.accessibleDescription()
-    for width, height in ((1440, 54), (1180, 50), (980, 48)):
+    # 五位成员在顶栏里，占步骤条的位置：不再多一条横带，顶栏高度也不随宽度变。
+    assert b.header.isAncestorOf(desk.bar) and desk.height() == 0
+    heights = set()
+    for width in (1440, 1180, 980):
         window.resize(width, 800)
         app.processEvents()
         assert window.width() == width
-        assert desk.height() == height
-        assert not desk.grab().isNull()
-    desk.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        heights.add(b.header.height())
+        assert b.header.rect().contains(
+            desk.bar.geometry().translated(desk.bar.parentWidget().mapTo(b.header, QPoint(0, 0))))
+        assert not desk.bar.grab().isNull()
+    assert len(heights) == 1
+    window.resize(1440, 800)
+    desk.bar.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
     app.processEvents()
     assert desk.members["details"].x() > desk.members["deliver"].x()
     assert portrait("terms", 60, 2, "dark").devicePixelRatio() == 2
@@ -161,7 +175,11 @@ def test_layout_and_reduced_motion(client, monkeypatch):
     b.apply_runtime({"status": "running", "progress_total": 123456789,
                      "progress_completed": 12345678})
     app.processEvents()
-    assert desk.summary.isVisible() and desk.height() == 36
+    monkeypatch.setattr(b.header, "middle_room", lambda: 260)   # 顶栏中间只剩这么宽
+    desk._fit()
+    app.processEvents()
+    assert desk.summary.isVisible() and desk.members["translate"].isHidden()
+    assert desk.bar.width() <= 260
     assert len(desk.menu.actions()) == 5
     desk.actions["translate"].trigger()
     assert translate.isChecked() and b.current_page_id() == "translate"
@@ -223,11 +241,12 @@ def test_chapter_navigation_and_tools_preserve_the_editor(client, monkeypatch):
     assert b.current_index() == 6
     assert studio.editorial.chapter.fullText() == "结尾"
     assert client["core"].load_translation_drafts(b.job_id)["u2"]["text"] == "草稿"
-    assert studio.edit.isHidden() and b.right_panel.isHidden()
-    studio.tools.click()
-    assert b.right_panel.isVisible() and studio.editorial.isHidden()
-    studio.tools.click()
+    # 右侧默认是段落工具；按下「总编桌」才换过去，再按一次回来。
+    assert studio.edit.isHidden() and b.right_panel.isVisible() and studio.editorial.isHidden()
+    studio.desk_toggle.click()
     assert b.right_panel.isHidden() and studio.editorial.isVisible()
+    studio.desk_toggle.click()
+    assert b.right_panel.isVisible() and studio.editorial.isHidden()
     assert not calls
 
 
@@ -247,10 +266,13 @@ def test_studio_navigation_and_responsive_layout(client, monkeypatch):
     b.update_outline(outline, mapping)
     s.enter_workbench()
     window = client["window"]
+    window.resize(1440, 873)
+    client["app"].processEvents()
     assert s.back_to_office.isVisible()
+    s.desk_toggle.click()
     for direction, key in ((Qt.LayoutDirection.LeftToRight, Qt.Key.Key_Right),
                            (Qt.LayoutDirection.RightToLeft, Qt.Key.Key_Left)):
-        s.setLayoutDirection(direction)
+        s.bar.setLayoutDirection(direction)
         s.members["deliver"].setFocus()
         QTest.keyClick(s.members["deliver"], key)
         assert s.members["details"].hasFocus()
@@ -524,6 +546,7 @@ def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):
     desk = b.studio.editorial
     window = client["window"]
     window.resize(1440, 873)
+    b.studio.desk_toggle.click()
     client["app"].processEvents()
     assert desk.top_rule.isVisible() and desk.footer_rule.isVisible()
     assert desk.preview.isVisible() and desk.reason.isHidden()
@@ -658,7 +681,7 @@ def test_living_studio_handoff_workbench_roundtrip_and_draft_protection(client, 
     studio._refresh_panorama()
     assert stage._deliver_progress == 0.0
     assert stage.chief_tray.delivered is False
-    assert "可冻结" in stage._seats["deliver"].state.pill
+    assert "可生成" in stage._seats["deliver"].state.pill
     assert "已递交" not in stage.chief_tray.subtitle
 
     # P2: Clicking the wider right edge of the floating pill text also selects the seat!
@@ -668,7 +691,7 @@ def test_living_studio_handoff_workbench_roundtrip_and_draft_protection(client, 
     pill_edge.setX(deliver_seat._pill_rect.right() - 4)
     QTest.mouseClick(stage, Qt.MouseButton.LeftButton, pos=pill_edge.toPoint())
     assert stage.selected_seat_id() == "deliver"
-    assert studio.inspector.locate_btn.text() == "前往冻结交付"
+    assert studio.inspector.locate_btn.text() == "前往生成交付"
 
     # P1: Clicking Chief Desk tray when ready-to-freeze ALWAYS opens Deliver page (even after Review!).
     b.start_button.hide()
@@ -1303,3 +1326,421 @@ def test_studio_panorama_save_updates_review_facts_without_rebuilding_list(clien
     view = panel.view()
     assert view["queue_counts"] == full["queue_counts"]
     assert view["filter_counts"] == full["filter_counts"]
+
+
+def test_studio_inspector_event_basis_hides_internal_names_and_host_paths():
+    from folith import role_events
+    from folith.qt.studios.stage_adapter import _event_basis_text
+
+    host_path = "/" + "Users/alice/private/novel.docx"
+    event = role_events.RoleEvent(
+        event_id="ev-private", job_id="job-x", operation="translation_generation",
+        role="translator", stage="translate", batch=2, section_id="ch2",
+        status="failed", handoff_from="translator", handoff_to="reviewer",
+        reason="cannot read " + host_path,
+        artifacts=({"kind": "journal_record", "ref": "journal:1",
+                    "path": host_path},),
+    )
+    text = _event_basis_text(event)
+    for internal in ("translation_generation", "translator", "reviewer",
+                     "journal_record", "journal:1"):
+        assert internal not in text
+    assert "/" + "Users/alice" not in text and "alice" not in text
+    assert "novel.docx" in text or "已记录产物" in text
+    assert "<external>" not in text and "~/" not in text
+    assert "章节 ch2" in text and "批次 2" in text
+    assert "已记录产物" in text
+
+
+def test_studio_delivery_role_event_is_readable_and_keeps_only_the_filename():
+    from pathlib import Path
+
+    from folith import role_events
+    from folith.qt import i18n
+    from folith.qt.studios.stage_adapter import _event_basis_text
+
+    home = Path.home()
+    host_path = str(home / "private" / "novel.docx")
+    event = role_events.RoleEvent(
+        event_id="ev-delivery-readable", job_id="job-x",
+        operation="delivery_snapshot", role="deliverer", stage="deliver",
+        status="completed", handoff_from="deliverer", handoff_to="reviewer",
+        reason="cannot read " + host_path,
+        artifacts=({"kind": "delivery_manifest", "path": host_path},),
+    )
+    previous = i18n.language()
+    try:
+        for code in ("zh-CN", "en", "es", "fr", "ru"):
+            i18n.set_language(code)
+            text = _event_basis_text(event)
+            for internal in ("delivery_snapshot", "deliverer", "reviewer"):
+                assert internal not in text, (code, text)
+            assert home.name not in text and str(home) not in text, (code, text)
+            assert "<external>" not in text and "~/" not in text, (code, text)
+            assert "novel.docx" in text, (code, text)
+            assert i18n.tr("交付") in text, (code, text)
+            assert i18n.tr("已记录产物") in text, (code, text)
+    finally:
+        i18n.set_language(previous)
+
+
+def test_the_seven_sidebar_labels_are_translated_in_all_seven_catalogs():
+    import json
+    import re
+
+    from folith.qt import i18n
+
+    keys = ("最近审校", "最近落盘", "最近交付", "已落盘译文",
+            "交付依据", "问题依据", "最近角色事件")
+    cjk = re.compile(r"[\u4e00-\u9fff]")
+    for code, _label in i18n.available_languages():
+        catalog = json.loads(i18n.catalog_path("qt", code).read_text(encoding="utf-8"))
+        for key in keys:
+            assert key in catalog, (code, key)
+            if code != "zh-CN":
+                assert catalog[key] and catalog[key] != key, (code, key)
+                assert not cjk.search(catalog[key]), (code, key, catalog[key])
+
+
+@pytest.mark.parametrize(("code", "title", "scope"), [
+    ("ru", "Переводчик 1", "Активный пакет #1 · переведено 6/12 сегм."),
+    ("es", "Traductor 1", "Lote en curso #1 · 6/12 segmentos traducidos"),
+])
+def test_narrow_studio_inspector_title_and_scope_fit_at_924(
+        client, code, title, scope):
+    from PySide6.QtGui import QFontMetrics
+
+    from folith.qt import i18n
+
+    previous = i18n.language()
+    try:
+        i18n.set_language(code)
+        b = _open(
+            client,
+            batch_plan={"concurrency": 2, "review_overlap_in_flight_cap": 2},
+            translation_core_review_required=True,
+        )
+        _quiesce_poll(client["window"], client["app"])
+        _apply_runtime_translation(b, in_flight=(1,))
+        client["window"].resize(924, 760)
+        client["app"].processEvents()
+        QTest.qWait(80)
+        client["app"].processEvents()
+        b.studio.stage.select_seat("translate-0")
+        client["app"].processEvents()
+        QTest.qWait(30)
+        client["app"].processEvents()
+        inspector = b.studio.inspector
+        assert inspector.title.fullText() == title
+        assert inspector.scope.fullText() == scope
+        for label in (inspector.title, inspector.scope):
+            width = label.width()
+            assert width > 0
+            metrics = QFontMetrics(label.font())
+            text_width = metrics.horizontalAdvance(label.fullText())
+            assert metrics.elidedText(
+                label.fullText(), Qt.TextElideMode.ElideRight, width
+            ) == label.fullText()
+            assert text_width / width <= _ROOM_SHARE, (
+                code, label.fullText(), text_width, width, text_width / width)
+    finally:
+        i18n.set_language(previous)
+
+
+@pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru", "ar", "fr", "de"])
+def test_inspector_titles_fit_all_roles_in_every_locale_at_1440_and_924(
+        client, code):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFontMetrics
+
+    from folith.qt import i18n
+
+    previous = i18n.language()
+    try:
+        i18n.set_language(code)
+        b = _open(
+            client,
+            batch_plan={"concurrency": 2, "review_overlap_in_flight_cap": 2},
+            translation_core_review_required=True,
+        )
+        window, app = client["window"], client["app"]
+        _quiesce_poll(window, app)
+        _apply_runtime_translation(b, in_flight=(1,))
+        for width in (1440, 924):
+            window.resize(width, 760)
+            app.processEvents()
+            QTest.qWait(80)
+            app.processEvents()
+            stage, inspector = b.studio.stage, b.studio.inspector
+            for seat_id in list(stage._seat_order):
+                stage.select_seat(seat_id)
+                app.processEvents()
+                QTest.qWait(30)
+                app.processEvents()
+                label = inspector.title
+                expected = stage._seats[seat_id].state.title
+                assert label.fullText() == expected
+                room = label.width()
+                assert room > 0
+                metrics = QFontMetrics(label.font())
+                lines = label.text().splitlines()
+                assert 1 <= len(lines) <= 2, (code, width, seat_id, label.fullText())
+                # A long compound may break inside the word on the second line.
+                assert "".join(lines).replace(" ", "") == label.fullText().replace(" ", ""), (
+                    code, width, seat_id, label.fullText(), lines)
+                if len(lines) == 1:
+                    text_width = metrics.horizontalAdvance(label.fullText())
+                    assert metrics.elidedText(
+                        label.fullText(), Qt.TextElideMode.ElideRight, room
+                    ) == label.fullText(), (code, width, seat_id, label.fullText(), room)
+                    assert text_width / room <= _ROOM_SHARE, (
+                        code, width, seat_id, label.fullText(), text_width, room,
+                        text_width / room)
+                else:
+                    for line in lines:
+                        line_width = metrics.horizontalAdvance(line)
+                        assert metrics.elidedText(
+                            line, Qt.TextElideMode.ElideRight, room
+                        ) == line, (code, width, seat_id, line, room)
+                        assert line_width <= room, (
+                            code, width, seat_id, line, line_width, room)
+    finally:
+        i18n.set_language(previous)
+
+
+def test_english_reviewer_seats_keep_full_labels_at_1440(client):
+    from folith.qt import i18n
+
+    previous = i18n.language()
+    try:
+        i18n.set_language("en")
+        b = _open(
+            client,
+            batch_plan={"concurrency": 2, "review_overlap_in_flight_cap": 2},
+            translation_core_review_required=True,
+        )
+        window, app = client["window"], client["app"]
+        _quiesce_poll(window, app)
+        _apply_runtime_translation(b, in_flight=(1,))
+        window.resize(1440, 900)
+        app.processEvents()
+        QTest.qWait(80)
+        app.processEvents()
+        inspector = b.studio.inspector
+        assert inspector.width() <= 328
+        stage = b.studio.stage
+        for seat_id, expected in (("review-0", "Reviewer 1"),
+                                  ("review-1", "Reviewer 2")):
+            seat = stage._seats[seat_id]
+            assert seat.state.title == expected
+            if sys.platform == "darwin":  # wider fonts elsewhere may abbreviate
+                assert seat._pill_text == expected, (seat_id, seat._pill_text)
+    finally:
+        i18n.set_language(previous)
+
+
+def test_studio_inspector_role_event_reason_and_sample_hide_host_paths(client, monkeypatch):
+    from folith import role_events
+
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(client, translation_core_review_required=True)
+    host_path = "/" + "Users/alice/private/novel.docx"
+    event = role_events.RoleEvent(
+        event_id="ev-private-sample", job_id=b.job_id, attempt=1,
+        operation="translation_generation", role="translator", stage="translate",
+        batch=2, section_id="ch2", status="failed",
+        handoff_from="translator", handoff_to="reviewer",
+        reason="cannot read " + host_path,
+        artifacts=({"kind": "journal_record", "ref": "journal:1",
+                    "path": host_path},),
+    )
+    b._models["role_events"] = (event,)
+    b.studio._refresh_panorama()
+    client["app"].processEvents()
+    stage, inspector = b.studio.stage, b.studio.inspector
+    stage.select_seat("translate-0")
+    client["app"].processEvents()
+    shown = "\n".join((
+        inspector.title.fullText(), inspector.scope.text(),
+        inspector.src_heading.text(), inspector.src_body.text(),
+        inspector.tgt_heading.text(), inspector.tgt_body.text(),
+        inspector.event_heading.text(), inspector.event_body.text(),
+    ))
+    assert "/" + "Users/alice" not in shown and "alice" not in shown
+    assert "translation_generation" not in shown
+    assert "translator" not in shown and "reviewer" not in shown
+    assert "已记录产物" in shown
+
+
+def test_studio_delivery_uses_review_failed_reason_instead_of_zero_blockers(client):
+    b = _open(
+        client,
+        translation_core_review_required=True,
+        review_evidence=[{
+            "phase": "formal_review", "review_event_id": "ev-review-failed",
+            "segment_ids": [0], "decision": "failed",
+            "completion_receipt": {"status": "failed"},
+        }],
+    )
+    studio = b.studio
+    deliver = studio.stage._seats["deliver"].state
+    assert "0 项阻断" not in deliver.pill
+    assert "0 项阻断" not in deliver.progress_text
+    assert "未完成" in deliver.pill
+    overview = studio.stage.overview.pages["deliver"]
+    assert "0 项阻断" not in overview.detail
+    assert "未完成" in overview.detail
+
+
+def test_studio_translator_progress_uses_full_book_segments_not_batches(client):
+    pairs = [{"source": f"s{i}", "target": f"t{i}" if i < 6 else "",
+              "reviewed": False, "segment_uid": f"u{i}"} for i in range(12)]
+    b = _open(client, pairs=pairs)
+    b.apply_runtime({
+        "status": "running", "stage_id": "translation",
+        "stage_progress": {"unit": "批次", "completed": 1, "total": 1,
+                           "in_flight": [1]},
+        "progress_total": 12, "progress_completed": 6,
+    })
+    client["app"].processEvents()
+    stage = b.studio.stage
+    scope = stage._seats["translate-0"].state.scope
+    assert "6/12 段" in scope
+    assert "1/1 批次" not in scope
+    assert stage.overview.pages["translate"].percent == 50
+
+
+def test_studio_right_sidebar_strings_are_translated_in_all_locales():
+    import json
+    import re
+    from folith.qt import i18n
+
+    keys = (
+        "最近角色事件", "最近落盘", "已落盘译文", "最近审校", "问题依据",
+        "最近交付", "交付依据", "章节 {c}", "批次 {b}", "交接 {a} → {b}",
+        "已取消", "已停滞", "已记录产物",
+    )
+    cjk = re.compile(r"[\u4e00-\u9fff]")
+    for code, _label in i18n.available_languages():
+        catalog = json.loads(i18n.catalog_path("qt", code).read_text(encoding="utf-8"))
+        for key in keys:
+            assert key in catalog, (code, key)
+            if code != "zh-CN":
+                assert catalog[key] != key, (code, key)
+                assert not cjk.search(catalog[key]), (code, key, catalog[key])
+    from folith import role_events
+    from folith.qt.studios.stage_adapter import _event_basis_text
+
+    previous = i18n.language()
+    try:
+        i18n.set_language("en")
+        event = role_events.RoleEvent(
+            event_id="ev-en", job_id="job-x", operation="translation_generation",
+            role="translator", stage="translate", batch=2, section_id="ch2",
+            status="completed", handoff_from="translator", handoff_to="reviewer")
+        text = _event_basis_text(event)
+        assert not cjk.search(text)
+        assert "Chapter ch2" in text and "Batch 2" in text
+        assert "Handoff Translator → Reviewer" in text or "Handoff" in text
+    finally:
+        i18n.set_language(previous)
+
+
+@pytest.mark.parametrize("code", ["en", "es", "ru", "ar", "fr", "de"])
+def test_panorama_shows_no_chinese_outside_book_content(client, code):
+    from folith.qt import i18n
+
+    previous = i18n.language()
+    try:
+        i18n.set_language(code)
+        pairs = [{"source": f"s{i}", "target": f"t{i}" if i < 6 else "",
+                  "reviewed": False, "segment_uid": f"u{i}"} for i in range(12)]
+        b = _open(client, pairs=pairs, review_evidence=[{
+            "phase": "formal_review", "review_event_id": "ev-failed",
+            "segment_ids": [0], "decision": "failed",
+            "completion_receipt": {"status": "failed"}}])
+        b.apply_runtime({
+            "status": "running", "stage_id": "translation",
+            "progress_total": 12, "progress_completed": 6,
+        })
+        client["app"].processEvents()
+        stage = b.studio.stage
+        book = (b.title_label.text(),) + tuple(
+            str(job) for job in (b.job_id,))
+        shown = []
+        for seat in stage._seats.values():
+            state = seat.state
+            shown += [state.title, state.pill, state.progress_text, state.scope,
+                      state.target_heading, state.source_heading,
+                      state.primary_cta, state.sample_target]
+        for text in shown:
+            for name in book:
+                text = str(text or "").replace(name, "")
+            assert not re.search(r"[\u4e00-\u9fff]", text), (code, text)
+    finally:
+        i18n.set_language(previous)
+
+
+@pytest.mark.parametrize("kind", ["terms_pending", "review_needed", "delivery_blocked"])
+def test_projection_hints_are_translated_at_display(kind):
+    from folith.qt import i18n
+    from folith.qt.studios.stage_adapter import _hint_value
+
+    class Seat:
+        hint_text = {"terms_pending": "待确认", "review_needed": "待核",
+                     "delivery_blocked": "交付阻断"}[kind]
+
+    previous = i18n.language()
+    try:
+        for code in ("en", "es", "ru", "ar", "fr", "de"):
+            i18n.set_language(code)
+            assert not re.search(r"[\u4e00-\u9fff]", _hint_value(Seat()))
+    finally:
+        i18n.set_language(previous)
+
+
+@pytest.mark.parametrize("code", ["es", "fr", "ru", "ar", "de"])
+def test_studio_overview_review_zone_and_inspector_cta_are_not_elided(client, code):
+    from PySide6.QtGui import QFont, QFontMetrics
+    from PySide6.QtWidgets import QPushButton
+
+    from folith.qt import i18n, theme
+
+    previous = i18n.language()
+    try:
+        i18n.set_language(code)
+        b = _open(
+            client,
+            batch_plan={"concurrency": 2, "review_overlap_in_flight_cap": 2},
+            translation_core_review_required=True,
+        )
+        _quiesce_poll(client["window"], client["app"])
+        _apply_runtime_translation(b, in_flight=(1,))
+        client["window"].resize(924, 760)
+        client["app"].processEvents()
+        QTest.qWait(80)
+        client["app"].processEvents()
+
+        stage = b.studio.stage
+        overview = stage.overview.pages["review"]
+        assert overview.heading == i18n.tr("审校工区 · {n} 路并行", n=2)
+        heading_font = QFont(overview.font())
+        heading_font.setPixelSize(theme.FONT_SIZES["label"])
+        heading_font.setWeight(QFont.Weight.Medium)
+        lead = 65 if overview.percent is not None else 50
+        room = max(0, overview.width() - lead - 30)
+        heading_metrics = QFontMetrics(heading_font)
+        assert heading_metrics.elidedText(
+            overview.heading, Qt.TextElideMode.ElideRight, int(room)
+        ) == overview.heading
+
+        stage.select_seat("translate-0")
+        client["app"].processEvents()
+        QTest.qWait(30)
+        client["app"].processEvents()
+        cta = b.studio.inspector.locate_btn
+        assert cta.isVisible()
+        assert cta.text() == i18n.tr("查看实时译文")
+        assert QPushButton.text(cta) == cta.text()
+    finally:
+        i18n.set_language(previous)

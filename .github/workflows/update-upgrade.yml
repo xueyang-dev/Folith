@@ -1,0 +1,120 @@
+name: In-app Update Upgrade
+
+# Upgrades a packaged Folith through its own buttons on clean machines: an old
+# and a new build, signed with a key made for this run only, behind a local
+# server that answers for github.com. No release, secret or user data is used.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/update-upgrade.yml"
+      - "folith/desktop/updates.py"
+      - "folith/desktop/install-update.ps1"
+      - "folith/qt/updater.py"
+      - "folith/qt/update_*.py"
+      - "folith/qt/sparkle.py"
+      - "packaging/**"
+      - "scripts/build_qt_*"
+      - "scripts/create_update_manifest.py"
+      - "scripts/embed_macos_updater.py"
+      - "scripts/fetch_sparkle.sh"
+      - "scripts/update_upgrade_e2e.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-upgrade-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  upgrade:
+    name: Upgrade (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install build and UI automation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-desktop-build.txt PySide6==6.11.2
+          if [ "$RUNNER_OS" = Windows ]; then
+            python -m pip install pywinauto==0.6.9
+            choco install nsis --no-progress -y
+            echo "C:\\Program Files (x86)\\NSIS" >> "$GITHUB_PATH"
+          fi
+      - name: Trust a key made for this run and choose the two versions
+        run: |
+          python scripts/update_upgrade_e2e.py trust-key --key "$RUNNER_TEMP/test-key.pem"
+          python - >> "$GITHUB_ENV" <<'PY'
+          import tomllib
+          old = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          print(f"OLD={old}\nNEW={'.'.join(old.split('.')[:3])}.99")
+          PY
+      - name: Build and install the old version (macOS)
+        if: runner.os == 'macOS'
+        env:
+          FOLITH_BUILD_PYTHON: ${{ env.pythonLocation }}/bin/python
+        run: |
+          echo "FOLITH_SPARKLE_FRAMEWORK=$(bash scripts/fetch_sparkle.sh "$RUNNER_TEMP/sparkle")" >> "$GITHUB_ENV"
+          export FOLITH_SPARKLE_FRAMEWORK="$RUNNER_TEMP/sparkle/Sparkle.framework"
+          bash scripts/build_qt_desktop.sh --no-ocr
+          ditto dist/qt-desktop/Folith.app /Applications/Folith.app
+      - name: Build the new version and its signed feed (macOS)
+        if: runner.os == 'macOS'
+        env:
+          FOLITH_BUILD_PYTHON: ${{ env.pythonLocation }}/bin/python
+        run: |
+          python scripts/update_upgrade_e2e.py set-version "$NEW"
+          bash scripts/build_qt_desktop.sh --no-ocr
+          bash scripts/build_qt_dmg.sh
+          printf '### Test\n- upgrade\n' > "$RUNNER_TEMP/notes.md"
+          python scripts/create_update_manifest.py --version "$NEW" --out feed \
+            --private-key "$RUNNER_TEMP/test-key.pem" --build-info build/qt-desktop/desktop_build_info.json \
+            --dmg "dist/qt-desktop/Folith-Qt-$NEW-macos-arm64.dmg" --notes "$RUNNER_TEMP/notes.md"
+          cp "dist/qt-desktop/Folith-Qt-$NEW-macos-arm64.dmg" feed/
+      - name: Build and install the old version (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/build_qt_windows.ps1 -Python python -NoOcr
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $process = Start-Process -FilePath "dist/installer/Folith-Setup-$env:OLD-windows-x64.exe" -ArgumentList "/S" -PassThru -Wait
+          exit $process.ExitCode
+      - name: Build the new version and its signed feed (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          python scripts/update_upgrade_e2e.py set-version $env:NEW
+          powershell -ExecutionPolicy Bypass -File scripts/build_qt_windows.ps1 -Python python -NoOcr
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = "dist/installer/Folith-Setup-$env:NEW-windows-x64.exe"
+          python scripts/create_update_manifest.py --version $env:NEW --out feed --private-key "$env:RUNNER_TEMP/test-key.pem" --installer $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $installer feed/
+      - name: Refuse a damaged package, then upgrade by clicking
+        run: >-
+          python scripts/update_upgrade_e2e.py run --feed feed --old "$OLD" --new "$NEW"
+          --out "$RUNNER_TEMP/update-e2e"
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-upgrade-${{ matrix.os }}
+          path: ${{ runner.temp }}/update-e2e
+          if-no-files-found: warn

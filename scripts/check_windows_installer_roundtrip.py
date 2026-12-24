@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 
 UNINST_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Folith"
-APP_FILES = ("Folith.exe", "_internal", "Uninstall.exe")
+APP_FILES = ("Folith.exe", "_internal", "bin", "Uninstall.exe")
 
 
 def _registered() -> bool:

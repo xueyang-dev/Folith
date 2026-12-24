@@ -42,7 +42,7 @@ from . import i18n, note_save, platform_ui, preferences, update_check, book_bibl
 from . import xliff_io, reveal_path
 from . import adapter, current_export, delivery_notes as _delivery_notes
 from . import _save_timing
-from . import home_refresh, import_completion, popup_guard
+from . import home_refresh, import_completion, layout_direction, popup_guard, title_bar
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin, _WorkbenchSaveFlowMixin
 from . import bootstrap, setup_launch
@@ -684,7 +684,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         source_unlock_action = QAction(i18n.tr('解锁更新段落…'), self)
         source_unlock_action.triggered.connect(self.unlock_source_change)
         task_menu.addAction(source_unlock_action)
-        deliver_action = QAction(i18n.tr('冻结并保存交付…'), self)
+        deliver_action = QAction(i18n.tr('生成并保存交付…'), self)
         deliver_action.triggered.connect(self.deliver)
         task_menu.addAction(deliver_action)
 
@@ -750,10 +750,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
     def _apply_layout_direction(self) -> None:
         """阿拉伯语等从右到左的界面要整体镜像，否则排版是错的（不是"没翻译"）。"""
         app = QApplication.instance()
-        if app is None:
-            return
-        app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if i18n.is_rtl()
-                               else Qt.LayoutDirection.LeftToRight)
+        if app is not None:
+            layout_direction.apply_language_direction(app, i18n.is_rtl())
 
     def _extend_shell_under_title_bar(self) -> None:
         """macOS：外壳一直铺到标题栏底下，标题栏不再是一条与外壳不同色的系统灰带。
@@ -764,19 +762,10 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         仍可拖动。内容只往下让出安全区的高度（``_sync_safe_area``），外壳的底色铺满。
         """
         platform_ui.configure_title_bar(self, self._sync_safe_area)
+        title_bar.ButtonKeeper(self)
 
     def _sync_safe_area(self) -> None:
-        handle = self.windowHandle()
-        top = handle.safeAreaMargins().top() if handle is not None else 0
-        # 所有页面都铺到窗口边。系统按钮在左上角：有侧栏时由侧栏让开；工作台没有侧栏、
-        # 从右到左时侧栏在另一边，就由页面自己在上面留一条同色的底。
-        page, rtl = self.stack.currentWidget(), self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        bare = page is self.workbench
-        self.sheet.set_top(top if bare or rtl else 0, "bg-surface" if bare
-                           else "bg-library" if page is self.home else "bg-page")
-        self.home.set_top_inset(top)
-        self._drag_height = top if bare or not top else HomeView.HEADER_HEIGHT
-        platform_ui.hide_window_title(self)
+        title_bar.sync(self)
 
     def _system_dark(self) -> bool:
         return style_module.system_is_dark()
@@ -935,7 +924,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         """菜单动作跟随"当前在哪一页 + 任务能不能做这件事"。
 
         缺陷背景：菜单项此前**从不置灰**，于是在任务列表页点「开始 / 继续翻译」
-        或「冻结并保存交付…」不会有任何反应——菜单看起来坏了一半。这里不新写一套
+        或「生成并保存交付…」不会有任何反应——菜单看起来坏了一半。这里不新写一套
         状态判断，而是直接复用工作台按钮的可见性/可用性（同一个真值）。
         """
         actions = getattr(self, "menu_actions", None)
@@ -2324,7 +2313,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         if not job_id:
             return
         try:
-            adapter.apply_task_setup(self.config, job_id, setup)
+            setup_launch.apply_setup_and_dismiss_prepare_tip(self, job_id, setup)
         except adapter.AdapterError as exc:
             self._failure(i18n.tr('无法保存译前设置'), str(exc))
             self.refresh_workbench(force=True)
@@ -3623,29 +3612,29 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         if not job_id:
             return
         if self.edits_pending():
-            self._failure(i18n.tr('暂不能冻结交付'),
+            self._failure(i18n.tr('暂不能交付'),
                           i18n.tr('上一个操作还在进行，请等它完成。'))
             return
         preview = adapter.delivery_preview(job_id, self.config)
         if not preview.get("can_deliver"):
             self._failure(
-                i18n.tr('暂不能冻结交付'),
+                i18n.tr('暂不能交付'),
                 i18n.tr("当前状态：{v0}。",
                         v0=i18n.tr_dynamic(preview.get("status_label")))
                 + ("；".join(i18n.tr_dynamic(str(item)) for item in preview.get("issues") or [])
                    or i18n.tr("请先完成翻译与审校。")))
             return
         if not self._confirm(
-                i18n.tr('冻结交付'),
-                i18n.tr('将通过既有交付门禁生成正式交付文件，并冻结一个不可修改的快照。\n\n当前状态：{v0}。确定继续吗？', v0=preview.get('status_label')),
-                yes=i18n.tr('冻结交付'), no=i18n.tr('取消')):
+                i18n.tr('生成交付'),
+                i18n.tr('会先通过交付门禁，再生成正式的交付文件。生成后这一版不可修改。\n\n当前状态：{v0}。确定继续吗？', v0=i18n.tr_dynamic(preview.get('status_label'))),
+                yes=i18n.tr('生成交付'), no=i18n.tr('取消')):
             return
 
         def done(result) -> None:
             version = result.get("version")
             self.workbench.delivery_note.clear()
             notes = _delivery_notes.render_notes(result.get("renderer_notes") or [])
-            self._notice(i18n.tr('已冻结交付 v{v0}，共 {v1} 个文件。', v0=version,
+            self._notice(i18n.tr('已交付 v{v0}，共 {v1} 个文件。', v0=version,
                                  v1=len(result.get('assets') or []))
                          + ("\n" + "\n".join(notes) if notes else ""), job_id=job_id)
             # 冻结后立刻刷新：资产清单必须马上出现在「交付」页，而不是等下一次轮询。
@@ -3663,7 +3652,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
                     yes=i18n.tr('选择保存位置'), no=i18n.tr('稍后')):
                 self.save_snapshot(int(version or 1), job_id)
 
-        self._run_with_busy(i18n.tr('冻结交付'), i18n.tr('正在通过交付门禁并生成快照…'),
+        self._run_with_busy(i18n.tr('生成交付'), i18n.tr('正在通过交付门禁并生成快照…'),
                             adapter.deliver, job_id, self.config, on_done=done,
                             note=self.workbench.delivery_note.text().strip())
 
@@ -3914,7 +3903,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
                          job_id=job_id)
 
         self._run_with_busy(i18n.tr('补生成交付文件'),
-                            i18n.tr('正在从已完成的译文生成，并冻结新的交付版本…'),
+                            i18n.tr('正在从已完成的译文生成新的交付版本…'),
                             adapter.add_delivery_outputs, job_id, keys, self.config,
                             on_done=done)
 
@@ -4020,14 +4009,14 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         try:
             default_name = adapter.delivery_archive_name(job_id, int(version))
         except adapter.AdapterError as exc:
-            self._failure(i18n.tr('无法打包冻结交付'), str(exc), job_id=job_id)
+            self._failure(i18n.tr('无法打包交付文件'), str(exc), job_id=job_id)
             return
         target = self._ask_save_file(i18n.tr('保存交付包（ZIP）'), default_name)
         if not target:
             self._notice(i18n.tr('已取消下载。'), job_id=job_id)
             return
         self._run_with_busy(
-            i18n.tr('下载全部（ZIP）'), i18n.tr('正在打包冻结交付…'),
+            i18n.tr('下载全部（ZIP）'), i18n.tr('正在打包交付文件…'),
             adapter.save_delivery_archive, job_id, int(version), target,
             for_job=job_id,
             on_done=lambda path: self._notice(
@@ -4271,8 +4260,10 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         """情境提示：按眼前的情况挑**一个**（同一时刻最多一个），返回显示的那个。"""
         if self.stack.currentWidget() is not self.workbench or not self.isVisible():
             return ""
+        from . import onboarding
         bench, marks = self.workbench, self.coach_marks()
-        if marks.showing():
+        if not onboarding.dismiss_obsolete_tip(
+                marks, getattr(bench, "studio", None)):
             return ""
         candidates = []
         if getattr(bench, "_showing_setup", False):
@@ -4285,9 +4276,10 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             status = str((runtime or {}).get("status") or "")
             if status in views_module.RUNNING_STATUSES:
                 candidates.append(("translate", bench.run_status))
-            # 原页入口是检查器里的「原位置」；它只在选中段落后才可见。
-            if getattr(bench, "_pdf_ok", False) and bench.view_source_button.isVisible():
-                candidates.append(("pdf", bench.view_source_button))
+            # 原页入口是右侧栏「···」里的「原位置」；它只在选中段落后才有。
+            if (getattr(bench, "_pdf_ok", False) and bench.segment_more_button.isVisible()
+                    and not bench.view_source_button.isHidden()):
+                candidates.append(("pdf", bench.segment_more_button))
         for tip, anchor in candidates:
             if marks.offer(tip, anchor):
                 return tip
@@ -4395,7 +4387,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
     def _restart_for_update(self) -> None:
         if self._exit_in_progress:
             return
-        if not self._confirm(i18n.tr('重启并更新'),
+        # Sparkle already asked; running tasks and unsaved terms still prompt below.
+        if self.updates.native is None and not self._confirm(i18n.tr('重启并更新'),
                              i18n.tr('将保存编辑并停止正在运行的任务，然后安装更新并重新打开 Folith。'),
                              yes=i18n.tr('重启并更新'), no=i18n.tr('稍后')):
             return

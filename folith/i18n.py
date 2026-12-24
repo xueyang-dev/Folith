@@ -164,6 +164,33 @@ def _sorted_placeholder_templates(code: str, catalog: dict) -> tuple:
     return ((key, catalog[key]) for key in cached if key in catalog)
 
 
+@lru_cache(maxsize=1)
+def _chinese_wordings() -> tuple[dict[str, str], tuple[tuple[str, str], ...]]:
+    """中文界面上换了说法的核心交付状态：（整句，带占位符的模板）。
+
+    只认「冻结交付」这一族：目录里别的条目即使值和键不同，也照旧按核心原文显示。
+    """
+    changed = {key: value for key, value in _catalog("qt", DEFAULT_LANGUAGE).items()
+               if key != value and "冻结交付" in key}
+    return ({key: value for key, value in changed.items() if "{v" not in key},
+            tuple((key, value) for key, value in changed.items() if "{v" in key))
+
+
+def _chinese_wording(text: str) -> str:
+    """核心的状态值在代码里要逐字比对，不能改；中文界面想换一种说法，就写在中文目录里。"""
+    import re as _re
+
+    exact, templates = _chinese_wordings()
+    if text in exact:
+        return exact[text]
+    for template, wording in templates:
+        match = _template_pattern(template).match(text)
+        if match:
+            names = _re.findall(r"\{(v\d)\}", template)
+            return wording.format(**dict(zip(names, match.groups())))
+    return text
+
+
 def tr_dynamic(value: str) -> str:
     """翻译**运行时**才出现的标签（核心产出的状态、语言名、段落状态）。
 
@@ -172,8 +199,10 @@ def tr_dynamic(value: str) -> str:
     """
     text = str(value)
     code = _state["code"]
-    if code == DEFAULT_LANGUAGE or not text:
+    if not text:
         return text
+    if code == DEFAULT_LANGUAGE:
+        return _chinese_wording(text)
     direct = (_catalog("qt", code).get(text) or _catalog("web", code).get(text))
     if direct:
         return direct

@@ -56,16 +56,13 @@ def test_shortcuts_dialog_derives_review_actions():
         assert action in labels
 
 
-def test_generated_hint_from_the_same_binding(qapp):
+def test_keycaps_come_from_the_same_binding(qapp):
     """The visible keycap text is never a literal from the translated sentence."""
     from folith.qt.review_panel import ReviewPanel
 
     panel = ReviewPanel()
-    caps = panel.shortcut_hint.findChildren(components.KeyHint)
-    assert len(caps) == len(REVIEW_ACTIONS)
-    for action in REVIEW_ACTIONS:
-        assert panel._hint_cells[action].text() == platform_ui.shortcut_text(action)
     buttons = {
+        "review_previous": panel.previous_button,
         "review_next": panel.next_button,
         "review_apply": panel.apply_button,
         "review_open": panel.open_button,
@@ -73,28 +70,32 @@ def test_generated_hint_from_the_same_binding(qapp):
         "review_keep": panel.preserve_button,
         "review_edit": panel.edit_button,
     }
+    assert panel._action_buttons == buttons
+    arrows = {"review_previous", "review_next"}
     for action, button in buttons.items():
-        assert panel._hint_cells[action].parentWidget() is button, action
-    assert panel.shortcut_hint is panel.action_bar
+        caps = button.findChildren(components.KeyHint)
+        assert len(caps) == (0 if action in arrows else 1), action
+        for cap in caps:
+            assert cap.text() == platform_ui.shortcut_text(action)
+    # 两个箭头上没有画键帽的地方：写在悬停提示和辅助描述里。
+    for action in arrows:
+        assert platform_ui.shortcut_text(action) in buttons[action].accessibleDescription()
+        assert platform_ui.shortcut_text(action) in buttons[action].toolTip()
 
 
 def test_keycaps_are_discoverable_to_mouse_and_accessibility(qapp):
     from PySide6.QtCore import Qt
     from folith.qt.review_panel import ReviewPanel
     panel = ReviewPanel()
-    caps = panel.shortcut_hint.findChildren(components.KeyHint)
-    assert len(caps) == 6
-    for action, label in (
-            ("review_next", "下一项"), ("review_apply", "暂存建议"),
-            ("review_open", "确认问题存在"), ("review_confirm", "确认已解决"),
-            ("review_keep", "保留当前译文"), ("review_edit", "修改译文")):
-        cap = panel._hint_cells[action]
-        assert not cap.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        assert label in cap.accessibleName()
-        assert platform_ui.shortcut_text(action) in cap.accessibleName()
-        assert cap.accessibleDescription() == label
-    name = panel.shortcut_hint.accessibleName()
-    for label in ("下一项", "暂存建议", "确认问题存在", "确认已解决", "保留当前译文", "修改译文"):
+    labels = dict(platform_ui.REVIEW_ACTIONS)
+    for action, button in panel._action_buttons.items():
+        for cap in button.findChildren(components.KeyHint):
+            assert not cap.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            assert labels[action] in cap.accessibleName()
+            assert platform_ui.shortcut_text(action) in cap.accessibleName()
+            assert cap.accessibleDescription() == labels[action]
+    name = panel.action_bar.accessibleName()
+    for label in labels.values():
         assert label in name
     panel.close()
 
@@ -125,9 +126,15 @@ def test_handler_binding_is_by_action_id_not_tuple_order(qapp):
 
     panel = ReviewPanel()
     handlers = panel._shortcut_handlers
-    # The mapping is explicit; N always maps to "next" regardless of UI order.
-    assert handlers["next"] is not None
-    assert "handler_by_action" in (ROOT / "folith/qt/review_panel.py").read_text(encoding="utf-8")
+    # The mapping is explicit: each binding clicks its own button, whatever
+    # order the footer happens to show them in.
+    for action, button in panel._action_buttons.items():
+        clicked = []
+        button.setEnabled(True)
+        button.clicked.connect(lambda _checked=False, seen=clicked: seen.append(True))
+        panel._live = {action}
+        handlers[action.removeprefix("review_")]()
+        assert clicked == [True], action
     panel.close()
 
 
@@ -141,7 +148,7 @@ def test_runtime_definition_change_updates_binding_and_keycap(qapp, monkeypatch)
     try:
         assert all(shortcut.key() == QKeySequence("Z")
                    for shortcut in panel._shortcuts.values())
-        caps = panel.shortcut_hint.findChildren(components.KeyHint)
+        caps = panel.action_bar.findChildren(components.KeyHint)
         assert caps and all(cap.text() == "Z" for cap in caps)
     finally:
         panel.close()

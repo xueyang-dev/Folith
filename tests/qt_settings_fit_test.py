@@ -138,7 +138,7 @@ def test_apply_button_is_pinned_outside_every_scroll_area(app):
 
 def _connection_rows(library):
     return [label for label in library.list_group.findChildren(QLabel)
-            if label.property("textRole") == "name"]
+            if label.objectName() == "rowTitle" and label.parentWidget().objectName() == "groupRow"]
 
 
 def test_long_connection_list_scrolls_in_place(app):
@@ -156,13 +156,15 @@ def test_long_connection_list_scrolls_in_place(app):
         dialog.close()
 
 
-def test_connection_rows_use_one_line_and_a_row_menu(app):
+def test_connection_rows_are_one_entry_with_a_row_menu(app):
     dialog = _dialog(connections=2)
     try:
         library = dialog.connection_library
+        assert len(_connection_rows(library)) == 2
         for label in _connection_rows(library):
             holder = label.parentWidget()
-            assert isinstance(holder.layout(), QHBoxLayout), "一行连接应当只用一个横排"
+            # 名称和模型上下两行在左，状态和「⋯」在右。
+            assert isinstance(holder.layout(), QHBoxLayout), "一条连接应当只用一个横排"
             full_buttons = [button for button in holder.findChildren(QPushButton)
                             if button.text() in ("编辑", "删除")]
             assert not full_buttons, full_buttons

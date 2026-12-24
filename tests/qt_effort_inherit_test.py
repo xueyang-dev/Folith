@@ -53,7 +53,7 @@ def test_inherited_row_shows_actual_level_with_marker(app):
         lib = dlg.connection_library
         box = lib.level_selectors["reviewer"]
         assert box.currentData() == "off"
-        assert "沿用翻译" in box.currentText()
+        assert "和翻译一样" in box.currentText()
         assert effort_settings.to_job_fields(
             dlg.config.connection_levels, "reviewer", "OpenCode Go", "deepseek-v4")[0] == ""
         assert dlg.config.connection_levels.get("reviewer", "") == ""
@@ -80,12 +80,16 @@ def test_third_column_is_aligned_for_all_three_rows(app):
     dlg = _panel(app)
     try:
         lib = dlg.connection_library
+        # The pickers are plain text at the trailing edge, as wide as what they say, so
+        # it is their trailing edge that lines up.
         xs = [lib.level_selectors[role].mapToGlobal(
-            lib.level_selectors[role].rect().topLeft()).x()
+            lib.level_selectors[role].rect().topRight()).x()
               for role in ("translation", "reviewer", "vision")]
         assert len(set(xs)) == 1, xs
-        # the inherited model selector keeps its column-2 place
-        assert not lib.model_selectors["reviewer"].isHidden()
-        assert lib.model_selectors["reviewer"].currentText() == "沿用翻译模型"
+        # An inherited role says so once, in the connection picker; it has no model
+        # of its own to pick, so that picker is not shown.
+        assert lib.selectors["reviewer"].currentText() == "和翻译一样"
+        assert lib.model_selectors["reviewer"].isHidden()
+        assert not lib.model_selectors["translation"].isHidden()
     finally:
         dlg.close()

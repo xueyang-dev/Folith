@@ -76,7 +76,9 @@ def _output_dir(output_dir: Any = None) -> Path:
 
 def operation_log_path(job_id: Any, output_dir: Any = None) -> Path:
     """Path of the append-only operation sidecar for *job_id*."""
-    return _output_dir(output_dir) / str(job_id) / OPERATION_LOG_FILE
+    from folith.storage import job_repository  # noqa: PLC0415
+
+    return job_repository.job_dir(_output_dir(output_dir), job_id) / OPERATION_LOG_FILE
 
 
 def _state_entries(state: Any) -> List[Dict[str, Any]]:

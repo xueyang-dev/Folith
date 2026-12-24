@@ -1,4 +1,5 @@
 """Actual reader contention observed while retesting issue #13 on Windows."""
+from contextlib import contextmanager
 import errno
 import os
 from pathlib import Path
@@ -56,6 +57,84 @@ def test_draft_save_uses_the_retrying_replace(tmp_path, monkeypatch):
     monkeypatch.setattr(atomic_file, "_WINDOWS", False)
     assert core.load_translation_drafts("draft-job")["s1"]["text"] == "new"
     assert not list((tmp_path / "draft-job").glob("*.tmp"))
+
+
+def test_source_save_survives_a_reader_that_holds_the_old_file(tmp_path, monkeypatch):
+    """点「开始」时源文件正被读取：Windows 上要等读者放手，不能报「任务没有开始」。
+
+    普通 ``open`` 不带 FILE_SHARE_DELETE，所以这条在 Windows runner 上是真的冲突。
+    """
+    import core
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    core.save_source("source-job", b"old")
+    path = core.job_dir("source-job") / "source.bin"
+    opened, release = threading.Event(), threading.Event()
+
+    def hold():
+        with open(path, "rb"):
+            opened.set()
+            release.wait(10)
+
+    reader = threading.Thread(target=hold)
+    reader.start()
+    assert opened.wait(10)
+    timer = threading.Timer(0.2, release.set)
+    timer.start()
+    try:
+        core.save_source("source-job", b"new")
+    finally:
+        release.set()
+        timer.join()
+        reader.join()
+    assert core.load_source("source-job") == b"new"
+    assert not list(path.parent.glob("*.tmp"))
+
+
+def test_source_save_uses_the_retrying_replace(tmp_path, monkeypatch):
+    import core
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    core.save_source("source-job", b"old")
+    writes = []
+
+    def replace_after_reader_releases(source, destination):
+        writes.append(source.read_bytes())
+        if len(writes) < 3:
+            error = PermissionError(errno.EACCES, "source reader open")
+            error.winerror = 32
+            raise error
+        os.replace(source, destination)
+
+    monkeypatch.setattr(atomic_file, "_WINDOWS", True)
+    monkeypatch.setattr(atomic_file, "_replace_once", replace_after_reader_releases)
+    monkeypatch.setattr(atomic_file.time, "sleep", lambda _: None)
+    core.save_source("source-job", b"new")
+    assert writes == [b"new"] * 3
+    monkeypatch.setattr(atomic_file, "_WINDOWS", False)
+    assert core.load_source("source-job") == b"new"
+
+
+def test_source_read_waits_out_a_replacement_gap(tmp_path, monkeypatch):
+    """替换途中的一瞬间文件「不存在」：读到的必须是内容，不是「没有源文件」。"""
+    import core
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    assert core.load_source("source-job") is None
+    core.save_source("source-job", b"text")
+    calls = []
+
+    @contextmanager
+    def gap_then_file(path, mode, encoding=None):
+        calls.append(path)
+        if len(calls) < 3:
+            raise FileNotFoundError(errno.ENOENT, "replacement gap")
+        with open(path, mode, encoding=encoding) as stream:
+            yield stream
+
+    monkeypatch.setattr(atomic_file, "_WINDOWS", True)
+    monkeypatch.setattr(atomic_file, "_shared_reader", gap_then_file)
+    monkeypatch.setattr(atomic_file.time, "sleep", lambda _: None)
+    atomic_file._remember_file(core.job_dir("source-job") / "source.bin")
+    assert core.load_source("source-job") == b"text"
+    assert len(calls) == 3
 
 
 @pytest.mark.parametrize("how", ["save-empty", "clear"])

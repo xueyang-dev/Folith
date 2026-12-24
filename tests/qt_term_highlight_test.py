@@ -84,7 +84,8 @@ def test_chip_shows_document_count_and_insert_is_a_separate_button(bench):
     _pump(app)
     assert view.term_heading.text() == "术语 · 1"
     chip = view.term_list.buttons[0]
-    assert chip.count_label.text() == "本文 3 处"
+    assert chip.count == 3
+    assert chip.toolTip().startswith("本文 3 处") and chip.accessibleDescription() == "本文 3 处"
     inserted = []
     view.term_list.insertRequested.connect(inserted.append)
     chip.insert_button.click()

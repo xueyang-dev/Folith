@@ -141,12 +141,13 @@ def test_settings_dialog_offers_the_epub_option():
     dialog = dialogs.EngineDialog(adapter.EngineConfig(deliver_epub=True), None, None)
     try:
         assert dialog.deliver_epub_box.isChecked() is True
-        # 只保留格式名；试用反馈 41 要求去掉文件名小字。
-        assert dialog.deliver_epub_box.text() == "EPUB 电子书"
+        # 小块上只有格式名，内容名在这一行左边；试用反馈 41 要求不写文件名。
+        assert dialog.deliver_epub_box.text() == "EPUB"
+        assert "EPUB" in dialog.deliver_epub_box.accessibleName()
         from PySide6.QtWidgets import QLabel
 
-        names = [label.text() for label in dialog._deliver_epub_holder.findChildren(QLabel)]
-        assert "translation.epub" not in names
+        names = [label.text() for label in dialog.delivery_defaults.findChildren(QLabel)]
+        assert not [name for name in names if "translation.epub" in name]
     finally:
         dialog.deleteLater()
 

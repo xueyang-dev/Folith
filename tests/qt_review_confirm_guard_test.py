@@ -242,3 +242,30 @@ def test_an_item_without_an_id_never_arms_or_records(app):
     finally:
         panel.deleteLater()
         app.processEvents()
+
+
+def test_term_card_second_confirm_warns_using_all_pending_segments(app):
+    item = _item(
+        id="finding:term-card", finding_id="stale-0", segment_index=0,
+        term_card=True, term_source="Lycidas", term_target="利西达斯",
+        term_previous_target="吕西达斯", term_segment_total=120,
+        term_not_using_target_total=120,
+        term_segments=[{"index": 0, "number": 1, "source": "Lycidas.",
+                        "target": "吕西达斯。", "uses_frozen": False}],
+        finding_ids=[f"stale-{index}" for index in range(3)],
+    )
+    panel = ReviewPanel()
+    panel.apply(_view(item))
+    calls = _resolve_calls(panel)
+    try:
+        panel.confirm_button.click()
+        assert calls == []
+        expected = i18n.tr(
+            "还有 {v0} 段没有使用新译名，确认后不会修改译文", v0=120)
+        assert panel.hint.text() == expected
+        panel.confirm_button.click()
+        assert calls == [
+            ([f"stale-{index}" for index in range(3)], "human_fixed", "")]
+    finally:
+        panel.deleteLater()
+        app.processEvents()

@@ -41,6 +41,7 @@ import core  # noqa: E402
 from folith.qt import (  # noqa: E402
     adapter, components, delivery_panel, flow_layout, i18n, style, views,
 )
+from folith.qt import theme  # noqa: E402
 from folith.qt.pdf_panel import PdfPanel  # noqa: E402
 from folith.qt.review_panel import GROUP_ORDER, ReviewPanel  # noqa: E402
 from folith.qt.stagebar import StageBar  # noqa: E402
@@ -232,35 +233,26 @@ def test_pdf_locate_button_is_not_hard_clipped_in_a_narrow_column(app, pdf_job, 
 # ---------------------------------------------------------------- S3-03 -----
 
 
-def test_delivery_group_title_wraps_at_full_length(app, language):
-    """交付页身份列 212 px：三语分组标题折行，不出现半截字。"""
-    title = i18n.tr('双语对照')
-    hint = i18n.tr('原文与译文逐段对照的 DOCX')
-    entry = delivery_panel.FileEntry(name="bilingual.docx", group="bilingual",
-                                     icon="file-text", format="DOCX",
-                                     size=37353, sha256="x", path="", missing=False)
-    group = delivery_panel.GroupEntry(key="bilingual", title=title, hint=hint,
-                                      icon="file-text", files=(entry,))
-    card = delivery_panel.DeliveryGroupCard(group)
-    card.resize(1100, 120)
-    card.show()
-    _pump()
-    try:
-        label = card.title_label
-        assert label.wordWrap() is True
-        assert label.text() == title              # 折行，不是省略后的短版
-        assert label.toolTip() == title
-        assert label.accessibleName() == title
-        available = max(1, label.width())
-        assert label.height() >= label.heightForWidth(available), (
-            language, label.height(), label.heightForWidth(available))
-        hint_label = card.hint_label
-        assert hint_label.height() >= hint_label.heightForWidth(
-            max(1, hint_label.width()))
-    finally:
-        card.close()
-        card.deleteLater()
-        QApplication.processEvents()
+def test_delivery_tile_name_wraps_at_full_length(app, language):
+    """交付页一格 118 px：三语的内容类型名折行放下，不出现半截字。"""
+    from PySide6.QtGui import QFontMetrics
+
+    for name, title in (("bilingual.docx", i18n.tr('双语对照')), ("terms.xlsx", i18n.tr('术语表'))):
+        entry = delivery_panel.FileEntry(name=name, group="bilingual", icon="file-text",
+                                         format="DOCX", size=37353, sha256="x", path="", missing=False)
+        tile = delivery_panel.FileTile(entry)
+        try:
+            lines = tile.name_lines()
+            assert "".join(lines).replace(" ", "") == title.replace(" ", ""), (language, lines)
+            available = tile.width() - 2 * theme.SPACE["xs"]
+            metrics = QFontMetrics(tile.name_font())
+            assert all(metrics.horizontalAdvance(line) <= available for line in lines), (language, lines)
+            before = tile.height()
+            tile.set_name_rows(len(lines))
+            assert tile.height() == before + (len(lines) - 1) * tile.NAME_LINE
+            assert title in tile.accessibleName()
+        finally:
+            tile.deleteLater()
 
 
 # ---------------------------------------------------------------- S3-04 -----
@@ -281,6 +273,7 @@ def _review_item(**overrides) -> dict:
         "source": "A long source sentence.", "target": "一段很长的译文。",
         "suggested_target": "更自然的建议译文。",
         "source_span": "", "target_span": "", "finding_type": "check",
+        "decision_label": "确认已解决",
     }
     base.update(overrides)
     return base
@@ -301,7 +294,7 @@ def _select_first_review_card(panel: ReviewPanel) -> None:
     # 工作台打开任务时已经 apply 过一次空视图，_initialised 已置位：分组不会
     # 像全新面板那样自动展开。逐组展开，直到第一张卡片出现。
     for key in GROUP_ORDER:
-        panel._focus_group(key)
+        panel.show_group(key)
         for row in range(panel.list.count()):
             if panel.list.item(row).data(Qt.ItemDataRole.UserRole):
                 panel.list.setCurrentRow(row)
@@ -309,8 +302,8 @@ def _select_first_review_card(panel: ReviewPanel) -> None:
     raise AssertionError("审校队列里没有卡片")
 
 
-def test_review_panel_can_be_980_wide_and_toggles_evidence(app, language):
-    """审校页自身能到 980：证据栏与译文工作区互斥切换。"""
+def test_review_panel_can_be_980_wide_with_evidence_open(app, language):
+    """审校页自身能到 980：证据在正文下面展开，两样同时看得见。"""
     panel = ReviewPanel()
     panel.resize(FULL_WINDOW, 900)
     panel.apply(_review_view(_review_item()))
@@ -329,7 +322,7 @@ def test_review_panel_can_be_980_wide_and_toggles_evidence(app, language):
         panel.evidence_toggle.click()
         _pump()
         assert panel.evidence_area.isVisibleTo(panel)
-        assert not panel.workspace_area.isVisibleTo(panel)
+        assert panel.workspace_area.isVisibleTo(panel)
     finally:
         panel.close()
         panel.deleteLater()
@@ -337,7 +330,7 @@ def test_review_panel_can_be_980_wide_and_toggles_evidence(app, language):
 
 
 def test_main_window_reaches_980_logical_px_on_the_review_page(tmp_path, monkeypatch, app):
-    """真实 MainWindow：审校页窗口最小宽度 ≤ 980，且 980 下证据面板可切换。"""
+    """真实 MainWindow：审校页窗口最小宽度 ≤ 980，且 980 下证据能展开。"""
     from folith.desktop import paths as desktop_paths
     from folith.qt import preferences, window as window_module
     from folith.qt.selftest import open_job_and_wait
@@ -382,12 +375,12 @@ def test_main_window_reaches_980_logical_px_on_the_review_page(tmp_path, monkeyp
         window.resize(980, 860)
         _pump(0.3)
         assert window.width() == 980, "窗口被夹到 %d，980 不可达" % window.width()
-        assert not panel.evidence_area.isVisibleTo(panel), "窄窗应默认收起证据栏"
+        assert not panel.evidence_area.isVisibleTo(panel), "证据默认收着"
         assert panel.workspace_area.isVisibleTo(panel)
         panel.evidence_toggle.click()
         _pump()
         assert panel.evidence_area.isVisibleTo(panel), "证据面板切换后应可见"
-        assert not panel.workspace_area.isVisibleTo(panel)
+        assert panel.workspace_area.isVisibleTo(panel)
         assert window.width() == 980, "证据栏切换不应把窗口撑宽"
     finally:
         window.timer.stop()

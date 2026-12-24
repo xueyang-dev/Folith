@@ -667,6 +667,43 @@ def _resolve_from_paragraphs(outline: dict, state: dict,
     return nodes
 
 
+def pending_nodes(outline: dict, state: dict, mapping: dict) -> frozenset[str]:
+    """Nodes whose segments are planned but not translated yet (read only).
+
+    While a task is still running, ``pairs`` only holds the segments finished so
+    far, so a later chapter resolves to ``no_segment_match`` exactly like a node
+    that has no segments at all.  ``segmentation`` already knows the difference.
+    The answer is computed for display and never written to the sidecar.
+    """
+    waiting = {node_id for node_id, entry in ((mapping or {}).get("nodes") or {}).items()
+               if isinstance(entry, dict) and entry.get("reason") == "no_segment_match"}
+    ranges = _by_paragraph(state.get("segmentation")) if waiting else {}
+    segment_count = len(_segment_list(state))
+    if not any(index >= segment_count for indexes in ranges.values() for index in indexes):
+        return frozenset()
+    source_paras = [str(item or "") for item in state.get("source_paras") or []]
+    positions = match_paragraph_positions(
+        [str(item or "") for item in outline.get("paragraphs") or []], source_paras)
+    pages_by_para = list(
+        (state.get("streaming_ingest") or {}).get("paragraph_pages") or [])
+    output_inputs = (state.get("source_cleanup") or {}).get("output_input_indices")
+    cleaned_count = _cleaned_count(state, output_inputs)
+    pending = set()
+    for node in outline.get("nodes") or []:
+        node_id = str(node.get("id") or "") if isinstance(node, dict) else ""
+        if node_id not in waiting:
+            continue
+        span = _raw_range(node, positions, pages_by_para)[0]
+        if span is None:
+            continue
+        inside, _boundary = _cleaned_membership(
+            cleaned_count, output_inputs, *span, len(source_paras))
+        if any(index >= segment_count for paragraph in inside or ()
+               for index in ranges.get(paragraph) or ()):
+            pending.add(node_id)
+    return frozenset(pending)
+
+
 def _exclusion_refined(entry: dict, cached, uid_index: dict[str, int],
                        excluded: set[str]) -> dict:
     """Keep a paragraph-resolved node honest about a partial exclusion.

@@ -101,6 +101,15 @@ ICONS: dict[str, list[tuple]] = {
     "filter": [("poly", [(4, 5), (20, 5), (14, 12.5), (14, 19), (10, 17), (10, 12.5)], True)],
     "list": [("line", 8, 6, 21, 6), ("line", 8, 12, 21, 12), ("line", 8, 18, 21, 18),
              ("circle", 4.2, 6, 1.1), ("circle", 4.2, 12, 1.1), ("circle", 4.2, 18, 1.1)],
+    "swap": [("line", 4, 8.5, 19, 8.5), ("poly", [(15.5, 5), (19, 8.5), (15.5, 12)], False),
+             ("line", 20, 15.5, 5, 15.5), ("poly", [(8.5, 12), (5, 15.5), (8.5, 19)], False)],
+    "tag": [("poly", [(3.8, 3.8), (11.5, 3.8), (20.4, 12.7), (12.7, 20.4), (3.8, 11.5)], True),
+            ("disc", 8, 8, 1.2)],
+    "edit": [("poly", [(4.5, 19.5), (5.6, 15), (16, 4.6), (19.4, 8), (9, 18.4)], True),
+             ("line", 13.6, 7, 17, 10.4)],
+    "message": [("poly", [(4, 5), (20, 5), (20, 16), (11.5, 16), (7, 20), (7, 16), (4, 16)], True)],
+    "lock": [("rect", 5.5, 11, 13, 9, 2), ("arc", 12, 9, 3.8, 0, 180),
+             ("line", 8.2, 9, 8.2, 11), ("line", 15.8, 9, 15.8, 11)],
     "chevron-left": [("poly", [(15, 5), (8, 12), (15, 19)], False)],
     "chevron-right": [("poly", [(9, 5), (16, 12), (9, 19)], False)],
     "chevron-down": [("poly", [(5, 9), (12, 16), (19, 9)], False)],
@@ -165,6 +174,8 @@ ICONS: dict[str, list[tuple]] = {
     # 任务库：书架上的三本书（两本直立、一本斜靠）。
     "library": [("line", 4.5, 4.5, 4.5, 19.5), ("line", 9.5, 4.5, 9.5, 19.5),
                 ("line", 14.5, 5.2, 19.5, 19.2)],
+    "lightbulb": [("arc", 12, 9.5, 6, -60, 300), ("line", 15, 14.7, 15, 17), ("line", 9, 14.7, 9, 17),
+                  ("line", 9, 17, 15, 17), ("line", 10.2, 20.2, 13.8, 20.2)],
     # 圆圈里的感叹号：「有错误」。与 "info" 的区别是竖线在上、点在下。
     "alert-circle": [("circle", 12, 12, 8.5), ("line", 12, 7.5, 12, 13), ("circle", 12, 16.2, 0.95)],
     "book": [("poly", [(12, 7), (12, 20)], False),
@@ -334,7 +345,10 @@ def render(name: str, width: int, height: int, color: str | QColor, *,
         image.fill(Qt.GlobalColor.transparent)
         painter = QPainter(image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.scale(width / _GRID, height / _GRID)
+        # 画框不是正方形时图形居中、不拉伸（按钮用较宽的画框给文字留间距）。
+        side = min(width, height)
+        painter.translate((width - side) / 2, (height - side) / 2)
+        painter.scale(side / _GRID, side / _GRID)
         if duotone and not closed.isEmpty():
             wash = QColor(qcolor)
             wash.setAlphaF(min(1.0, wash.alphaF() * DUOTONE_ALPHA))
@@ -462,13 +476,17 @@ def icon(name: str, size: int = 16, color: str | QColor = "text-secondary", *,
 
 
 def pixmap(name: str, size: int = 16, color: str | QColor = "text-secondary",
-           *, stroke: float | None = None, duotone: bool = False) -> QPixmap:
+           *, stroke: float | None = None, duotone: bool = False,
+           dpr: float = 1.0) -> QPixmap:
     """画出一个**当下**颜色的图标（静态，不随主题更新）。
 
     只用于"当场就画进别的东西里"的场合（委托 ``paint``、自绘控件的 ``paintEvent``）。
     要放在界面上长期显示的图标，用 :func:`icon` 或 :class:`IconLabel`。
+    ``size`` 是逻辑像素；``dpr`` 传控件的 ``devicePixelRatioF()``，否则高清屏上发虚。
     """
-    return render(name, size, size, resolve_color(color), duotone=duotone, stroke=stroke)
+    side = max(1, round(size * dpr))
+    return render(name, side, side, resolve_color(color), duotone=duotone, stroke=stroke,
+                  dpr=dpr)
 
 
 class IconLabel(QWidget):

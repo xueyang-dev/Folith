@@ -121,13 +121,14 @@ def translated(tmp_path_factory, qt_app):
 
 
 def test_a_finished_run_leaves_the_header(translated):
-    """P0：不能有停在 0 的进度条。跑完了只留交付状态一行——它是运行记录的入口
-    （「更多」菜单撤掉了，2026-10-17 试用反馈）。"""
+    """P0：不能有停在 0 的进度条。跑完以后顶栏连状态也不占位置：主按钮已经说了下一步，
+    运行记录在「···」里（0.9.0 页面改版）。"""
     status = translated.run_status
-    assert status.line.text() == "可以冻结交付"
+    assert status.line.text() == "可以交付"
     assert status.track.isHidden(), "交付状态旁边不该是一根停在 0 的进度条"
-    assert not status.isHidden()
-    assert translated.stage_bar.more_menu.actions() == []
+    assert status.isHidden()
+    assert translated.header.activity_action.isVisible()
+    assert translated.header.activity_action in translated.header.header_more_menu.actions()
     assert not translated.details_button.isHidden() and not translated.terms_button.isHidden()
 
 
@@ -145,7 +146,7 @@ def test_delivery_page_has_one_primary_action(translated):
     translated.show_page("translate")
     assert not translated.stage_action_button.isHidden(), "别的页面头部仍给出下一步"
     translated.show_page("deliver")
-    assert translated.stage_action_button.isHidden(), "交付页自己有「冻结交付」"
+    assert translated.stage_action_button.isHidden(), "交付页自己有「生成交付」"
     assert not translated.deliver_button.isHidden()
     translated.show_page("translate")
     assert not translated.stage_action_button.isHidden()

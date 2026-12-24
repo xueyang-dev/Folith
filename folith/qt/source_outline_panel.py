@@ -162,7 +162,7 @@ class SourceOutlineSection(QWidget):
         self._correction_base: dict = {}
         self._pending_selection = None
 
-        self.section = DisclosureSection(i18n.tr('原文结构'), icon="book-open")
+        self.section = DisclosureSection(i18n.tr('原文结构'))
         self.section.set_summary(i18n.tr('正在读取结构…'))
         body = self.section.body_layout
         body.setSpacing(theme_module.SPACE["sm"])

@@ -100,7 +100,6 @@ class ContinueBlock(QWidget):
         text.addStretch(1)
         self.button = QPushButton("")
         style_module.set_button(self.button, "secondary")
-        self.button.setProperty("library", "true")
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.button.clicked.connect(self.activated)
@@ -262,7 +261,6 @@ class HomeView(QWidget):
         row.addWidget(self.view_switch)
         self.import_button = QPushButton(i18n.tr('导入'))
         style_module.set_button(self.import_button, "primary")
-        self.import_button.setProperty("library", "true")
         self.import_button.setIcon(icons.icon("plus", 15, "text-on-accent", stroke=2.0))
         self.import_button.setIconSize(QSize(15, 15))
         self.import_button.setToolTip(i18n.tr('导入文档'))
@@ -378,7 +376,6 @@ class HomeView(QWidget):
         self.empty_hint.setTextFormat(Qt.TextFormat.PlainText)
         self.empty_button = QPushButton("")
         style_module.set_button(self.empty_button, "secondary")
-        self.empty_button.setProperty("library", "true")
         self.empty_button.clicked.connect(self._empty_action)
         self._empty_column.addWidget(self.empty_title)
         self._empty_column.addWidget(self.empty_hint)
@@ -463,7 +460,6 @@ class HomeView(QWidget):
                                      (self.move_button, "secondary", self._move_selected),
                                      (self.delete_button, "danger", self._delete_selected)):
             style_module.set_button(button, kind)
-            button.setProperty("library", "true")
             button.clicked.connect(lambda _checked=False, run=action: run())
             button.hide()
             row.addWidget(button)

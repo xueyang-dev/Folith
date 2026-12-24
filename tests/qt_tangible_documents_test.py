@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 
 import pytest
 
@@ -60,6 +61,13 @@ def test_lift_raises_the_page_and_every_kind_paints(app):
         assert not thumb.grab().isNull()
 
 
+def _wait_for(predicate, timeout_ms=5000):
+    deadline = time.monotonic() + timeout_ms / 1000
+    while not predicate() and time.monotonic() < deadline:
+        QTest.qWait(10)
+    return bool(predicate())
+
+
 def test_flight_only_runs_with_motion_and_cleans_up(app, monkeypatch):
     host = QWidget()
     host.resize(800, 600)
@@ -70,9 +78,9 @@ def test_flight_only_runs_with_motion_and_cleans_up(app, monkeypatch):
     flight = components.DocumentFlight(host, pixmap, QRectF(20, 400, 40, 50),
                                        QRectF(300, 100, 200, 250), opening=True)
     assert flight.isVisible()
-    QTest.qWait(motion.DURATION["view"] + 150)
-    assert not [child for child in host.findChildren(components.DocumentFlight)
-                if child.isVisible()]
+    # A frame advances at most 34 ms, so slow frames make the transition last longer.
+    assert _wait_for(lambda: not [child for child in host.findChildren(components.DocumentFlight)
+                                  if child.isVisible()])
     host.close()
 
 

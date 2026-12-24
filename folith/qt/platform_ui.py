@@ -59,11 +59,13 @@ _STANDARD = {
     "close": QKeySequence.StandardKey.Close,
     "quit": QKeySequence.StandardKey.Quit,
     "settings": QKeySequence.StandardKey.Preferences,
+    "find": QKeySequence.StandardKey.Find,
 }
 # Qt interprets Ctrl as Command on macOS, including custom application actions.
 #: Review actions: (platform_ui action name, source-language label).
 #: The one table drives keycaps, visible labels, AT descriptions and bindings.
 REVIEW_ACTIONS = (
+    ("review_previous", "上一项"),
     ("review_next", "下一项"),
     ("review_apply", "暂存建议"),
     ("review_open", "确认问题存在"),
@@ -103,6 +105,7 @@ _CUSTOM = {
     # Audit-stage actions (C5 / #524): single-letter bindings, one definition
     # for both the QShortcut and the visible keycap hint.
     "review_next": "N",
+    "review_previous": "P",
     "review_apply": "A",
     "review_open": "O",
     "review_confirm": "C",
@@ -232,3 +235,15 @@ def hide_window_title(window) -> None:
         from .macwindow import hide_window_title as hide
 
         hide(window)
+
+
+def align_window_buttons(window, height: int) -> int:
+    """Centre the macOS window buttons in a header row; returns the width they take.
+
+    Windows and Linux draw their buttons in their own title bar, above the page: 0.
+    """
+    if not is_macos():
+        return 0
+    from .macwindow import align_window_buttons as align
+
+    return align(window, height)

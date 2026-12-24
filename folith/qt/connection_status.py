@@ -126,12 +126,12 @@ def status(role: str, config: adapter.EngineConfig, *, settings=None) -> dict:
     """``{"role", "label", "state", "tone", "message", "at"}``。
 
     state：ok（上次测试通过）/ failed（上次测试失败）/ untested（配置改过或从未测试）/
-    missing（配置不完整）/ inherited（不单独配置，沿用翻译模型）。
+    missing（配置不完整）/ inherited（不单独配置，和翻译一样）。
     """
     base = {"role": role, "label": ROLE_LABELS[role], "message": "", "at": ""}
     if role != "translation" and endpoint(role, config) is None:
         return {**base, "state": "inherited", "tone": TONES["inherited"],
-                "message": "沿用翻译模型"}
+                "message": "和翻译一样"}
     reason = problem(role, config)
     if reason:
         return {**base, "state": "missing", "tone": TONES["missing"], "message": reason}

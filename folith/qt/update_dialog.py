@@ -176,8 +176,9 @@ class UpdateDialog(QDialog):
         self.raise_()
         self.activateWindow()
 
-    def _has_manifest(self) -> bool:
-        return bool(getattr(self.controller, "manifest", None))
+    def _one_click(self) -> bool:
+        return bool(getattr(self.controller, "manifest", None)
+                    or getattr(self.controller, "one_click", False))
 
     def _package_size(self) -> int:
         manifest = getattr(self.controller, "manifest", None)
@@ -299,7 +300,7 @@ class UpdateDialog(QDialog):
             self.progress_bar.setVisible(False)
             self.progress_hint.setVisible(True)
             self.progress_hint.setText(i18n.tr("下载已取消，可随时重试。"))
-        elif state == "newer" and not self._has_manifest():
+        elif state == "newer" and not self._one_click():
             self.progress_block.setVisible(True)
             self.progress_status.setVisible(False)
             self.progress_bytes.setVisible(False)
@@ -334,13 +335,13 @@ class UpdateDialog(QDialog):
         elif state in {"download-failed", "cancelled"}:
             self.secondary_button.setText(i18n.tr("打开下载页"))
             self.secondary_button.setEnabled(bool(getattr(update, "url", "")))
-            if self._has_manifest():
+            if self._one_click():
                 self.primary_button.setText(i18n.tr("重试下载"))
             else:
                 self.primary_button.setVisible(False)
         elif state == "newer":
             self.secondary_button.setText(i18n.tr("稍后提醒"))
-            if self._has_manifest():
+            if self._one_click():
                 self.primary_button.setText(i18n.tr("下载并安装"))
             else:
                 self.primary_button.setText(i18n.tr("打开下载页"))
@@ -390,7 +391,9 @@ class UpdateDialog(QDialog):
         elif state in {"download-failed", "cancelled"}:
             self.controller.download()
         elif state == "newer":
-            if self._has_manifest():
+            if self._one_click():
+                if not getattr(self.controller, "manifest", None):
+                    self.close()  # macOS continues in Sparkle's own window
                 self.controller.download()
             else:
                 self._open_release_page()

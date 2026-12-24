@@ -187,7 +187,7 @@ def test_first_save_waits_for_inflight_warmup_then_hits_the_cache(client, monkey
     workbench.set_editor_text_for_test("甲先保存。")
     window.submit_edit(0)
     window.flush_edits_now()
-    assert _pump(app, 1, lambda: "正在保存" in workbench.run_status.line.text())
+    assert _pump(app, 1, lambda: "正在保存" in workbench.save_state_label.text())
     assert calls == [], "save must wait for the in-flight warm-up instead of racing it"
     release.set()
     assert _pump(app, 20, lambda: not window.edits_pending()

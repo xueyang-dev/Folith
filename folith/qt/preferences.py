@@ -74,6 +74,48 @@ def set_delivery_selection(keys) -> None:
     store.sync()
 
 
+#: Client preference: the default usage cap a *new* task starts with.  The
+#: value is copied onto the task when it is created so changing it later never
+#: rewrites an existing task.
+USAGE_CAP_DEFAULT_MODE_KEY = "task/usage_cap_default_mode"
+USAGE_CAP_DEFAULT_FIXED_KEY = "task/usage_cap_default_fixed"
+USAGE_CAP_DEFAULT_MODES = ("off", "1.5", "2", "fixed")
+DEFAULT_USAGE_CAP_FIXED = 50
+
+
+def usage_cap_default() -> tuple[str, int]:
+    """Stored ``(mode, fixed)`` default cap choice (factory default: off)."""
+    store = settings()
+    mode = str(store.value(USAGE_CAP_DEFAULT_MODE_KEY, "off") or "off").strip()
+    if mode not in USAGE_CAP_DEFAULT_MODES:
+        mode = "off"
+    try:
+        fixed = int(store.value(USAGE_CAP_DEFAULT_FIXED_KEY,
+                                DEFAULT_USAGE_CAP_FIXED))
+    except (TypeError, ValueError):
+        fixed = DEFAULT_USAGE_CAP_FIXED
+    if fixed <= 0:
+        fixed = DEFAULT_USAGE_CAP_FIXED
+    return mode, fixed
+
+
+def set_usage_cap_default(mode: str, fixed: int = DEFAULT_USAGE_CAP_FIXED) -> None:
+    """Persist the new-task default cap choice."""
+    value = str(mode or "off").strip()
+    if value not in USAGE_CAP_DEFAULT_MODES:
+        value = "off"
+    try:
+        count = int(fixed)
+    except (TypeError, ValueError):
+        count = DEFAULT_USAGE_CAP_FIXED
+    if count <= 0:
+        count = DEFAULT_USAGE_CAP_FIXED
+    store = settings()
+    store.setValue(USAGE_CAP_DEFAULT_MODE_KEY, value)
+    store.setValue(USAGE_CAP_DEFAULT_FIXED_KEY, count)
+    store.sync()
+
+
 #: Client preference: check GitHub for a newer release once per launch (#518).
 #: Enabled by default; Settings → General turns it off.  The launch gate in
 #: ``update_check.disabled()`` reads this, and the releases notes disclose it.

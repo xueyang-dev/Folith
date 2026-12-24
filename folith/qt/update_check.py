@@ -224,9 +224,12 @@ def start_update(window: Any, *, notice=None):
         controller.download()
         return None
     from folith.desktop import updates as desktop_updates
+    if state == "native" and desktop_updates.macos_available():
+        controller.check()  # brings Sparkle's own window back
+        return None
     if notice is not None and getattr(notice, "latest", ""):
         raw_notes = getattr(notice, "raw_notes", "") or getattr(notice, "notes", "")
-        if desktop_updates.windows_available():
+        if desktop_updates.windows_available() or desktop_updates.macos_available():
             controller.seed_from_notice(
                 notice.latest,
                 getattr(notice, "url", ""),

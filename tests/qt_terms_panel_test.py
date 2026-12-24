@@ -477,7 +477,7 @@ def test_background_counts_do_not_reset_unsaved_form_text(panel):
 
 def test_selected_impact_replacement_emits_only_the_selected_segment(panel, monkeypatch):
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QInputDialog
+    from PySide6.QtWidgets import QDialog, QInputDialog
     panel.set_compact(False)
     panel.apply('j', _view([_row(1, '草の墓標', '草之墓碑')], started=True))
     panel.impact_table.setRowCount(1)
@@ -486,7 +486,12 @@ def test_selected_impact_replacement_emits_only_the_selected_segment(panel, monk
     item.setData(Qt.ItemDataRole.UserRole, 7)
     panel.impact_table.setItem(0, 0, item)
     panel.impact_table.selectRow(0)
-    monkeypatch.setattr(QInputDialog, 'getText', lambda *args: ('旧墓碑', True))
+
+    def accept(dialog):
+        dialog.setTextValue('旧墓碑')
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(QInputDialog, 'exec', accept)
     received = []
     panel.replacementRequested.connect(lambda *args: received.append(args))
     panel._request_replacement(True)

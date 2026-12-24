@@ -82,7 +82,8 @@ class Toast(QFrame):
         self._slot = max(0, int(slot))
         status = TONE_STATUS[self._tone]
         self.icon_label.setPixmap(icons.pixmap(TONE_ICONS[self._tone], 16,
-                                               theme.STATUS_TONES[status]))
+                                               theme.STATUS_TONES[status],
+                                               dpr=self.devicePixelRatioF()))
         self.label.setProperty("tone", status)
         style.repolish(self.label)
         self.label.setText(self._message)
@@ -130,10 +131,6 @@ class Toast(QFrame):
 
     def _place(self, *, resized: bool = False):
         parent = self.parentWidget()
-        self.setFixedWidth(max(320, min(580, parent.width() - 40)))
-        self.label.setText(self._elided())
-        self.label.setToolTip(self._message)
-        self.adjustSize()
         # U-5/A-61: centre on the *actual* content widget, never on
         # `sidebar.width()` guessed as a left offset -- in RTL the sidebar is
         # on the right.  Map the content widget's rect into toast coordinates;
@@ -145,6 +142,11 @@ class Toast(QFrame):
         else:
             left, content_width = 0, parent.width()
         content_width = max(1, content_width)
+        # 按内容区的宽度算，不按整个窗口：窄窗口里也不压到侧栏上。
+        self.setFixedWidth(max(320, min(580, content_width - 40)))
+        self.label.setText(self._elided())
+        self.label.setToolTip(self._message)
+        self.adjustSize()
         stack = getattr(parent, "toast", None)
         count = max(1, len(getattr(stack, '_toasts', ()))) if stack is not None else 1
         h = self.height()
@@ -274,7 +276,8 @@ class NoticeBanner(QFrame):
         self._message = " ".join(message.split())
         status = TONE_STATUS[self._tone]
         self.icon_label.setPixmap(icons.pixmap(TONE_ICONS[self._tone], 16,
-                                               theme.STATUS_TONES[status]))
+                                               theme.STATUS_TONES[status],
+                                               dpr=self.devicePixelRatioF()))
         self.label.setProperty("tone", status)
         style.repolish(self.label)
         self.setAccessibleName(message)

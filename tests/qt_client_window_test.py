@@ -3049,8 +3049,8 @@ def test_delivery_button_is_disabled_and_explains_when_review_is_not_ready(clien
     assert workbench.deliver_button.isEnabled() is False
     assert "审校未完成" in workbench.delivery_label.text(), \
         workbench.delivery_label.text()
-    # 按钮文案要说明"先完成审校"，而不是给一个看起来可点的"冻结交付"。
-    assert workbench.deliver_button.text() == "审校完成后冻结交付", \
+    # 按钮文案要说明"先完成审校"，而不是给一个看起来可点的"生成交付"。
+    assert workbench.deliver_button.text() == "审校完成后生成交付", \
         workbench.deliver_button.text()
 
 
@@ -3311,7 +3311,7 @@ def test_switching_between_two_delivered_tasks_shows_the_right_assets(client):
         return window.workbench.delivery.file_names()
 
     def group_titles() -> list[str]:
-        return [card.group.title for card in window.workbench.delivery._groups]
+        return [tile.title() for tile in window.workbench.delivery.grid.tiles]
 
     open_job_and_wait(window, job_a)
     window.refresh_workbench(force=True)
@@ -4222,7 +4222,7 @@ def test_freeze_delivery_finishing_elsewhere_does_not_save_the_current_task(clie
     open_job_and_wait(window, job_a)
     app.processEvents()
     window.deliver()
-    assert [call["label"] for call in held.calls] == ["冻结交付"], held.calls
+    assert [call["label"] for call in held.calls] == ["生成交付"], held.calls
     prompts.clear()
 
     open_job_and_wait(window, job_b)  # 用户点了「在后台运行」并打开了另一个任务
@@ -4251,7 +4251,7 @@ def test_freeze_notice_includes_renderer_notes(client, monkeypatch):
     monkeypatch.setattr(adapter, "delivery_preview",
                         lambda *a, **k: {"can_deliver": True, "status_label": "可交付"})
     monkeypatch.setattr(window, "_confirm",
-                        lambda title, *a, **k: title == "冻结交付")
+                        lambda title, *a, **k: title == "生成交付")
     notices = []
     monkeypatch.setattr(window, "_notice", lambda text, **k: notices.append(text))
     window.deliver()
@@ -4457,7 +4457,9 @@ def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypa
     window.refresh_workbench()
     assert row_builds == ["rows"], row_builds
     assert bench.segment_row_text(1, 2) == "未提交的修改"
-    assert bench.segment_row_text(1, 0).startswith(("●", "⚠"))
+    from folith.qt.workbench_grid import MARK_ROLE
+
+    assert bench._segment_model.index(1, 0).data(MARK_ROLE) == "edit"
     assert changes == [(1, 1)]
 
     # 主题变了 → 整张网格按新主题重画。

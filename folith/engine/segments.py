@@ -54,6 +54,8 @@ def _reconcile_translation_failures(state):
             failure["recovered"] = True
             failure["recovered_at"] = _finalization.now_iso()
             failure["recovery_evidence"] = "current_translation_present"
+    from folith.engine.glossary_ops import _clear_reviewed_glossary_staleness
+    _clear_reviewed_glossary_staleness(state)
 
 
 def translation_drafts_path(job_id):

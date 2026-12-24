@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
 from folith import i18n
+from folith import model_roles, usage_caps
 from folith import project_style as _project_style
 from folith import review_queues as _review_queues, role_events as _role_events
 from folith import snapshots as _snapshots
@@ -943,6 +944,14 @@ def outline_mapping(job_id: str, state: dict, payload: dict | None = None) -> di
 
 
 
+def outline_pending_nodes(outline: dict, state: dict, mapping: dict) -> frozenset[str]:
+    """Outline nodes whose segments exist in the plan but are not translated yet."""
+    from folith import outline_anchor
+
+    return outline_anchor.pending_nodes(outline or {}, state or {}, mapping or {})
+
+
+
 def analyze_outline_recovery(job_id: str, config: Any, expected_fingerprint: str) -> dict:
     """Run one bounded, explicit model request and persist only validated candidates."""
     from folith import outline_anchor, outline_corrections, outline_recovery
@@ -965,10 +974,11 @@ def analyze_outline_recovery(job_id: str, config: Any, expected_fingerprint: str
     calls = 0
     try:
         calls = 1
-        raw = core.call_llm(config.provider, config.api_key, config.model,
-            outline_recovery.AI_SYSTEM,
-            prompt, temperature=0.1, base_url=config.translator_base_url() or None,
-            max_attempts=outline_recovery.MAX_AI_CALLS)
+        with usage_caps.direct_calls(job_id, "auxiliary") as capped:
+            raw = capped(config.provider, config.api_key, config.model,
+                outline_recovery.AI_SYSTEM,
+                prompt, temperature=0.1, base_url=config.translator_base_url() or None,
+                max_attempts=outline_recovery.MAX_AI_CALLS)
         result = outline_recovery.from_ai(native, rows, raw)
         if (outline_anchor.source_sha256(core.load_source(job_id) or b"") != source_digest
                 or outline_corrections.has_corrections(job_id)
@@ -1230,12 +1240,16 @@ def review_segments(job_id: str, indexes: Sequence[int], config: Any,
     if not valid:
         raise AdapterError("请先选择至少一个段落。")
     provider, key, model, base = review_role.manual_review_runtime(config, core)
-    state, result = core.review_translation_segments(
-        job_id, valid, provider, key, model,
-        str(job.get("target_lang") or config.target_lang),
-        style_rules=_project_style.effective_style_rules(
-            job, config.style_rules or DEFAULT_STYLE_RULES),
-        base_url=base, review_focus=focus, on_progress=on_progress)
+    with usage_caps.direct_calls(job_id, "review") as capped:
+        state, result = core.review_translation_segments(
+            job_id, valid, provider, key, model,
+            str(job.get("target_lang") or config.target_lang),
+            style_rules=_project_style.effective_style_rules(
+                job, config.style_rules or DEFAULT_STYLE_RULES),
+            base_url=base, review_focus=focus, on_progress=on_progress,
+            call_llm_fn=model_roles.make_role_call(capped, {
+                "provider": provider, "api_key": key, "model": model, "base_url": base}))
+    state = core.load_job_state(job_id) or state
     return {"state": state, "result": result}
 
 
@@ -1286,13 +1300,14 @@ def explain_review_item(job_id: str, item: dict, config: Any, *,
     if force and cache is not None:
         # "Retry" means ask again: a cached answer would make the button a no-op.
         cache._entries.pop(identity, None)  # noqa: SLF001 - same cache contract
-    return ai_explain.explain(packet, call=core.call_llm, cache=cache, key=identity,
-                              provider=provider, api_key=key, model=model,
-                              base_url=base or "",
-                              may_forward=bool(
-                                  config.reviewer_may_forward
-                                  if config.reviewer_mode == "separate"
-                                  else config.may_forward))
+    with usage_caps.direct_calls(job_id, "auxiliary", record=False) as capped:
+        return ai_explain.explain(packet, call=capped, cache=cache, key=identity,
+                                  provider=provider, api_key=key, model=model,
+                                  base_url=base or "",
+                                  may_forward=bool(
+                                      config.reviewer_may_forward
+                                      if config.reviewer_mode == "separate"
+                                      else config.may_forward))
 
 
 
@@ -1523,8 +1538,9 @@ def analyze_segment_decisions(job_id: str, index: int, config: Any) -> list[dict
         return segment_decisions(state, index)
     system, prompt = _decisions.analysis_prompt(source, target)
     try:
-        raw = core.call_llm(config.provider, config.api_key, config.model, system, prompt,
-                            temperature=0.1, base_url=config.translator_base_url() or None)
+        with usage_caps.direct_calls(job_id, "auxiliary") as capped:
+            raw = capped(config.provider, config.api_key, config.model, system, prompt,
+                         temperature=0.1, base_url=config.translator_base_url() or None)
     except Exception as exc:  # noqa: BLE001 - 把模型错误原样告诉用户
         raise AdapterError(f"审视没有完成：{exc}") from exc
     decisions = _decisions.parse_analysis_response(
@@ -1663,9 +1679,10 @@ def ask_about_segment(job_id: str, index: int, question: str,
               + f"\n\n本段已有痕迹：\n{json.dumps(traces, ensure_ascii=False)}"
               + f"\n\n译者的问题：\n{question}")
     try:
-        answer = core.call_llm(config.provider, config.api_key, config.model, system,
-                               prompt, temperature=0.2,
-                               base_url=config.translator_base_url() or None)
+        with usage_caps.direct_calls(job_id, "auxiliary") as capped:
+            answer = capped(config.provider, config.api_key, config.model, system,
+                            prompt, temperature=0.2,
+                            base_url=config.translator_base_url() or None)
     except Exception as exc:  # noqa: BLE001 - 把模型错误原样告诉用户
         raise AdapterError(f"Agent 没有回答：{exc}") from exc
     answer = str(answer or "").strip()
@@ -4534,14 +4551,14 @@ def warm_save_baseline(job_id: str, state: dict, *, should_cancel=None) -> bool:
 
 GATE_HINTS: tuple[tuple[str, str], ...] = (
     ("review gate=stale",
-     "人工修改后译文已变化，需要重新审校当前全部段落才能冻结交付"),
+     "人工修改后译文已变化，需要重新审校当前全部段落才能交付"),
     ("review gate=missing", "尚未完成审校，需要先审校当前译文"),
     ("review gate=failed", "有段落审校失败，请重试后再交付"),
-    ("review gate=", "译文审校未就绪，不能冻结交付"),
+    ("review gate=", "译文审校未就绪，不能交付"),
     ("未解决", "仍有未解决的阻断问题，需要先处理，或在「交付」页选择「接受风险并交付」"),
-    ("report", "实践报告尚未完成，不能冻结交付。请在「报告」「案例」「QA」页完成报告、案例复核与终稿检查"),
+    ("report", "实践报告尚未完成，不能交付。请在「报告」「案例」「QA」页完成报告、案例复核与终稿检查"),
     ("Translation Target Invariant", "译文未通过交付完整性检查"),
-    ("尚未完成", "翻译尚未完成，不能冻结交付"),
+    ("尚未完成", "翻译尚未完成，不能交付"),
 )
 
 
@@ -4590,7 +4607,7 @@ def deliver(job_id: str, config: Any, *, note: str = "",
         (item for item in core.list_delivery_snapshots(job_id)
          if item.get("snapshot_version") == version), None)
     if manifest is None:
-        raise AdapterError("交付已确认，但没有找到冻结快照；请重试或导出诊断。")
+        raise AdapterError("交付已确认，但没有找到交付版本；请重试或导出诊断。")
     assets = [{"name": item.get("name"),
                "path": str(core.delivery_snapshot_asset_path(
                    job_id, version, item.get("name")))}
@@ -4755,7 +4772,7 @@ def _copy_delivery_assets_impl(job_id: str, version: int,
     if plan["missing"]:
         raise AdapterError(
             "交付快照缺少文件，未保存任何内容："
-            + "、".join(plan["missing"]) + "。请重新冻结交付后再保存。")
+            + "、".join(plan["missing"]) + "。请重新生成交付后再保存。")
     if plan["conflicts"] and not overwrite:
         raise AdapterError(
             "目标文件夹已有同名文件，未覆盖："
@@ -4862,7 +4879,7 @@ def _delivery_snapshot_manifest(job_id: str, version: int) -> dict:
         manifest = next((item for item in core.list_delivery_snapshots(job_id)
                          if item.get("snapshot_version") == wanted), None)
     if manifest is None:
-        raise AdapterError(f"找不到 v{version} 的冻结交付")
+        raise AdapterError(f"找不到 v{version} 的交付")
     return manifest
 
 
@@ -4991,7 +5008,7 @@ def delivery_folder_path(job_id: str, version: int) -> Path:
     # 空文件名交给 asset_path，得到的就是版本目录本身：目录布局只由 snapshots 决定。
     folder = Path(core.delivery_snapshot_asset_path(job_id, wanted, ""))
     if not folder.is_dir():
-        raise AdapterError(f"交付快照 v{wanted} 的文件夹不存在，请重新冻结交付。")
+        raise AdapterError(f"交付快照 v{wanted} 的文件夹不存在，请重新生成交付。")
     return folder
 
 
@@ -5574,23 +5591,28 @@ _EST_SECONDS = {"translation": 8.2, "review": 7.7, "auxiliary": 8.4}
 # 31,751 字符的合成书上，标准档从 62 批降到 16 批，翻译调用从 62 次降到 16 次。
 # 继续用按句批的 1.6 次/批会把调用数放大 4 倍以上（面板高估，用户看得见）。
 #
-# 下面这组数字来自 `scripts/estimate_benchmark.py`（同一份合成书、零延迟 mock、
-# 2026-12-01）：快速 9 次 / 12,593 token，标准 38 / 39,645，学术增强 39 / 41,325。
-# 按句组批的旧系数保持不变，老任务（`batch_strategy = "sentence"`）的估算与以前
+# 下面的 token 系数来自 2026-12-24 的真实调用记录（英译中、单一模型）；其他语言和
+# 模型没有验证，所以仍是估算。调用次数系数沿用 2026-12-01 的合成书实测。
+# 按句组批的系数保持不变，老任务（`batch_strategy = "sentence"`）的估算与以前
 # 逐位相同。
-_EST_PARAGRAPH_TOKENS_PER_CALL = 498    # 每次翻译调用的固定开销（指令 + 上下文前缀）
+_EST_PARAGRAPH_TOKENS_PER_CALL = 690    # 每次翻译调用的固定开销（指令 + 上下文前缀）
+_EST_PARAGRAPH_UNDERSTOOD_TOKENS_PER_CALL = 2600  # 开了全文理解，前缀带画像与摘要
+_EST_PARAGRAPH_STRICT_TOKENS_PER_CALL = 2380      # 严格术语治理
 
-_EST_PARAGRAPH_TOKENS_PER_CHAR = 0.216  # 原文每字符折合的输入 token（翻译）
+_EST_PARAGRAPH_TOKENS_PER_CHAR = 0.32   # 原文每字符折合的输入 token（翻译）
 
 _EST_PARAGRAPH_REPAIR_CALLS = 1.0       # 正常任务整份文档约一轮修复
 
 _EST_PARAGRAPH_FEEDBACK_SHARE = 0.95    # 段落批更大，几乎每批都可能出现新专名
 
-_EST_PARAGRAPH_FEEDBACK_TOKENS_PER_CALL = 833
+_EST_PARAGRAPH_FEEDBACK_TOKENS_PER_CALL = 1130
+
+_EST_PARAGRAPH_UNDERSTANDING_TOKENS = 2700     # 全文理解的固定开销
+_EST_PARAGRAPH_UNDERSTANDING_PER_CHAR = 0.33
 
 _EST_PARAGRAPH_REVIEW_SHARE = 0.10      # 风险门控只把有风险的批次送去独立审校
 
-_EST_PARAGRAPH_REVIEW_TOKENS_PER_CALL = 1680
+_EST_PARAGRAPH_REVIEW_TOKENS_PER_CALL = 4700
 
 #: 语义单元切分（understanding）的段长上限；批次不跨单元，单元边界会浪费半批。
 _EST_PARAGRAPH_UNIT_CHARS = 12000
@@ -5627,14 +5649,20 @@ def _paragraph_estimate(strategy: dict, segments: int, chars: int) -> dict:
     batches = _paragraph_batches(strategy, segments, chars)
     strict = bool(strategy.get("strict_terminology_governance"))
     translation = batches + _EST_PARAGRAPH_REPAIR_CALLS
-    tokens = (translation * _EST_PARAGRAPH_TOKENS_PER_CALL
-              + chars * _EST_PARAGRAPH_TOKENS_PER_CHAR)
+    # 没开全文理解时实测不出现修复调用，token 只按实际批次算；调用次数口径不变。
+    understood = bool(strategy.get("enable_understanding"))
+    token_calls = translation if understood else max(1, math.ceil(batches))
+    per_call = (_EST_PARAGRAPH_STRICT_TOKENS_PER_CALL if strict
+                else _EST_PARAGRAPH_UNDERSTOOD_TOKENS_PER_CALL if understood
+                else _EST_PARAGRAPH_TOKENS_PER_CALL)
+    tokens = token_calls * per_call + chars * _EST_PARAGRAPH_TOKENS_PER_CHAR
     auxiliary = 0.0
     if strategy.get("enable_understanding"):
         units = max(1, math.ceil(chars / _EST_PARAGRAPH_UNIT_CHARS))
         # 画像 1 次 + 全文概要 1 次 + 每个语义单元 1 次摘要 + 术语抽取（开了才做）。
         auxiliary += units + 2 + (1 if strategy.get("auto_term") else 0)
-        tokens += chars * _EST_UNDERSTANDING_PER_CHAR
+        tokens += (_EST_PARAGRAPH_UNDERSTANDING_TOKENS
+                   + chars * _EST_PARAGRAPH_UNDERSTANDING_PER_CHAR)
     if strategy.get("knowledge_feedback", True) or strict:
         feedback = batches * (1.0 if strict else _EST_PARAGRAPH_FEEDBACK_SHARE)
         auxiliary += feedback
@@ -6301,8 +6329,12 @@ __all__ = [
     '_EST_PARAGRAPH_REPAIR_CALLS',
     '_EST_PARAGRAPH_REVIEW_SHARE',
     '_EST_PARAGRAPH_REVIEW_TOKENS_PER_CALL',
+    '_EST_PARAGRAPH_STRICT_TOKENS_PER_CALL',
     '_EST_PARAGRAPH_TOKENS_PER_CALL',
     '_EST_PARAGRAPH_TOKENS_PER_CHAR',
+    '_EST_PARAGRAPH_UNDERSTANDING_PER_CHAR',
+    '_EST_PARAGRAPH_UNDERSTANDING_TOKENS',
+    '_EST_PARAGRAPH_UNDERSTOOD_TOKENS_PER_CALL',
     '_EST_PARAGRAPH_UNIT_CHARS',
     '_EST_REVIEW_CALLS_PER_TRANSLATION',
     '_EST_REVIEW_PER_CHAR',
@@ -6490,6 +6522,7 @@ __all__ = [
     'new_workbench_model',
     'normalize_ocr_backend',
     'outline_mapping',
+    'outline_pending_nodes',
     'outline_revision',
     'outline_structure_signature',
     'pause_job',

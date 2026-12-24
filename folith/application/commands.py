@@ -29,7 +29,14 @@ from folith.application.settings import (
     SettingsSources,
     resolve_effective_settings,
 )
-from folith.application.task_setup import PANEL_STATE_KEYS
+from folith.application.task_setup import (
+    PANEL_STATE_KEYS,
+    USAGE_CAP_DEFAULT_KEY,
+    apply_approval_switch,
+    apply_new_task_usage_cap_default,
+    normalize_usage_caps,
+)
+from folith import book_bible_proposal_producer as _proposal_producer
 
 
 class ApplicationError(RuntimeError):
@@ -215,6 +222,8 @@ def import_document(
         state["delivery_config"] = dict(contract.delivery_config)
         if created:
             _apply_task_defaults(state, contract)
+            apply_new_task_usage_cap_default(
+                state, dict(sources.explicit or {}))
             from folith import source_languages as _source_languages
             explicit_source = str(
                 (sources.explicit or {}).get("source_lang") or "").strip()
@@ -230,6 +239,13 @@ def import_document(
             outline_anchor.delete_outline_sidecar(selected_job_id)
         core.save_source(selected_job_id, data)
 
+    if created and isinstance(state.get("usage_caps"), dict):
+        from folith import usage_caps  # noqa: PLC0415
+
+        usage_caps.set_caps(
+            selected_job_id,
+            max_calls=state["usage_caps"].get("max_calls"),
+            max_tokens=state["usage_caps"].get("max_tokens"))
     return ImportedDocument(
         job_id=selected_job_id, filename=text, size=len(data), created=created,
         path=str(source_path or ""))
@@ -302,13 +318,28 @@ def apply_task_setup(
         # decision win is right for resume and exactly wrong for preparation.)
         contract = JobConfig.from_settings(resolve_effective_settings(
             as_settings_sources(values).with_state({})))
+        explicit = dict(as_settings_sources(values).explicit or {})
+        if "book_bible_approval_enabled" in explicit:
+            apply_approval_switch(state, explicit["book_bible_approval_enabled"])
+        cap_change = "usage_caps" in explicit
+        had_caps = bool(state.get("usage_caps"))
+        new_caps = None
+        if cap_change:
+            try:
+                new_caps = normalize_usage_caps(explicit.pop("usage_caps"))
+            except ValueError as exc:
+                raise CommandRejected(str(exc)) from exc
+            if new_caps is None:
+                state.pop("usage_caps", None)
+            else:
+                state["usage_caps"] = new_caps
+            state.pop(USAGE_CAP_DEFAULT_KEY, None)
         if persist_delivery:
             state["delivery_config"] = dict(contract.delivery_config)
         if persist_strategy:
             _apply_task_defaults(state, contract, include_delivery=persist_delivery)
             # The panel's own round-trip keys: the resolver reads some of them back,
             # the rest only let the panel reopen with the user's choices intact.
-            explicit = dict(as_settings_sources(values).explicit or {})
             if "ocr_backend" in explicit:
                 state.pop("ocr_backend_requested", None)
                 state.pop("ocr_fallback_notice", None)
@@ -325,6 +356,15 @@ def apply_task_setup(
             resolved, _stale = core.task_project_id_for_new_job(project_id)
             state["project_id"] = resolved
         core.save_job_state(job_id, state)
+    if cap_change and (new_caps is not None or had_caps):
+        from folith import usage_caps  # noqa: PLC0415
+
+        if not usage_caps.set_caps(
+                job_id,
+                max_calls=(new_caps or {}).get("max_calls"),
+                max_tokens=(new_caps or {}).get("max_tokens")):
+            raise CommandRejected("用量上限未能保存；请稍后重试。")
+        return True
     return True
 
 
@@ -475,6 +515,10 @@ def _start_job_impl(
                     "源文件尚未保存完成（或为空），无法开始翻译；请稍后重试，"
                     "或重新导入这份文档。")
         core.save_job_state(job_id, state)
+        # This command is only reached by the user's own Start / Continue
+        # (desktop and CLI); engine relaunches go to the core directly.
+        if _proposal_producer.enabled(state):
+            _proposal_producer.resubmit_rejected(job_id)
         kwargs = contract.to_pipeline_kwargs()
         from folith.model_connections import auxiliary_pipeline_kwargs
         from folith.role_resolution import auxiliary_kwargs_from_explicit

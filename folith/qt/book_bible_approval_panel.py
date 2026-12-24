@@ -974,9 +974,9 @@ class BookBibleApprovalPanel(QDialog):
         result = result if isinstance(result, Mapping) else {}
         reason = str(result.get("reason") or "")
         if result.get("ok") and result.get("changed"):
-            text = i18n.tr("已拒绝工单；不会开始翻译。")
+            text = i18n.tr("已拒绝，不会开始翻译。改好术语或设定后再点「继续」，会重新请你审批。")
         elif reason in ("already_rejected", "rejected"):
-            text = i18n.tr("工单此前已拒绝，不会开始翻译。")
+            text = i18n.tr("已拒绝，不会开始翻译。改好术语或设定后再点「继续」，会重新请你审批。")
         elif reason == "already_approved":
             text = i18n.tr("工单已批准，不能再拒绝。")
         else:

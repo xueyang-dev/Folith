@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QPointF, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
-    QBoxLayout, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget,
+    QBoxLayout, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from folith import privacy_mode
@@ -26,6 +26,65 @@ class _Portrait(QWidget):
                 painter.drawPixmap(QPointF((self.width() - pix.deviceIndependentSize().width()) / 2, 0), pix)
 
 
+class _TitleLabel(QLabel):
+    """Inspector title that shows either one full line or two complete lines."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._full_text = ""
+        self._lines: tuple[str, ...] = ()
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+
+    def fullText(self) -> str:  # noqa: N802 - Qt 命名
+        return self._full_text
+
+    def setText(self, value: str) -> None:  # noqa: N802 - Qt 命名
+        text = str(value or "")
+        self._full_text = text
+        self._lines = ()
+        self.setToolTip(text)
+        self._render()
+
+    def set_lines(self, lines: tuple[str, ...]) -> None:
+        lines = tuple(lines)
+        if lines == self._lines:
+            return
+        self._lines = lines
+        self._render()
+
+    def _render(self) -> None:
+        text = "\n".join(self._lines) if self._lines else self._full_text
+        super().setText(text)
+
+
+def _wrap_title(text: str, metrics, room: int) -> tuple[str, ...]:
+    """Split a title into at most two complete lines that each fit in ``room``."""
+    if "\n" in text:
+        return tuple(text.splitlines()[:2])
+    words = text.split()
+    best = None
+    for index in range(1, len(words)):
+        first = " ".join(words[:index])
+        second = " ".join(words[index:])
+        widths = (metrics.horizontalAdvance(first), metrics.horizontalAdvance(second))
+        if max(widths) <= room and (best is None or max(widths) < best[0]):
+            best = (max(widths), (first, second))
+    if best is not None:
+        return best[1]
+    best = None
+    for index in range(1, len(text)):
+        first, second = text[:index].rstrip(), text[index:].lstrip()
+        if not first or not second:
+            continue
+        widths = (metrics.horizontalAdvance(first), metrics.horizontalAdvance(second))
+        if max(widths) <= room and (best is None or max(widths) < best[0]):
+            best = (max(widths), (first, second))
+    if best is not None:
+        return best[1]
+    return (text,)
+
+
 class LiveInspector(style.Surface):
     """Right-hand live work inspector showing what the selected mascot is doing right now."""
 
@@ -40,23 +99,20 @@ class LiveInspector(style.Surface):
         self.grid = QGridLayout(self)
         self.grid.setHorizontalSpacing(20)
         self.identity = QWidget()
-        header = QGridLayout(self.identity)
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setHorizontalSpacing(10)
-        header.setVerticalSpacing(5)
+        self.header = QGridLayout(self.identity)
+        self.header.setContentsMargins(0, 0, 0, 0)
+        self.header.setHorizontalSpacing(10)
+        self.header.setVerticalSpacing(5)
         self.avatar = _Portrait()
         self.avatar.setFixedSize(52, 46)
-        self.title = style.set_text_role(style.ElideLabel(), "card-title")
+        self.title = style.set_text_role(_TitleLabel(), "card-title")
         self.status_chip = style.Chip()
         self.status_chip.setMaximumWidth(158)
         self.scope = style.set_text_role(style.ElideLabel(), "label")
         self.connection = style.set_text_role(style.ElideLabel(), "meta")
-        header.addWidget(self.avatar, 0, 0, 2, 1)
-        header.addWidget(self.title, 0, 1)
-        header.addWidget(self.status_chip, 0, 2)
-        header.addWidget(self.connection, 1, 1, 1, 2)
-        header.addWidget(self.scope, 2, 0, 1, 3)
-        header.setColumnStretch(1, 1)
+        self._header_wrapped: bool | None = None
+        self._apply_header_layout(False)
+        self.identity.installEventFilter(self)
         self.rule = _Hairline(self)
 
         # Only the evidence scrolls. Navigation stays in reach at every text length.
@@ -100,6 +156,8 @@ class LiveInspector(style.Surface):
         self.b.privacy_badge.installEventFilter(self)
 
     def eventFilter(self, obj, event):  # noqa: N802
+        if obj is self.identity and event.type() == QEvent.Type.Resize:
+            self._fit_header()
         if obj is self.b.privacy_badge and event.type() in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
             self.sync_footer()
         return super().eventFilter(obj, event)
@@ -115,8 +173,8 @@ class LiveInspector(style.Surface):
         grid.setVerticalSpacing(8 if narrow else 16)
         grid.setRowStretch(0, int(narrow))
         grid.setRowStretch(2, int(not narrow))
-        grid.setColumnStretch(0, 3 if narrow else 1)
-        grid.setColumnStretch(1, 5 if narrow else 0)
+        grid.setColumnStretch(0, 4 if narrow else 1)
+        grid.setColumnStretch(1, 4 if narrow else 0)
         grid.setColumnStretch(2, 2 if narrow else 0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed if narrow
                            else QSizePolicy.Policy.Expanding)
@@ -133,6 +191,57 @@ class LiveInspector(style.Surface):
         else:
             for row, widget in enumerate((self.identity, self.rule, self.preview, self.actions, self.footer)):
                 grid.addWidget(widget, row, 0)
+
+    def _apply_header_layout(self, wrapped: bool) -> None:
+        if self._header_wrapped == wrapped:
+            return
+        self._header_wrapped = wrapped
+        for widget in (self.avatar, self.title, self.status_chip,
+                       self.connection, self.scope):
+            self.header.removeWidget(widget)
+        if wrapped:
+            self.header.addWidget(self.avatar, 0, 0, 2, 1)
+            self.header.addWidget(self.title, 0, 1, 1, 2)
+            self.header.addWidget(self.status_chip, 1, 1, 1, 2,
+                                  Qt.AlignmentFlag.AlignLeft)
+            self.header.addWidget(self.connection, 2, 1, 1, 2)
+            self.header.addWidget(self.scope, 3, 0, 1, 3)
+        else:
+            self.header.addWidget(self.avatar, 0, 0, 2, 1)
+            self.header.addWidget(self.title, 0, 1)
+            self.header.addWidget(self.status_chip, 0, 2)
+            self.header.addWidget(self.connection, 1, 1, 1, 2)
+            self.header.addWidget(self.scope, 2, 0, 1, 3)
+        self.header.setColumnStretch(1, 1)
+
+    def _fit_header(self) -> None:
+        inner = self.identity.width()
+        if inner <= 0:
+            return
+        gap = self.header.horizontalSpacing()
+        avatar = self.avatar.width() or self.avatar.sizeHint().width()
+        chip = min(self.status_chip.maximumWidth(),
+                   self.status_chip.sizeHint().width())
+        single_room = inner - avatar - 2 * gap - chip
+        metrics = self.title.fontMetrics()
+        text_room = metrics.horizontalAdvance(self.title.fullText())
+        # Keep the same 80% comfort margin the narrow layout tests require so
+        # a slightly wider Linux fallback font still fits without eliding.
+        required = int(text_room / 0.80) + 1
+        wrapped = single_room < required
+        self._apply_header_layout(wrapped)
+        if not wrapped:
+            self.title.set_lines(())
+            return
+        title_room = inner - avatar - gap
+        if title_room <= 0 or text_room / title_room <= 0.80:
+            self.title.set_lines(())
+            return
+        self.title.set_lines(_wrap_title(self.title.fullText(), metrics, title_room))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self._fit_header()
 
     def show_seat(self, state: SeatState | None) -> None:
         if state == self._state and state is not None:
@@ -173,6 +282,7 @@ class LiveInspector(style.Surface):
             self.event_body.setText("")
             self.locate_btn.setVisible(False)
             self.open_btn.setVisible(True)
+            self._fit_header()
             self.sync_footer()
             return
 
@@ -192,6 +302,7 @@ class LiveInspector(style.Surface):
         self.status_chip.setToolTip(chip_text)
         if self.status_chip.property("tone") != chip_tone:
             self.status_chip.set_tone(chip_tone)
+        self._fit_header()
 
         self.scope.setText(state.scope or "—")
         self.connection.setText(state.connection)

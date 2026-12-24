@@ -15,6 +15,7 @@ from folith.application.commands import JobNotFoundError
 from folith.application.inspection import _load_state, _next_action, pin_data_dir
 from folith.application.read_models import get_job, get_job_runtime
 from folith.command_line import findings_command, segments_command
+from folith.job_ids import require_job_id
 
 SEGMENT_FIELDS = (
     "segment_id", "segment_index", "segment_number", "source", "target",
@@ -31,8 +32,8 @@ def _fail(code: str, message: str, **kw: Any) -> CliCommandError:
 
 
 def _state_or_raise(job_id: str, resolved: Path) -> tuple[str, Dict[str, Any]]:
-    job_id = str(job_id or "").strip()
-    if not job_id or get_job(job_id, output_dir=resolved) is None:
+    job_id = require_job_id(job_id)
+    if get_job(job_id, output_dir=resolved) is None:
         raise JobNotFoundError(f"任务 {job_id} 不存在。")
     state = _load_state(job_id, resolved)
     if not isinstance(state, Mapping):
@@ -273,6 +274,7 @@ def _finding_row(job_id: str, state: Mapping[str, Any], finding: Mapping[str, An
 def findings_view(job_id: str, data_dir: Path, *,
                   severities: Optional[str | Sequence[str]] = None) -> Dict[str, Any]:
     """Review findings with their source/review evidence."""
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, state = _state_or_raise(job_id, resolved)
     wanted = _parse_severities(severities, recovery=findings_command(job_id, resolved))
@@ -301,6 +303,7 @@ def consistency_view(job_id: str, data_dir: Path, *,
                      output: Optional[str] = None,
                      output_format: Optional[str] = None) -> Dict[str, Any]:
     """Read-only whole-book consistency report; optional explicit file export."""
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, state = _state_or_raise(job_id, resolved)
     from folith.application import operations as _operations  # noqa: PLC0415
@@ -344,6 +347,7 @@ def consistency_view(job_id: str, data_dir: Path, *,
 
 def names_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Book-wide entity/name check results with source evidence."""
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, state = _state_or_raise(job_id, resolved)
     from folith import consistency  # noqa: PLC0415
@@ -524,6 +528,7 @@ def state_dict(state: Mapping[str, Any]) -> Dict[str, Any]:
 
 def validate_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Run deterministic checks + delivery pre-check; same blockers as GUI."""
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, state = _state_or_raise(job_id, resolved)
     from folith.application.delivery_precheck import (  # noqa: PLC0415

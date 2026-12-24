@@ -1201,7 +1201,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                              context_packet: Optional[Dict[str, Any]] = None,
                              document_profile: Optional[Dict[str, Any]] = None,
                              state: Optional[Mapping[str, Any]] = None,
-                             ) -> Dict[str, Any]:
+                             call_llm_fn=None) -> Dict[str, Any]:
     """One model call plus the existing integrity pass; returns text and counts.
 
     ``context_packet`` is the compiled page of context for this one segment
@@ -1216,13 +1216,14 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
     """
     import core
 
+    capped = {"call_llm_fn": call_llm_fn} if call_llm_fn else {}
     source = request["source"]
     preserve_lines = bool(request.get("preserve_lines"))
     source_links = request.get("source_links") or None
     target = core.translate_batch(
         [source], request["context_prev"], request["context_next"], glossary_text,
         style_rules, target_lang, provider, api_key, model,
-        context_packet=context_packet)[0]
+        context_packet=context_packet, **capped)[0]
     target = _segmentation.target_line_text(
         source, core.clean_xml_chars(target), preserve_lines=preserve_lines)
     def _candidate_findings(candidate: str) -> List[Dict[str, Any]]:
@@ -1243,7 +1244,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
     if fixable:
         repaired = core.repair_batch([source], [target], fixable, glossary_text,
                                      style_rules, target_lang, provider,
-                                     api_key, model)
+                                     api_key, model, **capped)
         if repaired and repaired[0].strip() \
                 and not core.is_incomplete_translation(source, repaired[0]):
             candidate = _segmentation.target_line_text(
@@ -1331,43 +1332,46 @@ def retranslate_segments(
     drafts: List[Dict[str, Any]] = []
     failures: List[Dict[str, Any]] = []
     stopped = None
-    for request in requests:
-        index = request["segment_index"]
-        try:
-            section_profile, scoped_glossary_text, context_packet = \
-                _retranslation_context_packet(
-                    state, request, glossary, style_rules, requested_instruction,
-                    registry)
-            result = _generate_candidate_text(
-                request, provider, api_key, model, target_lang,
-                scoped_glossary_text, style_rules, glossary, section_profile,
-                context_packet=context_packet,
-                document_profile=state.get("document_profile"),
-                state=state)
-            if not str(result["candidate_target"] or "").strip():
-                raise ValueError("模型没有返回译文")
-            drafts.append({
-                **request,
-                "candidate_target": result["candidate_target"],
-                "checks": result["checks"],
-                "origin": origin or _candidates.ORIGIN_TARGETED,
-                "instruction": instruction,
-                "provider": provider,
-                "model": model,
-                "usage": {"unknown": True},
-                "finding_ids": list(finding_ids or []),
-            })
-            if on_caption:
-                on_caption(
-                    f"段 {index + 1} 已生成候选（{len(request['source'])} -> "
-                    f"{len(result['candidate_target'])} 字符，尚未写入译文）")
-        except Exception as e:  # noqa: BLE001 - one bad segment must not sink the batch
-            if workflow_errors.fatal_reason(e):
-                stopped = e
-                break
-            failures.append({"segment_index": index, "error": str(e)})
-            if on_caption:
-                on_caption(f"段 {index + 1} 生成候选失败：{str(e)[:120]}")
+    from folith import usage_caps  # noqa: PLC0415
+
+    with usage_caps.direct_calls(job_id, "translation") as capped_call:
+        for request in requests:
+            index = request["segment_index"]
+            try:
+                section_profile, scoped_glossary_text, context_packet = \
+                    _retranslation_context_packet(
+                        state, request, glossary, style_rules, requested_instruction,
+                        registry)
+                result = _generate_candidate_text(
+                    request, provider, api_key, model, target_lang,
+                    scoped_glossary_text, style_rules, glossary, section_profile,
+                    context_packet=context_packet,
+                    document_profile=state.get("document_profile"),
+                    state=state, call_llm_fn=capped_call)
+                if not str(result["candidate_target"] or "").strip():
+                    raise ValueError("模型没有返回译文")
+                drafts.append({
+                    **request,
+                    "candidate_target": result["candidate_target"],
+                    "checks": result["checks"],
+                    "origin": origin or _candidates.ORIGIN_TARGETED,
+                    "instruction": instruction,
+                    "provider": provider,
+                    "model": model,
+                    "usage": {"unknown": True},
+                    "finding_ids": list(finding_ids or []),
+                })
+                if on_caption:
+                    on_caption(
+                        f"段 {index + 1} 已生成候选（{len(request['source'])} -> "
+                        f"{len(result['candidate_target'])} 字符，尚未写入译文）")
+            except Exception as e:  # noqa: BLE001 - one bad segment must not sink the batch
+                if workflow_errors.fatal_reason(e):
+                    stopped = e
+                    break
+                failures.append({"segment_index": index, "error": str(e)})
+                if on_caption:
+                    on_caption(f"段 {index + 1} 生成候选失败：{str(e)[:120]}")
 
     created: List[int] = []
     if drafts:

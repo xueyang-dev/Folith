@@ -158,9 +158,7 @@ def test_workbench_items_carry_the_queue_and_switch_is_not_present(
     try:
         panel.apply({**view, "entities": []})
         assert not hasattr(panel, "auto_confirm_toggle")
-        assert panel.queue_filter.button(review_queues.MUST_REVIEW) is not None
-        assert "必审" in panel.queue_filter.button(
-            review_queues.MUST_REVIEW).text()
+        assert "必审" in panel.risk_filter.actions[review_queues.MUST_REVIEW].text()
     finally:
         panel.deleteLater()
         qapp.processEvents()
@@ -186,18 +184,23 @@ def test_queue_filter_shortcuts_and_accessible_names(qapp):
     panel = ReviewPanel()
     try:
         panel.apply(view)
-        panel._expanded = {key: True for key in ("must", "suggested", "reference", "auto")}
-        assert panel.queue_filter.accessibleName() == "审校队列筛选"
-        must_button = panel.queue_filter.button(review_queues.MUST_REVIEW)
-        assert must_button.accessibleName() == "必审"
-        assert platform_ui.shortcut_text("review_queue_must") in must_button.toolTip()
-        assert panel._queue_shortcuts[review_queues.MUST_REVIEW].key().toString() \
+        risk = panel.risk_filter
+        assert "审校队列筛选" in risk.button.accessibleName()
+        assert "全部风险" in risk.button.accessibleName(), "读得出现在是哪一档"
+        must_action = risk.actions[review_queues.MUST_REVIEW]
+        assert must_action.text() == \
+            f"必审 1\t{platform_ui.shortcut_text('review_queue_must')}"
+        assert risk.shortcuts[review_queues.MUST_REVIEW].key().toString() \
             == platform_ui.shortcut("review_queue_must").toString()
 
-        panel._queue_shortcuts[review_queues.LOW_RISK].activated.emit()
+        # 打开着的那一组里没有这一档：跟着去有的那一组，不留一张空清单。
+        risk.shortcuts[review_queues.LOW_RISK].activated.emit()
         assert [item["id"] for item in panel._visible] == ["low"]
-        panel._queue_shortcuts[review_queues.MUST_REVIEW].activated.emit()
+        assert panel.nav["suggested"].isChecked()
+        assert risk.button.text() == "低风险"
+        risk.shortcuts[review_queues.MUST_REVIEW].activated.emit()
         assert [item["id"] for item in panel._visible] == ["must"]
+        assert must_action.isChecked()
     finally:
         panel.deleteLater()
         qapp.processEvents()
@@ -239,11 +242,11 @@ def test_queue_shortcuts_respond_to_real_key_presses(qapp, action, expected):
     qapp.processEvents()
     try:
         start = review_queues.LOW_RISK if expected == "all" else "all"
-        panel._select_queue(start)
+        panel.risk_filter.choose(start)
         combo = platform_ui.shortcut(action)[0]
         QTest.keyClick(panel, combo.key(), combo.keyboardModifiers())
         qapp.processEvents()
-        assert panel._queue_filter == expected
+        assert panel.risk_filter.value() == expected
     finally:
         panel.close()
         panel.deleteLater()

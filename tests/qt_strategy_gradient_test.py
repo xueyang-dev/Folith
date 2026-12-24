@@ -211,8 +211,12 @@ MEASURED_SENTENCE = {"快速": (67, 34_230), "标准": (149, 65_856),
 
 #: 按段组批（0.8.5 桌面新任务的默认）实测，2026-12-01，`scripts/estimate_benchmark.py`：
 #: 同一规模、同一流水线、零延迟 mock。段落批更大，调用数比按句批少一个量级。
-MEASURED_PARAGRAPH = {"快速": (9, 12_593), "标准": (38, 39_645),
-                      "学术增强": (39, 41_325)}
+# 按段组批：token 是真实调用记录（标准档为两次平均），调用数是合成书实测。
+MEASURED_PARAGRAPH = {"快速": (9, 14_818), "标准": (38, 88_700),
+                      "学术增强": (39, 84_303)}
+# 没参与拟合的一章，只做留出检查。
+HELD_OUT_SIZE = {"segments": 98, "chars": 12_922}
+HELD_OUT_TOKENS = {"快速": 6_204, "标准": 45_962, "学术增强": 46_934}
 
 
 def test_the_paragraph_default_estimate_matches_the_measurement():
@@ -235,6 +239,13 @@ def test_the_paragraph_default_estimate_matches_the_measurement():
         dict(task_setup.STRATEGY_PRESETS["标准"], batch_strategy="sentence"),
         size["segments"], size["chars"])
     assert estimates["标准"]["calls"] < 0.5 * sentence["calls"]
+
+
+def test_the_paragraph_token_estimate_holds_on_a_held_out_chapter():
+    estimates = adapter.strategy_estimates(dict(HELD_OUT_SIZE))
+    for preset, tokens in HELD_OUT_TOKENS.items():
+        assert estimates[preset]["input_tokens"] == pytest.approx(
+            tokens, rel=0.35), preset
 
 
 def test_the_sentence_estimate_is_unchanged_for_old_tasks():
@@ -348,18 +359,23 @@ def test_the_mode_cards_show_each_modes_cost(tmp_path, data_dir):
     # 卡片已经说了"约 4 次调用 · 620 token · 不到 1 分钟"，这里只补卡片没有的倍数。
     assert "预估" not in panel.mode_summary.text(), "卡片已经写了数字，总结行不重复"
     assert "倍" not in panel.mode_summary.text(), "标准 is the reference itself"
-    panel.mode_selector.button("学术增强").click()
-    app.processEvents()
-    # 总结行的倍数必须是这次估算算出来的那个数：按段批 + 风险门控下，精细与标准
-    # 的差距比按句批时代小（只有风险批次才送去独立审校），不再固定写死 2 倍。
-    summary_text = panel.mode_summary.text()
-    match = re.search(r"约为「标准」的 ([\d.]+) 倍", summary_text)
-    assert match, summary_text
-    estimates = adapter.strategy_estimates(panel.source_size())
-    expected = (estimates["学术增强"]["input_tokens"]
-                / max(1, estimates["标准"]["input_tokens"]))
-    assert abs(float(match.group(1)) - expected) < 0.1, (summary_text, expected)
-    assert float(match.group(1)) > 1.0, "精细 仍应比 标准 贵"
+    # 总结行的倍数必须是这次估算算出来的那个数；四舍五入后等于 1 时整句不出现
+    # （实测里学术增强与标准的 token 基本相等）。
+    for preset in ("快速", "学术增强"):
+        panel.mode_selector.button(preset).click()
+        app.processEvents()
+        summary_text = panel.mode_summary.text()
+        estimates = adapter.strategy_estimates(panel.source_size())
+        expected = (estimates[preset]["input_tokens"]
+                    / max(1, estimates["标准"]["input_tokens"]))
+        match = re.search(r"约为「标准」的 ([\d.]+) 倍", summary_text)
+        if preset == "学术增强" and f"{expected:.1f}" == "1.0":
+            assert "倍" not in summary_text, (summary_text, expected)
+            continue
+        assert match, (summary_text, expected)
+        assert abs(float(match.group(1)) - expected) < 0.1, (summary_text, expected)
+        if preset == "快速":
+            assert float(match.group(1)) < 1.0, (summary_text, expected)
     panel.deleteLater()
 
 
@@ -370,7 +386,7 @@ def test_the_estimates_can_be_asked_for_the_sentence_model():
     sentence = adapter.strategy_estimates(size, batch_strategy="sentence")
     for preset in PRESETS:
         assert sentence[preset]["calls"] > paragraph[preset]["calls"], preset
-        assert sentence[preset]["input_tokens"] > paragraph[preset]["input_tokens"], preset
+        # token 不比：按段系数来自真实调用记录，按句那套仍是偏低的旧估算，两者不可互比。
 
 @pytest.fixture(autouse=True)
 def _isolate_qt_settings(tmp_path, monkeypatch):

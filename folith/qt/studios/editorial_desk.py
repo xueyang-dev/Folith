@@ -174,12 +174,12 @@ def decision(b, must, blocking):
     preview = b._delivery_preview
     snapshot = preview.get("snapshot") or {}
     if snapshot.get("current"):
-        return i18n.tr("已冻结"), i18n.tr("查看交付"), "deliver"
+        return i18n.tr("已交付"), i18n.tr("查看交付"), "deliver"
     if blocking or preview.get("blocking") or preview.get("issues"):
         if blocking or b._state.get("p2_done"):
             return i18n.tr("有阻断项"), i18n.tr("处理阻断"), "fix"
     if preview.get("can_deliver") and b.deliver_button.isEnabled():
-        return i18n.tr("可以交付"), i18n.tr("冻结交付"), "freeze"
+        return i18n.tr("可以交付"), i18n.tr("生成交付"), "freeze"
     status = b._last_runtime.get("status")
     if status in ("failed", "cancelled", "interrupted", "stalled", "paused"):
         return i18n.tr_dynamic(b._last_runtime.get("headline") or i18n.tr("运行记录")), i18n.tr("运行记录"), "activity"

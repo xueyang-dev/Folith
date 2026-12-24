@@ -1,9 +1,8 @@
 """「准备」页左栏：这份文档本身。
 
-用户在开始之前要先确认"agent 读到的是什么"：第一页 / 封面、文件名、页数与大小，
-以及几条用用户能理解的话写的注意事项（哪些页没有文字层需要识别、含多少图片）。
-全部来自本地读取（:mod:`folith.qt.doc_facts`、:mod:`folith.qt.thumbnails`），
-不调用模型；读不出来的项就不显示，不猜。
+封面和任务库里的是同一本。下面写用户开始之前要先确认的事：篇幅、页数与大小，以及
+几条注意事项（哪些页没有文字层需要识别、含多少图片）。全部来自本地读取
+（:mod:`folith.qt.doc_facts`），不调用模型；读不出来的项就不显示，不猜。
 """
 from __future__ import annotations
 
@@ -11,10 +10,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
 
 from . import adapter
-from . import components
 from . import i18n
 from . import icons
 from . import theme as theme_module
+from .delivery_header import Book, CoverPanel
 
 
 def _human_size(size: int) -> str:
@@ -65,27 +64,25 @@ def describe(facts: dict, *, source_lang: str = "") -> tuple[str, list[tuple[str
 
 
 class DocumentOverview(QWidget):
-    """左栏：预览 + 文件名 + 元信息 + 注意事项。"""
-
-    WIDTH = 260
-    COVER_W, COVER_H = 200, 260
+    """左栏：和任务库同一本的封面，下面是篇幅、文件信息和要注意的地方。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedWidth(self.WIDTH)
         self._job_id = ""
         self._filename = ""
         self._source_lang = ""
+        self._size: dict = {}
+        self._facts_line = ""
 
-        self.paper = components.DocThumb(self.COVER_W, self.COVER_H)
-        self.name_label = QLabel("")
-        self.name_label.setObjectName("overviewTitle")
-        self.name_label.setWordWrap(True)
+        self.cover = CoverPanel(self)
+        self.setFixedWidth(self.cover.width())
+        #: 任务库的封面飞过来时的落点（``window._overview_document``）。
+        self.paper = self.cover.cover
         self.meta_label = QLabel("")
-        self.meta_label.setObjectName("hint")
+        self.meta_label.setObjectName("overviewNote")
         self.meta_label.setWordWrap(True)
-        # 读取中：文件名下面一条细的不确定进度条和一句话，读完就收起。没有它，
-        # 大文件在这里会空白好几秒，看起来像卡住了。
+        # 读取中：一条细的不确定进度条和一句话，读完就收起。没有它，大文件在这里会
+        # 空白好几秒，看起来像卡住了。
         self.loading = QWidget()
         loading_layout = QVBoxLayout(self.loading)
         loading_layout.setContentsMargins(0, 0, 0, 0)
@@ -95,44 +92,60 @@ class DocumentOverview(QWidget):
         self.loading_bar.setTextVisible(False)
         self.loading_bar.setFixedHeight(4)
         self.loading_label = QLabel(i18n.tr('正在读取文档…'))
-        self.loading_label.setObjectName("hint")
+        self.loading_label.setObjectName("overviewNote")
         loading_layout.addWidget(self.loading_bar)
         loading_layout.addWidget(self.loading_label)
         self.loading.setVisible(False)
-        self.notes = QVBoxLayout()
-        self.notes.setContentsMargins(0, 0, 0, 0)
-        self.notes.setSpacing(theme_module.SPACE["xs"])
 
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(theme_module.SPACE["sm"])
-        column.addWidget(self.paper, 0, Qt.AlignmentFlag.AlignHCenter)
-        column.addSpacing(theme_module.SPACE["xs"])
-        column.addWidget(self.name_label)
-        column.addWidget(self.meta_label)
-        column.addWidget(self.loading)
-        column.addSpacing(theme_module.SPACE["xs"])
-        column.addLayout(self.notes)
+        column.setSpacing(0)
+        column.addWidget(self.cover)
+        # 封面四周给影子留了一圈，文字往里让同样多，左边才和封面对齐。
+        text = QVBoxLayout()
+        column.addLayout(text)
+        text.setContentsMargins(CoverPanel.PAD, 0, CoverPanel.PAD, 0)
+        text.setSpacing(theme_module.SPACE["sm"])
+        text.addWidget(self.meta_label)
+        text.addWidget(self.loading)
+        self.notes = QVBoxLayout()
+        text.addLayout(self.notes)
+        self.notes.setContentsMargins(0, 0, 0, 0)
+        self.notes.setSpacing(theme_module.SPACE["xs"])
         column.addStretch(1)
 
-        from . import doc_facts, thumbnails
+        from . import doc_facts
 
-        self._previews = thumbnails.loader()
         self._facts = doc_facts.loader()
-        self._previews.ready.connect(self._ready)
         self._facts.ready.connect(self._ready)
 
-    def set_document(self, job_id: str, filename: str, *, source_lang: str = "") -> None:
-        changed = job_id != self._job_id
+    def set_document(self, job_id: str, filename: str, *, source_lang: str = "",
+                     target_lang: str = "") -> None:
+        if job_id != self._job_id:
+            self._size = {}
         self._job_id = str(job_id or "")
         self._filename = str(filename or "")
         self._source_lang = str(source_lang or "")
-        self.name_label.setText(self._filename)
-        self.name_label.setToolTip(self._filename)
-        if changed:
-            self.paper.set_image(None)
-            self.paper.set_document(self._filename)
+        self.cover.set_book(Book(job_id=self._job_id, filename=self._filename,
+                                 source_lang=self._source_lang, target_lang=str(target_lang or "")))
+        self.cover.setToolTip(self._filename)
+        self.cover.setAccessibleName(self._filename)
         self._refresh()
+
+    def set_size(self, size: dict) -> None:
+        """篇幅（段数、字符数）：后台数完再补上。"""
+        self._size = dict(size or {})
+        self._sync_meta()
+
+    def _sync_meta(self) -> None:
+        parts = []
+        if self._size.get("segments"):
+            parts.append(i18n.tr('{count} 段', count=format(int(self._size["segments"]), ",")))
+        if self._size.get("chars"):
+            parts.append(i18n.tr('{count} 字符', count=format(int(self._size["chars"]), ",")))
+        self.meta_label.setText("\n".join(line for line in (" · ".join(parts), self._facts_line)
+                                          if line))
+        self.meta_label.setVisible(bool(self.meta_label.text()))
 
     def _ready(self, job_id: str) -> None:
         if job_id and job_id == self._job_id:
@@ -142,14 +155,10 @@ class DocumentOverview(QWidget):
         if not self._job_id:
             return
         source = adapter.source_path(self._job_id)
-        image = self._previews.request(self._job_id, source, self._filename, priority=10)
-        if image is not None:
-            self.paper.set_image(image)
         facts = self._facts.request(self._job_id, source, self._filename, priority=10)
         self.loading.setVisible(facts is None and self._facts.pending(self._job_id))
-        meta, notes = describe(facts or {}, source_lang=self._source_lang)
-        self.meta_label.setText(meta)
-        self.meta_label.setVisible(bool(meta))
+        self._facts_line, notes = describe(facts or {}, source_lang=self._source_lang)
+        self._sync_meta()
         self._set_notes(notes)
 
     def note_texts(self) -> list[str]:

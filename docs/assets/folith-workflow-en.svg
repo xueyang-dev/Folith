@@ -26,7 +26,7 @@
 <circle cx="772" cy="62" r="15" fill="#2f6fed"/><text x="772" y="68" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">4</text>
 <text x="796" y="68" font-size="21" font-weight="700" fill="#1f2937">Deliver</text>
 <text x="760" y="104" font-size="12.5" fill="#374151"><tspan x="760" dy="0">• Gate verifies completeness</tspan></text>
-<text x="760" y="148" font-size="12.5" fill="#374151"><tspan x="760" dy="0">• Freeze an immutable version</tspan></text>
+<text x="760" y="148" font-size="12.5" fill="#374151"><tspan x="760" dy="0">• Create an immutable version</tspan></text>
 <text x="760" y="192" font-size="12.5" fill="#374151"><tspan x="760" dy="0">• Translation · bilingual ·</tspan><tspan x="772" dy="16">terms · memory · manifest</tspan></text>
 <path d="M 640 244 C 640 276, 520 276, 520 246" fill="none" stroke="#6b7280" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#a)"/>
 <text x="580" y="284" text-anchor="middle" font-size="12" fill="#4b5563">Manual edit → re-review</text>

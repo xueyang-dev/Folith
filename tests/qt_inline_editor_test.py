@@ -128,7 +128,7 @@ def test_the_only_editor_sits_in_the_selected_row_of_the_grid(bench):
     editor = view.inline_editor
     # 编辑框是表格视口的子控件，摆在当前行的译文格里。
     assert editor.parentWidget() is view.segment_list.viewport()
-    assert view.target_edit.parentWidget() is editor
+    assert editor.isAncestorOf(view.target_edit)
     assert editor.isVisible()
     cell = view.segment_list.visualRect(view.segment_list.model().index(1, 2))
     assert cell.contains(editor.geometry().center())
@@ -144,13 +144,22 @@ def test_the_only_editor_sits_in_the_selected_row_of_the_grid(bench):
 
 def test_editor_follows_the_selection_and_collapses_the_previous_row(bench):
     view, app = bench
-    view.select_segment(1)
+    # 用原文只有一行的那段：原文折成好几行时，行高由原文决定，保存条放得下就不用再变高
+    # （Windows 的字体宽，第二段正是这样）。
+    view.select_segment(0)
     _pump(app)
-    tall = view.segment_list.rowHeight(1)
+    resting = view.segment_list.rowHeight(0)
+    assert resting >= view._natural_height(0)
+    # 改了字，编辑框下面多出一条保存条，这一行一定更高；离开后收回到文字本身的高度。
+    view.target_edit.setFocus()
+    view.target_edit.insertPlainText("改")
+    _pump(app)
+    tall = view.segment_list.rowHeight(0)
+    assert tall > resting
     view.select_segment(2)
     _pump(app)
-    assert view.segment_list.rowHeight(1) < tall
-    assert view.segment_row_text(1, 1) != ""
+    assert view.segment_list.rowHeight(0) == view._natural_height(0) < tall
+    assert view.segment_row_text(0, 1) != ""
     cell = view.segment_list.visualRect(view.segment_list.model().index(2, 2))
     assert cell.contains(view.inline_editor.geometry().center())
     assert view.target_edit.toPlainText() == "译文2"
@@ -404,7 +413,7 @@ def test_filter_menu_combines_conditions(bench):
     assert view.filtered_indexes() == [2]
     view.clear_filters()
     assert view.filtered_indexes() == [0, 1, 2]
-    assert view.filter_button.text() == "筛选"
+    assert view.filter_button.text() == "全部段落"
     assert view.filter_button.property("active") == "false"
 
 

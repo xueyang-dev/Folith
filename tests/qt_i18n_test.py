@@ -267,14 +267,12 @@ def test_glossary_keeps_the_canonical_words_and_the_delivery_freeze():
         "作者视觉复核尚未确认",
         "原文已确认，正在重新翻译第 {v0} 段…",
         "可提升：锁定术语 {v0} 条 · 已确认风格 {v1} 条",
-        # 交付快照保留「冻结」（词表 1.3）
-        "冻结交付",
-        "审校完成后冻结交付",
+        # 交付版本（词表 1.3）：界面写「生成交付 / 已交付」，core 的状态值留在目录的键里
+        "生成交付 v{v0}",
+        "审校完成后生成交付",
+        "已交付 v{v0}",
         "已冻结交付 v{v0}",
         "工作版本已偏离冻结交付 v{v0}",
-        "冻结交付（生成 v{v0}）",
-        "已冻结",
-        "已冻结 v{v0}",
     ]
     for text in canonical:
         assert not checker.zh_glossary_hits(text), f"词表误伤标准说法：{text!r}"
@@ -309,7 +307,7 @@ def test_glossary_gate_is_green():
 def test_glossary_document_covers_every_concept():
     """词表文档必须逐个概念给出中英西俄对照，不能只有一张 TODO 表。"""
     text = (ROOT / "docs" / "ui-overhaul" / "12-glossary.md").read_text(encoding="utf-8")
-    for phrase in ("审校", "待确认", "已锁定", "解除锁定", "冻结交付",
+    for phrase in ("审校", "待确认", "已锁定", "解除锁定", "生成交付",
                    "PDF、DOCX、EPUB、TXT 或 Markdown", "MTI", "待改调用点清单"):
         assert phrase in text, f"词表缺条目：{phrase}"
 

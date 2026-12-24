@@ -91,7 +91,7 @@ def test_the_update_drawer_is_zero_height_when_idle_and_opens_on_a_new_version()
         message = "新版本可用"
         detail = ""
         url = "https://example.invalid/dl"
-        latest = "0.9.0"
+        latest = "99.0.0"          # 永远比当前版本新：升版本号时不用跟着改
         notes = "notes"
         received = 0
         total = 0
@@ -111,7 +111,7 @@ def test_the_update_drawer_is_zero_height_when_idle_and_opens_on_a_new_version()
     page._render_update()
     assert not page.update_drawer.isHidden()
     assert not page.update_badge.isHidden()
-    assert "0.9.0" in page.update_badge.text()
+    assert "99.0.0" in page.update_badge.text()
     page.close()
 
 

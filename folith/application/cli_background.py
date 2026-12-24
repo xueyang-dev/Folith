@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, Mapping, Optional
 from folith.application import cli_reuse
 from folith.application.cli_run import (
     CliCommandError,
+    _apply_usage_caps,
     _busy,
     _complete,
     _conflict_error,
@@ -42,6 +43,7 @@ from folith.application.cli_run import (
     _source_language,
     _style_rules,
     import_document,
+    parse_usage_caps,
 )
 from folith.application.commands import resume_job as resume_job_command
 from folith.application.cli_state import worker_alive
@@ -49,6 +51,7 @@ from folith.application.inspection import job_status_view, pin_data_dir
 from folith.application.job_config import DEFAULT_TARGET_LANG
 from folith.application.read_models import get_job
 from folith.application.settings import SettingsSources
+from folith.job_ids import require_job_id
 from folith.command_line import (
     connections_command, doctor_command, jobs_command, status_command,
 )
@@ -373,6 +376,9 @@ def detached_run_job(
     pages: Optional[str] = None,
     reuse_existing: bool = False,
     new_task: bool = False,
+    max_calls: Any = None,
+    max_tokens: Any = None,
+    max_usd: Any = None,
     on_started: Optional[Callable[[str, bool], None]] = None,
 ) -> Dict[str, Any]:
     """Create/open the task, start a detached worker and return its status."""
@@ -387,7 +393,9 @@ def detached_run_job(
             vision_connection=vision_connection,
             source_lang=source_lang, style=style, dry_run=True, pages=pages,
             reuse_existing=reuse_existing, new_task=new_task,
+            max_calls=max_calls, max_tokens=max_tokens, max_usd=max_usd,
             on_started=on_started)
+    max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
     resolved, core = pin_data_dir(data_dir), _core()
     if reuse_existing and new_task:
         raise _fail("invalid_arguments", "--reuse-existing 与 --new-task 不能同时使用。",
@@ -455,6 +463,7 @@ def detached_run_job(
                         next_command=status_command(job_id, resolved))
     if page_scope:
         _record_page_range(core, job_id, page_scope)
+    _apply_usage_caps(job_id, max_calls, max_tokens, resolved)
     if reused and summary is not None and _complete(job_id, resolved):
         if on_started is not None:
             on_started(job_id, True)
@@ -518,8 +527,8 @@ def _invalid_operation(job_id: str, view: Mapping[str, Any], *,
 
 
 def _prepare_control(job_id: str, data_dir: Path) -> tuple[str, Path, Dict[str, Any]]:
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
-    job_id = str(job_id or "").strip()
     if get_job(job_id, output_dir=resolved) is None:
         raise _fail("job_not_found", f"任务 {job_id} 不存在。",
                     hint="用 folith jobs --json 找回任务 ID。",
@@ -533,6 +542,7 @@ def pause_job_command(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Request pause for a running worker; illegal states return a stable error."""
     from folith.application.commands import pause_job as pause_command  # noqa: PLC0415
 
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, resolved, view = _prepare_control(job_id, resolved)
     actions = list((view.get("runtime") or {}).get("available_actions") or [])
@@ -549,6 +559,7 @@ def cancel_job_command(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Request cancellation; completed/failed tasks are rejected explicitly."""
     from folith.application.commands import cancel_job as cancel_command  # noqa: PLC0415
 
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, resolved, view = _prepare_control(job_id, resolved)
     actions = list((view.get("runtime") or {}).get("available_actions") or [])
@@ -565,6 +576,9 @@ def retry_job_command(
     data_dir: Path,
     *,
     connection: Optional[str] = None,
+    max_calls: Any = None,
+    max_tokens: Any = None,
+    max_usd: Any = None,
     on_started: Optional[Callable[[str, bool], None]] = None,
     on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
@@ -572,6 +586,8 @@ def retry_job_command(
     from folith.application.cli_run import resume_job as resume_command  # noqa: PLC0415
     from folith.application.commands import retry_job as retry_command  # noqa: PLC0415
 
+    max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, resolved, view = _prepare_control(job_id, resolved)
     core = _core()
@@ -582,6 +598,7 @@ def retry_job_command(
     actions = list((view.get("runtime") or {}).get("available_actions") or [])
     if view.get("worker_alive") or "retry" not in actions:
         raise _invalid_operation(job_id, view, action="retry")
+    _apply_usage_caps(job_id, max_calls, max_tokens, resolved)
     if not retry_command(job_id):
         raise _invalid_operation(job_id, view, action="retry")
     result = resume_command(job_id, resolved, connection=connection,

@@ -248,11 +248,12 @@ def _apply_glossary_staleness(state, job_id=None):
     - 保留翻译记忆原文与译文，但取消审校资格，防止后续任务命中旧译文。
     """
     from folith import delivery as _delivery
-    from folith.terminology import (stale_segments_for_glossary, glossary_changes_since,
+    from folith.terminology import (glossary_stale_details, glossary_changes_since,
                                     glossary_changes_affect_segments)
     from folith.translation_evidence import _review_dependency_segment_ids
 
-    stale = stale_segments_for_glossary(state)
+    details = glossary_stale_details(state)
+    stale = sorted({int(item["index"]) for item in details})
     pairs = state.get("pairs") or []
     current_glossary = normalize_glossary(
         (state.get("glossary_frozen") or {}).get("entries")
@@ -291,7 +292,6 @@ def _apply_glossary_staleness(state, job_id=None):
         state.get("knowledge_candidates") or [], stale)
     state["translation_continuity"] = list(state["knowledge_candidates"])
 
-    fg = state.get("glossary_frozen") or {}
     for i in stale:
         p = pairs[i]
         p["stale_due_to_glossary"] = True
@@ -301,19 +301,51 @@ def _apply_glossary_staleness(state, job_id=None):
         for key in ("accepted_target", "human_accepted", "accepted_by_human",
                     "target_provenance"):
             p.pop(key, None)
+    fg = state.get("glossary_frozen") or {}
+    for detail in details:
+        i = int(detail["index"])
+        if not 0 <= i < len(pairs):
+            continue
+        source = str(detail.get("source") or "").strip()
+        previous = str(detail.get("previous_target") or "").strip()
+        preferred = str(detail.get("preferred_target") or "").strip()
+        entry_id = str(detail.get("entry_id") or "").strip() or None
+        if source and previous and preferred and previous != preferred:
+            change = f"术语「{source}」的首选译名由「{previous}」改为「{preferred}」"
+            summary = f"术语「{source}」译名已变更，本段需要重新确认"
+            explanation = (
+                f"冻结术语表已更新：{change}，但本段译文仍可能使用旧译名或尚未"
+                "采用新译名，需要确认或重译。")
+            reason = f"术语「{source}」译名已变更：{previous} -> {preferred}"
+        elif source:
+            change = f"术语「{source}」已变更为「{preferred or '（未定）'}」"
+            summary = f"术语「{source}」已变更，本段需要重新确认"
+            explanation = (
+                f"冻结术语表已更新：{change}，本段原有译文可能不再符合最新术语规则。")
+            reason = f"术语「{source}」已变更（当前 v{fg.get('version')}），本段需复核或重译"
+        else:
+            summary = "冻结术语表已变更，本段需要重新确认"
+            explanation = (
+                f"冻结术语表已从当前版本变更为 v{fg.get('version')}，"
+                "本段原有译文可能不再符合最新术语规则。")
+            reason = f"冻结术语表已变更（当前 v{fg.get('version')}），本段需复核或重译"
         state["findings"].append({
             "segment_id": i, "segment_index": i,
             "severity": "blocking",
             "type": "glossary_stale",
-            "entry_id": None,
+            "entry_id": entry_id,
+            "source": source,
+            "preferred_target": preferred,
+            "previous_target": previous,
             "category": "terminology_consistency",
-            "summary": "冻结术语表已变更，本段需要重新确认",
-            "source_span": None, "target_span": None,
-            "explanation": f"冻结术语表已从当前版本变更为 v{fg.get('version')}，本段原有译文可能不再符合最新术语规则。",
-            "recommendation": "检查本段涉及的术语；确认译法后标记已处理，或使用最新术语重新翻译。",
+            "summary": summary,
+            "source_span": source or None,
+            "target_span": previous or None,
+            "explanation": explanation,
+            "recommendation": "用最新首选译名核对或重译本段，再运行审校；确认无误后解除阻断。",
             "confidence": None, "detector": "Terminology QA",
             "diagnostic_version": 1,
-            "reason": f"冻结术语表已变更（当前 v{fg.get('version')}），本段需复核或重译",
+            "reason": reason,
         })
 
     # 受影响段不得继续作为可信翻译记忆
@@ -365,6 +397,99 @@ def _apply_glossary_staleness(state, job_id=None):
             _c._reset_final_qa(state, "冻结术语表变化；相关案例与学术下游需重新检查")
             _c._invalidate_final_delivery_state(state)
     return state, stale
+
+
+def _clear_reviewed_glossary_staleness(state):
+    """A review pass on a now-compliant segment clears its stale gate.
+
+    The stale flag/finding is removed only when the current translation no
+    longer has an uncovered old rendering for any renamed term.  Old-target
+    segments stay blocked even if a reviewer erroneously says clean.
+    """
+    pairs = state.get("pairs") or []
+    candidates = {
+        i for i, pair in enumerate(pairs)
+        if isinstance(pair, dict)
+        and pair.get("stale_due_to_glossary")
+        and pair.get("reviewed") is True
+    }
+    if not candidates:
+        return state
+    from folith.terminology import (compiled_glossary, entry_source_hit,
+                                    glossary_stale_details,
+                                    target_satisfies_entry)
+
+    blocking_by_index = {}
+    for item in glossary_stale_details(state, indexes=sorted(candidates)):
+        blocking_by_index.setdefault(int(item["index"]), []).append(item)
+    current = normalize_glossary(
+        (state.get("glossary_frozen") or {}).get("entries")
+        or state.get("glossary") or [])
+    current_hash = _models.glossary_hash(current)
+    matcher = compiled_glossary(current)
+    cur_by_id = {str(entry.get("id") or ""): entry for entry in current}
+    cur_by_source = {entry["source"].casefold(): entry for entry in current}
+    clear = []
+    for index in sorted(candidates):
+        pending = blocking_by_index.get(index, [])
+        blocked = False
+        for detail in pending:
+            old_pref = str(detail.get("previous_target") or "").strip()
+            new_pref = str(detail.get("preferred_target") or "").strip()
+            entry_id = str(detail.get("entry_id") or "").strip()
+            source = str(detail.get("source") or "").strip()
+            entry = (cur_by_id.get(entry_id)
+                     or cur_by_source.get(source.casefold()))
+            if old_pref and new_pref \
+                    and old_pref.casefold() != new_pref.casefold():
+                blocked = True  # rename still has an uncovered old form
+                break
+            if entry is None or not target_satisfies_entry(
+                    entry, str(pairs[index].get("target") or "")):
+                blocked = True
+                break
+        if not blocked:
+            clear.append(index)
+    if not clear:
+        return state
+    for index in clear:
+        pair = pairs[index]
+        pair.pop("stale_due_to_glossary", None)
+        pair["glossary_hash_used"] = current_hash
+        source = str(pair.get("source") or "")
+        pair["glossary_entry_ids"] = [
+            str(entry.get("id") or "") for entry in current
+            if str(entry.get("status") or "") != "rejected"
+            and entry.get("id")
+            and entry_source_hit(entry, source, matcher, entries=current)
+        ]
+        for finding in state.get("findings") or []:
+            if not isinstance(finding, dict):
+                continue
+            if finding.get("type") != "glossary_stale":
+                continue
+            if finding.get("segment_index") != index \
+                    or finding.get("resolved"):
+                continue
+            finding["resolved"] = True
+            finding["status"] = "resolved"
+            finding["resolution"] = {
+                "action": "glossary_review_passed",
+                "note": "审校通过，译文已符合当前术语表",
+                "timestamp": datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"),
+                "actor": "system",
+            }
+    unresolved = [item for item in state.get("findings") or []
+                  if isinstance(item, dict) and not item.get("resolved")]
+    stats = state.setdefault("review_stats", {})
+    for severity in ("blocking", "actionable", "informational"):
+        stats[severity] = sum(item.get("severity") == severity
+                              for item in unresolved)
+    from folith import delivery as _delivery
+    state["has_blocking"] = bool(_delivery.unresolved_blocking(state))
+    state["delivery_status"] = _delivery.compute_delivery_status(state)
+    return state
 
 
 @_serialized_job_mutation
@@ -1497,19 +1622,43 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
     detected = {}
     selected = None if indexes is None else set(indexes)
     pairs = list(state.get('pairs') or [])
+    safe_sources = [
+        "" if _c.is_excluded(pair) else str(pair.get('source') or '')
+        for pair in pairs
+    ]
+    full_hits = None
+    selected_hit_by_index = {}
+    if selected is None:
+        full_hits = terminology.source_hit_entry_indexes(
+            entries, safe_sources, matcher, coverage_entries=entries)
+    else:
+        selected_indexes = [
+            index for index, pair in enumerate(pairs)
+            if index in selected
+            and not _c.is_excluded(pair)
+            and str(pair.get('target') or '').strip()
+        ]
+        if selected_indexes:
+            selected_hits = terminology.source_hit_entry_indexes(
+                entries, [safe_sources[index] for index in selected_indexes],
+                matcher, coverage_entries=entries)
+            selected_hit_by_index = dict(zip(selected_indexes, selected_hits))
     for index, pair in enumerate(pairs):
         if selected is not None and index not in selected:
             continue
         target = str(pair.get('target') or '')
         if _c.is_excluded(pair) or not target.strip():
             continue
+        hit_indices = (full_hits[index] if full_hits is not None
+                       else selected_hit_by_index[index])
         section = section_for_segment(profile, index)
         for item in terminology.check_glossary_compliance(
                 str(pair.get('source') or ''), target, entries, segment_id=index,
                 section_profile={'section_id': section} if section else None,
                 entries=entries, matcher=matcher,
                 target_lang=state_target_lang(state),
-                concept_decisions=state.get("concept_decisions")):
+                concept_decisions=state.get("concept_decisions"),
+                _source_hit_indices=hit_indices):
             item['segment_index'] = index
             detected[delivery.finding_id(item)] = item
     # #863：同一源术语多种译法也要在人工修订/重验后同步（不只在翻译阶段扫描）。
@@ -1524,15 +1673,29 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
         selected_sources = [
             str(pairs[index].get('source') or '') for index in selected
             if 0 <= index < len(pairs)]
-        conflict_entries = [
-            entry for entry in entries
-            if any(terminology.entry_source_hit(entry, source, matcher)
-                   for source in selected_sources)]
+        if selected_sources:
+            selection_hits = terminology.source_hit_entry_indexes(
+                entries, selected_sources, matcher, coverage_entries=None)
+            conflict_entries = [
+                entry for entry_index, entry in enumerate(entries)
+                if any(entry_index in hits for hits in selection_hits)]
+        else:
+            conflict_entries = []
     conflict_ids = {entry['id'] for entry in conflict_entries}
     sections = profile.get('sections') or []
+    if full_hits is not None:
+        detect_hits = full_hits
+    elif conflict_entries:
+        detect_hits = terminology.source_hit_entry_indexes(
+            conflict_entries, safe_sources,
+            terminology.compiled_glossary(conflict_entries),
+            coverage_entries=conflict_entries)
+    else:
+        detect_hits = [frozenset() for _ in pairs]
     for item in terminology.detect_glossary_conflicts(
             safe_pairs, conflict_entries, sections=sections or None,
-            concept_decisions=state.get("concept_decisions")):
+            concept_decisions=state.get("concept_decisions"),
+            _source_hits=detect_hits):
         index = item.get('segment_id')
         item['segment_index'] = index
         detected[delivery.finding_id(item)] = item
@@ -1631,13 +1794,40 @@ def _refresh_ai_term_conflicts(state, *, reopen=False):
     return changed
 
 
+def _first_entry_match_segments(entries, pairs):
+    """返回每个条目首次命中的非排除段下标（与 ``entry_matches`` 无 matcher 等价）。"""
+    from folith import terminology
+    scanner = terminology.segment_matcher(entries)
+    owners = {}
+    for entry in entries:
+        for form in terminology.matching_source_forms(entry):
+            owners.setdefault(form, []).append(entry)
+    remaining = {id(entry): entry for entry in entries}
+    first = {}
+    for index, pair in enumerate(pairs):
+        if not remaining:
+            break
+        if _c.is_excluded(pair):
+            continue
+        source = str(pair.get('source') or '')
+        candidates = {
+            id(entry) for form in scanner.raw_matching_terms(source)
+            for entry in owners.get(form, ()) if id(entry) in remaining}
+        for key in candidates:
+            entry = remaining[key]
+            if terminology.entry_matches(entry, source):
+                first[entry['id']] = index
+                del remaining[key]
+    return first
+
+
 def _refresh_duplicate_term_conflicts(state, *, reopen=False):
     """Record possible duplicate sources with different decisions as evidence, not proof."""
-    from folith import delivery, terminology
+    from folith import delivery
     from folith.workspace_presentation import terminology_duplicates
     entries = normalize_glossary(state.get('glossary') or [])
     by_id = {e['id']: e for e in entries}
-    detected = {}
+    pending = []
     for candidate in terminology_duplicates(entries):
         left = by_id.get(candidate['left_id'])
         right = by_id.get(candidate['right_id'])
@@ -1650,8 +1840,19 @@ def _refresh_duplicate_term_conflicts(state, *, reopen=False):
             continue
         identity = json.dumps(sorted((e['id'], e['preferred']) for e in (left, right)), ensure_ascii=False)
         fid = 'term-duplicate-conflict:' + identity
-        segment = next((i for i, pair in enumerate(state.get('pairs') or [])
-                        if not _c.is_excluded(pair) and any(terminology.entry_matches(e, str(pair.get('source') or '')) for e in (left, right))), None)
+        pending.append((candidate, left, right, fid))
+    first_match = _first_entry_match_segments(
+        list(by_id.values()), state.get('pairs') or []) if pending else {}
+    detected = {}
+    for candidate, left, right, fid in pending:
+        left_segment = first_match.get(left['id'])
+        right_segment = first_match.get(right['id'])
+        if left_segment is None:
+            segment = right_segment
+        elif right_segment is None:
+            segment = left_segment
+        else:
+            segment = min(left_segment, right_segment)
         classification = ('规范化后相同' if candidate['kind'] == 'normalized'
                           else '推测相似，仅供人工确认')
         detected[fid] = {

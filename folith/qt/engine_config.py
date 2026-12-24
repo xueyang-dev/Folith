@@ -1,6 +1,7 @@
 """A-59: engine connection/task-default configuration, moved from adapter.py."""
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -58,6 +59,8 @@ class EngineConfig:
     deliver_review_report: bool = False
 
     default_translation_mode: str = "标准"
+    usage_cap_default_mode: str = "off"
+    usage_cap_default_fixed: int = 50
     connections: list[dict] = field(default_factory=list)
     connection_roles: dict[str, str] = field(default_factory=dict)
     connection_models: dict[str, str] = field(default_factory=dict)
@@ -85,7 +88,12 @@ class EngineConfig:
             cfg.reviewer_base_url = str(reviewer.get("base_url") or "")
             cfg.reviewer_may_forward = bool(reviewer.get("may_forward"))
         from folith.engine import effort_settings
-        return effort_settings.migrate_loaded(cfg, saved)
+        migrated = effort_settings.migrate_loaded(cfg, saved)
+        from . import preferences
+        mode, fixed = preferences.usage_cap_default()
+        return dataclasses.replace(
+            migrated, usage_cap_default_mode=mode,
+            usage_cap_default_fixed=fixed)
 
     def ensure_connections(self):
         # Migrate existing connections in memory; the next explicit save writes
@@ -218,4 +226,3 @@ class EngineConfig:
         except ValueError as exc:
             return str(exc)
         return ""
-

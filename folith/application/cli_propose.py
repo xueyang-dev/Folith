@@ -31,6 +31,7 @@ from folith.application.commands import JobNotFoundError
 from folith.application.inspection import pin_data_dir
 from folith.application import operations as _operations
 from folith.command_line import propose_command, schema_command, status_command
+from folith.job_ids import require_job_id
 
 CHANGESET_SOURCE = "changeset"
 GUI_TARGET_SUFFIX = "workbench"
@@ -132,6 +133,118 @@ def parse_changes_file(path_value: str,
             hint="每行写一个 {segment_id, base_hash, target, rationale, author} 对象。",
             next_command=recovery)
     return entries
+
+
+def _content_entries(text: str, *, recovery: str) -> List[Dict[str, Any]]:
+    entries: List[Dict[str, Any]] = []
+    for line_number, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip():
+            continue
+        try:
+            value = json.loads(raw)
+        except ValueError as exc:
+            entries.append({
+                "line": line_number, "error": "invalid_json",
+                "message": f"invalid JSON: {getattr(exc, 'msg', str(exc))}",
+            })
+            continue
+        if not isinstance(value, dict):
+            entries.append({
+                "line": line_number, "error": "invalid_change",
+                "message": "each changeset line must be a JSON object",
+            })
+            continue
+        entries.append({"line": line_number, "change": value})
+    if not entries:
+        raise _fail(
+            "invalid_arguments", "变更集内容为空。",
+            hint="每条建议提供 segment_id、base_hash、target、author，"
+                 "可选 rationale、source、base_source_hash。",
+            next_command=recovery)
+    return entries
+
+
+def parse_changes_content(content: Any,
+                          data_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """Parse directly supplied changes (no filesystem path required).
+
+    Accepted forms are a list of change objects, one change object, a JSON
+    array/object string, or JSON Lines text.  Parsing never touches task
+    state; validation/protection run through the same changeset pipeline.
+    """
+    recovery = (schema_command("propose", data_dir) if data_dir is not None
+                else "folith schema propose --json")
+    if isinstance(content, Mapping):
+        wrapper_key = next((key for key in ("suggestions", "changes", "content")
+                            if key in content and "segment_id" not in content),
+                           None)
+        if wrapper_key is not None:
+            return parse_changes_content(content.get(wrapper_key), data_dir)
+        return parse_changes_content([dict(content)], data_dir)
+    if isinstance(content, (list, tuple)):
+        entries: List[Dict[str, Any]] = []
+        for index, item in enumerate(content, 1):
+            if isinstance(item, Mapping):
+                entries.append({"line": index, "change": dict(item)})
+            elif isinstance(item, str):
+                try:
+                    value = json.loads(item)
+                except ValueError as exc:
+                    entries.append({
+                        "line": index, "error": "invalid_json",
+                        "message": f"invalid JSON: {getattr(exc, 'msg', str(exc))}",
+                    })
+                    continue
+                if isinstance(value, dict):
+                    entries.append({"line": index, "change": value})
+                else:
+                    entries.append({
+                        "line": index, "error": "invalid_change",
+                        "message": "each changeset line must be a JSON object",
+                    })
+            else:
+                entries.append({
+                    "line": index, "error": "invalid_change",
+                    "message": "each changeset line must be a JSON object",
+                })
+        if not entries:
+            raise _fail(
+                "invalid_arguments", "变更集内容为空。",
+                hint="每条建议提供 segment_id、base_hash、target、author，"
+                     "可选 rationale、source、base_source_hash。",
+                next_command=recovery)
+        return entries
+    if isinstance(content, bytes):
+        try:
+            content = content.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise _fail(
+                "invalid_arguments", "变更集内容不是有效的 UTF-8 文本。",
+                hint="用 UTF-8 编码提交 JSON 数组或 JSON Lines 内容。",
+                next_command=recovery) from exc
+    if isinstance(content, str):
+        text = content.lstrip("\ufeff")
+        stripped = text.strip()
+        if not stripped:
+            raise _fail(
+                "invalid_arguments", "变更集内容为空。",
+                hint="每条建议提供 segment_id、base_hash、target、author，"
+                     "可选 rationale、source、base_source_hash。",
+                next_command=recovery)
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            return _content_entries(text, recovery=recovery)
+        return parse_changes_content(parsed, data_dir)
+    if content is None:
+        raise _fail(
+            "invalid_arguments", "缺少变更内容。",
+            hint="每条建议提供 segment_id、base_hash、target、author。",
+            next_command=recovery)
+    raise _fail(
+        "invalid_arguments", "变更集内容格式无效。",
+        hint="用 JSON 数组、单个 JSON 对象或 JSON Lines 文本提交建议。",
+        next_command=recovery)
 
 
 def _rejected(line: int, segment_id: str, base_hash: str, code: str,
@@ -477,19 +590,39 @@ def _result(job_id: str, resolved: Path, processed: Mapping[str, Any], *,
     }
 
 
-def propose_changes(job_id: str, data_dir: Path, changes_path: str, *,
-                    dry_run: bool = False) -> Dict[str, Any]:
+def propose_changes(job_id: str, data_dir: Path, changes_path: Any = None, *,
+                    dry_run: bool = False, content: Any = None,
+                    changes: Any = None) -> Dict[str, Any]:
     """Validate a changeset and import valid changes as pending candidates."""
+    if content is None and changes is not None:
+        content = changes
+    kwargs: Dict[str, Any] = {"dry_run": dry_run,
+                              "source": _operations.SOURCE_CLI}
+    if content is not None:
+        kwargs["content"] = content
     return _operations.submit_changeset(
-        job_id, data_dir, changes_path, dry_run=dry_run,
-        source=_operations.SOURCE_CLI)
+        job_id, data_dir, changes_path, **kwargs)
 
 
-def _propose_changes_impl(job_id: str, data_dir: Path, changes_path: str, *,
-                          dry_run: bool = False) -> Dict[str, Any]:
+def _propose_changes_impl(job_id: str, data_dir: Path,
+                          changes_path: Any = None, *,
+                          dry_run: bool = False,
+                          source: str = _operations.SOURCE_CLI,
+                          content: Any = None,
+                          changes: Any = None) -> Dict[str, Any]:
     """Validate a changeset and import valid changes as pending candidates."""
+    job_id = require_job_id(job_id)
+    if content is None and changes is not None:
+        content = changes
     resolved = pin_data_dir(data_dir)
-    entries = parse_changes_file(changes_path, resolved)
+    if content is None and changes_path is not None \
+            and not isinstance(changes_path, (str, Path)):
+        content = changes_path
+        changes_path = None
+    if content is not None:
+        entries = parse_changes_content(content, resolved)
+    else:
+        entries = parse_changes_file(changes_path, resolved)
     job_id, state = _state_or_raise(job_id, resolved)
     processed = _process_entries(job_id, state, entries, build_drafts=True)
     if dry_run:
@@ -517,21 +650,25 @@ def _propose_changes_impl(job_id: str, data_dir: Path, changes_path: str, *,
                     rejected_count=len(processed["rejected"]),
                     duplicate_count=len(processed["duplicates"]),
                     segment_ids=segment_ids,
+                    source=source,
                 )
                 commit = core.commit_candidates(
                     job_id, processed["drafts"], actor=first_author,
-                    audit_candidates=True, audit_source=_operations.SOURCE_CLI,
+                    audit_candidates=True, audit_source=source,
                     operation=operation)
                 processed["created"] = _bind_created(processed, commit)
             else:
                 processed["created"] = []
     except StoreLockTimeout as exc:
+        recovery = (propose_command(
+            job_id, resolved, Path(changes_path).expanduser().resolve(),
+            dry_run=dry_run)
+            if isinstance(changes_path, (str, Path))
+            else schema_command("propose", resolved))
         raise _fail(
             "lock_timeout", str(exc),
             hint="任务正被其他操作占用，请稍后重试同一变更集命令。",
-            next_command=propose_command(
-                job_id, resolved, Path(changes_path).expanduser().resolve(),
-                dry_run=dry_run)) from exc
+            next_command=recovery) from exc
     except RuntimeError as exc:
         message = str(exc)
         if "后台处理" in message or "正在运行" in message:
@@ -583,6 +720,7 @@ def propose_repair(job_id: str, data_dir: Path, repair_id: str, *,
     from folith import command_line as _command_line  # noqa: PLC0415
     from folith.application import operations as _operations  # noqa: PLC0415
 
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     _job, state = _state_or_raise(job_id, resolved)
     wanted_id = str(repair_id or "").strip()
@@ -657,6 +795,7 @@ def propose_repair(job_id: str, data_dir: Path, repair_id: str, *,
 
 def candidates_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Read-only projection of all candidate records for one task."""
+    job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
     job_id, state = _state_or_raise(job_id, resolved)
     from folith import translation_candidates as _candidates  # noqa: PLC0415

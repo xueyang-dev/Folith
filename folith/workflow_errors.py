@@ -69,8 +69,13 @@ def failure(job_id):
 
 def check(job_id):
     stopped = failure(job_id)
-    if stopped is not None:
-        raise stopped
+    if stopped is None:
+        return
+    if getattr(stopped, "reason", None) == "usage_cap_reached":
+        from . import usage_caps
+        if usage_caps.has_active_reservation(job_id):
+            return
+    raise stopped
 
 
 def reset(job_id):

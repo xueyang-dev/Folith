@@ -858,6 +858,10 @@ def test_external_evidence_attack_and_prompt_scan():
         path = line.split(":", 1)[0].replace(os.sep, "/")
         if (path, int(line.split(":", 2)[1])) in transport_url_lines:
             continue
+        # The pinned, hash-checked Sparkle build input is a download address.
+        if path == "scripts/fetch_sparkle.sh" and \
+                '"https://github.com/sparkle-project/Sparkle/releases/download/$VERSION/' in line:
+            continue
         # The SDL namespace is an XML identifier, not a model citation URL.
         if path == "scripts/audit_sdlxliff.py" and \
                 'SDL_NS_PREFIX = "http://sdl.com/FileTypes/SdlXliff"' in line:

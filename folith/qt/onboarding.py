@@ -20,11 +20,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+    QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from . import components
-from . import i18n, platform_ui
+from . import dialog_fit, i18n, platform_ui
 from . import icons
 from . import style as style_module
 from . import theme as theme_module
@@ -44,7 +44,7 @@ TIPS = {
     "translate": ("翻译进行中", "点这里查看运行记录：每一批译到哪里、在等什么、有没有出错。"),
     "check": ("有需要处理的问题", "黄色是建议处理，红色会挡住交付。点开逐条处理，点段号可以跳过去改。"),
     "pdf": ("对照原页", "PDF 任务可以在左侧展开原页，选中的段落会自动翻到对应位置并高亮（{v0}）。"),
-    "deliver": ("冻结交付", "冻结之后的交付快照不可修改；之后再改译文，需要重新冻结一个新版本。"),
+    "deliver": ("生成交付", "交付之后，这一版就不能再改了；以后再改译文，需要再生成新的一版。"),
 }
 
 
@@ -118,7 +118,7 @@ class WelcomeDialog(QDialog):
         self.setWindowTitle(i18n.tr('欢迎使用 Folith'))
         self.setModal(True)
         self.resize(860, 600)
-        self._connected = False
+        self._connected = self._sized = False
 
         # ---- 左侧步骤 ----
         side = QFrame()
@@ -134,12 +134,21 @@ class WelcomeDialog(QDialog):
         logo.setPixmap(branding.app_icon().pixmap(QSize(48, 48)))
         side_layout.addWidget(logo)
         side_layout.addSpacing(theme_module.SPACE["md"])
-        self.step_labels: list[QLabel] = []
+        # 序号单独一列：长的步骤名（法语第 4 步）换行后和上一行的字对齐，不会被侧栏切掉。
+        steps = QGridLayout()
+        side_layout.addLayout(steps)
+        steps.setHorizontalSpacing(theme_module.SPACE["sm"])
+        steps.setVerticalSpacing(theme_module.SPACE["sm"])
+        steps.setColumnStretch(1, 1)
+        self.step_labels: list[tuple[QLabel, QLabel]] = []
         for index, (_key, label) in enumerate(self.STEPS):
-            item = QLabel(f"{index + 1}　{i18n.tr(label)}")
-            item.setObjectName("onboardingStep")
-            side_layout.addWidget(item)
-            self.step_labels.append(item)
+            number, name = QLabel(str(index + 1)), QLabel(i18n.tr(label))
+            for column, item in enumerate((number, name)):
+                item.setObjectName("onboardingStep")
+                item.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeading)
+                steps.addWidget(item, index, column)
+            name.setWordWrap(True)
+            self.step_labels.append((number, name))
         side_layout.addStretch(1)
         privacy = QLabel(i18n.tr('所有文档和密钥都只保存在这台{v0}上。', v0=platform_ui.device_name()))
         privacy.setObjectName("hint")
@@ -169,9 +178,9 @@ class WelcomeDialog(QDialog):
         # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
         right = QVBoxLayout()
         layout.addLayout(right, 1)
-        right.setContentsMargins(theme_module.SPACE["xl"], theme_module.SPACE["xl"],
-                                 theme_module.SPACE["xl"], theme_module.SPACE["lg"])
-        right.setSpacing(theme_module.SPACE["md"])
+        right.setContentsMargins(theme_module.SPACE["lg"], theme_module.SPACE["lg"],
+                                 theme_module.SPACE["lg"], theme_module.SPACE["md"])
+        right.setSpacing(theme_module.SPACE["sm"])
         right.addWidget(self.stack, 1)
         footer = QHBoxLayout()
         right.addLayout(footer)
@@ -197,7 +206,6 @@ class WelcomeDialog(QDialog):
             note.setObjectName("hint")
             note.setWordWrap(True)
             column.addWidget(note)
-        column.addSpacing(theme_module.SPACE["sm"])
         return page, column
 
     def _welcome_page(self) -> QWidget:
@@ -209,7 +217,7 @@ class WelcomeDialog(QDialog):
         for icon, title, text in (
                 ("upload", '导入文档', 'PDF、Word、EPUB、TXT、Markdown；扫描件由视觉模型读成正文。'),
                 ("sparkles", 'AI 翻译与审校', '按全文理解与术语翻译，再独立审校，把需要你看的地方标出来。'),
-                ("check-circle", '你确认后交付', '逐段确认或修改，冻结一个不可修改的交付快照。')):
+                ("check-circle", '你确认后交付', '逐段确认或修改，生成一份不可修改的交付版本。')):
             card = style_module.Card()
             inner = QVBoxLayout(card)
             inner.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["md"],
@@ -217,6 +225,7 @@ class WelcomeDialog(QDialog):
             badge = icons.IconLabel(icon, 24, "accent")
             name = QLabel(i18n.tr(title))
             name.setObjectName("cardTitle")
+            name.setWordWrap(True)
             body = QLabel(i18n.tr(text))
             body.setObjectName("hint")
             body.setWordWrap(True)
@@ -248,12 +257,11 @@ class WelcomeDialog(QDialog):
         page, column = self._page(
             i18n.tr('你的偏好'),
             i18n.tr('都有默认值，改了立即生效；以后可以在设置里随时修改。'))
-        from .dialogs import _field
-
-        target = _field(i18n.tr('默认目标语言'), self.form.target_box)
-        column.addWidget(target)
-        column.addWidget(_field(i18n.tr('外观'), self.form._build_appearance_picker()))
-        column.addWidget(_field(i18n.tr('工作界面'), self.form.workspace_box))
+        choices = components.FormGroup()
+        choices.add_row(components.FormRow(i18n.tr('默认目标语言'), self.form.target_box))
+        choices.add_row(components.FormRow(i18n.tr('外观'), self.form._build_appearance_picker()))
+        choices.add_row(components.FormRow(i18n.tr('工作界面'), self.form.workspace_box))
+        column.addWidget(choices)
         more = QLabel(i18n.tr('交付格式、审校与术语等默认值在 设置 › 任务默认值 里。'))
         more.setObjectName("hint")
         more.setWordWrap(True)
@@ -273,6 +281,7 @@ class WelcomeDialog(QDialog):
             badge = icons.IconLabel(icon, 22, "accent")
             name = QLabel(i18n.tr(title))
             name.setObjectName("cardTitle")
+            name.setWordWrap(True)
             hint = QLabel(i18n.tr(text))
             hint.setObjectName("hint")
             hint.setWordWrap(True)
@@ -296,14 +305,42 @@ class WelcomeDialog(QDialog):
         column.addStretch(1)
         return page
 
+    # ---- 大小 ----
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        if not self._sized:
+            self._sized = True
+            self.resize(self.width(), self.height() + self._connect_shortfall())
+            dialog_fit.fit_to_screen(self, recenter=True)
+
+    def _connect_shortfall(self) -> int:
+        """「连接模型」一步还差多高才能不滚动就看全：它是四步里最高的。"""
+        page = self.stack.widget(1)
+        scroll = self.form.connection_library.editor_scroll
+        page.resize(self.stack.size())
+        widget = scroll
+        chain = []
+        while widget is not None and widget is not self.stack:
+            chain.append(widget)
+            widget = widget.parentWidget()
+        # 这一页还没显示过：从外到内各排一次，才量得到滚动区实际有多高。
+        for item in reversed(chain):
+            item.ensurePolished()
+            if item.layout() is not None:
+                item.layout().activate()
+        content = scroll.widget()
+        height = max(content.minimumSizeHint().height(), content.heightForWidth(scroll.width()))
+        return max(0, height - scroll.height())
+
     # ---- 导航 ----
     def go(self, index: int) -> None:
         index = max(0, min(index, self.stack.count() - 1))
         transitions.switch(self.stack, self.stack.widget(index))
-        for position, label in enumerate(self.step_labels):
-            label.setProperty("state", "current" if position == index
-                              else "done" if position < index else "todo")
-            style_module.repolish(label)
+        for position, labels in enumerate(self.step_labels):
+            for label in labels:
+                label.setProperty("state", "current" if position == index
+                                  else "done" if position < index else "todo")
+                style_module.repolish(label)
         self.back_button.setVisible(index > 0)
         last = index == self.stack.count() - 1
         self.next_button.setVisible(not last)
@@ -381,6 +418,28 @@ class WhatsNewDialog(QDialog):
 
 
 # =============================================================================
+def dismiss_obsolete_tip(marks, studio=None) -> bool:
+    """Close stale tips and report whether offering a new tip may proceed.
+
+    The Living Studio panorama and hidden anchors invalidate an earlier tip.
+    Kept here so ``MainWindow._offer_tips`` stays small and fake marks in tests
+    without the newer CoachMarks methods keep working.
+    """
+    if studio is not None and studio.in_panorama():
+        clear = getattr(marks, "clear_for_context", None)
+        if callable(clear):
+            clear(studio)
+        elif marks.showing():
+            marks.close()
+        return False
+    clear = getattr(marks, "clear_for_context", None)
+    if callable(clear):
+        clear()
+    elif callable(getattr(marks, "dismiss_if_detached", None)):
+        marks.dismiss_if_detached()
+    return not marks.showing()
+
+
 class CoachMarks:
     """情境提示：每个只出现一次，同一时刻最多一个，「不再显示提示」全部关闭。"""
 
@@ -389,6 +448,8 @@ class CoachMarks:
         self.parent = parent
         self._popover: components.Popover | None = None
         self._current = ""
+        self._anchor = None
+        self._tip_label = None
 
     # ---- 状态 ----
     def seen(self) -> set[str]:
@@ -405,6 +466,33 @@ class CoachMarks:
 
     def showing(self) -> str:
         return self._current if self._popover is not None and self._popover.isVisible() else ""
+
+    def anchor_detached(self) -> bool:
+        """Whether the control a visible tip points at has gone away/hidden."""
+        anchor = self._anchor
+        if anchor is None:
+            return True
+        try:
+            return not anchor.isVisible()
+        except RuntimeError:
+            return True
+
+    def dismiss_if_detached(self) -> bool:
+        """Close a tip whose anchor disappeared (e.g. prepare left for the studio)."""
+        if self.showing() and self.anchor_detached():
+            self.close()
+            return True
+        return False
+
+    def clear_for_context(self, studio=None) -> bool:
+        """Close an obsolete tip when the anchor vanished or the studio panorama is active."""
+        if not self.showing():
+            return False
+        if self.anchor_detached() or (
+                studio is not None and studio.in_panorama()):
+            self.close()
+            return True
+        return False
 
     def disable_all(self) -> None:
         self.settings.setValue(TIPS_OFF_KEY, "true")
@@ -456,10 +544,27 @@ class CoachMarks:
         row.addWidget(off)
         row.addStretch(1)
         row.addWidget(got)
-        popover = components.Popover(i18n.tr(title), body, self.parent, size=QSize(320, 150))
+        # Long languages need a wider card than the default, not cut text.
+        frame = 20 + 2 * theme_module.SPACE["md"]  # shadow plus card margins
+        heading = QLabel(i18n.tr(title), self.parent)
+        heading.setObjectName("sectionTitle")
+        heading.ensurePolished()
+        close_width = 32 + 2 * theme_module.SPACE["sm"]
+        buttons = (off.sizeHint().width() + got.sizeHint().width()
+                   + 2 * theme_module.SPACE["sm"])
+        tip_width = max(360, buttons + frame,
+                        heading.sizeHint().width() + close_width + frame)
+        heading.deleteLater()
+        label.setFixedWidth(tip_width - frame)
+        # Fit the whole wrapped tip: the old fixed 320x150 clipped line two.
+        tip_height = max(160, int(body.sizeHint().height()) + 88)
+        popover = components.Popover(i18n.tr(title), body, self.parent,
+                                     size=QSize(tip_width, tip_height))
         got.clicked.connect(popover.close)
         off.clicked.connect(self.disable_all)
         self._popover = popover
+        self._anchor = anchor
+        self._tip_label = label
         return popover.open_at(anchor)
 
     def close(self) -> None:

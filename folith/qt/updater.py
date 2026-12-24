@@ -1,7 +1,6 @@
 """Application-owned update state; closing Settings never abandons a download."""
 from __future__ import annotations
 
-import sys
 import threading
 from pathlib import Path
 
@@ -34,10 +33,19 @@ class UpdateController(QObject):
         self._manifest_explicit_download = False
         self._cancel = threading.Event()
         self.native = None
+        self._native_failed = False
 
     def _set(self, state, message, detail=""):
         self.state, self.message, self.detail = state, message, detail
         self.changed.emit()
+
+    @property
+    def one_click(self) -> bool:
+        """This build can download and install the offered version by itself."""
+        return bool(self.manifest) or self._native_ready()
+
+    def _native_ready(self) -> bool:
+        return not self._native_failed and updates.macos_available()
 
     def seed_from_notice(
         self,
@@ -89,6 +97,12 @@ class UpdateController(QObject):
         self.manifest = None
         self.package = None
         message = i18n.tr('有新版本 {v0}。', v0=self.latest)
+        if self._native_ready():
+            # Sparkle fetches and verifies its own signed feed on request.
+            self._set("newer", message)
+            if explicit_download:
+                self.check()
+            return
         if not updates.windows_available():
             message += " " + i18n.tr('此版本尚未配置应用内更新。')
             self._set("newer", message)
@@ -152,17 +166,16 @@ class UpdateController(QObject):
         if blocked:
             self._set("failed", i18n.tr('隐私模式已拦截检查更新。'), blocked)
             return
-        native_bridge = Path(sys.executable).resolve().parent.parent / "Frameworks/FolithUpdater.dylib"
-        if sys.platform == "darwin" and getattr(sys, "frozen", False) and native_bridge.is_file():
+        if self._native_ready():
             try:
                 from .sparkle import SparkleUpdater
                 if self.native is None:
                     self.native = SparkleUpdater(self.restartRequested.emit)
                 self.native.check()
                 self._set("native", i18n.tr('请在更新窗口中继续。'))
-            except Exception as exc:
-                self._set("failed", i18n.tr('此版本尚未配置应用内更新。'), str(exc))
-            return
+                return
+            except Exception:  # noqa: BLE001 - the plain check still offers the download page
+                self._native_failed = True
         self._set("checking", i18n.tr('正在检查…'))
         self.package = None
 
@@ -191,6 +204,9 @@ class UpdateController(QObject):
         self.runner.submit(work, on_done=done, on_error=self._failed, label="check-update")
 
     def download(self):
+        if self.state == "newer" and self._native_ready():
+            self.check()  # Sparkle's window downloads, verifies and installs
+            return
         if self.state not in {"newer", "download-failed", "cancelled"} or not getattr(self, "manifest", None):
             return
         from folith import privacy_mode

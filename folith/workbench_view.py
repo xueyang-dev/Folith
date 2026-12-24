@@ -62,7 +62,7 @@ def _coverage_copy(readiness: Mapping[str, Any], blocking: int = 0) -> tuple[str
     # F2：审校就绪（收据齐全）不等于可以交付——旧式阻断项仍拦着门禁。
     if status == "current" and int(blocking or 0) > 0:
         return (f"还有 {int(blocking)} 个必须处理的问题",
-                "审校记录齐全，但交付门禁仍挂着未解决的阻断项；处理完才能冻结交付。",
+                "审校记录齐全，但交付门禁仍挂着未解决的阻断项；处理完才能交付。",
                 "warning")
     if status != "current":
         return label, detail, tone
@@ -664,18 +664,23 @@ def _merge_term_cards(
         handled = all(bool(row.get("handled")) for row in rows)
         pairs = state.get("pairs") or []
         segment_rows: List[Dict[str, Any]] = []
-        for index in segments[:TERM_SEGMENT_PREVIEW]:
+        not_using_target_total = 0
+        for index in segments:
             pair = pairs[index] if 0 <= index < len(pairs) else {}
             pair = pair if isinstance(pair, Mapping) else {}
             current = str(pair.get("target") or "")
-            segment_rows.append({
-                "index": index,
-                "number": index + 1,
-                "source": str(pair.get("source") or ""),
-                "target": current,
-                # False is the conflict: the paragraph still uses another spelling.
-                "uses_frozen": not target or not current or target in current,
-            })
+            uses_frozen = not target or not current or target in current
+            if target and (not current.strip() or target not in current):
+                not_using_target_total += 1
+            if len(segment_rows) < TERM_SEGMENT_PREVIEW:
+                segment_rows.append({
+                    "index": index,
+                    "number": index + 1,
+                    "source": str(pair.get("source") or ""),
+                    "target": current,
+                    # False is the conflict: the paragraph still uses another spelling.
+                    "uses_frozen": uses_frozen,
+                })
         card = dict(representative)
         card.update({
             "term_card": True,
@@ -688,6 +693,7 @@ def _merge_term_cards(
             "term_previous_target": previous,
             "term_segments": segment_rows,
             "term_segment_total": len(segments),
+            "term_not_using_target_total": not_using_target_total,
             "affected_segment_ids": segments,
             "finding_ids": [str(row.get("finding_id") or "") for row in rows
                             if row.get("finding_id")],

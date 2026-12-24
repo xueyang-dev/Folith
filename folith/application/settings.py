@@ -320,12 +320,13 @@ def _batch_profile_value(state: Mapping[str, Any], kind: str) -> Any:
     profile = _text(state.get("batch_profile")).strip()
     if not profile:
         return _MISSING
+    from folith.application.batch_size import params_for  # noqa: PLC0415
     from folith.application.task_setup import BATCH_PROFILES  # noqa: PLC0415
 
-    values = BATCH_PROFILES.get(profile)
-    if not values:
+    params = params_for(profile, BATCH_PROFILES)
+    if params is None:
         return _MISSING
-    return values["batch_size" if kind == "batch_profile_size" else "max_batch_chars"]
+    return params[0 if kind == "batch_profile_size" else 1]
 
 
 def _persisted_default(kind: str, state: Mapping[str, Any]) -> Any:

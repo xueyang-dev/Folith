@@ -38,6 +38,14 @@ def _settle_save(window, app, timeout: float = 30.0) -> None:
     raise AssertionError("save did not settle")
 
 
+def _saved(workbench, row: int) -> bool:
+    """这一行说自己已经存好（人工修改），而不是还在保存。"""
+    from PySide6.QtCore import Qt
+
+    said = workbench._segment_model.index(row, 0).data(Qt.ItemDataRole.AccessibleDescriptionRole)
+    return "人工修改" in said and "正在保存…" not in said
+
+
 def test_save_shows_saving_until_durable_and_allows_editing_next_segment(client, monkeypatch):  # noqa: F811
     adapter, core, app = client["adapter"], client["core"], client["app"]
     job_id = _seed_job(client, ["甲。", "乙。", "丙。"])
@@ -65,9 +73,9 @@ def test_save_shows_saving_until_durable_and_allows_editing_next_segment(client,
     assert _pump(app, 20, entered.is_set)
 
     # Saving is visible, but nothing claims the write is complete yet.
-    assert "正在保存" in workbench.run_status.line.text()
+    assert "正在保存" in workbench.save_state_label.text()
     assert workbench.inline_editor.state_label.text() == "正在保存…"
-    assert "✓" not in workbench.segment_row_text(0, 0)
+    assert not _saved(workbench, 0)
     assert not workbench.row_delegate.saved
 
     # The UI stays usable: browse and edit the next segment while the first
@@ -90,11 +98,11 @@ def test_save_shows_saving_until_durable_and_allows_editing_next_segment(client,
     assert state["pairs"][1]["target"] == "乙的下一段修改。"
     assert workbench._rows_by_index[0].target == "甲的人工修改。"
     assert workbench._rows_by_index[1].target == "乙的下一段修改。"
-    assert "正在保存" not in workbench.run_status.line.text()
-    assert ("已保存" in workbench.run_status.line.text()
+    assert "正在保存" not in workbench.save_state_label.text()
+    assert ("已保存" in workbench.save_state_label.text()
             or "已保存" in workbench.inline_editor.state_label.text())
-    assert "✓" in workbench.segment_row_text(0, 0)
-    assert "✓" in workbench.segment_row_text(1, 0)
+    assert _saved(workbench, 0)
+    assert _saved(workbench, 1)
 
 
 def test_failed_save_is_visible_and_keeps_the_text_as_a_draft(client, monkeypatch):  # noqa: F811
@@ -118,8 +126,8 @@ def test_failed_save_is_visible_and_keeps_the_text_as_a_draft(client, monkeypatc
     assert any("磁盘已满" in item.get("message", "") for item in window.failures)
     assert workbench.target_edit.toPlainText() == "不能丢的修改。"
     assert "保存失败" in workbench.segment_status.text()
-    assert "正在保存" not in workbench.run_status.line.text()
-    assert "✓" not in workbench.segment_row_text(0, 0)
+    assert "正在保存" not in workbench.save_state_label.text()
+    assert not _saved(workbench, 0)
     assert not workbench.row_delegate.saved
     # The write really failed (no fake success) and the draft preserves the text.
     assert core.load_job_state(job_id)["pairs"][0]["target"] == "译文0"
@@ -165,7 +173,7 @@ def test_save_error_does_not_leak_to_another_task(client, monkeypatch):  # noqa:
     workbench.select_segment(0)
     app.processEvents()
     assert "保存失败" not in workbench.segment_status.text()
-    assert "正在保存" not in workbench.run_status.line.text()
+    assert "正在保存" not in workbench.save_state_label.text()
 
 
 def test_same_segment_consecutive_saves_keep_submission_order(client, monkeypatch):  # noqa: F811
@@ -202,7 +210,7 @@ def test_same_segment_consecutive_saves_keep_submission_order(client, monkeypatc
     assert core.load_job_state(job_id)["pairs"][0]["target"] == "第二次提交"
     assert workbench._rows_by_index[0].target == "第二次提交"
     assert 0 not in workbench._pending_saved
-    assert "✓" in workbench.segment_row_text(0, 0)
+    assert _saved(workbench, 0)
 
 
 def test_exit_with_inflight_and_queued_edits_loses_nothing(client, monkeypatch):  # noqa: F811
@@ -288,4 +296,4 @@ def test_failed_save_then_second_success_keeps_second_text(client, monkeypatch):
     assert workbench.target_edit.toPlainText() == "第二次（成功）"
     assert workbench._rows_by_index[0].target == "第二次（成功）"
     assert 0 not in workbench._save_errors
-    assert "✓" in workbench.segment_row_text(0, 0)
+    assert _saved(workbench, 0)

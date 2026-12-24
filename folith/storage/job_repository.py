@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from folith import profiler
+from folith.job_ids import InvalidJobIdError, validate_job_id
 from folith.storage import cold_state, json_codec, persistence_guard, state_journal
 from folith.storage.atomic_file import read_shared_bytes, replace_file, stat_shared
 
@@ -108,15 +109,21 @@ def _ensure_job_dir(output_dir: Path, job_id: str) -> Path:
     once when that happens, so the cached hint can never turn a recoverable
     situation into a failed save.
     """
-    key = (str(output_dir), str(job_id))
+    safe_id = validate_job_id(job_id)
+    key = (str(output_dir), safe_id)
     with _DIR_READY_LOCK:
         if key in _DIR_READY:
-            return output_dir / str(job_id)
-    d = output_dir / str(job_id)
+            return output_dir / safe_id
+    d = output_dir / safe_id
     d.mkdir(parents=True, exist_ok=True)
     with _DIR_READY_LOCK:
         _DIR_READY.add(key)
     return d
+
+
+def job_dir(output_dir: Path, job_id: str) -> Path:
+    """Return the task directory for a validated task ID."""
+    return output_dir / validate_job_id(job_id)
 
 
 def _write_bytes(path: Path, payload: bytes) -> None:
@@ -140,11 +147,11 @@ def _get_output_dir(output_dir: Optional[Path] = None) -> Path:
 
 
 def get_job_state_path(job_id: str, output_dir: Optional[Path] = None) -> Path:
-    return _get_output_dir(output_dir) / str(job_id) / "state.json"
+    return _get_output_dir(output_dir) / validate_job_id(job_id) / "state.json"
 
 
 def get_job_summary_path(job_id: str, output_dir: Optional[Path] = None) -> Path:
-    return _get_output_dir(output_dir) / str(job_id) / "summary.json"
+    return _get_output_dir(output_dir) / validate_job_id(job_id) / "summary.json"
 
 
 #: Lists longer than this are encoded in slices of this many items.
@@ -237,7 +244,7 @@ def state_signature(
     """
     try:
         stat = stat_shared(get_job_state_path(job_id, output_dir=output_dir))
-    except OSError:
+    except (OSError, InvalidJobIdError):
         return None
     try:
         # Same retry as the state file: on Windows a scanner can hold a freshly
@@ -299,12 +306,19 @@ def _snapshot_header(path: Path):
 
 def snapshot_revision(job_id: str, output_dir: Optional[Path] = None) -> Optional[int]:
     """Return the persisted snapshot generation; legacy snapshots are generation 0."""
-    signature, revision, _, _ = _snapshot_header(get_job_state_path(job_id, output_dir))
+    try:
+        path = get_job_state_path(job_id, output_dir)
+    except InvalidJobIdError:
+        return None
+    signature, revision, _, _ = _snapshot_header(path)
     return revision if signature is not None else None
 
 
 def _read_projected(job_id, output_dir, *, force_reload=False, include_layout=True):
-    path = get_job_state_path(job_id, output_dir)
+    try:
+        path = get_job_state_path(job_id, output_dir)
+    except InvalidJobIdError:
+        return None
     state = _load_job_state(job_id, output_dir, force_reload)
     if state is None:
         return None
@@ -454,7 +468,10 @@ def migrate_source_layout(job_id: str) -> None:
 
 
 def _load_job_state(job_id, output_dir, force_reload):
-    p = get_job_state_path(job_id, output_dir=output_dir)
+    try:
+        p = get_job_state_path(job_id, output_dir=output_dir)
+    except InvalidJobIdError:
+        return None
     signature = state_signature(job_id, output_dir=output_dir)
     if signature is None:
         return None
@@ -778,7 +795,10 @@ def load_job_summary(
     output_dir: Optional[Path] = None,
 ) -> Optional[Dict[str, Any]]:
     """Read summary.json if available; returns None if missing."""
-    p = get_job_summary_path(job_id, output_dir=output_dir)
+    try:
+        p = get_job_summary_path(job_id, output_dir=output_dir)
+    except InvalidJobIdError:
+        return None
     if not p.is_file():
         return None
     try:

@@ -129,8 +129,12 @@ def config_uses_local_model(config: Any, role: str = "translation") -> bool:
     """
     if config is None:
         return False
+    from folith.model_connections import connection_may_forward  # noqa: PLC0415
+
     if role == "reviewer":
         if config.reviewer_mode == "separate" and config.reviewer_provider:
+            if getattr(config, "reviewer_may_forward", False):
+                return False
             return is_local_connection(config.reviewer_provider, config.reviewer_base_url)
         role = "translation"
     if role == "auxiliary":
@@ -140,8 +144,20 @@ def config_uses_local_model(config: Any, role: str = "translation") -> bool:
             profiles = config.connections or []
             profile = next((p for p in profiles if p.get("id") == selected), None)
             if profile:
-                return is_local_connection(profile.get("provider", ""), profile.get("base_url", ""))
+                if connection_may_forward(profile):
+                    return False
+                return is_local_connection(profile.get("provider", ""),
+                                           profile.get("base_url", ""))
         role = "translation"
+    if getattr(config, "may_forward", False):
+        return False
+    roles = getattr(config, "connection_roles", None) or {}
+    selected = roles.get("translation")
+    if selected:
+        profile = next((p for p in (config.connections or [])
+                        if p.get("id") == selected), None)
+        if profile is not None and connection_may_forward(profile):
+            return False
     return is_local_connection(config.provider, config.base_url)
 
 

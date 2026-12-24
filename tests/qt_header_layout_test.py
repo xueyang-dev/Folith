@@ -30,6 +30,7 @@ from PySide6.QtCore import QRect, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget  # noqa: E402
 
 from folith.qt import flow_layout, i18n, library_sidebar, style, views  # noqa: E402
+from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -49,10 +50,10 @@ def app():
 @pytest.fixture(autouse=True)
 def _chinese_and_ltr(app):
     i18n.set_language("zh-CN")
-    app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(app, Qt.LayoutDirection.LeftToRight)
     yield
     i18n.set_language("zh-CN")
-    app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    set_layout_direction(app, Qt.LayoutDirection.LeftToRight)
 
 
 def _host(row: flow_layout.FlowRow, width: int, height: int = 120) -> QWidget:
@@ -274,7 +275,7 @@ def test_status_line_shows_the_full_text_when_it_fits(app):
 def test_status_line_elides_in_rtl_too(app):
     """阿语里省略号在阅读方向的末端；完整文字仍在提示里。"""
     i18n.set_language("ar")
-    app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    set_layout_direction(app, Qt.LayoutDirection.RightToLeft)
     group = views.RunStatusGroup()
     group.resize(144, 44)
     group.show()

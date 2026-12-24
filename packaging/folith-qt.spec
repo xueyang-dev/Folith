@@ -5,6 +5,13 @@ Differences from the retired Streamlit shell's spec (``folith-desktop.spec``),
 which is deliberately kept as the old baseline:
 
 * the entry point is ``qt_client.py`` (Qt Widgets), not ``gui.py``;
+* the windowed ``Folith.exe`` stays GUI-subsystem (``console=False``).  The
+  terminal command is a second console-subsystem executable built by
+  ``packaging/folith-console.spec`` and placed in this bundle's shared
+  ``_internal`` as ``_internal\\folith.exe``; ``scripts/build_qt_windows.ps1``
+  compiles ``packaging/folith-launcher.cs`` to ``bin\\folith.exe`` which
+  forwards to it.  Both executables share this COLLECT's ``_internal``
+  directory (DLLs, Qt, stdlib extensions and resources); #1096;
 * **Streamlit and pywebview are excluded**, not collected: the Qt candidate must
   run without either, and the frozen bundle is where that claim is proven;
 * output goes to its own directories (``dist/qt-desktop``, ``build/qt-desktop``);
@@ -92,14 +99,8 @@ if BUILD_INFO.exists():
 # Studio poses are drawn by Qt. Retain the original sheets in the source tree only.
 datas += collect_data_files("folith", includes=["resources/**"], excludes=["resources/studio/*_sheet.png"])
 datas += [(str(ROOT / "folith/desktop/install-update.ps1"), "folith/desktop")]
-_update_key = os.environ.get("FOLITH_UPDATE_PUBLIC_KEY", "").strip()
-if _update_key:
-    import base64
-    if len(base64.b64decode(_update_key, validate=True)) != 32:
-        raise ValueError("FOLITH_UPDATE_PUBLIC_KEY must be a base64 Ed25519 public key")
-    _update_key_path = OUT_DIR / "update-public-key.txt"
-    _update_key_path.write_text(_update_key, encoding="ascii")
-    datas.append((str(_update_key_path), "folith/resources"))
+# folith/resources/update-public-key.txt (the trust root for in-app updates) is
+# a normal package resource collected above.
 
 # ------------------------------------------------------ bundled OCR payload
 # eng/chi_sim/ara plus the engine, staged by scripts/stage_tesseract_payload.py
@@ -195,6 +196,8 @@ a = Analysis(
 )
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
+# Keep this a windowed executable: the console companion is bin\folith.exe
+# (launcher) + _internal\folith.exe (console runtime from folith-console.spec).
 exe = EXE(
     pyz,
     a.scripts,

@@ -196,15 +196,15 @@ def task_status_copy(label: str, *, blocking: int = 0) -> TaskStatusCopy:
     tone = theme_tone(tone_for_label(raw))
     detail = ""
     if key == "frozen":
-        detail = i18n.tr("已生成不可变交付版本；继续编辑会形成偏离冻结交付的工作版本。")
+        detail = i18n.tr("已生成交付版本，这一版不会再变；继续修改译文，需要再生成新的一版。")
     elif key == "diverged":
-        detail = i18n.tr("工作版本已偏离冻结交付；重新冻结后才能交付。")
+        detail = i18n.tr("交付之后译文又有修改；重新生成交付后才能交出新的内容。")
     elif key == "ready":
-        detail = i18n.tr("译文与审校已就绪，可以冻结交付。")
+        detail = i18n.tr("译文与审校已就绪，可以生成交付。")
     elif key == "review":
         count = max(0, int(blocking or 0))
-        detail = (i18n.tr("还有 {v0} 个问题待处理；处理完才能冻结交付。", v0=count)
-                  if count else i18n.tr("审校尚未完成；完成后才能冻结交付。"))
+        detail = (i18n.tr("还有 {v0} 个问题待处理；处理完才能交付。", v0=count)
+                  if count else i18n.tr("审校尚未完成；完成后才能交付。"))
     elif key == "blocked":
         detail = i18n.tr("交付条件尚未满足，请按检查结果处理。")
     return TaskStatusCopy(
@@ -293,7 +293,7 @@ def workbench_status_copy(state: Any, preview: Any, job_id: str = "", *,
     copy = task_status_copy(label, blocking=blocking)
     if copy.key == "review" and blocking:
         copy = replace(copy, detail=i18n.tr(
-            "阻断问题 {v0} 个；处理完才能冻结交付。", v0=blocking))
+            "阻断问题 {v0} 个；处理完才能交付。", v0=blocking))
     if (preview_label and preview_label != summary) or blocking != summary_count:
         # The card's count is the summary attention category count; the header's
         # is the live blocker count.  Say which surface the number came from.

@@ -1339,6 +1339,27 @@
     "usage": {
       "available": false,
       "calls": 0,
+      "caps": {
+        "configured": false,
+        "corrupt": false,
+        "exceeded": false,
+        "max_calls": null,
+        "max_tokens": null,
+        "used": {
+          "calls": 0,
+          "estimated": {
+            "calls": 0,
+            "tokens": null
+          },
+          "reported": {
+            "calls": 0,
+            "tokens": null
+          },
+          "tokens": 0
+        },
+        "warned": false,
+        "warning": false
+      },
       "estimated": {
         "calls": 0,
         "completion_tokens": null,
@@ -1415,6 +1436,780 @@
           "type": "object"
         },
         "summary": "初始化数据目录（默认目录或 --data-dir）；已存在时保留已有连接和任务，不覆盖文件"
+      },
+      {
+        "arguments": [
+          {
+            "description": "操作：plan（只预览）/ run（执行）/ resume（续跑）/ retry（只重试失败项）/ status（查看批次）",
+            "name": "action",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "plan/run：文件夹或文件路径（可传多个）；resume/retry/status：批次编号（status 省略时列出已有批次）",
+            "name": "PATH",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "目标语言（默认简体中文）",
+            "name": "--target",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "plan/run 必填：批次输出根目录；每个文件各自使用一个子文件夹（预览不会创建目录）",
+            "name": "--output",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "翻译预设：fast / standard / precise（默认 standard）",
+            "name": "--preset",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "原文语言（如 English / 简体中文；省略时逐文件判断）",
+            "name": "--source",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "预设风格：academic / technical / professional / literary / legal / publicity / general",
+            "name": "--style",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "项目 ID",
+            "name": "--project",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖翻译角色的已保存连接（名称或 ID）",
+            "name": "--connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖审校角色的已保存连接（名称或 ID）",
+            "name": "--reviewer-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖辅助角色的已保存连接（名称或 ID）",
+            "name": "--auxiliary-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖视觉/OCR 角色的已保存连接（名称或 ID）",
+            "name": "--vision-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "单本上限：每本书最多调用模型的次数（正整数；到上限暂停，可续跑）",
+            "name": "--max-calls",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "单本上限：每本书最多使用的 token 数（正整数；到上限暂停，可续跑）",
+            "name": "--max-tokens",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "暂不支持按金额设上限（传入会以退出码 2 拒绝）",
+            "name": "--max-usd",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "整批上限：整批累计最多调用模型的次数（正整数；到线后不再开新书）",
+            "name": "--batch-max-calls",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "整批上限：整批累计最多使用的 token 数（正整数；到线后不再开新书）",
+            "name": "--batch-max-tokens",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "batch",
+        "result_schema": {
+          "properties": {
+            "action": {
+              "enum": [
+                "plan",
+                "run",
+                "resume",
+                "retry",
+                "status"
+              ],
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "batch_caps": {
+              "properties": {
+                "max_calls": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "max_calls",
+                "max_tokens"
+              ],
+              "type": "object"
+            },
+            "batch_id": {
+              "type": "string"
+            },
+            "batches": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "cap_reached": {
+              "properties": {
+                "calls": {
+                  "type": "boolean"
+                },
+                "tokens": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "calls",
+                "tokens"
+              ],
+              "type": "object"
+            },
+            "caps": {
+              "properties": {
+                "max_calls": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max_tokens": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "max_calls",
+                "max_tokens"
+              ],
+              "type": "object"
+            },
+            "command": {
+              "const": "batch",
+              "type": "string"
+            },
+            "config": {
+              "type": "object"
+            },
+            "connection": {
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "counts": {
+              "properties": {
+                "bad": {
+                  "type": "integer"
+                },
+                "completed": {
+                  "type": "integer"
+                },
+                "conflict": {
+                  "type": "integer"
+                },
+                "continue": {
+                  "type": "integer"
+                },
+                "duplicate_files": {
+                  "type": "integer"
+                },
+                "failed": {
+                  "type": "integer"
+                },
+                "needs_human": {
+                  "type": "integer"
+                },
+                "new": {
+                  "type": "integer"
+                },
+                "pending": {
+                  "type": "integer"
+                },
+                "running": {
+                  "type": "integer"
+                },
+                "total": {
+                  "type": "integer"
+                },
+                "unique_jobs": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "total"
+              ],
+              "type": "object"
+            },
+            "created_at": {
+              "type": "string"
+            },
+            "data_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "duplicate_content_groups": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "estimated_calls": {
+              "type": "integer"
+            },
+            "estimated_tokens": {
+              "type": "integer"
+            },
+            "estimated_usage": {
+              "properties": {
+                "estimated_calls": {
+                  "type": "integer"
+                },
+                "estimated_tokens": {
+                  "type": "integer"
+                },
+                "segment_count": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "segment_count",
+                "estimated_calls",
+                "estimated_tokens"
+              ],
+              "type": "object"
+            },
+            "exit_code": {
+              "type": "integer"
+            },
+            "files": {
+              "items": {
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "content_sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "duplicate_of": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "estimated_usage": {
+                    "properties": {
+                      "estimated_calls": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "estimated_tokens": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "segment_count": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "segment_count",
+                      "estimated_calls",
+                      "estimated_tokens"
+                    ],
+                    "type": "object"
+                  },
+                  "filename": {
+                    "type": "string"
+                  },
+                  "job_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "output": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "output_dir": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "output_subdir": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "plan": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "project_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "relative_path": {
+                    "type": "string"
+                  },
+                  "resolution": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "stem": {
+                    "type": "string"
+                  },
+                  "will_call_model": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path",
+                  "name",
+                  "status",
+                  "status_label",
+                  "action",
+                  "output_dir",
+                  "estimated_usage"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "items": {
+              "items": {
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "attempts": {
+                    "type": "integer"
+                  },
+                  "blocking_count": {
+                    "type": "integer"
+                  },
+                  "can_deliver": {
+                    "type": "boolean"
+                  },
+                  "caps_applied": {
+                    "type": "boolean"
+                  },
+                  "caps_restore_pending": {
+                    "type": "boolean"
+                  },
+                  "caps_written": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "content_sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "deferred_reason": {
+                    "type": "string"
+                  },
+                  "duplicate_of": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "hint": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "export_output_dir": {
+                    "type": "string"
+                  },
+                  "exported_files": {
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "filename": {
+                    "type": "string"
+                  },
+                  "finished_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "job_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "missing_review_segments": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "original_caps": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "output_dir": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "output_subdir": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "planned_status": {
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "relative_path": {
+                    "type": "string"
+                  },
+                  "review_hint": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "started_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "running",
+                      "completed",
+                      "failed",
+                      "needs_human"
+                    ],
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "stem": {
+                    "type": "string"
+                  },
+                  "task_status": {
+                    "type": "string"
+                  },
+                  "task_status_label": {
+                    "type": "string"
+                  },
+                  "usage_baseline": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "will_call_model": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path",
+                  "name",
+                  "status",
+                  "status_label",
+                  "action",
+                  "job_id",
+                  "output_dir",
+                  "attempts",
+                  "error",
+                  "missing_review_segments",
+                  "review_hint"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "jobs": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "missing_review_segments": {
+              "type": "integer"
+            },
+            "model": {
+              "type": "string"
+            },
+            "online": {
+              "type": "boolean"
+            },
+            "output": {
+              "type": "string"
+            },
+            "output_root": {
+              "type": "string"
+            },
+            "preset": {
+              "type": "string"
+            },
+            "privacy_blocked": {
+              "type": "boolean"
+            },
+            "privacy_mode": {
+              "type": "boolean"
+            },
+            "project_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provider": {
+              "type": "string"
+            },
+            "requests_sent": {
+              "type": "integer"
+            },
+            "review_hint": {
+              "type": "string"
+            },
+            "same_name_groups": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "segment_count": {
+              "type": "integer"
+            },
+            "source_lang": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "status_label": {
+              "type": "string"
+            },
+            "stop_reason": {
+              "type": "string"
+            },
+            "style": {
+              "type": "string"
+            },
+            "target_lang": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            },
+            "used": {
+              "properties": {
+                "calls": {
+                  "type": "integer"
+                },
+                "tokens": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "calls",
+                "tokens"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "action"
+          ],
+          "type": "object"
+        },
+        "summary": "批量预览与执行：plan 预览；run/resume/retry/status 顺序执行、续跑、只重试失败项、查看批次状态或列表；支持单本上限与整批上限；不发并行请求"
+      },
+      {
+        "arguments": [
+          {
+            "description": "serve：在 stdin/stdout 上启动 AI Agent 访问服务（MCP，stdio）",
+            "name": "ACTION",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "缺子命令/未知子命令时按统一 JSON 错误格式输出到 stdout；进入 mcp serve 后 stdout 仍只输出 MCP 协议消息",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（与 CLI 解析同一目录；不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有协议消息",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "mcp",
+        "result_schema": {
+          "description": "mcp serve 不输出 CLI 成功结果：stdout 逐行是 MCP JSON-RPC 消息；缺子命令或未知子命令的 --json 错误按统一错误对象输出。",
+          "type": "object"
+        },
+        "summary": "启动 AI Agent 访问服务（MCP，stdio）：folith mcp serve（访问默认关闭，能做什么由设置决定）"
       },
       {
         "arguments": [
@@ -1955,6 +2750,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -2067,6 +2865,9 @@
                 "complete"
               ],
               "type": "object"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "review_ready": {
               "type": "boolean"
@@ -2303,6 +3104,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -2408,7 +3305,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -2766,6 +3664,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -2878,6 +3779,9 @@
                 "complete"
               ],
               "type": "object"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "review_ready": {
               "type": "boolean"
@@ -3114,6 +4018,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -3219,7 +4219,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -3652,6 +4653,24 @@
             "type": "boolean"
           },
           {
+            "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-calls",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "本任务最多使用的 token 数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-tokens",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "暂不支持按金额设上限：传入即以退出码 2 拒绝，不会收下却不生效",
+            "name": "--max-usd",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -3709,6 +4728,9 @@
                 "string",
                 "null"
               ]
+            },
+            "missing_review_segments": {
+              "type": "integer"
             },
             "next_action": {
               "type": "string"
@@ -4253,6 +5275,9 @@
             "reused": {
               "type": "boolean"
             },
+            "review_hint": {
+              "type": "string"
+            },
             "schema_version": {
               "const": 1,
               "type": "integer"
@@ -4279,6 +5304,102 @@
                 },
                 "calls": {
                   "type": "integer"
+                },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
                 },
                 "estimated": {
                   "properties": {
@@ -4385,7 +5506,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -4449,6 +5571,24 @@
             "type": "string"
           },
           {
+            "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-calls",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "本任务最多使用的 token 数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-tokens",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "暂不支持按金额设上限：传入即以退出码 2 拒绝，不会收下却不生效",
+            "name": "--max-usd",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -4506,6 +5646,9 @@
                 "string",
                 "null"
               ]
+            },
+            "missing_review_segments": {
+              "type": "integer"
             },
             "next_action": {
               "type": "string"
@@ -5050,6 +6193,9 @@
             "reused": {
               "type": "boolean"
             },
+            "review_hint": {
+              "type": "string"
+            },
             "schema_version": {
               "const": 1,
               "type": "integer"
@@ -5076,6 +6222,102 @@
                 },
                 "calls": {
                   "type": "integer"
+                },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
                 },
                 "estimated": {
                   "properties": {
@@ -5182,7 +6424,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -6192,7 +7435,7 @@
       {
         "arguments": [
           {
-            "description": "list（默认）或 show",
+            "description": "list（默认）、show 或 create",
             "name": "ACTION",
             "required": false,
             "type": "string"
@@ -6202,6 +7445,30 @@
             "name": "PROJECT",
             "required": false,
             "type": "string"
+          },
+          {
+            "description": "create 必填：项目名称（唯一）",
+            "name": "--name",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "create 必填：原文语言（如 English / 简体中文）",
+            "name": "--source",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "create 必填：目标语言（如 简体中文 / English）",
+            "name": "--target",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "create：只预览将创建的项目，不写入",
+            "name": "--dry-run",
+            "required": false,
+            "type": "boolean"
           },
           {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
@@ -6241,6 +7508,9 @@
             "count": {
               "type": "integer"
             },
+            "created": {
+              "type": "boolean"
+            },
             "created_at": {
               "type": "string"
             },
@@ -6254,6 +7524,9 @@
               "type": "string"
             },
             "direction_inferred": {
+              "type": "boolean"
+            },
+            "dry_run": {
               "type": "boolean"
             },
             "glossary_count": {
@@ -6540,7 +7813,10 @@
                   "type": "integer"
                 },
                 "project_id": {
-                  "type": "string"
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "promotion_count": {
                   "type": "integer"
@@ -6589,7 +7865,10 @@
               "type": "object"
             },
             "project_id": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "projects": {
               "items": {
@@ -6743,7 +8022,10 @@
                     "type": "integer"
                   },
                   "project_id": {
-                    "type": "string"
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "promotion_count": {
                     "type": "integer"
@@ -6829,7 +8111,7 @@
           ],
           "type": "object"
         },
-        "summary": "只读列出真实项目 ID、名称与任务归属；或 projects show PROJECT 查看单个项目"
+        "summary": "只读列出真实项目 ID、名称与任务归属；show 查看单个项目；create 创建项目（支持 --dry-run 预览）"
       },
       {
         "arguments": [
@@ -7127,6 +8409,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -7249,6 +8534,9 @@
                 "complete"
               ],
               "type": "object"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "review_ready": {
               "type": "boolean"
@@ -7496,6 +8784,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -7601,7 +8985,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -11232,6 +12617,24 @@
             "type": "string"
           },
           {
+            "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-calls",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "本任务最多使用的 token 数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
+            "name": "--max-tokens",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "暂不支持按金额设上限：传入即以退出码 2 拒绝，不会收下却不生效",
+            "name": "--max-usd",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -11289,6 +12692,9 @@
                 "string",
                 "null"
               ]
+            },
+            "missing_review_segments": {
+              "type": "integer"
             },
             "next_action": {
               "type": "string"
@@ -11833,6 +13239,9 @@
             "reused": {
               "type": "boolean"
             },
+            "review_hint": {
+              "type": "string"
+            },
             "schema_version": {
               "const": 1,
               "type": "integer"
@@ -11859,6 +13268,102 @@
                 },
                 "calls": {
                   "type": "integer"
+                },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
                 },
                 "estimated": {
                   "properties": {
@@ -11965,7 +13470,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -12299,6 +13805,9 @@
                 "null"
               ]
             },
+            "missing_review_segments": {
+              "type": "integer"
+            },
             "next_action": {
               "type": "string"
             },
@@ -12419,6 +13928,9 @@
                 "complete"
               ],
               "type": "object"
+            },
+            "review_hint": {
+              "type": "string"
             },
             "review_ready": {
               "type": "boolean"
@@ -12663,6 +14175,102 @@
                 "calls": {
                   "type": "integer"
                 },
+                "caps": {
+                  "description": "任务用量上限、已用计数、80% 提醒与是否超出；已用拆分沿用供应商上报/字符估算口径，缺失为 null",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "corrupt": {
+                      "type": "boolean"
+                    },
+                    "exceeded": {
+                      "type": "boolean"
+                    },
+                    "max_calls": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "properties": {
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "estimated": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "reported": {
+                          "properties": {
+                            "calls": {
+                              "type": "integer"
+                            },
+                            "tokens": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "calls",
+                            "tokens"
+                          ],
+                          "type": "object"
+                        },
+                        "tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "tokens",
+                        "reported",
+                        "estimated"
+                      ],
+                      "type": "object"
+                    },
+                    "warned": {
+                      "type": "boolean"
+                    },
+                    "warning": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "max_calls",
+                    "max_tokens",
+                    "used",
+                    "warning",
+                    "warned",
+                    "exceeded",
+                    "corrupt"
+                  ],
+                  "type": "object"
+                },
                 "estimated": {
                   "properties": {
                     "calls": {
@@ -12768,7 +14376,8 @@
                 "reported",
                 "estimated",
                 "roles",
-                "models"
+                "models",
+                "caps"
               ],
               "type": "object"
             },
@@ -13932,15 +15541,15 @@
       {
         "arguments": [
           {
-            "description": "可选动作：list（默认）",
+            "description": "可选动作：list（默认）、import（默认预览，--apply 写入）或 export（导出 xlsx/tbx）",
             "name": "ACTION",
             "required": false,
             "type": "string"
           },
           {
-            "description": "项目 ID（也接受项目名称）；缺失或不存在时返回稳定错误",
+            "description": "项目 ID（也接受项目名称）；glossary/style import/export 必填，tm import/export 省略表示全局记忆",
             "name": "--project",
-            "required": true,
+            "required": false,
             "type": "string"
           },
           {
@@ -13968,6 +15577,36 @@
             "type": "integer"
           },
           {
+            "description": "import 输入文件路径（也可用 --file）或 export 输出文件路径",
+            "name": "FILE",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：要导入的文件路径（位置参数 FILE 的别名）",
+            "name": "--file",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：真正写入；省略时只预览，不修改任何文件",
+            "name": "--apply",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "export：输出文件路径（也接受位置参数 FILE；已存在则拒绝覆盖）",
+            "name": "--output",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "export：glossary 为 xlsx / tbx，tm 为 tmx，style 为 markdown / md（省略按输出后缀）",
+            "name": "--format",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -13990,15 +15629,53 @@
         "result_schema": {
           "properties": {
             "action": {
-              "const": "list",
               "type": "string"
+            },
+            "added": {
+              "type": "integer"
+            },
+            "added_entries": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "applied": {
+              "type": "boolean"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "backup_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "bytes": {
+              "type": "integer"
+            },
+            "changed": {
+              "type": "boolean"
             },
             "command": {
               "const": "glossary",
               "type": "string"
             },
+            "conflict_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "conflicts": {
+              "type": "integer"
+            },
             "count": {
               "type": "integer"
+            },
+            "counts": {
+              "type": "object"
             },
             "data_dir": {
               "type": "string"
@@ -14021,6 +15698,9 @@
                 "inferred"
               ],
               "type": "object"
+            },
+            "dry_run": {
+              "type": "boolean"
             },
             "entries": {
               "items": {
@@ -14147,11 +15827,62 @@
               },
               "type": "array"
             },
+            "equivalent_import": {
+              "type": "object"
+            },
+            "error": {
+              "type": "string"
+            },
+            "exported": {
+              "type": "boolean"
+            },
+            "format": {
+              "type": "string"
+            },
+            "has_issues": {
+              "type": "boolean"
+            },
             "is_system": {
               "type": "boolean"
             },
+            "issues": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "language_pair": {
+              "type": "object"
+            },
+            "legacy_skipped": {
+              "type": "integer"
+            },
             "limit": {
               "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "omitted_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "output": {
+              "type": "string"
+            },
+            "output_path": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
             },
             "project_id": {
               "type": "string"
@@ -14162,12 +15893,48 @@
             "query": {
               "type": "string"
             },
+            "recorded_conflicts": {
+              "type": "integer"
+            },
+            "rejected": {
+              "type": "integer"
+            },
+            "rejected_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "replace_requested": {
+              "type": "boolean"
+            },
+            "replaced": {
+              "type": "boolean"
+            },
+            "report_counts": {
+              "type": "object"
+            },
             "schema_version": {
               "const": 1,
               "type": "integer"
             },
+            "sha256": {
+              "type": "string"
+            },
+            "skipped": {
+              "type": "integer"
+            },
+            "skipped_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "source_lang": {
               "type": "string"
+            },
+            "store": {
+              "type": "object"
             },
             "target_lang": {
               "type": "string"
@@ -14302,6 +16069,24 @@
             },
             "truncated": {
               "type": "boolean"
+            },
+            "unsupported_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "warnings": {
+              "items": {
+                "type": [
+                  "string",
+                  "object"
+                ]
+              },
+              "type": "array"
+            },
+            "written": {
+              "type": "integer"
             }
           },
           "required": [
@@ -14309,36 +16094,24 @@
             "command",
             "data_dir",
             "action",
-            "project_id",
-            "project_name",
-            "is_system",
-            "direction",
-            "query",
-            "source_lang",
-            "target_lang",
-            "limit",
-            "total",
-            "count",
-            "truncated",
-            "entries",
-            "terms"
+            "project_id"
           ],
           "type": "object"
         },
-        "summary": "只读列出项目的术语库（可按关键词、语言方向过滤），返回批准与锁定状态"
+        "summary": "列出项目的术语库（可按关键词、语言方向过滤）；支持 import 预览/写入与 export 导出 XLSX/TBX"
       },
       {
         "arguments": [
           {
-            "description": "可选动作：search（默认）",
+            "description": "可选动作：search（默认）、import（默认预览，--apply 写入）或 export（导出 tmx）",
             "name": "ACTION",
             "required": false,
             "type": "string"
           },
           {
-            "description": "项目 ID（也接受项目名称）；缺失或不存在时返回稳定错误",
+            "description": "项目 ID（也接受项目名称）；glossary/style import/export 必填，tm import/export 省略表示全局记忆",
             "name": "--project",
-            "required": true,
+            "required": false,
             "type": "string"
           },
           {
@@ -14378,6 +16151,36 @@
             "type": "string"
           },
           {
+            "description": "import 输入文件路径（也可用 --file）或 export 输出文件路径",
+            "name": "FILE",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：要导入的文件路径（位置参数 FILE 的别名）",
+            "name": "--file",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：真正写入；省略时只预览，不修改任何文件",
+            "name": "--apply",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "export：输出文件路径（也接受位置参数 FILE；已存在则拒绝覆盖）",
+            "name": "--output",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "export：glossary 为 xlsx / tbx，tm 为 tmx，style 为 markdown / md（省略按输出后缀）",
+            "name": "--format",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -14400,15 +16203,53 @@
         "result_schema": {
           "properties": {
             "action": {
-              "const": "search",
               "type": "string"
+            },
+            "added": {
+              "type": "integer"
+            },
+            "added_entries": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "applied": {
+              "type": "boolean"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "backup_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "bytes": {
+              "type": "integer"
+            },
+            "changed": {
+              "type": "boolean"
             },
             "command": {
               "const": "tm",
               "type": "string"
             },
+            "conflict_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "conflicts": {
+              "type": "integer"
+            },
             "count": {
               "type": "integer"
+            },
+            "counts": {
+              "type": "object"
             },
             "data_dir": {
               "type": "string"
@@ -14421,8 +16262,32 @@
               ],
               "type": "string"
             },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "equivalent_import": {
+              "type": "object"
+            },
+            "error": {
+              "type": "string"
+            },
+            "exported": {
+              "type": "boolean"
+            },
+            "format": {
+              "type": "string"
+            },
+            "has_issues": {
+              "type": "boolean"
+            },
             "is_system": {
               "type": "boolean"
+            },
+            "issues": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
             },
             "items": {
               "items": {
@@ -14496,8 +16361,38 @@
               },
               "type": "array"
             },
+            "kind": {
+              "type": "string"
+            },
+            "language_pair": {
+              "type": "object"
+            },
+            "legacy_skipped": {
+              "type": "integer"
+            },
             "limit": {
               "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "omitted_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "output": {
+              "type": "string"
+            },
+            "output_path": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
             },
             "project_direction": {
               "properties": {
@@ -14526,6 +16421,27 @@
             },
             "query": {
               "type": "string"
+            },
+            "recorded_conflicts": {
+              "type": "integer"
+            },
+            "rejected": {
+              "type": "integer"
+            },
+            "rejected_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "replace_requested": {
+              "type": "boolean"
+            },
+            "replaced": {
+              "type": "boolean"
+            },
+            "report_counts": {
+              "type": "object"
             },
             "results": {
               "items": {
@@ -14603,6 +16519,18 @@
               "const": 1,
               "type": "integer"
             },
+            "sha256": {
+              "type": "string"
+            },
+            "skipped": {
+              "type": "integer"
+            },
+            "skipped_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "sort": {
               "enum": [
                 "relevance",
@@ -14613,6 +16541,9 @@
             "source_lang": {
               "type": "string"
             },
+            "store": {
+              "type": "object"
+            },
             "target_lang": {
               "type": "string"
             },
@@ -14622,11 +16553,23 @@
             "truncated": {
               "type": "boolean"
             },
-            "warnings": {
+            "unsupported_fields": {
               "items": {
                 "type": "string"
               },
               "type": "array"
+            },
+            "warnings": {
+              "items": {
+                "type": [
+                  "string",
+                  "object"
+                ]
+              },
+              "type": "array"
+            },
+            "written": {
+              "type": "integer"
             }
           },
           "required": [
@@ -14634,39 +16577,24 @@
             "command",
             "data_dir",
             "action",
-            "project_id",
-            "project_name",
-            "is_system",
-            "direction",
-            "query",
-            "sort",
-            "source_lang",
-            "target_lang",
-            "limit",
-            "total",
-            "count",
-            "truncated",
-            "results",
-            "items",
-            "warnings",
-            "project_direction"
+            "project_id"
           ],
           "type": "object"
         },
-        "summary": "只读检索项目翻译记忆（与桌面语料检索同一引擎），返回来源与匹配位置"
+        "summary": "检索项目翻译记忆（与桌面语料检索同一引擎）；支持 import 预览/写入与 export 导出 TMX"
       },
       {
         "arguments": [
           {
-            "description": "可选动作：show（默认）",
+            "description": "可选动作：show（默认）、import（默认预览，--apply 写入）或 export（导出 markdown）",
             "name": "ACTION",
             "required": false,
             "type": "string"
           },
           {
-            "description": "项目 ID（也接受项目名称）；缺失或不存在时返回稳定错误",
+            "description": "项目 ID（也接受项目名称）；glossary/style import/export 必填，tm import/export 省略表示全局记忆",
             "name": "--project",
-            "required": true,
+            "required": false,
             "type": "string"
           },
           {
@@ -14694,6 +16622,42 @@
             "type": "integer"
           },
           {
+            "description": "import 输入文件路径（也可用 --file）或 export 输出文件路径",
+            "name": "FILE",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：要导入的文件路径（位置参数 FILE 的别名）",
+            "name": "--file",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：真正写入；省略时只预览，不修改任何文件",
+            "name": "--apply",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "export：输出文件路径（也接受位置参数 FILE；已存在则拒绝覆盖）",
+            "name": "--output",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "export：glossary 为 xlsx / tbx，tm 为 tmx，style 为 markdown / md（省略按输出后缀）",
+            "name": "--format",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "style import：项目已有内容时明确选择整份替换（先备份旧内容）",
+            "name": "--replace",
+            "required": false,
+            "type": "boolean"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -14716,18 +16680,56 @@
         "result_schema": {
           "properties": {
             "action": {
-              "const": "show",
               "type": "string"
             },
+            "added": {
+              "type": "integer"
+            },
+            "added_entries": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "applicable": {
+              "type": "boolean"
+            },
+            "applied": {
+              "type": "boolean"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "backup_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "bytes": {
+              "type": "integer"
+            },
+            "changed": {
               "type": "boolean"
             },
             "command": {
               "const": "style",
               "type": "string"
             },
+            "conflict_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "conflicts": {
+              "type": "integer"
+            },
             "count": {
               "type": "integer"
+            },
+            "counts": {
+              "type": "object"
             },
             "data_dir": {
               "type": "string"
@@ -14751,7 +16753,22 @@
               ],
               "type": "object"
             },
+            "dry_run": {
+              "type": "boolean"
+            },
             "effective_rules": {
+              "type": "string"
+            },
+            "equivalent_import": {
+              "type": "object"
+            },
+            "error": {
+              "type": "string"
+            },
+            "exported": {
+              "type": "boolean"
+            },
+            "format": {
               "type": "string"
             },
             "guide": {
@@ -14796,11 +16813,50 @@
               ],
               "type": "object"
             },
+            "has_issues": {
+              "type": "boolean"
+            },
             "is_system": {
               "type": "boolean"
             },
+            "issues": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "language_pair": {
+              "type": "object"
+            },
+            "legacy_skipped": {
+              "type": "integer"
+            },
             "limit": {
               "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "omitted_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "output": {
+              "type": "string"
+            },
+            "output_path": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
             },
             "project_id": {
               "type": "string"
@@ -14810,6 +16866,27 @@
             },
             "query": {
               "type": "string"
+            },
+            "recorded_conflicts": {
+              "type": "integer"
+            },
+            "rejected": {
+              "type": "integer"
+            },
+            "rejected_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "replace_requested": {
+              "type": "boolean"
+            },
+            "replaced": {
+              "type": "boolean"
+            },
+            "report_counts": {
+              "type": "object"
             },
             "rules": {
               "items": {
@@ -14821,8 +16898,23 @@
               "const": 1,
               "type": "integer"
             },
+            "sha256": {
+              "type": "string"
+            },
+            "skipped": {
+              "type": "integer"
+            },
+            "skipped_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "source_lang": {
               "type": "string"
+            },
+            "store": {
+              "type": "object"
             },
             "style_guide": {
               "properties": {
@@ -14883,6 +16975,24 @@
             },
             "truncated": {
               "type": "boolean"
+            },
+            "unsupported_fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "warnings": {
+              "items": {
+                "type": [
+                  "string",
+                  "object"
+                ]
+              },
+              "type": "array"
+            },
+            "written": {
+              "type": "integer"
             }
           },
           "required": [
@@ -14890,28 +17000,11 @@
             "command",
             "data_dir",
             "action",
-            "project_id",
-            "project_name",
-            "is_system",
-            "direction",
-            "applicable",
-            "query",
-            "source_lang",
-            "target_lang",
-            "limit",
-            "total",
-            "count",
-            "truncated",
-            "style_guide",
-            "guide",
-            "style_rules",
-            "rules",
-            "style_rule_count",
-            "effective_rules"
+            "project_id"
           ],
           "type": "object"
         },
-        "summary": "只读读取项目风格指南与已确认风格规则"
+        "summary": "读取项目风格指南与已确认风格规则；支持 import 预览/写入与 export 导出 Markdown"
       },
       {
         "arguments": [
@@ -15157,6 +17250,21 @@
     ],
     "data_dir": null,
     "errors": {
+      "batch_busy": {
+        "exit_code": 1,
+        "meaning": "批次正由另一个进程执行；本次未改动记录",
+        "next_command": "folith batch status <编号> --json"
+      },
+      "batch_corrupt": {
+        "exit_code": 2,
+        "meaning": "批次记录无法读取或格式损坏",
+        "next_command": "folith schema batch --json"
+      },
+      "batch_not_found": {
+        "exit_code": 2,
+        "meaning": "批次编号不存在",
+        "next_command": "folith schema batch --json"
+      },
       "command_not_available": {
         "exit_code": 2,
         "meaning": "该子命令在本版本尚未实现",
@@ -15242,6 +17350,11 @@
         "meaning": "隐私模式阻止非本机网络请求",
         "next_command": "folith doctor --json"
       },
+      "project_exists": {
+        "exit_code": 2,
+        "meaning": "同名项目已存在（返回现有项目 ID，不覆盖、不新建）",
+        "next_command": "folith projects list --json"
+      },
       "project_not_found": {
         "exit_code": 2,
         "meaning": "项目 ID 不存在（与项目存在但查询结果为空不同）",
@@ -15251,6 +17364,11 @@
         "exit_code": 2,
         "meaning": "未知的 Bench suite（当前支持 smoke / entity_consistency）",
         "next_command": "folith bench --suite smoke --json"
+      },
+      "usage_cap_reached": {
+        "exit_code": 3,
+        "meaning": "本任务用量已达上限并暂停；调高上限后可续译，已完成译文不重做；调高上限会增加费用，AI Agent 应先征得用户同意",
+        "next_command": "folith resume JOB --json"
       }
     },
     "schema_version": 1
@@ -15632,6 +17750,27 @@
     "usage": {
       "available": true,
       "calls": 2,
+      "caps": {
+        "configured": false,
+        "corrupt": false,
+        "exceeded": false,
+        "max_calls": null,
+        "max_tokens": null,
+        "used": {
+          "calls": 2,
+          "estimated": {
+            "calls": 1,
+            "tokens": 12
+          },
+          "reported": {
+            "calls": 1,
+            "tokens": 120
+          },
+          "tokens": 132
+        },
+        "warned": false,
+        "warning": false
+      },
       "estimated": {
         "calls": 1,
         "completion_tokens": 1,
@@ -15819,6 +17958,27 @@
     "usage": {
       "available": true,
       "calls": 2,
+      "caps": {
+        "configured": false,
+        "corrupt": false,
+        "exceeded": false,
+        "max_calls": null,
+        "max_tokens": null,
+        "used": {
+          "calls": 2,
+          "estimated": {
+            "calls": 1,
+            "tokens": 12
+          },
+          "reported": {
+            "calls": 1,
+            "tokens": 120
+          },
+          "tokens": 132
+        },
+        "warned": false,
+        "warning": false
+      },
       "estimated": {
         "calls": 1,
         "completion_tokens": 1,
@@ -16002,6 +18162,27 @@
   "usage": {
     "available": true,
     "calls": 2,
+    "caps": {
+      "configured": false,
+      "corrupt": false,
+      "exceeded": false,
+      "max_calls": null,
+      "max_tokens": null,
+      "used": {
+        "calls": 2,
+        "estimated": {
+          "calls": 1,
+          "tokens": 12
+        },
+        "reported": {
+          "calls": 1,
+          "tokens": 120
+        },
+        "tokens": 132
+      },
+      "warned": false,
+      "warning": false
+    },
     "command": "usage",
     "data_dir": "<DATA_DIR>",
     "estimated": {
@@ -16229,6 +18410,27 @@
     "usage": {
       "available": false,
       "calls": 0,
+      "caps": {
+        "configured": false,
+        "corrupt": false,
+        "exceeded": false,
+        "max_calls": null,
+        "max_tokens": null,
+        "used": {
+          "calls": 0,
+          "estimated": {
+            "calls": 0,
+            "tokens": null
+          },
+          "reported": {
+            "calls": 0,
+            "tokens": null
+          },
+          "tokens": 0
+        },
+        "warned": false,
+        "warning": false
+      },
       "estimated": {
         "calls": 0,
         "completion_tokens": null,

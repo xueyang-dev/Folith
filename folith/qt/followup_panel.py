@@ -420,7 +420,7 @@ class FollowupPanel(QWidget):
         self.blocking_card.setVisible(self._blocking > 0)
         if self._blocking <= 0:
             return
-        text = i18n.tr('交付门禁还有 {v0} 个必须处理的问题，处理完才能冻结交付。',
+        text = i18n.tr('交付门禁还有 {v0} 个必须处理的问题，处理完才能交付。',
                        v0=self._blocking)
         if self._blocking_anchor is not None:
             text += " " + i18n.tr('第一处位于第 {v0} 段。', v0=self._blocking_anchor + 1)

@@ -5,7 +5,7 @@ docs/qt-beta/acceptance-feedback-2026-10-14.md §1, §6, §11, D3.
 from __future__ import annotations
 
 import os
-
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -179,9 +179,10 @@ def test_every_workbench_tool_button_has_a_designed_style(app):
     「字数统计…」就是这样）。Qt 自己的内部按钮（输入框清除、页签滚动）除外。"""
     from PySide6.QtWidgets import QLineEdit, QTabBar, QToolButton
 
-    # `segmentMore` 是 #765 新增的 objectName，样式在 QSS 的 QToolButton#segmentMore
-    # 里（control-bg + border-hairline），和另外三个一样算"有设计"。
-    styled = {"roundButton", "toolbarButton", "issueToggle", "segmentMore"}
+    # 每个 objectName 在 QSS 里都要真的有自己的规则，名单不能只是写在这里。
+    from folith.qt import style
+
+    styled = set(re.findall(r"QToolButton#(\w+)", style.build_qss("light")))
     bench = views.WorkbenchView()
     bench.resize(1400, 900)
     bench.show()

@@ -111,3 +111,91 @@ def test_dialog_accept_selected_uses_edited_target(
     assert entry["preferred"] == "修补区"
     dialog.close()
     dialog.deleteLater()
+
+
+def test_dialog_localizes_categories_and_rename_buttons(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+    from folith.qt import i18n
+
+    job_id = _make_job(tmp_path, monkeypatch, job_id="qtbookbible27303")
+    state = core.load_job_state(job_id)
+    state["entity_registry"] = [{
+        "id": "ent-open", "source_form": "Undershaft", "preferred_target": "安德沙夫特",
+        "status": "human_accepted", "provenance": "human_accepted", "entity_type": "person",
+    }]
+    core.save_job_state(job_id, state)
+    previous = i18n.language()
+    try:
+        i18n.set_language("en")
+        dialog = BookBibleDialog(adapter.book_bible_view(job_id), job_id=job_id)
+        items = _items(dialog)
+        assert items["bad patch"].text(2) == i18n.tr("术语") == "Terms"
+        assert items["Undershaft"].text(2) == i18n.tr("人物") == "Character"
+        assert items["bad patch"].text(2) != "term"
+
+        i18n.set_language("zh-CN")
+        captured = []
+        monkeypatch.setattr(
+            QInputDialog, "exec",
+            lambda self: captured.append((self.okButtonText(),
+                                          self.cancelButtonText())) or 0)
+        dialog.tree.setCurrentItem(items["bad patch"])
+        dialog._edit_selected_target()
+        assert captured == [("确定", "取消")]
+        assert "Cancel" not in captured[0] and "OK" not in captured[0]
+        dialog.close()
+        dialog.deleteLater()
+    finally:
+        i18n.set_language(previous)
+
+
+def test_all_book_bible_categories_localize_without_changing_the_stored_value(qapp):
+    from folith.qt import i18n
+    from folith.qt.book_bible_dialog import _CATEGORY_KEYS, _display_category
+
+    previous = i18n.language()
+    try:
+        for code in ("zh-CN", "en", "es", "fr", "ru"):
+            i18n.set_language(code)
+            for raw, key in _CATEGORY_KEYS.items():
+                assert _display_category({"category": raw}) == i18n.tr(key)
+            assert _display_category({"category": "other_proper"}) == i18n.tr("专名")
+            assert _display_category({"entity_type": "person"}) == i18n.tr("人物")
+        i18n.set_language("en")
+        entry = {"category": "person", "source": "Undershaft"}
+        assert _display_category(entry) == "Character"
+        assert entry["category"] == "person"
+    finally:
+        i18n.set_language(previous)
+
+
+def test_rename_dialog_renders_localized_buttons(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog, QPushButton
+    from folith.qt import i18n
+
+    job_id = _make_job(tmp_path, monkeypatch, job_id="qtbookbible27304")
+    captured = []
+
+    def show_and_capture(self):
+        self.show()
+        qapp.processEvents()
+        captured.append([button.text() for button in self.findChildren(QPushButton)])
+        self.close()
+        return 0
+
+    monkeypatch.setattr(QInputDialog, "exec", show_and_capture)
+    previous = i18n.language()
+    try:
+        for code in ("zh-CN", "en", "es", "fr", "ru"):
+            i18n.set_language(code)
+            dialog = BookBibleDialog(adapter.book_bible_view(job_id), job_id=job_id)
+            dialog.tree.setCurrentItem(_items(dialog)["bad patch"])
+            captured.clear()
+            dialog._edit_selected_target()
+            assert set(captured[0]) == {i18n.tr("确定"), i18n.tr("取消")}
+            if code == "zh-CN":
+                assert "OK" not in captured[0] and "Cancel" not in captured[0]
+            dialog.close()
+            dialog.deleteLater()
+    finally:
+        i18n.set_language(previous)

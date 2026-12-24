@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 
 _SPEC = importlib.util.spec_from_file_location(
@@ -301,3 +303,13 @@ def test_terminology_changes_always_run_the_retrospective_consistency_tests():
     """#1125 改了术语屈折匹配却没跑回溯一致性测试，main 上留下 2 个失败。"""
     result = ci_changes.classify(["folith/terminology.py"])
     assert "retrospective" in result["tests"].split(",")
+
+
+@pytest.mark.parametrize("source, tests", [
+    ("folith/application/batch.py", {"batch_run_test.py"}),
+    ("folith/usage_caps.py", {"usage_caps_test.py", "cli_usage_caps_test.py"}),
+])
+def test_batch_and_usage_cap_changes_run_their_tests_on_windows(source, tests):
+    result = ci_changes.classify([source])
+    assert result["risk"] == "true"
+    assert tests <= set(result["risk_tests"].split(","))
