@@ -968,7 +968,10 @@ def auto_freeze_core_glossary(
             continue
         source = str(e.get("source") or "").strip()
         preferred = str(e.get("preferred") or e.get("target") or "").strip()
-        if _script_leak.target_off_script(source, preferred, state_target_lang(state)):
+        if (e.get("source_status") == "auto"
+                and str(e.get("id") or "") not in protected_ids
+                and _script_leak.target_off_script(
+                    source, preferred, state_target_lang(state))):
             # 译名文字不属于目标语言：不锁定、不注入，留待人工确认。
             e["source_status"] = "unapproved"
             continue

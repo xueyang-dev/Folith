@@ -238,12 +238,16 @@ def leaked_scripts(source: str, target: str, target_lang: str) -> dict:
 
 
 def target_off_script(source: str, translation: str, target_lang: str) -> bool:
-    """Whether a term translation uses a script neither side accounts for.
+    """Whether a term translation is written in another language's script.
 
-    Scripts of the target language and of the source term are fine (so ``BERT``
-    stays ``BERT`` in a Chinese book).  An unknown target language is not judged.
+    Only scripts some registered language is written in count: Greek letters,
+    ``µ`` or ``Ω`` are notation in scholarly text, not a wrong language.  Scripts
+    of the target and of the source term are fine, and an unknown target language
+    is not judged.
     """
     allowed = allowed_scripts(target_lang)
     if allowed is None:
         return False
-    return bool(set(script_counts(translation)) - allowed - set(script_counts(source)))
+    registered = frozenset().union(*_SCRIPTS_BY_KEY.values())
+    foreign = set(script_counts(translation)) & registered
+    return bool(foreign - allowed - set(script_counts(source)))

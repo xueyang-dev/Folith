@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
-from folith import terminology  # noqa: E402
+from folith import script_leak, terminology  # noqa: E402
+from folith.glossary_human_edits import (  # noqa: E402
+    HUMAN_GLOSSARY_ACTION_NAMES, human_modified_glossary_ids)
 from folith.engine import glossary_ops  # noqa: E402
 
 PARAS = [f"Mr Fogg and the BERT model left London, part {i}." for i in range(4)]
@@ -85,3 +87,41 @@ def test_prompt_example_follows_the_target_language():
     for language in ("English", "日语", "俄语"):
         prompt = terminology._extract_system_prompt(language, 3)
         assert "中文专业译名" not in prompt and f"<{language} 译名 1>" in prompt
+
+
+@pytest.mark.parametrize("language, source, target", [
+    ("简体中文", "beta particle", "β粒子"),
+    ("简体中文", "gamma ray", "γ射线"),
+    ("简体中文", "alpha helix", "α螺旋"),
+    ("简体中文", "pi", "π"),
+    ("简体中文", "micrometre", "µm"),
+    ("简体中文", "ohm", "Ω"),
+    ("简体中文", "Omega-3", "ω-3脂肪酸"),
+    ("俄语", "alpha decay", "α-распад"),
+    ("English", "beta particle", "β particle"),
+])
+def test_greek_and_unit_notation_is_not_a_foreign_language(language, source, target):
+    assert not script_leak.target_off_script(source, target, language)
+
+
+@pytest.mark.parametrize("target", ["福克", "Mr. 福克"])
+def test_chinese_name_in_an_english_book_is_still_caught(target):
+    assert script_leak.target_off_script("Mr Fogg", target, "English")
+
+
+def test_imported_entry_without_a_status_column_is_not_touched(tmp_path, monkeypatch):
+    state = _state(tmp_path, monkeypatch, "English")
+    imported = _auto("Mr Fogg", "福克")
+    imported.pop("source_status")
+    picked = glossary_ops.auto_freeze_core_glossary("job", state, [imported], PARAS)
+    assert picked[0].get("source_status") != "unapproved"
+
+
+def test_auto_term_edited_by_the_user_is_not_touched(tmp_path, monkeypatch):
+    state = _state(tmp_path, monkeypatch, "English")
+    state["human_actions"] = [{
+        "action": sorted(HUMAN_GLOSSARY_ACTION_NAMES)[0],
+        "finding_id": "glossary:Mr Fogg", "actor": "user"}]
+    assert "Mr Fogg" in human_modified_glossary_ids(state)
+    status, block = _freeze(state, _auto("Mr Fogg", "福克"))
+    assert status["Mr Fogg"] == "locked" and "福克" in block
