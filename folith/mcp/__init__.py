@@ -1,4 +1,4 @@
-"""Folith MCP stdio server: protocol core and registered read tools."""
+"""Folith MCP stdio server: protocol core and registered tools."""
 from .protocol import PROTOCOL_VERSION
 from .server import MCPServer, main, serve, serve_stdio
 

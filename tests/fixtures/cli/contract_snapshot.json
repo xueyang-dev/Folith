@@ -2180,6 +2180,40 @@
       {
         "arguments": [
           {
+            "description": "serve：在 stdin/stdout 上启动 AI Agent 访问服务（MCP，stdio）",
+            "name": "ACTION",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "缺子命令/未知子命令时按统一 JSON 错误格式输出到 stdout；进入 mcp serve 后 stdout 仍只输出 MCP 协议消息",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（与 CLI 解析同一目录；不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有协议消息",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "mcp",
+        "result_schema": {
+          "description": "mcp serve 不输出 CLI 成功结果：stdout 逐行是 MCP JSON-RPC 消息；缺子命令或未知子命令的 --json 错误按统一错误对象输出。",
+          "type": "object"
+        },
+        "summary": "启动 AI Agent 访问服务（MCP，stdio）：folith mcp serve（访问默认关闭，能做什么由设置决定）"
+      },
+      {
+        "arguments": [
+          {
             "description": "只列出运行/任务状态等于该值的任务",
             "name": "--status",
             "required": false,
