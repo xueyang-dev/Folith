@@ -492,8 +492,9 @@ def wide(*args, **kwargs):
     font = QFont(plain(*args, **kwargs))
     font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 130)
     return font
-# 只在 macOS 上模拟更宽的字形；Linux/Windows 的真实字体本来就宽，再加宽是双倍。
-if sys.platform == "darwin":
+# 130% 字距只为在 macOS/Windows 上模拟更宽的字体；Linux 字体本来就宽，
+# 再加宽等于加宽两次（801 高度受屏幕限制，补高也救不回来）。
+if not sys.platform.startswith("linux"):
     style.font_for = wide
 app.setFont(style.font_for("light"))
 style.apply_theme(app, "light")
