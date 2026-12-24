@@ -385,3 +385,50 @@ def test_delivery_blocking_family_keys_exist_and_stay_untranslated_free_text():
         i18n.set_language(code)
         free_text = "模型自由文本：这一段读起来别扭"
         assert i18n.tr_dynamic(free_text) == free_text, f"{code}: 模型文本被改写了"
+
+
+#: 引擎写进任务数据的中文句子：数据不改，显示时必须能译出来。
+_ENGINE_SENTENCES = (
+    ("冻结术语表已变更，本段需要重新确认", ()),
+    ("冻结术语表已变更（当前 v3），本段需复核或重译", ()),
+    ("冻结术语表已从当前版本变更为 v3，本段原有译文可能不再符合最新术语规则。", ()),
+    ("术语「fog」译名已变更，本段需要重新确认", ("fog",)),
+    ("冻结术语表已更新：术语「fog」的首选译名由「a」改为「b」，但本段译文仍可能使用旧译名或尚未采用新译名，需要确认或重译。", ("fog",)),
+    ("术语「fog」译名已变更：a -> b", ("fog",)),
+    ("术语「fog」已变更，本段需要重新确认", ("fog",)),
+    ("术语「fog」已变更（当前 v3），本段需复核或重译", ("fog",)),
+    ("冻结术语表已更新：术语「fog」已变更为「b」，本段原有译文可能不再符合最新术语规则。", ("fog",)),
+    ("用最新首选译名核对或重译本段，再运行审校；确认无误后解除阻断。", ()),
+    ("AI 候选译名与锁定术语「fog」不一致", ("fog",)),
+    ("AI 抽取候选为「a」，当前锁定首选译名为「b」。", ("a", "b")),
+    ("AI 候选「a」与锁定译名「b」不一致", ("a", "b")),
+    ("保留已确认译名或核对证据后修改术语；不会自动覆盖。", ()),
+    ("译文遗漏数字「42」", ("42",)),
+    ("原文中的数字「42」在当前译文中找不到（出现 1 次）。数字、页码、金额或引用的改动会直接改变事实含义。", ("42",)),
+    ("核对原文数字并在译文中补回；若数字确实应随语境变化，请人工确认后忽略本提示。", ()),
+    ("已更新 3 个术语", ("3",)),
+    ("已更新 3 个术语，术语版本 v2", ("3", "2")),
+    ("已更新术语并生成新的术语版本，术语版本已更新为 v2", ("2",)),
+    ("桌面端人工确认", ()),
+    ("未分类（不注入项目记忆）", ()),
+)
+
+
+@pytest.mark.parametrize("code", [c for c in LANGUAGES if c != "zh-CN"])
+def test_engine_written_sentences_are_translated_when_shown(code):
+    i18n.set_language(code)
+    for sentence, kept in _ENGINE_SENTENCES:
+        shown = i18n.tr_dynamic(sentence)
+        assert not any("一" <= ch <= "鿿" for ch in shown), (sentence, shown)
+        assert all(value in shown for value in kept), (sentence, shown)
+
+
+def test_the_engine_still_writes_those_sentences():
+    """措辞改了而目录没跟上时，这里先红。"""
+    source = "".join(
+        (ROOT / "folith" / name).read_text(encoding="utf-8")
+        for name in ("engine/glossary_ops.py", "engine/glossary_checks.py",
+                     "application/workspace.py"))
+    for fragment in ("冻结术语表已变更，本段需要重新确认", "AI 候选译名与锁定术语",
+                     "译文遗漏数字", "核对原文数字并在译文中补回", "桌面端人工确认"):
+        assert fragment in source

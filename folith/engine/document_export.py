@@ -7,6 +7,7 @@ name defined here.  Anything still owned by ``core`` is read late-bound through
 
 import io
 import re
+from folith.delivery_labels import labels as _labels, language_key
 from folith.lazy_imports import LazyAttribute, LazyModule
 from folith.textual import text_direction
 from folith import verbatim_blocks as _verbatim
@@ -286,7 +287,7 @@ def translations_to_word(pairs, target_lang=None, *, state=None):
         pairs = _verbatim.delivery_pairs(state) or list(pairs or [])
     doc = Document()
     _apply_doc_fonts(doc)
-    doc.add_heading("译文", 0)
+    doc.add_heading(_labels(target_lang)["translation"], 0)
     for pair in pairs or []:
         _apply_paragraph_direction(
             doc.add_paragraph(str(pair.get("target") or "")), target_lang)
@@ -430,7 +431,7 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
 
     doc = Document()
     _apply_doc_fonts(doc)
-    doc.add_heading("译文", 0)
+    doc.add_heading(_labels(state.get("target_lang"))["translation"], 0)
     section = doc.sections[0]
     max_width = section.page_width - section.left_margin - section.right_margin
     max_height = section.page_height - section.top_margin - section.bottom_margin
@@ -527,7 +528,7 @@ def translations_to_pdf(pairs, target_lang=None):
         'style="text-align: start">'
         f'{html_escape(str(pair.get("target") or ""))}</p>'
         for pair in pairs or [])
-    html = f'<article><h1>译文</h1>{paragraphs}</article>'
+    html = f'<article><h1>{_labels(target_lang)["translation"]}</h1>{paragraphs}</article>'
     css = (
         "@page { size: A4; } "
         "body { font-family: sans-serif; font-size: 11pt; line-height: 1.65; "
@@ -702,8 +703,9 @@ def pairs_to_word(pairs, annotations=None, colors=None, *, source_lang=None, tar
     _apply_doc_fonts(doc)
     table = doc.add_table(rows=1, cols=2)
     table.style = 'Table Grid'
-    table.rows[0].cells[0].text = "原文"
-    table.rows[0].cells[1].text = "译文"
+    words = _labels(target_lang)
+    table.rows[0].cells[0].text = words["source"]
+    table.rows[0].cells[1].text = words["target"]
     annot = _c._clean_annotations(
         _verbatim.shift_annotations(annotations, pairs), pairs) if annotations else {}
     for i, pair in enumerate(pairs):
@@ -724,9 +726,12 @@ def pairs_to_word(pairs, annotations=None, colors=None, *, source_lang=None, tar
     # 图例（放表格后，避免挤占首行）
     p_legend = doc.add_paragraph()
     legend_parts = [
-        f"{_c.ANNOTATION_LABELS[k]}（#{palette.get(k, _c.ANNOTATION_COLORS[k])}）"
+        f"{words[k]}（#{palette.get(k, _c.ANNOTATION_COLORS[k])}）"
+        if language_key(target_lang) in ("zh", "ja") else
+        f"{words[k]} (#{palette.get(k, _c.ANNOTATION_COLORS[k])})"
         for k in ("rare", "domain", "hard")]
-    run = p_legend.add_run("图例：" + "；".join(legend_parts) + "。")
+    run = p_legend.add_run(
+        words["legend"] + words["joiner"].join(legend_parts) + words["end"])
     _apply_run_fonts(run)
     out = io.BytesIO()
     doc.save(out)
