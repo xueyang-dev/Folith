@@ -231,13 +231,17 @@ def import_document(
                 state["source_lang"] = (
                     _source_languages.match(explicit_source) or explicit_source)
                 state["source_lang_source"] = "explicit"
+        # A new task stores its source first: state.json without source.bin
+        # (death between the two) could never be started again.
+        if created:
+            core.save_source(selected_job_id, data)
         core.save_job_state(selected_job_id, state)
         if not created:
             # A re-import may replace the source bytes; the persisted outline
             # belongs to the previous source (#186).
             from folith import outline_anchor
             outline_anchor.delete_outline_sidecar(selected_job_id)
-        core.save_source(selected_job_id, data)
+            core.save_source(selected_job_id, data)
 
     if created and isinstance(state.get("usage_caps"), dict):
         from folith import usage_caps  # noqa: PLC0415

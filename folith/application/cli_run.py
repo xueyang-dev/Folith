@@ -1001,6 +1001,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         if _busy(job_id, resolved):
             raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                         hint="等待当前运行结束。", next_command=status_command(job_id, resolved))
+    if reused:
+        restore_missing_source(job_id, data)
     if page_scope:
         _record_page_range(core, job_id, page_scope)
     _apply_usage_caps(job_id, max_calls, max_tokens, resolved)
@@ -1020,11 +1022,33 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                  resolution=resolution)
 
 
+def restore_missing_source(job_id: str, data: bytes) -> bool:
+    """Give a half-imported task its source back.
+
+    An interrupted import could leave state.json without source.bin.  Only
+    bytes that resolve to this very task are accepted.
+    """
+    core = _core()
+    with core.job_state_mutation_lock(job_id):
+        state = core.load_job_state(job_id)
+        if (not state or state.get("p1_done") or state.get("source_paras")
+                or core.load_source(job_id)):
+            return False
+        if job_id not in {core.resolve_task_id(
+                data, project_id=state.get("project_id"),
+                target_lang=state.get("target_lang"), source_lang=source_lang)
+                for source_lang in (None, state.get("source_lang"))}:
+            return False
+        core.save_source(job_id, data)
+    return True
+
+
 def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
                reviewer_connection: Optional[str] = None,
                auxiliary_connection: Optional[str] = None,
                vision_connection: Optional[str] = None,
                max_calls: Any = None, max_tokens: Any = None, max_usd: Any = None,
+               source_bytes: Optional[bytes] = None,
                on_started: Optional[Callable[[str, bool], None]] = None,
                on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
@@ -1075,6 +1099,8 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
                     exit_code=3,
                     next_command=doctor_command(resolved))
     _apply_usage_caps(job_id, max_calls, max_tokens, resolved)
+    if source_bytes:
+        restore_missing_source(job_id, source_bytes)
     if paused_live:
         try:
             continued = continue_job_command(job_id, sources)

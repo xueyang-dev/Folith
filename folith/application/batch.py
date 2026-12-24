@@ -1399,6 +1399,16 @@ def _export_and_complete(record: Dict[str, Any], item: Dict[str, Any],
     return finish("continue")
 
 
+def _recorded_source(item: Mapping[str, Any]) -> Optional[bytes]:
+    """The item's original file, only while it is still what the batch planned."""
+    try:
+        data = Path(str(item.get("path") or "")).read_bytes()
+    except OSError:
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    return data if digest == item.get("content_sha256") else None
+
+
 def _process_item(record: Dict[str, Any], item: Dict[str, Any],
                   data_dir: Path, mode: str = "run",
                   explicit_book_caps: bool = False,
@@ -1513,6 +1523,7 @@ def _process_item(record: Dict[str, Any], item: Dict[str, Any],
                 vision_connection=config.get("vision_connection"),
                 max_calls=apply_calls,
                 max_tokens=apply_tokens,
+                source_bytes=_recorded_source(item),
             )
         else:
             result = cli_run.run_job(

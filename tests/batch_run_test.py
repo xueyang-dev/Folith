@@ -1571,3 +1571,98 @@ def test_single_export_still_returns_at_once_when_locked(tmp_path):
         holder.join(timeout=10)
     assert raised.value.code == "lock_timeout"
     assert time.monotonic() - started < 3.0
+
+
+# Exit the process right after the Nth file write inside one task's folder: the
+# same place every time, on every platform.
+_DIE_AFTER_WRITE = """
+import os, sys
+job_id, limit = sys.argv[1], int(sys.argv[2])
+real, seen = os.replace, []
+def replace(src, dst, *args, **kwargs):
+    real(src, dst, *args, **kwargs)
+    if os.path.basename(os.path.dirname(os.fspath(dst))) == job_id:
+        seen.append(dst)
+        if len(seen) == limit:
+            os._exit(9)
+os.replace = replace
+from folith.cli.entry import main
+sys.exit(main(sys.argv[3:]))
+"""
+
+
+def _batch_killed_during_import(tmp_path: Path, url: str, write: int):
+    data_dir = tmp_path / "data"
+    books = tmp_path / "books"
+    _write_provider(data_dir, url)
+    book = _write(books / "half.txt", "Half imported unique sentence.\n")
+    job_id = core.resolve_task_id(
+        book.read_bytes(), project_id=None, target_lang="English")
+    killed = subprocess.run(
+        [sys.executable, "-c", _DIE_AFTER_WRITE, job_id, str(write),
+         "batch", "run", str(books), "--target", "English", "--preset", "fast",
+         "--connection", "stub", "--output", str(tmp_path / "out"), "--json",
+         "--data-dir", str(data_dir)],
+        cwd=str(ROOT), env=_env(data_dir), capture_output=True, text=True,
+        encoding="utf-8", timeout=120.0, check=False)
+    assert killed.returncode == 9, (killed.stdout, killed.stderr)
+    batch_id = next((data_dir / "batches").glob("*.json")).stem
+    return data_dir, book, job_id, batch_id
+
+
+def _resume_batch(data_dir: Path, batch_id: str):
+    result = _run_cli(
+        ["batch", "resume", batch_id, "--json", "--data-dir", str(data_dir)],
+        data_dir)
+    return result.returncode, _json(result)["items"][0]
+
+
+@pytest.mark.parametrize("write", [1, 2])
+def test_batch_resume_after_death_during_import(tmp_path, write):
+    with _gateway(tmp_path) as (url, _log_path):
+        data_dir, _book, _job_id, batch_id = _batch_killed_during_import(
+            tmp_path, url, write)
+        code, item = _resume_batch(data_dir, batch_id)
+    assert code == 0 and item["status"] == "completed", item.get("error")
+
+
+def _make_half_imported(data_dir: Path, job_id: str) -> Path:
+    """The state an interrupted import of an earlier version left behind."""
+    source = data_dir / job_id / "source.bin"
+    assert (data_dir / job_id / "state.json").exists()
+    source.unlink()
+    return source
+
+
+@pytest.mark.parametrize("command", ["batch resume", "run"])
+def test_half_imported_task_gets_its_source_back(tmp_path, command):
+    with _gateway(tmp_path) as (url, _log_path):
+        data_dir, book, job_id, batch_id = _batch_killed_during_import(
+            tmp_path, url, 2)
+        source = _make_half_imported(data_dir, job_id)
+        if command == "run":
+            result = _run_cli(
+                ["run", str(book), "--target", "English", "--preset", "fast",
+                 "--connection", "stub", "--json", "--data-dir", str(data_dir)],
+                data_dir)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+        else:
+            code, item = _resume_batch(data_dir, batch_id)
+            assert code == 0, item.get("error")
+    assert source.read_bytes() == book.read_bytes()
+
+
+def test_half_imported_task_refuses_a_changed_source(tmp_path):
+    with _gateway(tmp_path) as (url, log_path):
+        data_dir, book, job_id, batch_id = _batch_killed_during_import(
+            tmp_path, url, 2)
+        source = _make_half_imported(data_dir, job_id)
+        _write(book, "A different book saved over the old one.\n")
+        requests = _request_count(log_path)
+        code, item = _resume_batch(data_dir, batch_id)
+        assert _request_count(log_path) == requests
+    assert code == 6 and item["error"]["code"] == "execution_failed"
+    assert not source.exists()
+    core.OUTPUT_DIR = data_dir
+    assert cli_run.restore_missing_source(job_id, book.read_bytes()) is False
+    assert not source.exists()
