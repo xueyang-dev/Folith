@@ -11,8 +11,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import pytest  # noqa: E402
+
 import core  # noqa: E402
-from folith import concept_cards as cc  # noqa: E402
+from folith import concept_cards as cc, state_migration  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
     "folith._concept_cards_v091", ROOT / "tests/fixtures/concept_cards_v091.py")
@@ -94,3 +96,38 @@ def test_cleared_fields_stay_cleared_and_old_tasks_get_no_backup(tmp_path, monke
     plain = core.new_job_state("b.txt")
     core.save_job_state("plain", plain)
     assert "concept_decisions_backup" not in core.load_job_state("plain")
+
+
+def _stripped_card():
+    return {"member_keys": ["bank"], "preferred_target": "", "keep_variants": True,
+            "exceptions": [], "decided_at": "t1", "note": ""}
+
+
+def _copy(**fields):
+    return {"cards": {"x": {"member_keys": ["bank"], "decided_at": "t1", **fields}}}
+
+
+@pytest.mark.parametrize("backup", [
+    "junk", {"cards": ["a"]}, {"cards": {"x": "junk"}},
+    {"cards": {"x": {"member_keys": 3, "decided_at": "t1"}}},
+    {"cards": {"x": {"member_keys": [["bank"]], "decided_at": "t1"}}},
+    _copy(contextual_variants="junk"), _copy(contextual_variants=[None]),
+    _copy(rejected_alternatives=7, related_terms=5, evidence_anchors=9,
+          scope_note=["a"], status={"a": 1}),
+    _copy(contextual_variants=[{"target": "银行", "context_cues": 4,
+                                "evidence_segments": 2}]),
+])
+def test_damaged_backup_never_breaks_loading(backup):
+    state = state_migration.migrate_state({
+        "concept_decisions": {"cards": {"x": _stripped_card()}},
+        "concept_decisions_backup": backup})
+    decisions = state["concept_decisions"]
+    assert cc.normalize_concept_decisions(decisions) == decisions
+
+
+def test_restored_fields_are_new_objects():
+    backup = _copy(related_terms=["shore"])
+    decisions = cc.restore_decisions_from_backup(
+        cc.normalize_concept_decisions({"cards": {"x": _stripped_card()}}), backup)
+    decisions["cards"]["x"]["related_terms"].append("edge")
+    assert backup["cards"]["x"]["related_terms"] == ["shore"]

@@ -270,13 +270,26 @@ _BACKUP_FIELDS = ("contextual_variants", "rejected_alternatives", "related_terms
                   "scope_note", "evidence_anchors", "status")
 
 
+def _normalized_backup(backup: Any) -> List[Dict[str, Any]]:
+    """副本按决策同一套规则归一化；读不懂的条目丢掉，绝不让任务打不开。"""
+    cards = backup.get("cards") if isinstance(backup, dict) else None
+    usable = {}
+    for key, entry in (cards if isinstance(cards, dict) else {}).items():
+        members = entry.get("member_keys") if isinstance(entry, dict) else None
+        if not isinstance(members, list) or not all(isinstance(m, str) for m in members):
+            continue
+        usable[key] = {name: entry[name]
+                       for name in ("member_keys", "decided_at", *_BACKUP_FIELDS)
+                       if name in entry}
+    return list(normalize_concept_decisions({"cards": usable})["cards"].values())
+
+
 def restore_decisions_from_backup(decisions: Dict[str, Any], backup: Any) -> Dict[str, Any]:
     """按 ``decided_at`` 补回旧版本丢掉的字段；旧版里做过的新决定保持原样。"""
-    saved = backup.get("cards") if isinstance(backup, dict) else None
-    for copy in (saved or {}).values():
-        if not isinstance(copy, dict) or not copy.get("decided_at"):
+    for copy in _normalized_backup(backup):
+        if not copy["decided_at"]:
             continue
-        members = set(copy.get("member_keys") or [])
+        members = set(copy["member_keys"])
         for card in decisions["cards"].values():
             # 旧版拆分卡片会换卡片 ID、成员变少，decided_at 不变。
             if card["decided_at"] != copy["decided_at"] \
