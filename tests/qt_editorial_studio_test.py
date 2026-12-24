@@ -1478,13 +1478,56 @@ def test_inspector_titles_fit_all_roles_in_every_locale_at_1440_and_924(
                 room = label.width()
                 assert room > 0
                 metrics = QFontMetrics(label.font())
-                text_width = metrics.horizontalAdvance(label.fullText())
-                assert metrics.elidedText(
-                    label.fullText(), Qt.TextElideMode.ElideRight, room
-                ) == label.fullText(), (code, width, seat_id, label.fullText(), room)
-                assert text_width / room <= 0.80, (
-                    code, width, seat_id, label.fullText(), text_width, room,
-                    text_width / room)
+                lines = label.text().splitlines()
+                assert 1 <= len(lines) <= 2, (code, width, seat_id, label.fullText())
+                assert " ".join(lines) == label.fullText(), (
+                    code, width, seat_id, label.fullText(), lines)
+                if len(lines) == 1:
+                    text_width = metrics.horizontalAdvance(label.fullText())
+                    assert metrics.elidedText(
+                        label.fullText(), Qt.TextElideMode.ElideRight, room
+                    ) == label.fullText(), (code, width, seat_id, label.fullText(), room)
+                    assert text_width / room <= 0.80, (
+                        code, width, seat_id, label.fullText(), text_width, room,
+                        text_width / room)
+                else:
+                    for line in lines:
+                        line_width = metrics.horizontalAdvance(line)
+                        assert metrics.elidedText(
+                            line, Qt.TextElideMode.ElideRight, room
+                        ) == line, (code, width, seat_id, line, room)
+                        assert line_width <= room, (
+                            code, width, seat_id, line, line_width, room)
+    finally:
+        i18n.set_language(previous)
+
+
+def test_english_reviewer_seats_keep_full_labels_at_1440(client):
+    from folith.qt import i18n
+
+    previous = i18n.language()
+    try:
+        i18n.set_language("en")
+        b = _open(
+            client,
+            batch_plan={"concurrency": 2, "review_overlap_in_flight_cap": 2},
+            translation_core_review_required=True,
+        )
+        window, app = client["window"], client["app"]
+        _quiesce_poll(window, app)
+        _apply_runtime_translation(b, in_flight=(1,))
+        window.resize(1440, 900)
+        app.processEvents()
+        QTest.qWait(80)
+        app.processEvents()
+        inspector = b.studio.inspector
+        assert inspector.width() <= 328
+        stage = b.studio.stage
+        for seat_id, expected in (("review-0", "Reviewer 1"),
+                                  ("review-1", "Reviewer 2")):
+            seat = stage._seats[seat_id]
+            assert seat.state.title == expected
+            assert seat._pill_text == expected, (seat_id, seat._pill_text)
     finally:
         i18n.set_language(previous)
 

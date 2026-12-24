@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QPointF, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
-    QBoxLayout, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget,
+    QBoxLayout, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from folith import privacy_mode
@@ -24,6 +24,65 @@ class _Portrait(QWidget):
                            action=self.action)
             with QPainter(self) as painter:
                 painter.drawPixmap(QPointF((self.width() - pix.deviceIndependentSize().width()) / 2, 0), pix)
+
+
+class _TitleLabel(QLabel):
+    """Inspector title that shows either one full line or two complete lines."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._full_text = ""
+        self._lines: tuple[str, ...] = ()
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+
+    def fullText(self) -> str:  # noqa: N802 - Qt 命名
+        return self._full_text
+
+    def setText(self, value: str) -> None:  # noqa: N802 - Qt 命名
+        text = str(value or "")
+        self._full_text = text
+        self._lines = ()
+        self.setToolTip(text)
+        self._render()
+
+    def set_lines(self, lines: tuple[str, ...]) -> None:
+        lines = tuple(lines)
+        if lines == self._lines:
+            return
+        self._lines = lines
+        self._render()
+
+    def _render(self) -> None:
+        text = "\n".join(self._lines) if self._lines else self._full_text
+        super().setText(text)
+
+
+def _wrap_title(text: str, metrics, room: int) -> tuple[str, ...]:
+    """Split a title into at most two complete lines that each fit in ``room``."""
+    if "\n" in text:
+        return tuple(text.splitlines()[:2])
+    words = text.split()
+    best = None
+    for index in range(1, len(words)):
+        first = " ".join(words[:index])
+        second = " ".join(words[index:])
+        widths = (metrics.horizontalAdvance(first), metrics.horizontalAdvance(second))
+        if max(widths) <= room and (best is None or max(widths) < best[0]):
+            best = (max(widths), (first, second))
+    if best is not None:
+        return best[1]
+    best = None
+    for index in range(1, len(text)):
+        first, second = text[:index].rstrip(), text[index:].lstrip()
+        if not first or not second:
+            continue
+        widths = (metrics.horizontalAdvance(first), metrics.horizontalAdvance(second))
+        if max(widths) <= room and (best is None or max(widths) < best[0]):
+            best = (max(widths), (first, second))
+    if best is not None:
+        return best[1]
+    return (text,)
 
 
 class LiveInspector(style.Surface):
@@ -46,7 +105,7 @@ class LiveInspector(style.Surface):
         self.header.setVerticalSpacing(5)
         self.avatar = _Portrait()
         self.avatar.setFixedSize(52, 46)
-        self.title = style.set_text_role(style.ElideLabel(), "card-title")
+        self.title = style.set_text_role(_TitleLabel(), "card-title")
         self.status_chip = style.Chip()
         self.status_chip.setMaximumWidth(158)
         self.scope = style.set_text_role(style.ElideLabel(), "label")
@@ -119,8 +178,8 @@ class LiveInspector(style.Surface):
         grid.setColumnStretch(2, 2 if narrow else 0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed if narrow
                            else QSizePolicy.Policy.Expanding)
-        self.setMinimumWidth(0 if narrow else 400)
-        self.setMaximumWidth(16777215 if narrow else 420)
+        self.setMinimumWidth(0 if narrow else 312)
+        self.setMaximumWidth(16777215 if narrow else 328)
         self.setMinimumHeight(178 if narrow else 0)
         self.setMaximumHeight(178 if narrow else 16777215)
         if narrow:
@@ -164,12 +223,21 @@ class LiveInspector(style.Surface):
         chip = min(self.status_chip.maximumWidth(),
                    self.status_chip.sizeHint().width())
         single_room = inner - avatar - 2 * gap - chip
-        text_room = self.title.fontMetrics().horizontalAdvance(
-            self.title.fullText())
+        metrics = self.title.fontMetrics()
+        text_room = metrics.horizontalAdvance(self.title.fullText())
         # Keep the same 80% comfort margin the narrow layout tests require so
         # a slightly wider Linux fallback font still fits without eliding.
         required = int(text_room / 0.80) + 1
-        self._apply_header_layout(single_room < required)
+        wrapped = single_room < required
+        self._apply_header_layout(wrapped)
+        if not wrapped:
+            self.title.set_lines(())
+            return
+        title_room = inner - avatar - gap
+        if title_room <= 0 or text_room / title_room <= 0.80:
+            self.title.set_lines(())
+            return
+        self.title.set_lines(_wrap_title(self.title.fullText(), metrics, title_room))
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)

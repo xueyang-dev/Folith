@@ -21,7 +21,9 @@ def get_text(parent, title: str, label: str, *, text: str = "") -> tuple[str, bo
     dialog.setTextValue(str(text or ""))
     localize_buttons(dialog)
     accepted = dialog.exec() == QDialog.DialogCode.Accepted
-    return dialog.textValue(), bool(accepted)
+    value = dialog.textValue()
+    dialog.deleteLater()
+    return value, bool(accepted)
 
 
 def get_int(parent, title: str, label: str, value: int,
@@ -34,4 +36,6 @@ def get_int(parent, title: str, label: str, value: int,
     dialog.setIntValue(int(value))
     localize_buttons(dialog)
     accepted = dialog.exec() == QDialog.DialogCode.Accepted
-    return dialog.intValue(), bool(accepted)
+    value = dialog.intValue()
+    dialog.deleteLater()
+    return value, bool(accepted)

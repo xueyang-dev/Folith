@@ -1,4 +1,4 @@
-"""OC-417: simple Qt input dialogs keep localized confirm/cancel buttons."""
+"""Simple Qt input dialogs keep localized buttons and release their windows."""
 from __future__ import annotations
 
 import os
@@ -36,6 +36,8 @@ def _capture_dialog_buttons(qapp, monkeypatch, *, text=None, integer=None):
     from PySide6.QtWidgets import QDialog, QInputDialog, QPushButton
 
     captured = []
+    released = []
+    original_delete_later = QInputDialog.deleteLater
 
     def show_and_accept(dialog):
         dialog.show()
@@ -49,8 +51,13 @@ def _capture_dialog_buttons(qapp, monkeypatch, *, text=None, integer=None):
         dialog.close()
         return QDialog.DialogCode.Accepted
 
+    def record_delete_later(dialog):
+        released.append(dialog)
+        original_delete_later(dialog)
+
     monkeypatch.setattr(QInputDialog, "exec", show_and_accept)
-    return captured
+    monkeypatch.setattr(QInputDialog, "deleteLater", record_delete_later)
+    return captured, released
 
 
 @pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru", "ar", "fr", "de"])
@@ -76,12 +83,13 @@ def test_terms_replacement_dialog_buttons_use_the_ui_language(
     item.setData(Qt.ItemDataRole.UserRole, 7)
     panel.impact_table.setItem(0, 0, item)
     panel.table.selectRow(0)
-    captured = _capture_dialog_buttons(qapp, monkeypatch, text="旧名")
+    captured, released = _capture_dialog_buttons(qapp, monkeypatch, text="旧名")
     received = []
     panel.replacementRequested.connect(lambda *args: received.append(args))
     panel._request_replacement(False)
     assert received and received[0][1] == "旧名"
     assert set(captured[0]) == {i18n.tr("确定"), i18n.tr("取消")}
+    assert len(released) == 1
     panel.deleteLater()
 
 
@@ -99,10 +107,12 @@ def test_outline_edit_dialogs_use_localized_buttons_for_every_input(
         }],
         "paragraphs": ["A", "B", "C"],
     }
-    captured = _capture_dialog_buttons(
+    captured, released = _capture_dialog_buttons(
         qapp, monkeypatch, text="Renamed", integer=2)
     for operation in ("rename", "level", "boundary"):
         captured.clear()
+        released.clear()
         assert outline_edit.edit(
             None, f"outline-{code}", extracted, extracted, operation, "n1") is True
         assert set(captured[0]) == {i18n.tr("确定"), i18n.tr("取消")}
+        assert len(released) == 1
