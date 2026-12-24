@@ -108,13 +108,15 @@ def _task_state(job_id: str, *, pairs: int = 4) -> dict:
 # policy / defaults
 # --------------------------------------------------------------------------
 
-def test_multiplier_rounds_up_and_adds_five_call_floor():
+def test_multiplier_rounds_up_and_adds_a_call_floor():
     assert task_setup.calls_cap_for_multiplier(38, 1.5) == 57
-    assert task_setup.calls_cap_for_multiplier(8, 1.5) == 13
-    assert task_setup.calls_cap_for_multiplier(2, 1.5) == 7
+    assert task_setup.calls_cap_for_multiplier(8, 1.5) == 20
+    assert task_setup.calls_cap_for_multiplier(2, 1.5) == 14
     assert task_setup.calls_cap_for_multiplier(38, 2) == 76
     assert task_setup.calls_cap_for_multiplier(0, 1.5) is None
-    assert task_setup.calls_cap_for_multiplier(5, 2) == 10
+    assert task_setup.calls_cap_for_multiplier(5, 2) == 17
+    assert task_setup.calls_cap_for_multiplier(18, 1.5) == 30
+    assert task_setup.calls_cap_for_multiplier(200, 1.5) == 300
 
 
 def test_no_estimate_multiplier_stays_unlimited_with_a_reason():
@@ -265,13 +267,13 @@ def test_prepare_row_opens_panel_and_multiplier_fills_calls_only(qt_app, isolate
         panel.usage_cap_panel.tokens_edit.setText("1500")
         panel.usage_cap_panel.set_estimate(8)
         assert panel.usage_cap_panel.apply_multiplier() is True
-        assert panel.usage_cap_panel.calls_edit.text() == "13"
+        assert panel.usage_cap_panel.calls_edit.text() == "20"
         assert panel.usage_cap_panel.tokens_edit.text() == "1500"
         assert panel.usage_cap_panel.caps == {
-            "max_calls": 13, "max_tokens": 1500}
+            "max_calls": 20, "max_tokens": 1500}
         assert "usage_caps" in panel._dirty
         assert panel.payload()["usage_caps"] == {
-            "max_calls": 13, "max_tokens": 1500}
+            "max_calls": 20, "max_tokens": 1500}
         # No money is rendered anywhere in the new panel/row.
         texts = []
         widgets = [panel.usage_cap_panel]
