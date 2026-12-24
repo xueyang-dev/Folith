@@ -64,9 +64,10 @@ def _validate_contextual_variants(card, variants):
             raise ValueError("证据段不属于当前概念。")
 
 
-def _unlock_entity_locks(registry, keys):
+def _unlock_entity_locks(registry, keys, expected_target):
     from folith import entity_registry as _entity_registry
     wanted = {cc._casefold(key) for key in keys or [] if str(key or "").strip()}
+    expected = cc._casefold(expected_target)
     for record in registry.records:
         if str(record.get("status") or "").casefold() != "locked":
             continue
@@ -75,13 +76,31 @@ def _unlock_entity_locks(registry, keys):
                      for alias in record.get("aliases") or [])
         if not (wanted & forms):
             continue
+        source = str(record.get("lock_source") or "")
+        if not source:
+            note = str(record.get("notes") or record.get("note") or "")
+            source = "concept_decision" if note.startswith("concept decision:") else ""
+        if (cc._casefold(record.get("preferred_target")) != expected
+                or source != "concept_decision"):
+            raise ValueError(
+                f"实体「{record.get('source_form')}」另有锁定译名"
+                f"「{record.get('preferred_target')}」，请先处理该锁定后再改为分译。")
+        kept, removed = [], False
+        for item in record.get("observations") or []:
+            if (not removed and isinstance(item, dict)
+                    and item.get("provenance") == "human_locked"
+                    and cc._casefold(item.get("target")) == expected
+                    and str(item.get("source") or "") in ("", "concept_decision")):
+                removed = True
+                continue
+            kept.append(item)
+        record["observations"] = kept
         record["status"] = "reviewed"
         record["provenance"] = "reviewed"
-        record["observations"] = [
-            item for item in record.get("observations") or []
-            if not (isinstance(item, dict)
-                    and item.get("provenance") == "human_locked")]
+        record.pop("lock_source", None)
         _entity_registry._refresh_preferred(record)
+        if str(record.get("status") or "").casefold() == "locked":
+            record["lock_source"] = "manual"
 
 
 @_serialized_job_mutation
@@ -94,6 +113,10 @@ def save_decision(job_id, expected, fields):
     contextual = (cc._normalize_contextual_variants(
         fields.get("contextual_variants")) if has_contextual else None)
     if has_contextual and fields.get("contextual_variants"):
+        raw_variants = fields.get("contextual_variants")
+        if not isinstance(raw_variants, (list, tuple)) \
+                or len(raw_variants) != len(contextual):
+            raise ValueError("语境分译提交的条数与规范化后条数不一致，未保存。")
         _validate_contextual_variants(card, contextual)
         keep = True
     if not keep and (not preferred or len(preferred) > 300):
@@ -132,7 +155,8 @@ def save_decision(job_id, expected, fields):
     new_split = bool(new_decision.get("keep_variants")
                      or new_decision.get("contextual_variants"))
     if was_unified and new_split:
-        _unlock_entity_locks(registry, card.get("member_keys") or [])
+        _unlock_entity_locks(registry, card.get("member_keys") or [],
+                             old_decision.get("preferred_target") or "")
     state["concept_decisions"] = decisions
     state["entity_registry"] = registry.to_list()
     # A decision is not a text adoption or a review approval.

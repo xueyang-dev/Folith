@@ -578,7 +578,8 @@ def record_concept_decision(
                                   for alias in r.get("aliases") or [])), None)
             if record is not None:
                 registry.lock(record.get("source_form"), entry["preferred_target"],
-                              note=f"concept decision: {entry['note']}")
+                              note=f"concept decision: {entry['note']}",
+                              source="concept_decision")
     state.clear()
     state.update(decisions)
     return decisions

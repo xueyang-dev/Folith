@@ -271,3 +271,106 @@ def test_contextual_split_invalidates_final_delivery(concept_job):
     assert reopened["stage"] != "FINAL"
     hit = cc.decision_for_form(reopened["concept_decisions"], "Violet")
     assert len(hit["contextual_variants"]) == 2
+
+
+def test_switch_to_split_refuses_when_entity_has_newer_manual_lock(concept_job):
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, {"preferred_target": "薇奥莱特"})
+    state = core.load_job_state(concept_job)
+    registry = EntityRegistry(state["entity_registry"])
+    registry.lock("Violet", "紫罗兰", note="用户手动锁定")
+    state["entity_registry"] = registry.to_list()
+    core.save_job_state(concept_job, state)
+    before = core.load_job_state(concept_job)
+    card = workflow.view(concept_job)["cards"][0]
+    with pytest.raises(ValueError, match="锁定"):
+        workflow.save_decision(concept_job, card, _contextual_fields())
+    assert core.load_job_state(concept_job) == before
+    record = EntityRegistry(core.load_job_state(concept_job)["entity_registry"])._find("Violet")
+    assert record["status"] == "locked"
+    assert record["preferred_target"] == "紫罗兰"
+
+
+def test_unlock_removes_only_the_unified_decisions_observation(concept_job):
+    state = core.load_job_state(concept_job)
+    registry = EntityRegistry(state["entity_registry"])
+    registry.lock("Violet", "紫罗兰", note="用户先前手动锁定")
+    state["entity_registry"] = registry.to_list()
+    core.save_job_state(concept_job, state)
+
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, {"preferred_target": "薇奥莱特"})
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, _contextual_fields())
+
+    state = core.load_job_state(concept_job)
+    record = EntityRegistry(state["entity_registry"])._find("Violet")
+    locked_targets = [item.get("target") for item in record["observations"]
+                      if item.get("provenance") == "human_locked"]
+    assert locked_targets == ["紫罗兰"]
+    assert record["preferred_target"] == "紫罗兰"
+    assert record["status"] == "locked"
+
+
+def test_unlock_without_other_observations_keeps_record_and_alias_after_reload(
+        concept_job):
+    state = core.load_job_state(concept_job)
+    for record in state["entity_registry"]:
+        if record.get("source_form") == "Violet":
+            record["aliases"] = ["Violets", "维奥莱特", "薇奥莱特"]
+            record["observations"] = []
+            record["preferred_target"] = ""
+            record["observed_target"] = ""
+            record["provenance"] = "generated_observation"
+            record["status"] = "observed"
+    core.save_job_state(concept_job, state)
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, {"preferred_target": "薇奥莱特"})
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, {"keep_variants": True})
+    reloaded = core.load_job_state(concept_job)
+    record = next((row for row in reloaded["entity_registry"]
+                   if row.get("source_form") == "Violet"), None)
+    assert record is not None
+    assert "Violets" in record["aliases"]
+    assert record["preferred_target"] == ""
+    assert record["status"] != "locked"
+
+
+def test_save_decision_rejects_variant_count_after_normalization(concept_job):
+    card = workflow.view(concept_job)["cards"][0]
+    fields = _contextual_fields()
+    fields["contextual_variants"] = [*fields["contextual_variants"], {
+        "target": "  ", "context_cues": ["spoke"], "evidence_segments": [0]}]
+    before = core.load_job_state(concept_job)
+    with pytest.raises(ValueError, match="条数|数量|无效"):
+        workflow.save_decision(concept_job, card, fields)
+    assert core.load_job_state(concept_job) == before
+
+
+def test_unlock_recognizes_legacy_concept_lock_without_source_fields(concept_job):
+    state = core.load_job_state(concept_job)
+    for record in state["entity_registry"]:
+        if record.get("source_form") == "Violet":
+            record["preferred_target"] = "薇奥莱特"
+            record["observed_target"] = "薇奥莱特"
+            record["status"] = "locked"
+            record["provenance"] = "human_locked"
+            record["notes"] = "concept decision: 旧任务"
+            record["observations"].append({
+                "target": "薇奥莱特", "segment_id": None,
+                "provenance": "human_locked"})
+    state["concept_decisions"] = {
+        "version": 1, "disabled": False, "manual_splits": [], "log": [],
+        "cards": {cc.card_id(["violet"]): {
+            "member_keys": ["violet"], "preferred_target": "薇奥莱特",
+            "keep_variants": False, "exceptions": [],
+            "decided_at": "2026-12-22T18:00:00+00:00", "note": "旧任务"}},
+    }
+    core.save_job_state(concept_job, state)
+    card = workflow.view(concept_job)["cards"][0]
+    workflow.save_decision(concept_job, card, _contextual_fields())
+    state = core.load_job_state(concept_job)
+    record = EntityRegistry(state["entity_registry"])._find("Violet")
+    assert record["status"] == "reviewed"
+    assert record["preferred_target"] != "薇奥莱特"

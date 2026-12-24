@@ -785,10 +785,11 @@ def test_approval_concept_with_contextual_variants_refuses_silent_unify(outputs)
     }
     submitted = _submit(job_id, [proposal])
     before = core.job_state_path(job_id).read_bytes()
-    with pytest.raises(ValueError, match="contextual_variants") as error:
+    with pytest.raises(ValueError, match="先在概念卡里取消分译") as error:
         _approve(job_id, submitted)
-    assert "审批单" in str(error.value)
-    assert "人工" in str(error.value)
+    message = str(error.value)
+    assert "contextual_variants" not in message
+    assert "或在审批单里去掉这一条" in message
     assert core.job_state_path(job_id).read_bytes() == before
     loaded = core.load_job_state(job_id)
     assert loaded["book_bible_approval"]["work_order"]["status"] == "pending_approval"

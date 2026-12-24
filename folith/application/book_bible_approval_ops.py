@@ -588,8 +588,8 @@ def _materialize_approved(
             existing_decision = _concept_cards.decision_for_keys(decisions, keys)
             if existing_decision and existing_decision.get("contextual_variants"):
                 raise ValueError(
-                    "该概念已有分译条件（contextual_variants），审批单的统一译名"
-                    "与之冲突；未保存，请人工处理。")
+                    "该概念已有分译条件，审批单的统一译名与之冲突；"
+                    "请先在概念卡里取消分译，或在审批单里去掉这一条。")
             exceptions = []
             for raw in proposal.get("exceptions") or ():
                 if isinstance(raw, Mapping) and raw.get("scope") \
