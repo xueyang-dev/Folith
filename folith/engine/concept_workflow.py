@@ -76,6 +76,7 @@ def _unlock_entity_locks(registry, keys, expected_target):
                      for alias in record.get("aliases") or [])
         if not (wanted & forms):
             continue
+        legacy = not record.get("lock_source")
         source = str(record.get("lock_source") or "")
         if not source:
             note = str(record.get("notes") or record.get("note") or "")
@@ -87,17 +88,24 @@ def _unlock_entity_locks(registry, keys, expected_target):
                 f"「{record.get('preferred_target')}」，请先处理该锁定后再改为分译。")
         kept, removed = [], False
         for item in record.get("observations") or []:
-            if (not removed and isinstance(item, dict)
-                    and item.get("provenance") == "human_locked"
-                    and cc._casefold(item.get("target")) == expected
-                    and str(item.get("source") or "") in ("", "concept_decision")):
-                removed = True
-                continue
+            if isinstance(item, dict) and item.get("provenance") == "human_locked":
+                # Every lock a concept decision added goes, including earlier
+                # targets; unknown origin is kept as a manual lock.
+                if item.get("source") == "concept_decision":
+                    continue
+                # Tasks saved before locks had a source: drop the one match.
+                if (legacy and not removed and not item.get("source")
+                        and cc._casefold(item.get("target")) == expected):
+                    removed = True
+                    continue
             kept.append(item)
         record["observations"] = kept
         record["status"] = "reviewed"
         record["provenance"] = "reviewed"
         record.pop("lock_source", None)
+        for key in ("notes", "note"):
+            if str(record.get(key) or "").startswith("concept decision:"):
+                record[key] = ""
         _entity_registry._refresh_preferred(record)
         if str(record.get("status") or "").casefold() == "locked":
             record["lock_source"] = "manual"

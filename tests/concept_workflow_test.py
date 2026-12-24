@@ -374,3 +374,42 @@ def test_unlock_recognizes_legacy_concept_lock_without_source_fields(concept_job
     record = EntityRegistry(state["entity_registry"])._find("Violet")
     assert record["status"] == "reviewed"
     assert record["preferred_target"] != "薇奥莱特"
+
+
+def _violet_record(job_id):
+    return EntityRegistry(
+        core.load_job_state(job_id)["entity_registry"])._find("Violet")
+
+
+def _decide(job_id, **fields):
+    workflow.save_decision(job_id, workflow.view(job_id)["cards"][0], fields)
+
+
+def test_split_does_not_revive_an_abandoned_unified_target(concept_job):
+    _decide(concept_job, preferred_target="薇奥莱特")
+    _decide(concept_job, preferred_target="维奥莱特")
+    _decide(concept_job, keep_variants=True)
+
+    record = _violet_record(concept_job)
+    assert record["status"] != "locked"
+    assert not record.get("lock_source")
+    assert not str(record.get("notes") or "").startswith("concept decision:")
+    assert not [item for item in record["observations"]
+                if item["provenance"] == "human_locked"]
+
+
+def test_split_keeps_the_manual_lock_of_the_same_target(concept_job):
+    state = core.load_job_state(concept_job)
+    registry = EntityRegistry(state["entity_registry"])
+    registry.lock("Violet", "薇奥莱特", note="manual")
+    state["entity_registry"] = registry.to_list()
+    core.save_job_state(concept_job, state)
+    _decide(concept_job, preferred_target="薇奥莱特")
+    _decide(concept_job, keep_variants=True)
+
+    record = _violet_record(concept_job)
+    kept = [item for item in record["observations"]
+            if item["provenance"] == "human_locked"]
+    assert record["status"] == "locked" and record["lock_source"] == "manual"
+    assert [item.get("source") for item in kept] != ["concept_decision"]
+    assert kept and all(item.get("source") != "concept_decision" for item in kept)
