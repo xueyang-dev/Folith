@@ -209,7 +209,7 @@ def test_analyze_concept_context_uses_one_injected_call_and_records_ledger():
     def fake_call(provider, api_key, model, system, prompt):
         calls.append((provider, api_key, model, system, prompt))
         return json.dumps({
-            "recommendation": "split",
+            "recommendation": "unify", "preferred_target": "维奥莱特",
             "variants": [{"target": "维奥莱特", "context_cues": ["flower"],
                           "rationale": "原文是花"}],
         }, ensure_ascii=False)
@@ -217,7 +217,8 @@ def test_analyze_concept_context_uses_one_injected_call_and_records_ledger():
     result = ca.analyze_concept_context(state, card, call_llm=fake_call)
     assert len(calls) == 1
     assert result["ok"] is True and result["saved"] is False
-    assert result["recommendation"] == "split"
+    assert result["recommendation"] == "unify"
+    assert result["preferred_target"] == "维奥莱特"
     assert result["variants"][0]["context_cues"] == ["flower"]
     assert state["llm_usage"]["calls"] == 1
     assert state["llm_usage"]["total_tokens"] > 0
@@ -428,7 +429,7 @@ def test_parse_accepts_only_source_cues_matching_term_spans_rules():
                                    "cues": [cue]}
 
 
-def test_parse_drops_unregistered_preferred_target_like_variants():
+def test_parse_rejects_unify_without_a_registered_preferred_target():
     card = _single_target_card("Violet bloomed.", "维奥莱特")
     examples = ca.select_context_examples(card)
     raw = json.dumps({
@@ -436,8 +437,38 @@ def test_parse_drops_unregistered_preferred_target_like_variants():
         "variants": [{"target": "维奥莱特", "context_cues": ["Violet"]}],
     }, ensure_ascii=False)
     result = ca.parse_analysis_response(raw, examples, card=card)
-    assert result["ok"] is True
+    assert result["ok"] is False
+    assert "没有可用建议" in result["error"]
+    assert result["variants"] == []
+    assert result["recommendation"] == ""
     assert result["preferred_target"] == ""
+
+
+def test_parse_rejects_split_when_validation_leaves_one_variant():
+    card = {
+        "card_id": "two", "members": ["Violet"], "options": [
+            {"target": "维奥莱特", "evidence": [
+                {"segment_index": 0, "source": "Violet bloomed.",
+                 "target": "维奥莱特开了。"}]},
+            {"target": "紫罗兰", "evidence": [
+                {"segment_index": 1, "source": "Violet walked.",
+                 "target": "紫罗兰走了。"}]},
+        ],
+        "affected_segments": [0, 1],
+    }
+    examples = ca.select_context_examples(card)
+    raw = json.dumps({
+        "recommendation": "split",
+        "variants": [
+            {"target": "维奥莱特", "context_cues": ["Violet"]},
+            {"target": "紫罗兰", "context_cues": ["放贷"]},
+        ],
+    }, ensure_ascii=False)
+    result = ca.parse_analysis_response(raw, examples, card=card)
+    assert result["ok"] is False
+    assert "没有可用建议" in result["error"]
+    assert result["variants"] == []
+    assert result["recommendation"] == ""
 
 
 def test_parse_reports_no_usable_suggestion_when_all_clues_are_fabricated():
@@ -472,21 +503,13 @@ def test_examples_without_segment_number_do_not_borrow_pair_position():
 
 
 def test_task_usage_cap_blocks_analysis_before_model_call(isolated, monkeypatch):
+    from folith import usage_caps
     job_id, card = _job_card("analysis-cap")
     state = core.load_job_state(job_id)
     state["llm_usage"] = usage.empty_usage()
     state["llm_usage"]["calls"] = 1
     core.save_job_state(job_id, state)
-    try:
-        from folith import usage_caps
-    except ImportError:
-        usage_caps = None
-    if usage_caps is not None:
-        usage_caps.set_caps(job_id, max_calls=1)
-    else:
-        state = core.load_job_state(job_id)
-        state["usage_caps"] = {"max_calls": 1, "max_tokens": None}
-        core.save_job_state(job_id, state)
+    usage_caps.set_caps(job_id, max_calls=1)
     calls = []
 
     def fake_call(*args, **kwargs):
@@ -532,36 +555,43 @@ def test_module_stays_within_the_reviewed_line_budget():
     assert len(lines) <= 450
 
 
-def test_task_usage_cap_goes_through_shared_direct_calls_gate(
+def test_task_usage_cap_limits_real_analysis_calls(isolated, monkeypatch):
+    from folith import usage_caps
+    job_id, card = _job_card("analysis-real-cap")
+    usage_caps.set_caps(job_id, max_calls=1)
+    calls = []
+
+    def fake_call(*args, **kwargs):
+        calls.append(1)
+        return json.dumps({
+            "recommendation": "unify", "preferred_target": "维奥莱特",
+            "variants": [{"target": "维奥莱特", "context_cues": ["Violet"],
+                          "rationale": "唯一译名"}],
+        }, ensure_ascii=False)
+
+    monkeypatch.setattr(core, "call_llm", fake_call)
+    first = ca.analyze_concept_context(job_id, card, None)
+    assert first["ok"] is True
+    assert len(calls) == 1
+    second = ca.analyze_concept_context(job_id, card, None)
+    assert second["ok"] is False
+    assert "用量上限" in second["error"]
+    assert len(calls) == 1
+    assert second["calls"] == 0
+
+
+def test_corrupted_usage_cap_file_returns_error_without_model_call(
         isolated, monkeypatch):
-    import contextlib
-    import sys
-    import folith
-
-    job_id, card = _job_card("analysis-direct-calls")
-    events, calls = [], []
-
-    class CapReached(RuntimeError):
-        pass
-
-    @contextlib.contextmanager
-    def direct_calls(target_job, role, *, record=True):
-        events.append((target_job, role, record))
-
-        def capped(*args, **kwargs):
-            raise CapReached("已到本任务的用量上限，不再发新请求；调高上限后可继续。")
-
-        yield capped
-
-    fake = SimpleNamespace(direct_calls=direct_calls)
-    monkeypatch.setattr(folith, "usage_caps", fake, raising=False)
-    monkeypatch.setitem(sys.modules, "folith.usage_caps", fake)
-    monkeypatch.setattr(core, "call_llm", lambda *a, **k: calls.append(1) or "{}")
+    from folith import usage_caps
+    job_id, card = _job_card("analysis-corrupt-cap")
+    usage_caps.set_caps(job_id, max_calls=2)
+    (core.job_dir(job_id) / usage_caps.COUNTER_FILE).write_text(
+        "{broken", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(core, "call_llm",
+                        lambda *a, **k: calls.append(1) or "{}")
     result = ca.analyze_concept_context(job_id, card, None)
-    assert events == [(job_id, ca.ANALYSIS_ROLE, True)]
     assert calls == []
     assert result["ok"] is False
-    assert "上限" in result["error"]
-    assert result["calls"] == 0
+    assert "用量上限记录已损坏" in result["error"]
     assert result["variants"] == []
-    assert core.load_job_state(job_id)["llm_usage"]["calls"] == 0

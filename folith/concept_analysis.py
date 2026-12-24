@@ -20,7 +20,6 @@ MAX_EXAMPLES_PER_VARIANT = 4
 MAX_EXAMPLES_TOTAL = 12
 ANALYSIS_ROLE = "concept_analysis"
 SUGGESTION_LABEL = "建议，未保存"
-_CAP_REASON = "已到本任务的用量上限，不再发新请求；调高上限后可继续。"
 _SPLIT_WORDS = ("split", "keep_variants", "keep-variants", "keep variants",
                 "contextual", "contextual_variants", "contextual-variants",
                 "different", "分译", "按语境分译", "保留变体", "保留多种译法")
@@ -238,9 +237,14 @@ def parse_analysis_response(
     recommendation = _recommendation(meta, variants, preferred_raw)
     preferred = canonical(preferred_raw) if preferred_raw else ""
     if recommendation == "split":
+        if len({item["target"].casefold() for item in variants}) < 2:
+            return failed("没有可用建议")
         preferred = ""
-    elif recommendation == "unify" and not preferred_raw and len(variants) == 1:
-        preferred = variants[0]["target"]
+    elif recommendation == "unify":
+        if not preferred_raw and len(variants) == 1:
+            preferred = variants[0]["target"]
+        if not preferred:
+            return failed("没有可用建议")
     return _result(ok=True, error="", card=card, examples=examples, variants=variants,
                    recommendation=recommendation, preferred_target=preferred,
                    reason=_text(meta.get("reason") or meta.get("rationale")))
@@ -323,16 +327,6 @@ def _connection(config: Any) -> tuple[str, str, str, str, str]:
     return read("provider"), read("api_key"), read("model"), base, read("connection_problem")
 
 
-def _local_cap_error(state: Any) -> str:
-    if not isinstance(state, Mapping) or not isinstance(state.get("usage_caps"), Mapping):
-        return ""
-    caps, ledger = state["usage_caps"], state.get("llm_usage") or {}
-    max_calls, max_tokens = int(caps.get("max_calls") or 0), int(caps.get("max_tokens") or 0)
-    reached = ((max_calls > 0 and int(ledger.get("calls") or 0) >= max_calls)
-               or (max_tokens > 0 and int(ledger.get("total_tokens") or 0) >= max_tokens))
-    return _CAP_REASON if reached else ""
-
-
 def _persist_usage(task: Any, ledger: Mapping[str, Any]) -> bool:
     from folith import usage  # noqa: PLC0415
     if not isinstance(ledger, Mapping) or not int(ledger.get("calls") or 0):
@@ -366,7 +360,7 @@ def analyze_concept_context(
     timeout: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Analyze one concept card for a task without writing concept data."""
-    from folith import usage  # noqa: PLC0415
+    from folith import usage, usage_caps  # noqa: PLC0415
     card = card if isinstance(card, Mapping) else {}
     is_state = isinstance(job_id, Mapping)
     if is_state:
@@ -385,14 +379,6 @@ def analyze_concept_context(
     selected = select_context_examples(card, pairs)
     if not selected:
         return _result(ok=False, error="没有可分析的例句", card=card)
-    caps = None
-    if not is_state and call_llm is None:
-        try:
-            from folith import usage_caps as caps  # noqa: PLC0415
-        except ImportError:
-            pass
-    if caps is None and (error := _local_cap_error(state)):
-        return _result(ok=False, error=error, card=card, examples=selected)
     system, prompt = analysis_prompt(card, selected, pairs=pairs)
     delay = None
     if timeout is not None:
@@ -402,17 +388,22 @@ def analyze_concept_context(
             pass
     args = (provider, api_key, model, system, prompt)
     ledger = usage.empty_usage()
-    if caps is not None:
+    direct = not is_state and call_llm is None
+    raw, error, timed = None, "", False
+    snapshot, persisted = _usage_summary({}), False
+    if direct:
         before = _usage_summary(_task_ledger(job_id))
-        with caps.direct_calls(str(job_id), ANALYSIS_ROLE) as capped:
-            raw, error, timed = _invoke(capped, args, _call_kwargs(capped, base_url), delay)
-        snapshot = _usage_summary({})
+        try:
+            with usage_caps.direct_calls(str(job_id), ANALYSIS_ROLE) as capped:
+                raw, error, timed = _invoke(capped, args, _call_kwargs(capped, base_url), delay)
+        except usage_caps.UsageCapReachedError as exc:
+            error = str(exc)
         if not timed:
             after = _usage_summary(_task_ledger(job_id))
             snapshot = {key: max(0, after[key] - before[key]) for key in before}
             snapshot["latency_seconds"] = round(max(
                 0.0, after["latency_seconds"] - before["latency_seconds"]), 6)
-        persisted = bool(snapshot["calls"])
+            persisted = bool(snapshot["calls"])
     else:
         fn = call_llm or (lambda *a, **k: __import__("core").call_llm(*a, **k))
         work = ledger if delay is None else usage.empty_usage()
@@ -421,14 +412,14 @@ def analyze_concept_context(
             _call_kwargs(fn, base_url), delay)
         if not timed and work is not ledger:
             usage.merge_ledger(ledger, work)
-        snapshot, persisted = _usage_summary(ledger), False
+        snapshot = _usage_summary(ledger)
     if timed:
         usage.record_call(ledger, role=ANALYSIS_ROLE, provider=provider, model=model,
                           system_prompt=system, user_prompt=prompt, completion="",
                           latency_seconds=delay or 0.0, success=False)
         snapshot, error = _usage_summary(ledger), "分析超时"
         persisted = _persist_usage(job_id, ledger)
-    elif caps is None:
+    elif not direct:
         persisted = _persist_usage(job_id, ledger)
     calls = snapshot.get("calls", 0)
     if error:
