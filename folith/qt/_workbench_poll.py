@@ -204,6 +204,8 @@ class _WorkbenchPollMixin:
         在同一任务内对用户已主动修改过的字段组（策略 / 交付）做脏保护——两层守卫
         共同确保后台轮询不会把用户正在准备面板上勾选的内容重置掉。
         """
+        from . import usage_cap_ui
+        usage_cap_ui.ensure_workbench(self, self.workbench)
         if self._state_started(state):
             self.workbench.set_setup(None)
             return

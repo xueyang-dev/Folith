@@ -170,6 +170,9 @@ def status_of(row) -> Status:
     copy = status_voice.task_status_copy(row.status_label, blocking=row.attention_count)
     if is_unreadable(row) or copy.key == "unreadable":
         return Status(i18n.tr("无法读取"), "danger", str(row.error or "") or copy.detail)
+    if usage_cap_stopped(row):
+        return Status(i18n.tr("已到用量上限"), "warn",
+                      i18n.tr("不再发新请求；调高上限后可继续，译好的段落都保留。"))
     if row.active:
         return _running(row)
     runtime = str(row.runtime_status or "")
@@ -198,6 +201,21 @@ def status_of(row) -> Status:
                                       i18n.tr("上次运行中断，可以接着做")),
         "pending": lambda: Status(i18n.tr("待翻译"), "muted", i18n.tr("还没有开始翻译")),
     }.get(copy.key, lambda: Status(copy.label, "muted", copy.detail))()
+
+
+def usage_cap_stopped(row) -> bool:
+    """Whether this paused task stopped because its usage cap was reached."""
+    runtime = getattr(row, "runtime", None)
+    if not isinstance(runtime, dict):
+        return False
+    error = runtime.get("error")
+    if isinstance(error, dict) and error.get("type") == "UsageCapReachedError":
+        return True
+    if isinstance(runtime.get("runtime"), dict):
+        nested = runtime["runtime"].get("error")
+        if isinstance(nested, dict) and nested.get("type") == "UsageCapReachedError":
+            return True
+    return str(runtime.get("phase_label") or "") == "用量到上限已暂停"
 
 
 # ---------------------------------------------------------------------------

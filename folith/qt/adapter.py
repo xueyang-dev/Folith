@@ -56,12 +56,7 @@ import core
 # importing a second copy of the product's status vocabulary.
 ACTIVE_STATUSES = exit_flow.ACTIVE_STATUSES
 
-TARGET_LANGUAGES: tuple[str, ...] = (
-    "简体中文", "繁体中文", "English", "日本語", "한국어", "Deutsch",
-    "Français", "Español", "Русский", "Português", "Italiano", "Nederlands",
-    "Polski", "Українська", "Tiếng Việt", "Türkçe", "العربية", "فارسی",
-    "עברית", "اردو", "ئۇيغۇرچە",
-)
+from .target_languages import TARGET_LANGUAGES
 
 DEFAULT_STYLE_RULES = _DEFAULT_STYLE_RULES
 
@@ -660,6 +655,8 @@ def job_config_values(config: EngineConfig, state: dict | None = None) -> dict:
         "reviewer_api_key": config.reviewer_api_key,
         "reviewer_base_url": config.reviewer_base_url,
         "target_lang": config.target_lang,
+        "usage_cap_default_mode": str(getattr(config, "usage_cap_default_mode", "off") or "off"),
+        "usage_cap_default_fixed": int(getattr(config, "usage_cap_default_fixed", 50) or 50),
         "auto_term": config.auto_term,
         "translation_theory": config.translation_theory,
         "user_glossary": state.get("glossary") or [],
@@ -1447,6 +1444,8 @@ def task_setup_view(config: EngineConfig, job_id: str,
     return {
         "job_id": job_id,
         "filename": filename,
+        "usage_caps": _task_setup.usage_caps_from_state(state),
+        "usage_cap_default": _task_setup.usage_cap_default_rule_from_state(state),
         "started": started,
         # #759: the panel needs to know a task is brand new so a remembered
         # delivery selection can seed it (a started task keeps its saved config).
@@ -1525,7 +1524,8 @@ def apply_task_setup(config: EngineConfig, job_id: str, setup: dict, *,
         "delivery_config": delivery,
         # 空串 = 自动识别（不给视觉模型语言提示）。
         "source_lang": str(setup.get("source_lang") or ""),
-        **{key: setup[key] for key in (_task_setup.APPROVAL_SWITCH_KEY,) if key in setup},
+        **{key: setup[key] for key in (_task_setup.APPROVAL_SWITCH_KEY, "usage_caps")
+           if key in setup},
     }
     if setup.get("is_pdf"):
         ocr = dict(setup.get("ocr") or {})

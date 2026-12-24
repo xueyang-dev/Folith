@@ -50,8 +50,12 @@ from .model_family_hint import ReviewFamilyHint
 from .setting_rows import DirectionArrow, RowPicker
 from .setup_footer import SetupFooter
 from folith import model_family
+from folith.application.task_setup import (
+    resolve_usage_cap_default as _resolve_usage_cap_default,
+)
 from .source_outline_panel import SourceOutlineSection
 from . import style as style_module
+from .usage_cap_panel import UsageCapEditor, UsageCapValue, cap_summary
 from .workbench_footer import FooterDock
 from . import theme as theme_module
 from .workers import TaskRunner
@@ -408,6 +412,9 @@ class TaskSetupPanel(QWidget):
         # 模式成本预估：原文的段数与字符数在后台读一次（每个任务一次）。
         self._size: dict = {}
         self._size_job = ""
+        self._usage_cap_default_rule: dict | None = None
+        self._usage_cap_default_persisted: dict | None = None
+        self._usage_cap_note = ""
         self._local_cost = False
         self._size_runner = TaskRunner(self, max_threads=1)
         #: 当前任务是不是 PDF。扫描件识别整块只对 PDF 出现（见 `_sync_ocr_visibility`）。
@@ -531,6 +538,7 @@ class TaskSetupPanel(QWidget):
         group.add_row(components.FormRow(i18n.tr('归入项目'), self._build_project_row()))
         group.add_row(self._build_glossary_row())
         group.add_row(self._build_literature_row())
+        group.add_row(self._build_usage_cap_row())
         group.add_row(self._build_theory_row())
         group.add_row(self._build_style_card())
         # 原文结构（#27，只读）+ 译前范围入口（#28）。
@@ -622,6 +630,30 @@ class TaskSetupPanel(QWidget):
             tooltip=i18n.tr('根据文本特征、案例证据与可用文献确定；仅在证据充分时使用。'))
         self.theory_field.setVisible(False)
         return self.theory_field
+
+    def _build_usage_cap_row(self) -> QWidget:
+        """「用量上限」：一行可展开的小面板，默认不设。"""
+        holder = QWidget()
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(theme_module.SPACE["xs"])
+        self.usage_cap_value = UsageCapValue(holder)
+        self.usage_cap_trigger = self.usage_cap_button = self.usage_cap_value
+        self.usage_cap_value.clicked.connect(self._toggle_usage_cap_panel)
+        self.usage_cap_row = components.FormRow(
+            i18n.tr('用量上限'), value=self.usage_cap_value,
+            tooltip=i18n.tr('到 80% 提醒你，到上限停下，译好的都保留。'))
+        column.addWidget(self.usage_cap_row)
+        self.usage_cap_panel = UsageCapEditor(holder)
+        self.usage_cap_panel.changed.connect(self._on_usage_cap_changed)
+        self.usage_cap_panel.doneRequested.connect(self._close_usage_cap_panel)
+        self.usage_cap_editor = self.usage_cap_panel
+        self.usage_cap_calls_edit = self.usage_cap_panel.calls_edit
+        self.usage_cap_tokens_edit = self.usage_cap_panel.tokens_edit
+        self.usage_cap_fill_button = self.usage_cap_panel.fill_button
+        self.usage_cap_row.setAccessibleDescription(i18n.tr('用量上限'))
+        column.addWidget(self.usage_cap_panel)
+        return holder
 
     def _build_document_section(self) -> DisclosureSection:
         """「文档识别」：这个文档怎么读成文字。
@@ -1331,6 +1363,9 @@ class TaskSetupPanel(QWidget):
         if job_id != self._dirty_job:
             self._dirty.clear()
             self._dirty_job = job_id
+            self._usage_cap_default_persisted = None
+            if hasattr(self, "usage_cap_panel"):
+                self._close_usage_cap_panel()
         self._view = dict(view or {})
         self._sync_profile_row()
         self._request_source_size(job_id)
@@ -1445,6 +1480,10 @@ class TaskSetupPanel(QWidget):
             self._sync_style_rules_note()
         finally:
             self._loading = False
+        if "usage_caps" not in self._dirty:
+            self._load_usage_caps()
+        else:
+            self._sync_usage_cap_summary()
 
     def _set_combo_data(self, box: QComboBox, value) -> None:
         """按**取值**选中条目；未知取值直接显示（可编辑下拉框保留用户输入）。"""
@@ -1470,6 +1509,124 @@ class TaskSetupPanel(QWidget):
         if self._loading:
             return
         self._dirty.add("approval")
+
+    def _toggle_usage_cap_panel(self) -> None:
+        if not hasattr(self, "usage_cap_panel"):
+            return
+        opened = self.usage_cap_panel.isHidden()
+        self.usage_cap_panel.setVisible(opened)
+        self.usage_cap_value.set_expanded(opened)
+        if opened:
+            self._sync_usage_cap_estimate()
+            self.usage_cap_panel.calls_edit.setFocus()
+
+    def _close_usage_cap_panel(self) -> None:
+        if not hasattr(self, "usage_cap_panel"):
+            return
+        self.usage_cap_panel.hide()
+        self.usage_cap_value.set_expanded(False)
+
+    def open_usage_cap_panel(self) -> None:
+        if hasattr(self, "usage_cap_panel") and self.usage_cap_panel.isHidden():
+            self._toggle_usage_cap_panel()
+
+    def _on_usage_cap_changed(self) -> None:
+        if self._loading:
+            return
+        self._dirty.add("usage_caps")
+        error_note = (self.usage_cap_panel.note_label.property("error") == "true")
+        self._usage_cap_note = (self.usage_cap_panel.note_label.text()
+                                if error_note else "")
+        self._sync_usage_cap_summary()
+
+    def _usage_cap_estimate_calls(self) -> int:
+        if not self._size:
+            return 0
+        try:
+            return int(self._current_estimate().get("calls") or 0)
+        except Exception:  # noqa: BLE001 - the row must never fail layout
+            return 0
+
+    def _load_usage_caps(self) -> None:
+        """Fill the cap row from the saved task state, else its snapshotted default."""
+        if not hasattr(self, "usage_cap_panel"):
+            return
+        if "usage_caps" in self._dirty:
+            self._sync_usage_cap_estimate()
+            self._sync_usage_cap_summary()
+            return
+        saved = self._view.get("usage_caps")
+        rule = self._view.get("usage_cap_default")
+        self._usage_cap_default_rule = (
+            dict(rule) if isinstance(rule, dict) and rule else None)
+        self._usage_cap_note = ""
+        self._usage_cap_default_persisted = None
+        if saved is not None:
+            self.usage_cap_panel.set_caps(saved)
+        elif self._usage_cap_default_rule:
+            self._refresh_default_usage_cap(force=True)
+        else:
+            self.usage_cap_panel.set_caps(None)
+        self._sync_usage_cap_estimate()
+        self._sync_usage_cap_summary()
+
+    def _sync_usage_cap_estimate(self) -> None:
+        if not hasattr(self, "usage_cap_panel"):
+            return
+        calls = self._usage_cap_estimate_calls()
+        self.usage_cap_panel.set_estimate(calls)
+        if (self._usage_cap_default_rule is not None
+                and "usage_caps" not in self._dirty):
+            self._refresh_default_usage_cap()
+
+    def _usage_cap_reason_text(self, reason: str) -> str:
+        if reason == "no_estimate":
+            return i18n.tr('没有预估，暂不设上限；开始前可手动填写。')
+        if reason == "invalid_fixed":
+            return i18n.tr('固定次数无效，暂不设上限；开始前可手动填写。')
+        return ""
+
+    def _refresh_default_usage_cap(self, *, force: bool = False) -> None:
+        rule = self._usage_cap_default_rule
+        if not rule or "usage_caps" in self._dirty:
+            return
+        resolved = _resolve_usage_cap_default(rule, self._usage_cap_estimate_calls())
+        caps = ({"max_calls": resolved["max_calls"], "max_tokens": None}
+                if resolved.get("max_calls") else None)
+        reason = str(resolved.get("reason") or "")
+        note = self._usage_cap_reason_text(reason)
+        current = self.usage_cap_panel.caps
+        if force or current != caps or reason != self._usage_cap_note:
+            self._usage_cap_note = reason
+            self.usage_cap_panel.set_caps(caps, note=note, error=bool(reason))
+        self._sync_usage_cap_summary()
+        if caps and caps != self._usage_cap_default_persisted:
+            job_id = str(self._view.get("job_id") or "")
+            if job_id and not self._view.get("started"):
+                from folith import usage_caps
+                try:
+                    if usage_caps.set_caps(
+                            job_id, max_calls=caps["max_calls"], max_tokens=None):
+                        self._usage_cap_default_persisted = dict(caps)
+                except Exception:  # noqa: BLE001 - resolve again on the next refresh
+                    pass
+
+    def _sync_usage_cap_summary(self) -> None:
+        if not hasattr(self, "usage_cap_value"):
+            return
+        caps = self.usage_cap_panel.caps
+        text = cap_summary(caps)
+        note = self._usage_cap_note
+        if caps is None and note:
+            text = (i18n.tr('不限（没有预估）') if note == "no_estimate"
+                    else i18n.tr('不限（固定次数无效）'))
+        self.usage_cap_value.setText(text)
+        tip = self.usage_cap_row.title_label.toolTip()
+        if note:
+            reason = self._usage_cap_reason_text(note)
+            tip = f"{tip}\n{reason}" if tip else reason
+        self.usage_cap_value.setToolTip(tip)
+        self.usage_cap_value.setAccessibleDescription(text)
 
     def _on_strategy_preset(self, key: str) -> None:
         """选一个翻译模式 = 把该模式的模板套上去。
@@ -1588,6 +1745,10 @@ class TaskSetupPanel(QWidget):
         else:
             self.mode_summary.setToolTip("")
         self.estimate_label.setToolTip(self.mode_summary.toolTip())
+        if hasattr(self, "usage_cap_panel"):
+            self.usage_cap_panel.set_estimate(int(estimate.get("calls") or 0))
+            if not self._loading and self._usage_cap_default_rule is not None:
+                self._refresh_default_usage_cap()
 
     # ---- 模式成本预估 ----------------------------------------------------------
     def refresh_scope_estimate(self, job_id: str) -> None:
@@ -1862,6 +2023,8 @@ class TaskSetupPanel(QWidget):
                 "knowledge_feedback": self.knowledge_box.isChecked(),
             },
             "delivery": delivery,
+            "usage_caps": self.usage_cap_panel.caps
+            if hasattr(self, "usage_cap_panel") else None,
             "translation_theory": str(theory),
             "style_rules": (adapter.style_rules_from_selection(self.style_selection())
                             if self.style_selection() else str(self._view.get("style_rules") or "")),
