@@ -1,4 +1,4 @@
-"""OC-415: task IDs are identifiers, never filesystem paths.
+"""Task IDs are identifiers, never filesystem paths.
 
 Covers the shared validator, every CLI JOB argument (read and write commands),
 the typed operations layer, the MCP/Agent access boundary, legacy/Chinese IDs
@@ -27,7 +27,7 @@ from folith.job_ids import InvalidJobIdError, is_valid_job_id
 from folith.mcp import access, server
 from folith.storage import job_repository
 
-SECRET_FILENAME = "SECRET_OUTSIDE_OC415.docx"
+SECRET_FILENAME = "SECRET_OUTSIDE_TASK.docx"
 STAMP = "2026-12-23T00:00:00+00:00"
 MODERN = "2026-07-28"
 
@@ -64,6 +64,9 @@ def _bad_ids(outside: Path) -> list[str]:
         "outside\x00name",
         "NUL",
         "com1.txt",
+        "...",
+        ". .",
+        "a.",
     ]
 
 
@@ -300,7 +303,8 @@ def test_mcp_tool_rejects_path_task_ids_without_reading_outside(env):
         "io.modelcontextprotocol/clientCapabilities": {},
     }
     srv = server.MCPServer(data_dir=data)
-    for bad in ("../outside", str(outside), "\\\\server\\share\\outside"):
+    for bad in ("../outside", str(outside), "\\\\server\\share\\outside",
+                "...", ". .", "a."):
         response = srv.handle_message({
             "jsonrpc": "2.0",
             "id": 1,

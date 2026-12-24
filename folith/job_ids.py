@@ -6,7 +6,8 @@ or synthetic tasks may use other single-component names, including Chinese
 names and names containing spaces (for example ``job-导出 1``).  No persisted
 format changes here: the rule only rejects values that are empty, relative
 path tokens, path separators, drive/UNC/absolute paths, NUL/control
-characters, or Windows reserved device names.
+characters, Windows reserved device names, or a trailing dot (Windows strips
+it, so ``a.`` would address task ``a`` and ``...`` the data directory).
 
 The check is pure string validation: it must run before any filesystem access
 so an invalid ID can never resolve a state file outside the data directory.
@@ -40,6 +41,8 @@ def is_valid_job_id(value: Any) -> bool:
     if not text or text in _TRAVERSAL_NAMES:
         return False
     if "/" in text or "\\" in text or ":" in text:
+        return False
+    if text.endswith("."):
         return False
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in text):
         return False

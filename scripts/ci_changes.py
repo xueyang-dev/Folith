@@ -118,7 +118,7 @@ RISK_TESTS = (
     # Batch records, the batch lock and the usage counter are replaced and
     # locked across processes; both lost counts only ever showed up on Windows.
     "batch_run_test", "usage_caps_test", "cli_usage_caps_test",
-    # OC-415: task ID validation guards CLI/operations/MCP against path escapes.
+    # Task ID validation guards CLI/operations/MCP against path escapes.
     "job_id_validation",
 )
 
