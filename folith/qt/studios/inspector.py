@@ -115,8 +115,8 @@ class LiveInspector(style.Surface):
         grid.setVerticalSpacing(8 if narrow else 16)
         grid.setRowStretch(0, int(narrow))
         grid.setRowStretch(2, int(not narrow))
-        grid.setColumnStretch(0, 3 if narrow else 1)
-        grid.setColumnStretch(1, 5 if narrow else 0)
+        grid.setColumnStretch(0, 4 if narrow else 1)
+        grid.setColumnStretch(1, 4 if narrow else 0)
         grid.setColumnStretch(2, 2 if narrow else 0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed if narrow
                            else QSizePolicy.Policy.Expanding)

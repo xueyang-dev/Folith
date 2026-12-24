@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QPushButton, QWidget  # noqa: E402
 
 import core  # noqa: E402
 from folith.qt import adapter, connection_status, dialogs, onboarding, preferences  # noqa: E402
+from folith.qt import setup_launch  # noqa: E402
 
 
 class _SyncRunner:
@@ -315,3 +316,59 @@ def test_coach_mark_closes_when_anchor_hidden_or_studio_panorama(app, settings, 
     assert window_module.MainWindow._offer_tips(fake, {"status": "running"}) == ""
     assert marks.showing() == ""
     host.close()
+
+
+def test_prepare_tip_closes_as_soon_as_start_applies_setup(
+        app, settings, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(onboarding, "_automatic", lambda: False)
+    host = QWidget()
+    host.resize(600, 400)
+    anchor = QPushButton("start", host)
+    anchor.move(20, 20)
+    host.show()
+    app.processEvents()
+    marks = onboarding.CoachMarks(settings, host)
+    assert marks.offer("prepare", anchor) is True
+    assert marks.showing() == "prepare"
+    calls = []
+    monkeypatch.setattr(adapter, "apply_task_setup",
+                        lambda *args, **kwargs: calls.append((args, kwargs)))
+    window = SimpleNamespace(config="cfg", _coach=marks)
+    setup_launch.apply_setup_and_dismiss_prepare_tip(
+        window, "job-1", {"target_lang": "English"})
+    app.processEvents()
+    assert calls == [(("cfg", "job-1", {"target_lang": "English"}), {})]
+    assert marks.showing() == ""
+    host.close()
+
+
+@pytest.mark.parametrize("code", ["zh-CN", "en", "es", "fr", "ru"])
+def test_coach_mark_shows_the_whole_wrapped_tip_in_five_languages(
+        app, settings, monkeypatch, code):
+    from folith.qt import i18n
+
+    monkeypatch.setattr(onboarding, "_automatic", lambda: False)
+    host = QWidget()
+    host.resize(700, 500)
+    anchor = QPushButton("start", host)
+    anchor.move(20, 20)
+    host.show()
+    app.processEvents()
+    previous = i18n.language()
+    try:
+        i18n.set_language(code)
+        settings.remove(onboarding.TIPS_SEEN_KEY)
+        marks = onboarding.CoachMarks(settings, host)
+        assert marks.offer("prepare", anchor) is True
+        app.processEvents()
+        label = marks._tip_label
+        assert label.height() >= label.heightForWidth(label.width()), code
+        assert label.height() >= label.sizeHint().height(), code
+        assert marks._popover.height() >= label.height() + 70, code
+        marks.close()
+        app.processEvents()
+    finally:
+        i18n.set_language(previous)
+        host.close()

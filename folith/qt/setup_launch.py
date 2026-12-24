@@ -11,6 +11,16 @@ from __future__ import annotations
 from . import i18n
 
 
+def apply_setup_and_dismiss_prepare_tip(window, job_id: str, setup: dict) -> None:
+    """Apply the preparation payload and retire the prepare tip on start."""
+    from . import adapter
+
+    adapter.apply_task_setup(window.config, job_id, setup)
+    marks = getattr(window, "_coach", None)
+    if marks is not None and marks.showing() == "prepare":
+        marks.close()
+
+
 def persist_pending_setup(window, job_id: str) -> bool:
     """Persist the preparation panel before the top Translate action.
 

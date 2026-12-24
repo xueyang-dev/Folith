@@ -1342,8 +1342,104 @@ def test_studio_inspector_event_basis_hides_internal_names_and_host_paths():
         assert internal not in text
     assert "/" + "Users/alice" not in text and "alice" not in text
     assert "novel.docx" in text or "已记录产物" in text
+    assert "<external>" not in text and "~/" not in text
     assert "章节 ch2" in text and "批次 2" in text
     assert "已记录产物" in text
+
+
+def test_studio_delivery_role_event_is_readable_and_keeps_only_the_filename():
+    from pathlib import Path
+
+    from folith import role_events
+    from folith.qt import i18n
+    from folith.qt.studios.stage_adapter import _event_basis_text
+
+    home = Path.home()
+    host_path = str(home / "private" / "novel.docx")
+    event = role_events.RoleEvent(
+        event_id="ev-delivery-readable", job_id="job-x",
+        operation="delivery_snapshot", role="deliverer", stage="deliver",
+        status="completed", handoff_from="deliverer", handoff_to="reviewer",
+        reason="cannot read " + host_path,
+        artifacts=({"kind": "delivery_manifest", "path": host_path},),
+    )
+    previous = i18n.language()
+    try:
+        for code in ("zh-CN", "en", "es", "fr", "ru"):
+            i18n.set_language(code)
+            text = _event_basis_text(event)
+            for internal in ("delivery_snapshot", "deliverer", "reviewer"):
+                assert internal not in text, (code, text)
+            assert home.name not in text and str(home) not in text, (code, text)
+            assert "<external>" not in text and "~/" not in text, (code, text)
+            assert "novel.docx" in text, (code, text)
+            assert i18n.tr("交付") in text, (code, text)
+            assert i18n.tr("已记录产物") in text, (code, text)
+    finally:
+        i18n.set_language(previous)
+
+
+def test_the_seven_sidebar_labels_are_translated_in_all_seven_catalogs():
+    import json
+    import re
+
+    from folith.qt import i18n
+
+    keys = ("最近审校", "最近落盘", "最近交付", "已落盘译文",
+            "交付依据", "问题依据", "最近角色事件")
+    cjk = re.compile(r"[\u4e00-\u9fff]")
+    for code, _label in i18n.available_languages():
+        catalog = json.loads(i18n.catalog_path("qt", code).read_text(encoding="utf-8"))
+        for key in keys:
+            assert key in catalog, (code, key)
+            if code != "zh-CN":
+                assert catalog[key] and catalog[key] != key, (code, key)
+                assert not cjk.search(catalog[key]), (code, key, catalog[key])
+
+
+@pytest.mark.parametrize(("code", "title", "scope"), [
+    ("ru", "Переводчик 1", "Активный пакет #1 · переведено 6/12 сегм."),
+    ("es", "Traductor 1", "Lote en curso #1 · 6/12 segmentos traducidos"),
+])
+def test_narrow_studio_inspector_title_and_scope_fit_at_924(
+        client, code, title, scope):
+    from PySide6.QtGui import QFontMetrics
+
+    from folith.qt import i18n
+
+    previous = i18n.language()
+    try:
+        i18n.set_language(code)
+        b = _open(
+            client,
+            batch_plan={"concurrency": 2, "review_overlap_in_flight_cap": 2},
+            translation_core_review_required=True,
+        )
+        _quiesce_poll(client["window"], client["app"])
+        _apply_runtime_translation(b, in_flight=(1,))
+        client["window"].resize(924, 760)
+        client["app"].processEvents()
+        QTest.qWait(80)
+        client["app"].processEvents()
+        b.studio.stage.select_seat("translate-0")
+        client["app"].processEvents()
+        QTest.qWait(30)
+        client["app"].processEvents()
+        inspector = b.studio.inspector
+        assert inspector.title.fullText() == title
+        assert inspector.scope.fullText() == scope
+        for label in (inspector.title, inspector.scope):
+            width = label.width()
+            assert width > 0
+            metrics = QFontMetrics(label.font())
+            text_width = metrics.horizontalAdvance(label.fullText())
+            assert metrics.elidedText(
+                label.fullText(), Qt.TextElideMode.ElideRight, width
+            ) == label.fullText()
+            assert text_width / width <= 0.80, (
+                code, label.fullText(), text_width, width, text_width / width)
+    finally:
+        i18n.set_language(previous)
 
 
 def test_studio_inspector_role_event_reason_and_sample_hide_host_paths(client, monkeypatch):
