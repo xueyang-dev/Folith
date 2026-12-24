@@ -28,7 +28,8 @@ from folith import privacy_mode, project as project_model  # noqa: E402
 from folith.mcp import access, call_log  # noqa: E402
 from folith.qt import adapter, i18n, style  # noqa: E402
 from folith.qt.agent_access_page import (  # noqa: E402
-    AgentAccessPage, _is_transient_location, config_payload, program_invocation,
+    AgentAccessPage, _is_transient_location, _result_text, config_payload,
+    program_invocation,
 )
 from folith.qt.dialogs import EngineDialog  # noqa: E402
 from folith.qt.layout_direction import set_layout_direction  # noqa: E402
@@ -508,8 +509,101 @@ def test_page_text_is_not_truncated_in_every_language(app, _isolated, code):
                 if widget.text():
                     assert widget.width() + 1 >= widget.sizeHint().width(), (
                         code, widget.text(), widget.width(), widget.sizeHint().width())
+        assert page.copy_title.width() + 2 >= page.copy_row.width()
+        assert page.copy_hint.width() + 2 >= page.copy_row.width()
+        assert page.copy_controls.width() <= page.copy_row.width() + 2
         assert dialog.pages["agent"].horizontalScrollBar().maximum() == 0
         assert page.projects_scroll.horizontalScrollBar().maximum() == 0
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru", "ar", "fr", "de"])
+def test_project_task_counts_use_singular_and_plural_in_every_language(
+        app, _isolated, code):
+    data_dir = _isolated
+    one = _project(data_dir, "One task")
+    many = _project(data_dir, "Many tasks")
+    _task_summary(data_dir, "job-0000000000000001", one)
+    for index in range(3):
+        _task_summary(data_dir, f"job-000000000000000{index + 2}", many)
+    access.save_access(data_dir, access.AccessConfig(
+        enabled=True, project_ids=(one, many)))
+    expected_one = {
+        "zh-CN": "1 个任务", "en": "1 task", "es": "1 tarea",
+        "ru": "1 задача", "ar": "1 مهمة", "fr": "1 tâche", "de": "1 Aufgabe",
+    }[code]
+    expected_many = {
+        "zh-CN": "3 个任务", "en": "3 tasks", "es": "3 tareas",
+        "ru": "Задач: 3", "ar": "3 مهمة", "fr": "3 tâches", "de": "3 Aufgaben",
+    }[code]
+    i18n.set_language(code)
+    page = _page(app, data_dir)
+    try:
+        assert page._project_choices[one].meta.text() == expected_one
+        assert page._project_choices[many].meta.text() == expected_many
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+@pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru", "ar", "fr", "de"])
+def test_recent_result_counts_carry_units_for_every_tool(app, code):
+    i18n.set_language(code)
+    for tool in (
+            "list_projects", "list_tasks", "get_task_status", "get_segments",
+            "get_findings", "lookup_terms", "search_memory", "get_style_guide",
+            "export_review_copy", "submit_suggestions"):
+        text = _result_text({"tool": tool, "result_code": "ok", "count": 12})
+        assert "12" in text, (code, tool, text)
+        unit = text.replace("12", "").strip(" :")
+        assert unit and any(ch.isalpha() for ch in unit), (code, tool, text)
+        assert text != "12", (code, tool, text)
+    assert _result_text({"tool": "submit_suggestions", "result_code": "ok",
+                         "count": 1}) != "1"
+    assert _result_text({"tool": "submit_suggestions", "result_code": "ok",
+                         "count": 1}) != "1 "
+
+
+def test_russian_recent_columns_keep_one_line_and_scroll_to_bottom(app, _isolated):
+    data_dir = _isolated
+    project_id = _project(data_dir, "Harbour Letters")
+    access.save_access(data_dir, access.AccessConfig(
+        enabled=True, project_ids=(project_id,)))
+    now = "2026-12-24T10:32:00+00:00"
+    for index in range(6):
+        call_log.record_call(
+            data_dir, tool="submit_suggestions", result_code="suggestions_disabled",
+            count=0, project_id=project_id, client={"name": "Claude Desktop", "version": "1.0"},
+            timestamp=now, extra_secrets=())
+    i18n.set_language("ru")
+    dialog = _dialog(app, data_dir)
+    try:
+        dialog.resize(940, 520)
+        _settle(app, 8)
+        page = dialog.agent_page
+        page.view_all_button.click()
+        _settle(app, 8)
+        action_labels = [label for label in page.recent_holder.findChildren(QLabel)
+                         if label.text() == i18n.tr('提交修改建议')]
+        assert action_labels
+        for label in action_labels:
+            assert label.height() + 2 >= label.fontMetrics().height()
+            assert label.height() <= label.fontMetrics().height() + 4, (
+                label.text(), label.height(), label.fontMetrics().height())
+            assert label.width() + 1 >= label.fontMetrics().horizontalAdvance(label.text())
+        scroll = dialog.pages["agent"].verticalScrollBar()
+        assert scroll.maximum() > 0
+        scroll.setValue(scroll.maximum())
+        _settle(app, 4)
+        labels = [label for label in page.recent_holder.findChildren(QLabel)]
+        last = labels[-1]
+        viewport = dialog.pages["agent"].viewport()
+        bottom = last.mapTo(viewport, last.rect().bottomLeft()).y()
+        assert last.isVisible() and bottom <= viewport.height()
+        assert last.visibleRegion().boundingRect() == last.rect()
+        assert dialog.pages["agent"].horizontalScrollBar().maximum() == 0
     finally:
         dialog.close()
         dialog.deleteLater()

@@ -93,7 +93,11 @@ def _result_text(row: Mapping[str, Any]) -> str:
             return i18n.tr('{v0} 段', v0=count)
         if tool == "list_projects":
             return i18n.tr('{v0} 个项目', v0=count)
-        return i18n.tr('{v0} 条', v0=count)
+        if tool == "list_tasks":
+            return i18n.tr_n('{v0} 个任务', count, v0=count)
+        if tool == "export_review_copy":
+            return i18n.tr('{v0} 个文件', v0=count)
+        return i18n.tr_n('{v0} 条', count, v0=count)
     if code == "error":
         return i18n.tr('出错')
     return i18n.tr('已拒绝')
@@ -120,7 +124,8 @@ class _ProjectChoice(QWidget):
         self.checkbox.setAccessibleName(i18n.tr('允许 AI Agent 访问项目 {v0}', v0=name))
         self.checkbox.setChecked(bool(checked))
         self.checkbox.toggled.connect(self._on_toggled)
-        self.meta = QLabel(i18n.tr('{v0} 个任务', v0=max(0, int(job_count))))
+        count = max(0, int(job_count))
+        self.meta = QLabel(i18n.tr_n('{v0} 个任务', count, v0=count))
         self.meta.setObjectName("rowHint")
         self.meta.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         row.addWidget(self.checkbox, 1)
@@ -260,13 +265,26 @@ class AgentAccessPage(QWidget):
         self.copy_button.setIconSize(QSize(14, 14))
         style_module.set_button(self.copy_button, "secondary", small=True)
         self.copy_button.clicked.connect(self.copy_config)
+        self.copy_row = QWidget()
+        copy_column = QVBoxLayout(self.copy_row)
+        copy_column.setContentsMargins(
+            0, theme_module.SPACE["xs"] + 2, 0, theme_module.SPACE["xs"] + 2)
+        copy_column.setSpacing(theme_module.SPACE["xs"])
+        self.copy_title = components.RowLabel(
+            i18n.tr('把配置粘贴到你的 Agent 软件'))
+        self.copy_title.setObjectName("rowTitle")
+        self.copy_title.setWordWrap(True)
+        copy_column.addWidget(self.copy_title)
+        self.copy_hint = components.RowLabel(i18n.tr('粘贴后重启那个软件'))
+        self.copy_hint.setObjectName("rowHint")
+        self.copy_hint.setWordWrap(True)
+        copy_column.addWidget(self.copy_hint)
         self.copy_controls = QWidget()
         copy_layout = FlowRow(self.copy_controls, spacing=theme_module.SPACE["sm"], fill=False)
+        copy_layout.setContentsMargins(0, theme_module.SPACE["xs"], 0, 0)
         copy_layout.addWidget(self.client_selector)
         copy_layout.addWidget(self.copy_button)
-        self.copy_row = components.FormRow(
-            i18n.tr('把配置粘贴到你的 Agent 软件'), self.copy_controls,
-            hint=i18n.tr('粘贴后重启那个软件'))
+        copy_column.addWidget(self.copy_controls)
         self.access_group.add_row(self.copy_row)
         self.transient_banner = style_module.NoticeStrip(
             i18n.tr('Folith 正在临时位置运行。请先把它拖进「应用程序」文件夹，再复制配置。'),
@@ -292,10 +310,10 @@ class AgentAccessPage(QWidget):
         self.recent_grid = QGridLayout(self.recent_holder)
         self.recent_grid.setContentsMargins(0, theme_module.SPACE["xs"], 0, 0)
         self.recent_grid.setHorizontalSpacing(theme_module.SPACE["md"])
-        self.recent_grid.setVerticalSpacing(theme_module.SPACE["xs"])
+        self.recent_grid.setVerticalSpacing(theme_module.SPACE["sm"])
         self.recent_grid.setColumnStretch(0, 0)
         self.recent_grid.setColumnStretch(1, 0)
-        self.recent_grid.setColumnStretch(2, 1)
+        self.recent_grid.setColumnStretch(2, 2)
         self.recent_grid.setColumnStretch(3, 1)
         self.recent_grid.setColumnStretch(4, 0)
         self.recent_group.add_row(self.recent_empty, line=False)
