@@ -3663,6 +3663,58 @@ def _find_leaked_source_form(
     return tgt[start:end]
 
 
+def _contextual_terminology_findings(entry: Mapping[str, Any],
+                                     decision: Mapping[str, Any],
+                                     source: str, target: str,
+                                     segment_id: Optional[int]) -> List[Dict[str, Any]]:
+    """Read-only contextual check for one glossary entry in one segment."""
+    from . import contextual_terms
+
+    check = contextual_terms.check_segment(
+        decision, source, target, segment_id=segment_id)
+    if check["status"] == "conforms":
+        return []
+    if check.get("unregistered"):
+        expected = str(check.get("variant") or "").strip()
+        reason = "译文使用了未登记的译名"
+        if expected:
+            reason += f"（当前语境应为「{expected}」）"
+        return [{
+            "type": "glossary", "severity": "informational",
+            "kind": "contextual_variant_unregistered",
+            "entry_id": entry["id"], "segment_id": segment_id,
+            "category": "terminology_consistency",
+            "summary": f"术语「{entry['source']}」的译文使用了未登记译名",
+            "source_span": entry["source"], "target_span": target,
+            "preferred_target": expected,
+            "explanation": "当前译文使用了未登记的译名，仅供核对；不是待处理问题。",
+            "recommendation": "如需采用该译法，请在概念卡中登记；否则可忽略此提示。",
+            "confidence": None, "detector": "Terminology QA",
+            "diagnostic_version": 1, "reason": reason,
+            "contextual_status": check["status"],
+            "unregistered": True,
+        }]
+    if check["status"] != "conflicts":
+        return []
+    expected = str(check.get("variant") or "").strip()
+    matched = list(check.get("matched_targets") or [])
+    rendered = "、".join(matched) or target
+    return [{
+        "type": "glossary", "severity": "actionable",
+        "kind": "contextual_variant_mismatch",
+        "entry_id": entry["id"], "segment_id": segment_id,
+        "category": "terminology_consistency",
+        "summary": f"术语「{entry['source']}」的译文与当前语境不符",
+        "source_span": entry["source"], "target_span": rendered,
+        "preferred_target": expected,
+        "explanation": f"本段语境匹配译名「{expected}」，当前译文使用了其他登记译名。",
+        "recommendation": f"检查是否应改为「{expected}」。",
+        "confidence": None, "detector": "Terminology QA",
+        "diagnostic_version": 1,
+        "reason": f"语境匹配「{expected}」，译文使用「{rendered}」",
+    }]
+
+
 def check_glossary_compliance(
     src: str,
     tgt: str,
@@ -3754,6 +3806,10 @@ def check_glossary_compliance(
             ) if concept is not None else None
             if decision is not None:
                 if decision.get("keep_variants"):
+                    if decision.get("contextual_variants") and source_hit \
+                            and tgt.strip():
+                        findings.extend(_contextual_terminology_findings(
+                            e, decision, src, tgt, segment_id))
                     continue  # 人工已允许保留变体，不再当作术语违规
                 if decision.get("preferred_target"):
                     preferred = decision.get("preferred_target")
@@ -3902,6 +3958,31 @@ def detect_glossary_conflicts(
         document_decision = concept.for_entry(e) if concept is not None else None
         if document_decision is not None:
             if document_decision.get("keep_variants"):
+                if document_decision.get("contextual_variants"):
+                    for i, p in enumerate(pairs):
+                        if not isinstance(p, Mapping):
+                            continue
+                        src = str(p.get("source") or "")
+                        tgt = str(p.get("target") or "")
+                        if hit_rows is not None:
+                            if i >= len(hit_rows) \
+                                    or entry_index not in hit_rows[i]:
+                                continue
+                        elif not entry_source_hit(
+                                e, src, matcher, entries=normalized):
+                            continue
+                        if not tgt.strip():
+                            continue
+                        if not _entry_scope_allows(e, i, sections):
+                            continue
+                        section_id = _section_id_for_segment(
+                            section_doc, None, i)
+                        decision = concept.for_entry(
+                            e, segment_id=i, section_id=section_id)
+                        if decision is None:
+                            decision = document_decision
+                        findings.extend(_contextual_terminology_findings(
+                            e, decision, src, tgt, i))
                 continue
             if document_decision.get("preferred_target"):
                 preferred = document_decision.get("preferred_target")
@@ -4013,6 +4094,44 @@ def terminology_consistency_summary(
         document_decision = concept.for_entry(e) if concept is not None else None
         if document_decision is not None:
             if document_decision.get("keep_variants"):
+                if document_decision.get("contextual_variants"):
+                    from . import contextual_terms
+                    missing_contextual: List[int] = []
+                    contextual_hits = 0
+                    for i, p in enumerate(pairs):
+                        if not isinstance(p, Mapping):
+                            continue
+                        src = str(p.get("source") or "")
+                        tgt = str(p.get("target") or "")
+                        if not entry_source_hit(
+                                e, src, matcher, entries=normalized):
+                            continue
+                        if not _entry_scope_allows(e, int(i), sections):
+                            continue
+                        contextual_hits += 1
+                        if not tgt.strip():
+                            continue
+                        section_id = _section_id_for_segment(
+                            section_doc, None, i)
+                        decision = concept.for_entry(
+                            e, segment_id=i, section_id=section_id)
+                        if decision is None:
+                            decision = document_decision
+                        check = contextual_terms.check_segment(
+                            decision, src, tgt, segment_id=int(i))
+                        if check["status"] == "conflicts" \
+                                and not check.get("unregistered"):
+                            missing_contextual.append(int(i))
+                    if missing_contextual:
+                        inconsistent_segments.update(missing_contextual)
+                        terms.append({
+                            "entry_id": e.get("id"),
+                            "source": e.get("source"),
+                            "preferred": "",
+                            "status": status,
+                            "segments": missing_contextual,
+                            "contextual": True,
+                        })
                 continue
             if document_decision.get("preferred_target"):
                 preferred = document_decision.get("preferred_target")
