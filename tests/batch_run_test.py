@@ -410,7 +410,9 @@ def test_batch_resume_after_kill_skips_completed_and_keeps_files(tmp_path):
         resumed = _run_cli([
             "batch", "resume", batch_id, "--json",
             "--data-dir", str(data_dir)], data_dir, timeout=240.0)
-        assert resumed.returncode == 0, (resumed.stdout, resumed.stderr)
+        assert resumed.returncode == 0, (
+            [(item.get("name"), item.get("status"), item.get("error"))
+             for item in _json(resumed).get("items") or []], resumed.stderr)
         payload = _json(resumed)
         assert payload["action"] == "resume"
         assert payload["counts"]["completed"] == 2
@@ -1348,14 +1350,26 @@ def test_batch_events_emit_per_book_start_and_finish(tmp_path):
             assert book_events[1]["status"] == "completed"
 
 
-def test_batch_job_busy_marks_pending_and_continues(tmp_path):
+def test_batch_job_busy_marks_pending_and_continues(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     books = tmp_path / "books"
     _write(books / "busy.txt", "\n\n".join(
         f"Busy alpha sentence number {index}." for index in range(60)) + "\n")
     _write(books / "free.txt", "Busy beta unique sentence.\n")
     output_root = tmp_path / "out"
-    with _gateway(tmp_path, delay=0.25) as (url, log_path):
+    # Hold the busy book's requests until the batch command has finished, so
+    # the job stays running no matter how slowly that command starts.
+    arrived, release = threading.Event(), threading.Event()
+    answer = d0_fake_llm_server.build_content
+
+    def held(body):
+        if "Busy alpha" in json.dumps(body, ensure_ascii=False):
+            arrived.set()
+            release.wait(timeout=240.0)
+        return answer(body)
+
+    monkeypatch.setattr(d0_fake_llm_server, "build_content", held)
+    with _gateway(tmp_path) as (url, log_path):
         _write_provider(data_dir, url)
         busy = subprocess.Popen(
             [sys.executable, "-m", "folith.cli", "run",
@@ -1365,18 +1379,15 @@ def test_batch_job_busy_marks_pending_and_continues(tmp_path):
             cwd=str(ROOT), env=_env(data_dir), stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8")
         try:
-            deadline = time.monotonic() + 40.0
-            while time.monotonic() < deadline:
-                if _request_count(log_path, "Busy alpha") >= 1:
-                    break
-                time.sleep(0.05)
-            assert _request_count(log_path, "Busy alpha") >= 1
+            assert arrived.wait(timeout=40.0)
             ran = _run_cli([
                 "batch", "run", str(books), "--target", "English",
                 "--preset", "fast", "--connection", "stub",
                 "--output", str(output_root), "--json",
                 "--data-dir", str(data_dir)], data_dir)
+            assert busy.poll() is None
         finally:
+            release.set()
             if busy.poll() is None:
                 busy.kill()
                 busy.communicate(timeout=30)
