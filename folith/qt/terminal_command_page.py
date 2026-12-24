@@ -122,7 +122,7 @@ class TerminalCommandPanel(QWidget):
                 'Folith 正在临时位置运行。请先把 Folith.app 拖进「应用程序」文件夹，再安装终端命令。'), "muted"
         if state == "unavailable":
             if self._status.get("reason") == "platform":
-                return i18n.tr('终端命令只适用于 macOS。'), "muted"
+                return i18n.tr('当前系统不支持安装终端命令。'), "muted"
             return i18n.tr('终端命令只能在打包后的 Folith.app 里安装。'), "muted"
         if not self._status.get("writable"):
             return i18n.tr(
@@ -231,7 +231,7 @@ class TerminalCommandPanel(QWidget):
         if action == "conflict":
             return i18n.tr('没有移除 {v0}：它不是指向 Folith 的链接。', v0=link_path), "danger", ""
         if action == "unavailable":
-            return i18n.tr('终端命令只适用于 macOS。'), "muted", ""
+            return i18n.tr('当前系统不支持安装终端命令。'), "muted", ""
         return i18n.tr('无法移除 {v0}：{v1}', v0=link_path,
                        v1=str(result.get("message") or action)), "danger", ""
 

@@ -227,16 +227,21 @@ def test_unc_id_performs_zero_filesystem_access(env, monkeypatch):
     # path for an invalid ID, not Python's one-time locale module import.
     entry.build_parser()
 
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("filesystem access for an invalid job ID")
+    def forbidding(real):
+        def guard(*args, **kwargs):
+            # argparse looks up its message catalogues on every parser build.
+            if args and str(args[0]).endswith(".mo"):
+                return real(*args, **kwargs)
+            raise AssertionError("filesystem access for an invalid job ID")
+        return guard
 
     with monkeypatch.context() as patch:
         for name in ("open", "scandir", "stat", "listdir"):
-            patch.setattr(os, name, forbidden)
+            patch.setattr(os, name, forbidding(getattr(os, name)))
         for name in ("open", "exists", "is_dir", "is_file", "stat",
                      "iterdir", "read_text", "read_bytes"):
-            patch.setattr(Path, name, forbidden)
-        patch.setattr(builtins, "open", forbidden)
+            patch.setattr(Path, name, forbidding(getattr(Path, name)))
+        patch.setattr(builtins, "open", forbidding(builtins.open))
 
         with pytest.raises(JobNotFoundError):
             operations.read_status(unc, data)
