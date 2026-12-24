@@ -37,6 +37,12 @@ from folith.desktop.updates import REPO  # noqa: E402
 MAC_APP = Path("/Applications/Folith.app")
 WINDOWS = sys.platform == "win32"
 REPO_PATH = "/xueyang-dev/Folith/releases/"
+#: Folith's own labels (the interface starts in Chinese); Sparkle's are English.
+CHECK = ("检查更新", "Check for Updates")
+DOWNLOAD = ("下载更新", "Download update")
+RESTART = ("重启并更新", "Restart and update")
+ABOUT = ("关于", "About")
+FAILED = ("更新下载失败", "download failed")
 
 
 def trust_key(path: Path) -> None:
@@ -188,21 +194,54 @@ class Mac:
     def script(self, body: str) -> str:
         return run(["osascript", "-e", body], timeout=60)
 
+    def check_for_updates(self) -> bool:
+        """Real mouse click: System Events does not list Qt's own controls.
+        The button sits at a fixed place in the fixed-size Settings window."""
+        titles = ", ".join(json.dumps(name, ensure_ascii=False) for name in ABOUT)
+        position = self.script(f"""
+tell application "Folith" to activate
+tell application "System Events" to tell process "Folith"
+  repeat with w in windows
+    if {{{titles}}} contains (name of w) then
+      perform action "AXRaise" of w
+      set {{x, y}} to position of w
+      set {{wide, high}} to size of w
+      return (x as text) & " " & (y as text) & " " & (wide as text)
+    end if
+  end repeat
+end tell
+return ""
+""").split()
+        if len(position) != 3:
+            return False
+        left, top, width = map(int, position)
+        x, y = left + width - 70, top + 84
+        run(["osascript", "-l", "JavaScript", "-e", f"""
+ObjC.import('CoreGraphics'); ObjC.import('unistd');
+for (const kind of [$.kCGEventMouseMoved, $.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp]) {{
+  $.CGEventPost($.kCGHIDEventTap,
+    $.CGEventCreateMouseEvent(null, kind, $.CGPointMake({x}, {y}), $.kCGMouseButtonLeft));
+  $.usleep(150000);
+}}"""], timeout=60)
+        # Sparkle opens its own window as soon as the click is accepted.
+        time.sleep(3)
+        return len(self.titles()) > 2
+
+    def titles(self) -> list[str]:
+        return self.script('tell application "System Events" to tell process "Folith" '
+                           'to get name of windows').strip().split(", ")
+
     def click(self, *names: str) -> bool:
-        """Press the first button with one of these names in any Folith window."""
+        """Press a button in one of Sparkle's native windows."""
         wanted = ", ".join(json.dumps(name, ensure_ascii=False) for name in names)
         return self.script(f"""
 tell application "System Events" to tell process "Folith"
   repeat with w in windows
-    repeat with e in (entire contents of w)
+    repeat with e in buttons of w
       try
-        if role of e is "AXButton" then
-          set n to name of e
-          if n is missing value then set n to description of e
-          if {{{wanted}}} contains n and enabled of e then
-            perform action "AXPress" of e
-            return "clicked"
-          end if
+        if {{{wanted}}} contains (name of e) and enabled of e then
+          perform action "AXPress" of e
+          return "clicked"
         end if
       end try
     end repeat
@@ -217,12 +256,12 @@ set found to ""
 tell application "System Events" to tell process "Folith"
   repeat with w in windows
     set found to found & "[window] " & (name of w) & linefeed
-    repeat with e in (entire contents of w)
+    repeat with e in UI elements of w
       try
-        set found to found & (role of e) & ": " & (name of e) & " | " & (value of e) & linefeed
-      on error
+        set found to found & (role of e) & " " & (name of e) & " " & (value of e) & linefeed
+      on error number code
         try
-          set found to found & (role of e) & ": " & (description of e) & linefeed
+          set found to found & (role of e) & " " & (name of e) & linefeed
         end try
       end try
     end repeat
@@ -301,7 +340,7 @@ class Windows:
 
     def click(self, *names: str) -> bool:
         for window in self._windows():
-            for kind in ("Button", "MenuItem"):
+            for kind in ("Button", "CheckBox"):  # settings pages are checkable
                 for item in window.descendants(control_type=kind):
                     if item.window_text() in names and item.is_enabled() and item.is_visible():
                         try:
@@ -315,6 +354,9 @@ class Windows:
         return "\n".join(f"{item.element_info.control_type}: {item.window_text()}"
                          for window in self._windows() for item in window.descendants())
 
+    def check_for_updates(self) -> bool:
+        return self.click(*CHECK)
+
     def open_about(self) -> None:
         from pywinauto.keyboard import send_keys
 
@@ -326,17 +368,17 @@ class Windows:
             return False
 
         wait("settings requested", ready, 60)
-        wait("about page", lambda: self.click("About"), 60)
+        wait("about page", lambda: self.click(*ABOUT), 60)
 
     def refuse_damaged(self) -> None:
-        wait("update offered", lambda: self.click("Download update"))
+        wait("update offered", lambda: self.click(*DOWNLOAD))
         wait("damaged package refused",
-             lambda: "download failed" in self.text().lower(), 120)
+             lambda: any(text in self.text() for text in FAILED), 120)
 
     def upgrade(self) -> None:
-        wait("update offered", lambda: self.click("Download update"))
-        wait("downloaded and verified", lambda: self.click("Restart and update"), 180)
-        wait("restart confirmed", lambda: self.click("Restart and update"), 30)
+        wait("update offered", lambda: self.click(*DOWNLOAD))
+        wait("downloaded and verified", lambda: self.click(*RESTART), 180)
+        wait("restart confirmed", lambda: self.click(*RESTART), 30)
 
     def check_installed(self) -> None:
         for suffix in (".update-backup", ".update-failed"):
@@ -370,7 +412,7 @@ def upgrade(feed_dir: Path, old: str, new: str, out: Path) -> None:
         time.sleep(8)  # first window and its launch check
         app.open_about()
         feed.damaged = True
-        wait("check for updates", lambda: app.click("Check for Updates"), 60)
+        wait("check for updates", app.check_for_updates, 60)
         app.screenshot("1-offered")
         app.refuse_damaged()
         app.screenshot("2-damaged-refused")
@@ -378,10 +420,8 @@ def upgrade(feed_dir: Path, old: str, new: str, out: Path) -> None:
             raise SystemExit("a damaged package changed the installed app")
         feed.damaged = False
         time.sleep(2)
-        if not WINDOWS:
-            wait("check again", lambda: app.click("Check for Updates"), 60)
-        else:
-            wait("retry", lambda: app.click("Check for Updates", "Download update"), 60)
+        if not WINDOWS:  # Windows retries from the same download button
+            wait("check again", app.check_for_updates, 60)
         app.screenshot("3-offered-again")
         app.upgrade()
         wait("new version installed", lambda: app.version() == new, 240)
