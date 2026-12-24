@@ -154,7 +154,7 @@ def _old_task(tmp_path, pid):
     from folith.qt import adapter as workspace
     config = workspace.EngineConfig(target_lang="简体中文", deliver_epub=False)
     source = tmp_path / "book.txt"
-    source.write_text("The harbour clock struck.\\n\\nIt was noon.\\n", "utf-8")
+    source.write_text("The harbour clock struck.\n\nIt was noon.\n", "utf-8")
     job_id = workspace.import_documents([source], config)[0].job_id
     state = core.load_job_state(job_id)
     state["project_id"] = pid
