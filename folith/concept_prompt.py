@@ -34,7 +34,7 @@ def line(entry: Dict[str, Any]) -> str:
             cues.extend(cue for cue in hit.get("cues") or [] if cue not in cues)
         else:
             unclear = True
-    parts = [f"原文含「{'、'.join(cues)}」的段落倾向用「{target}」"
+    parts = [f"只含「{'、'.join(cues)}」这类线索的段落倾向用「{target}」"
              for target, cues in single.items()]
     if unclear or not parts:
         choices = []
