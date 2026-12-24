@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Windows terminal command and per-user PATH management (#1096).
+"""Terminal command installation for Windows and macOS (#1096, #OC-413).
 
 This module owns the small, testable boundary between the Folith desktop
 installer and the user's terminal environment.  It is deliberately stdlib-only
@@ -22,6 +22,16 @@ The public functions take an explicit ``backend`` and registry key names so
 tests can use an in-memory fake or an isolated test key.  The default backend
 only ever writes the per-user ``Environment\\Path`` value when called by the
 installer/uninstaller.  No test in the repository writes the real user PATH.
+
+macOS layout
+------------
+The DMG has no installer step.  The user explicitly asks Settings to create
+``/usr/local/bin/folith`` as a symlink to the frozen app executable
+``Folith.app/Contents/MacOS/Folith``.  No shell profile is ever changed and no
+command is executed automatically.  When the directory is not writable the app
+never elevates; it only shows a one-line command for the user to copy.  Every
+mutating function takes an injectable ``link_dir`` and tests only use temporary
+directories.
 """
 from __future__ import annotations
 
@@ -29,7 +39,10 @@ import argparse
 import json
 import ntpath
 import os
+import plistlib
+import shlex
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 DEFAULT_PATH_KEY = r"Environment"
@@ -43,6 +56,10 @@ REG_SZ = 1
 REG_EXPAND_SZ = 2
 
 TERMINAL_PATH_COMMANDS = ("terminal-path", "terminal_path", "__terminal-path")
+
+MACOS_LINK_DIR = "/usr/local/bin"
+MACOS_COMMAND_NAME = "folith"
+MACOS_APP_BUNDLE_ID = "dev.folith.qt"
 
 
 class TerminalPathError(RuntimeError):
@@ -474,6 +491,332 @@ def terminal_path_status(entry: str = "", *, backend: Optional[RegistryBackend] 
     return {"ok": True, "exists": existed, "length": len(original), "reg_type": reg_type_name(reg_type),
             "entry": target, "contains_entry": bool(target and path_contains(original, target)),
             "owned_entry": stored, "raw_expand_reference": "%" in original}
+
+
+# ---------------------------------------------------------------------------
+# macOS terminal command (/usr/local/bin/folith -> Folith.app executable)
+
+def _resolved(path: Any) -> Path:
+    value = Path(str(path)).expanduser()
+    try:
+        return value.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return value.absolute()
+
+
+def macos_app_bundle(executable: Optional[Any] = None, *,
+                     frozen: Optional[bool] = None,
+                     app_path: Optional[Any] = None) -> Optional[Path]:
+    """The ``.app`` bundle containing this run, or ``None`` outside a frozen app."""
+    if app_path is not None:
+        bundle = _resolved(app_path)
+        return bundle if bundle.suffix.lower() == ".app" else None
+    is_frozen = bool(getattr(sys, "frozen", False) if frozen is None else frozen)
+    if not is_frozen:
+        return None
+    exe = _resolved(executable if executable is not None else sys.executable)
+    for parent in exe.parents:
+        if parent.suffix.lower() == ".app":
+            return parent
+    return None
+
+
+def _macos_bundle_executable(bundle: Path, executable: Optional[Any] = None) -> Path:
+    macos_dir = bundle / "Contents" / "MacOS"
+    if executable is not None:
+        candidate = _resolved(executable)
+        try:
+            candidate.relative_to(macos_dir)
+            return candidate
+        except ValueError:
+            pass
+    name = "Folith"
+    try:
+        with (bundle / "Contents" / "Info.plist").open("rb") as handle:
+            data = plistlib.load(handle)
+        if isinstance(data, dict):
+            configured = str(data.get("CFBundleExecutable") or "").strip()
+            if configured:
+                name = configured
+    except (OSError, ValueError, KeyError):
+        pass
+    return macos_dir / name
+
+
+def _bundle_containing(path: Path) -> Optional[Path]:
+    candidate = _resolved(path)
+    if candidate.suffix.lower() == ".app":
+        return candidate
+    for parent in candidate.parents:
+        if parent.suffix.lower() == ".app":
+            return parent
+    return None
+
+
+def _read_bundle_id(bundle: Path) -> str:
+    try:
+        with (bundle / "Contents" / "Info.plist").open("rb") as handle:
+            data = plistlib.load(handle)
+        return str(data.get("CFBundleIdentifier") or "").strip() if isinstance(data, dict) else ""
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def _looks_like_folish_bundle(bundle: Optional[Path]) -> bool:
+    if bundle is None or bundle.suffix.lower() != ".app":
+        return False
+    if _read_bundle_id(bundle) == MACOS_APP_BUNDLE_ID:
+        return True
+    return bundle.name.lower().startswith("folith")
+
+
+def macos_install_location_state(app_path: Any, *, home: Optional[Any] = None) -> str:
+    """``applications`` for an installed app, ``transient`` for a DMG/Downloads run."""
+    app = _resolved(app_path)
+    roots = [Path("/Applications")]
+    roots.append((_resolved(home) if home is not None else _resolved(Path.home())) / "Applications")
+    for root in roots:
+        resolved_root = _resolved(root)
+        if app == resolved_root or resolved_root in app.parents:
+            return "applications"
+    return "transient"
+
+
+def _macos_symlink_target(link_path: Path) -> Path:
+    raw = os.readlink(str(link_path))
+    target = Path(raw)
+    if not target.is_absolute():
+        target = link_path.parent / target
+    try:
+        return Path(os.path.normpath(str(target)))
+    except (OSError, ValueError):
+        return target
+
+
+def _same_path(left: Path, right: Path) -> bool:
+    try:
+        return _resolved(left) == _resolved(right)
+    except (OSError, RuntimeError):
+        return str(left) == str(right)
+
+
+def macos_link_points_to_folish(link_path: Any, *, target: Any = None) -> bool:
+    """True only for a symlink to this app or to another Folith.app executable."""
+    link = Path(str(link_path)).expanduser()
+    if not link.is_symlink():
+        return False
+    try:
+        existing = _macos_symlink_target(link)
+    except OSError:
+        return False
+    if target is not None and _same_path(existing, Path(str(target))):
+        return True
+    return _looks_like_folish_bundle(_bundle_containing(existing))
+
+
+def _directory_writable(link_dir: Any) -> bool:
+    path = Path(str(link_dir))
+    if path.exists():
+        return path.is_dir() and os.access(str(path), os.W_OK | os.X_OK)
+    for parent in path.parents:
+        if parent.exists():
+            return parent.is_dir() and os.access(str(parent), os.W_OK | os.X_OK)
+    return False
+
+
+def _manual_install_command(target: Any, link_path: Path) -> str:
+    target_text = shlex.quote(str(target))
+    link_text = shlex.quote(str(link_path))
+    parent = link_path.parent
+    if parent.is_dir():
+        return f"sudo ln -sfn {target_text} {link_text}"
+    return f"sudo mkdir -p {shlex.quote(str(parent))} && sudo ln -sfn {target_text} {link_text}"
+
+
+def _manual_remove_command(link_path: Path) -> str:
+    return f"sudo rm {shlex.quote(str(link_path))}"
+
+
+def _replace_symlink(link_path: Path, target: Path) -> None:
+    temp = link_path.parent / f".{link_path.name}.{os.getpid()}.folith-link"
+    suffix = 0
+    while os.path.lexists(str(temp)):
+        suffix += 1
+        temp = link_path.parent / f".{link_path.name}.{os.getpid()}.{suffix}.folith-link"
+    try:
+        os.symlink(str(target), str(temp))
+        os.replace(str(temp), str(link_path))
+    finally:
+        if os.path.lexists(str(temp)):
+            try:
+                os.unlink(str(temp))
+            except OSError:
+                pass
+
+
+def macos_terminal_command_status(
+        *, link_dir: Optional[Any] = None, link_name: str = MACOS_COMMAND_NAME,
+        app_path: Optional[Any] = None, executable: Optional[Any] = None,
+        frozen: Optional[bool] = None, home: Optional[Any] = None,
+        platform: Optional[str] = None) -> Dict[str, Any]:
+    """Read-only facts for the macOS settings page and the install/remove paths."""
+    plat = str(platform or sys.platform)
+    directory = link_dir if link_dir is not None else MACOS_LINK_DIR
+    link_path = Path(str(directory)).expanduser() / link_name
+    bundle = macos_app_bundle(executable=executable, frozen=frozen, app_path=app_path)
+    target = _macos_bundle_executable(bundle, executable) if bundle is not None else None
+    target_exists = bool(target is not None and target.is_file())
+    location = macos_install_location_state(bundle, home=home) if bundle is not None else "transient"
+    link_exists = os.path.lexists(str(link_path))
+    is_symlink = link_path.is_symlink()
+    existing_target = ""
+    if is_symlink:
+        try:
+            existing_target = str(_macos_symlink_target(link_path))
+        except OSError:
+            existing_target = ""
+    folish_link = bool(is_symlink and macos_link_points_to_folish(
+        link_path, target=target if target is not None else None))
+    points_current = bool(folish_link and target is not None
+                          and existing_target and _same_path(Path(existing_target), target))
+    conflict = bool(link_exists and not folish_link)
+    writable = _directory_writable(directory)
+    reason = ""
+    if plat != "darwin":
+        state, reason = "unavailable", "platform"
+    elif bundle is None or target is None:
+        state, reason = "unavailable", "not_app_bundle"
+    elif not target_exists:
+        state, reason = "unavailable", "missing_executable"
+    elif location != "applications":
+        state, reason = "move_to_applications", "transient_location"
+    elif not link_exists:
+        state = "not_installed"
+    elif folish_link:
+        state = "installed"
+    else:
+        state, reason = "conflict", "exists_not_folish"
+    manual_install = (_manual_install_command(target, link_path)
+                      if target is not None and target_exists else "")
+    manual_remove = _manual_remove_command(link_path) if folish_link else ""
+    return {
+        "ok": True, "supported": plat == "darwin", "platform": plat,
+        "app_path": str(bundle) if bundle is not None else "",
+        "target": str(target) if target is not None else "",
+        "target_exists": target_exists,
+        "install_location": location,
+        "link_dir": str(directory), "link_name": link_name, "link_path": str(link_path),
+        "link_exists": link_exists, "is_symlink": is_symlink,
+        "existing_target": existing_target, "is_folish_link": folish_link,
+        "points_to_current_app": points_current, "conflict": conflict,
+        "state": state, "reason": reason, "writable": writable,
+        "manual_install_command": manual_install,
+        "manual_remove_command": manual_remove,
+    }
+
+
+def install_macos_terminal_command(
+        *, link_dir: Optional[Any] = None, link_name: str = MACOS_COMMAND_NAME,
+        app_path: Optional[Any] = None, executable: Optional[Any] = None,
+        frozen: Optional[bool] = None, home: Optional[Any] = None,
+        platform: Optional[str] = None) -> Dict[str, Any]:
+    """Create or update ``link_dir/folith`` as a symlink to this app's executable."""
+    status = macos_terminal_command_status(
+        link_dir=link_dir, link_name=link_name, app_path=app_path, executable=executable,
+        frozen=frozen, home=home, platform=platform)
+    result: Dict[str, Any] = {
+        "ok": False, "action": status["state"], "reason": status["reason"],
+        "link_dir": status["link_dir"], "link_name": status["link_name"],
+        "link_path": status["link_path"], "target": status["target"],
+        "existing_target": status["existing_target"], "verified": False,
+        "manual_command": "",
+    }
+    if status["state"] in ("unavailable", "move_to_applications"):
+        return result
+    if status["state"] == "conflict":
+        result["action"] = "conflict"
+        result["reason"] = "exists_not_folish"
+        return result
+    if status["state"] == "installed" and status["points_to_current_app"]:
+        result.update({"ok": True, "action": "unchanged", "reason": "",
+                       "verified": True})
+        return result
+    if not status["writable"]:
+        result["action"] = "permission_required"
+        result["reason"] = "not_writable"
+        result["manual_command"] = status["manual_install_command"]
+        return result
+    link_path = Path(status["link_path"])
+    target = Path(status["target"])
+    action = "updated" if status["state"] == "installed" else "added"
+    old_target = status["existing_target"] if status["is_folish_link"] else ""
+    try:
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(str(link_path)):
+            if not macos_link_points_to_folish(link_path, target=target):
+                result["action"] = "conflict"
+                result["reason"] = "exists_not_folish"
+                return result
+        _replace_symlink(link_path, target)
+        recorded = _macos_symlink_target(link_path)
+        if not _same_path(recorded, target):
+            raise TerminalPathError("symlink read-back does not point at Folith.app")
+    except (OSError, TerminalPathError) as exc:
+        if action == "updated" and old_target:
+            try:
+                _replace_symlink(link_path, Path(old_target))
+            except OSError:
+                pass
+        result.update({"action": "error", "reason": "write_failed",
+                       "message": str(exc)})
+        return result
+    result.update({"ok": True, "action": action, "reason": "",
+                   "verified": True, "replaced_target": old_target})
+    return result
+
+
+def uninstall_macos_terminal_command(
+        *, link_dir: Optional[Any] = None, link_name: str = MACOS_COMMAND_NAME,
+        app_path: Optional[Any] = None, executable: Optional[Any] = None,
+        frozen: Optional[bool] = None, home: Optional[Any] = None,
+        platform: Optional[str] = None) -> Dict[str, Any]:
+    """Remove only a symlink that points into a Folith.app bundle."""
+    status = macos_terminal_command_status(
+        link_dir=link_dir, link_name=link_name, app_path=app_path, executable=executable,
+        frozen=frozen, home=home, platform=platform)
+    result: Dict[str, Any] = {
+        "ok": False, "action": "unavailable", "reason": status["reason"],
+        "link_dir": status["link_dir"], "link_name": status["link_name"],
+        "link_path": status["link_path"], "target": status["existing_target"],
+        "verified": False, "manual_command": "",
+    }
+    if status["platform"] != "darwin":
+        result["reason"] = "platform"
+        return result
+    if not status["link_exists"]:
+        result.update({"ok": True, "action": "absent", "reason": "", "verified": True})
+        return result
+    if not status["is_folish_link"]:
+        result.update({"action": "conflict", "reason": "not_folish_link"})
+        return result
+    if not status["writable"]:
+        result.update({"action": "permission_required", "reason": "not_writable",
+                       "manual_command": status["manual_remove_command"]})
+        return result
+    link_path = Path(status["link_path"])
+    removed_target = status["existing_target"]
+    try:
+        link_path.unlink()
+        if os.path.lexists(str(link_path)):
+            raise TerminalPathError("symlink still exists after removal")
+    except (OSError, TerminalPathError) as exc:
+        result.update({"action": "error", "reason": "remove_failed",
+                       "message": str(exc)})
+        return result
+    result.update({"ok": True, "action": "removed", "reason": "",
+                   "target": removed_target, "removed_target": removed_target,
+                   "verified": True})
+    return result
 
 
 def _terminal_path_cli(argv: Sequence[str]) -> int:
