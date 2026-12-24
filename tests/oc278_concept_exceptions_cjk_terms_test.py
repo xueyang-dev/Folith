@@ -139,7 +139,7 @@ def test_segment_exception_injected_into_prompt_and_honored_by_qa():
         "note": "数学语境"}]
     block = terminology.glossary_block(selected)
     assert "model -> 模型" in block
-    assert "范式" in block and "segment:1" in block
+    assert "范式" in block and "「the model again」" in block
 
     # Segment 1 must use its exception, not the document preferred.
     assert terminology.check_glossary_compliance(
@@ -259,4 +259,4 @@ def test_translate_stage_prompt_includes_concept_exception(tmp_path, monkeypatch
     assert captured
     prompt_glossary = captured[0][1]
     assert "model -> 模型" in prompt_glossary
-    assert "范式" in prompt_glossary and "segment:1" in prompt_glossary
+    assert "范式" in prompt_glossary and "「the model again」" in prompt_glossary

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import sys
 import threading
@@ -283,7 +284,8 @@ def _apply_concept_decision(entry: Mapping[str, Any],
                             local_segments: Iterable[int],
                             segment_ids: Optional[Sequence[int]],
                             document_profile: Any,
-                            section_profile: Any) -> Dict[str, Any]:
+                            section_profile: Any,
+                            segments: Sequence[str] = ()) -> Dict[str, Any]:
     """给选中的条目附上概念决策（首选译名 / 例外 / keep_variants）。"""
     keys = _concept_keys(entry)
     document_decision = concept.for_keys(keys)
@@ -294,6 +296,12 @@ def _apply_concept_decision(entry: Mapping[str, Any],
     note = str(document_decision.get("note") or "").strip()
     if document_decision.get("keep_variants"):
         item["concept_keep_variants"] = True
+        if document_decision.get("contextual_variants"):
+            from . import concept_prompt
+            item["concept_contextual"] = document_decision["contextual_variants"]
+            item["concept_matches"] = concept_prompt.matches(document_decision, [
+                (segment_ids[i] if segment_ids is not None else i, segments[i])
+                for i in local_segments if i < len(segments)])
         if card_id:
             item["concept_card_id"] = card_id
         if note:
@@ -304,6 +312,7 @@ def _apply_concept_decision(entry: Mapping[str, Any],
         item["preferred"] = preferred
         item["target"] = preferred
     exceptions = []
+    quoted: Dict[int, str] = {}
     for local_index in local_segments:
         global_id = (segment_ids[local_index]
                      if segment_ids is not None and local_index < len(segment_ids)
@@ -315,6 +324,8 @@ def _apply_concept_decision(entry: Mapping[str, Any],
         if decision and decision.get("exception"):
             target = str(decision.get("preferred_target") or "").strip()
             if target:
+                if local_index < len(segments):
+                    quoted[global_id] = segments[local_index]
                 exceptions.append({
                     "segment_id": global_id,
                     "scope": str(decision.get("exception_scope") or ""),
@@ -324,6 +335,8 @@ def _apply_concept_decision(entry: Mapping[str, Any],
                 })
     if exceptions:
         item["concept_exceptions"] = exceptions
+        item["concept_exception_sources"] = quoted
+        item["concept_hit_count"] = len(local_segments)
     if preferred or exceptions:
         if card_id:
             item["concept_card_id"] = card_id
@@ -2799,7 +2812,11 @@ def select_glossary_for_segments(
         return [], []
     from folith import metalinguistic as _meta
     protection_on = _meta.protection_enabled(document_profile)
-    if not glossary and not protection_on:
+    concept = _concept_input(concept_decisions, state)
+    contextual_cards = {} if concept is None or concept.disabled else {
+        key: card for key, card in concept.decisions["cards"].items()
+        if card.get("contextual_variants")}
+    if not glossary and not protection_on and not contextual_cards:
         return [], []
     selected: List[models.GlossaryEntry] = []
     seen_ids = set()
@@ -2872,7 +2889,6 @@ def select_glossary_for_segments(
                 return True
         return False
 
-    concept = _concept_input(concept_decisions, state)
     entry_segments: Dict[int, List[int]] = {}
     for local_index, hits in enumerate(matched_terms):
         terms_by_owner: Dict[int, List[str]] = {}
@@ -2918,9 +2934,16 @@ def select_glossary_for_segments(
         if concept is not None and e.get("behavior") == "translate":
             selected.append(_apply_concept_decision(
                 e, concept, entry_segments.get(index, ()), segment_ids,
-                document_profile, section_profile))
+                document_profile, section_profile, segments))
         else:
             selected.append(e)
+    if contextual_cards:
+        from . import concept_prompt
+        selected.extend(concept_prompt.prompt_only_entries(
+            contextual_cards, segments,
+            segment_ids if segment_ids is not None else range(len(segments)),
+            set().union(*(_concept_keys(e) for e in normalized
+                          if e["status"] != "rejected"))))
     # #867: opted-in metalinguistic spans are prompt-only preserve entries.
     # They are appended after normal selection, never persisted to the project
     # glossary, and never enter ``injected_ids`` (the durable-term guard).
@@ -2974,6 +2997,96 @@ def select_glossary_for_segments(
     return selected, sorted(seen_ids)
 
 
+#: 例外段落在提示词里引用的原文长度。
+_EXCEPTION_QUOTE_CHARS = 60
+_EXCEPTION_HEADER = "【概念例外（指定段落覆盖锁定术语，必须使用例外译名）】："
+
+
+def _exception_label(source: Any) -> str:
+    """用段落自己的文字指认例外段；没有原文可引时返回空串。
+
+    请求里的序号是本批序号，拆批、缺段补译时还会变，全书段号对不上任何一行。
+    """
+    source = str(source or "").strip().split("\n")[0]
+    if not source:
+        return ""
+    if len(source) <= _EXCEPTION_QUOTE_CHARS:
+        return f"原文为「{source}」的段落"
+    return f"原文开头为「{source[:_EXCEPTION_QUOTE_CHARS]}」的段落"
+
+
+def _exception_group(entry: Mapping[str, Any], include_ids: bool
+                     ) -> Tuple[List[str], bool]:
+    """一个术语的例外行，以及是否覆盖了本批全部命中段。
+
+    返回空列表表示这条例外写不出来（某段没有原文可引）。
+    """
+    exceptions = [x for x in entry.get("concept_exceptions") or []
+                  if str(x.get("target") or "").strip()]
+    targets = {str(x["target"]).strip() for x in exceptions}
+    # 全部命中段同一个译名：一句话即可，拆批后的子批仍然成立。
+    covers_all = (len(targets) == 1
+                  and len(exceptions) == entry.get("concept_hit_count"))
+    rows: List[Tuple[str, Any]] = []
+    if covers_all:
+        rows.append(("", exceptions[0]))
+    else:
+        sources = entry.get("concept_exception_sources") or {}
+        for exception in exceptions:
+            label = _exception_label(sources.get(exception.get("segment_id")))
+            if not label:
+                return [], False
+            rows.append((label, exception))
+    lines = []
+    for label, exception in rows:
+        name = " / ".join(source_forms(entry))
+        target = str(exception["target"]).strip()
+        line = (f"- {label}：{name} -> {target}" if label
+                else f"- {name}：本批中该词一律用「{target}」")
+        note = str(exception.get("note") or "").strip()
+        if note:
+            line += f"（{note}）"
+        if include_ids:
+            line += f"（ID: {entry['id']}）"
+        lines.append(line)
+    return lines, covers_all
+
+
+_LOG = logging.getLogger(__name__)
+
+
+def _append_exceptions(lines: List[str], groups: Sequence[tuple],
+                       own_lines: Mapping[int, str]) -> None:
+    """例外只用普通术语行剩下的篇幅，整条写入或整条省略，不截半句。
+
+    例外覆盖全部命中段、或写不进去时，这个词自己的「首选译名」行也撤掉：
+    对这些段落它是错的。
+    """
+    from .context import GLOSSARY_CHARS_LIMIT
+    exception_lines: List[str] = []
+    for entry, group, covers_all in groups:
+        own = own_lines[id(entry)]
+        cost = sum(len(line) + 1 for line in group)
+        if not exception_lines:
+            cost += len(_EXCEPTION_HEADER) + 1
+        freed = len(own) + 1 if covers_all else 0
+        used = len("\n".join([*lines, *exception_lines]))
+        fits = bool(group) and used - freed + cost <= GLOSSARY_CHARS_LIMIT
+        if fits:
+            exception_lines.extend(group)
+        else:
+            _LOG.warning("concept exception omitted from prompt: entry %s", entry["id"])
+        if covers_all or not fits:
+            at = lines.index(own)
+            del lines[at]
+            # 小节里没有条目了，标题一并去掉。
+            if lines[at - 1].startswith("【") and lines[at - 1].endswith("：") \
+                    and (at == len(lines) or lines[at].startswith("【")):
+                del lines[at - 1]
+    if exception_lines:
+        lines.extend([_EXCEPTION_HEADER, *exception_lines])
+
+
 def glossary_block(entries: List[models.GlossaryEntry], *,
                    include_ids: bool = True, concept_decisions: Any = None,
                    state: Any = None) -> str:
@@ -2993,7 +3106,9 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
             and not e.get("concept_exceptions") else e
             for e in entries
         ]
-    keep_variants = [e for e in entries if e.get("concept_keep_variants")]
+    keep_variants = [e for e in entries if e.get("concept_keep_variants")
+                     and not e.get("concept_contextual")]
+    contextual = [e for e in entries if e.get("concept_contextual")]
     translate = [e for e in entries if e["behavior"] == "translate"
                  and not e.get("concept_keep_variants")
                  and str(e.get("preferred") or e.get("target") or "").strip()]
@@ -3025,7 +3140,8 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
     preserve = [e for e in preserve if e not in meta_preserve]
     provisional = [e for e in translate
                    if e["status"] != "locked" and unambiguous(e)]
-    lines = []
+    lines: List[str] = []
+    own_lines: Dict[int, str] = {}
     if locked_translate:
         lines.append("【锁定术语（必须使用首选译名，不得使用禁止译名）】：")
         for e in locked_translate:
@@ -3035,6 +3151,7 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
             if e["forbidden"]:
                 seg += f"（禁止：{'、'.join(e['forbidden'])}）"
             lines.append(seg)
+            own_lines[id(e)] = seg
     if preserve:
         ids = "、".join(
             f"{e['source']}（ID: {e['id']}）" if include_ids else e["source"]
@@ -3052,6 +3169,7 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
             if include_ids:
                 seg += f"（ID: {e['id']}）"
             lines.append(seg)
+            own_lines[id(e)] = seg
     if keep_variants:
         lines.append("【人工已允许保留多种译法（按语境选择，不必强行统一）】：")
         for e in keep_variants:
@@ -3062,27 +3180,23 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
             if include_ids:
                 seg += f"（ID: {e['id']}）"
             lines.append(seg)
-    exception_lines = []
-    for e in [*locked_translate, *provisional]:
-        for exception in e.get("concept_exceptions") or []:
-            target = str(exception.get("target") or "").strip()
-            if not target:
-                continue
-            try:
-                segment_id = int(exception.get("segment_id"))
-                label = f"第 {segment_id + 1} 段（segment:{segment_id}）"
-            except (TypeError, ValueError):
-                label = f"段 {exception.get('segment_id')}"
-            line = f"- {label}：{' / '.join(source_forms(e))} -> {target}"
-            note = str(exception.get("note") or "").strip()
-            if note:
-                line += f"（{note}）"
-            if include_ids:
-                line += f"（ID: {e['id']}）"
-            exception_lines.append(line)
-    if exception_lines:
-        lines.append("【概念例外（指定段落覆盖锁定术语，必须使用例外译名）】：")
-        lines.extend(exception_lines)
+    groups = [(e, *_exception_group(e, include_ids))
+              for e in [*locked_translate, *provisional]
+              if e.get("concept_exceptions")]
+    if groups:
+        _append_exceptions(lines, groups, own_lines)
+    if contextual:
+        # Locked terms keep their room: conditions only take what is left.
+        from . import concept_prompt
+        from .context import GLOSSARY_CHARS_LIMIT
+        header = "【人工已允许保留多种译法（按语境选择，不必强行统一）】："
+        has_header = header in lines
+        room = (GLOSSARY_CHARS_LIMIT - len("\n".join(lines))
+                - (0 if has_header else len(header) + 1))
+        added = concept_prompt.render(contextual, include_ids=include_ids, room=room)
+        if added:
+            at = (lines.index(header) + 1 + len(keep_variants)) if has_header else len(lines)
+            lines[at:at] = added if has_header else [header, *added]
     return "\n".join(lines)
 
 
