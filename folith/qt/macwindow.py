@@ -64,6 +64,16 @@ def window_level(widget: QWidget) -> int | None:
     return int(_send(objc, window, b"level", ctypes.c_long))
 
 
+def use_normal_level(widget: QWidget) -> bool:
+    """设置窗口平时浮在最前；Sparkle 的更新窗口是普通层级，会被它挡住，所以先放下来。"""
+    handle = ns_window(widget)
+    if handle is None:
+        return False
+    objc, window = handle
+    _send(objc, window, b"setLevel:", None, 0, argtypes=(ctypes.c_long,))
+    return True
+
+
 def hide_window_title(widget: QWidget) -> bool:
     """标题栏里不画窗口标题。标题本身不变：窗口菜单、调度中心和读屏仍然读得到。"""
     handle = ns_window(widget)

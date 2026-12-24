@@ -23,6 +23,8 @@ from packaging.version import Version
 REPO = "https://github.com/xueyang-dev/Folith"
 PUBLIC_KEY_FILE = Path(__file__).resolve().parents[1] / "resources" / "update-public-key.txt"
 MANIFEST_NAME = "folith-update-windows-x64.json"
+#: Stable release versions: x.y.z, or x.y.z.n for a hotfix such as 0.9.0.1.
+STABLE_VERSION = r"\d+\.\d+\.\d+(?:\.\d+)?"
 
 
 class UpdateError(RuntimeError):
@@ -38,8 +40,19 @@ def public_key() -> str:
 
 
 def windows_available() -> bool:
+    """An installed x64 build with a trusted key. The portable ZIP has no
+    uninstaller: running the installer over it would register a second copy, so
+    that build keeps the download page."""
     return (sys.platform == "win32" and bool(getattr(sys, "frozen", False))
-            and platform.machine().lower() in {"amd64", "x86_64"} and bool(public_key()))
+            and platform.machine().lower() in {"amd64", "x86_64"} and bool(public_key())
+            and (Path(sys.executable).resolve().parent / "Uninstall.exe").is_file())
+
+
+def macos_available() -> bool:
+    """A packaged macOS build that carries the native Sparkle bridge."""
+    return (sys.platform == "darwin" and bool(getattr(sys, "frozen", False))
+            and (Path(sys.executable).resolve().parent.parent
+                 / "Frameworks" / "FolithUpdater.dylib").is_file())
 
 
 def _release_url(url: str, version: str) -> str:
@@ -67,7 +80,7 @@ def verify_manifest(raw: bytes, signature: bytes, key: str, *, expected_version:
             base64.b64decode(signature, validate=True), raw)
         result = json.loads(raw)
         version = result["version"]
-        if (not re.fullmatch(r"\d+\.\d+\.\d+", version)
+        if (not re.fullmatch(STABLE_VERSION, version)
                 or version != expected_version.lstrip("v") or result["schema"] != 1
                 or result["platform"] != "windows" or result["arch"] != "x64"
                 or not re.fullmatch(r"[a-f0-9]{64}", result["sha256"])
@@ -83,7 +96,7 @@ def verify_manifest(raw: bytes, signature: bytes, key: str, *, expected_version:
 
 def fetch_manifest(version: str, *, key: str | None = None, opener=None) -> dict:
     version = version.lstrip("v")
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    if not re.fullmatch(STABLE_VERSION, version):
         raise UpdateError("Only stable releases support in-app updates")
     url = f"{REPO}/releases/download/v{version}/{MANIFEST_NAME}"
     return verify_manifest(_read(url, opener=opener), _read(url + ".sig", opener=opener),

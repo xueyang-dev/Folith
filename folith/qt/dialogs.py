@@ -915,9 +915,12 @@ class EngineDialog(QDialog):
         self.update_auto_download_switch.setAccessibleName(i18n.tr('自动下载更新'))
         self.update_auto_download_switch.setChecked(preferences.update_auto_download())
         self.update_auto_download_switch.toggled.connect(self._on_update_auto_download_toggled)
-        update_group.add_row(components.FormRow(
+        auto_download_row = components.FormRow(
             i18n.tr('自动下载更新'), self.update_auto_download_switch, hint=i18n.tr(
-                '发现可用更新后自动在后台下载安装包；安装与重启仍需你确认。隐私模式下不会联网。')))
+                '发现可用更新后自动在后台下载安装包；安装与重启仍需你确认。隐私模式下不会联网。'))
+        update_group.add_row(auto_download_row)
+        # macOS updates download in Sparkle's own window after one click.
+        auto_download_row.setVisible(not platform_ui.is_macos())
         page_layout.addWidget(update_group)
         page_layout.addStretch(1)
         return page

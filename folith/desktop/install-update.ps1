@@ -38,8 +38,13 @@ try {
     if ($dataPath -eq $installPath -or $dataPath.StartsWith($installPath + '\', [StringComparison]::OrdinalIgnoreCase)) {
         throw 'User data must be outside the application directory'
     }
-    $otherInstances = Get-Process -Name Folith -ErrorAction SilentlyContinue | Where-Object {
-        $_.Path -eq (Join-Path $installPath 'Folith.exe')
+    # Folith's own background processes may need a moment after the window is gone.
+    for ($attempt = 0; $attempt -lt 60; $attempt++) {
+        $otherInstances = Get-Process -Name Folith -ErrorAction SilentlyContinue | Where-Object {
+            $_.Path -eq (Join-Path $installPath 'Folith.exe')
+        }
+        if (-not $otherInstances) { break }
+        Start-Sleep -Milliseconds 500
     }
     if ($otherInstances) { throw 'Another Folith instance is still using this installation' }
     if ((Test-Path -LiteralPath $backupPath) -or (Test-Path -LiteralPath $failedPath)) {
