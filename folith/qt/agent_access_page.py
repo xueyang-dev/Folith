@@ -90,14 +90,14 @@ def _result_text(row: Mapping[str, Any]) -> str:
             count = 0
         tool = str(row.get("tool") or "")
         if tool == "get_segments":
-            return i18n.tr('{v0} 段', v0=count)
+            return i18n.tr_n('{v0} 段', count, v0=count)
         if tool == "list_projects":
-            return i18n.tr('{v0} 个项目', v0=count)
+            return i18n.tr_n('{v0} 个项目', count, v0=count)
         if tool == "list_tasks":
             return i18n.tr_n('{v0} 个任务', count, v0=count)
         if tool == "export_review_copy":
             return i18n.tr('{v0} 个文件', v0=count)
-        return i18n.tr_n('{v0} 条', count, v0=count)
+        return i18n.tr_n('{v0} 条结果', count, v0=count)
     if code == "error":
         return i18n.tr('出错')
     return i18n.tr('已拒绝')
@@ -161,6 +161,8 @@ class AgentAccessPage(QWidget):
         self._project_choices: dict[str, _ProjectChoice] = {}
         self._recent_rows: list[dict[str, Any]] = []
         self._recent_expanded = False
+        self._save_warning = ""
+        self._project_row_height = 30
 
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -248,9 +250,10 @@ class AgentAccessPage(QWidget):
             i18n.tr('提交修改建议'), self.suggestions_switch,
             hint=i18n.tr('建议先排进「待处理」，采不采纳由你决定')))
         self.export_row = components.FormRow(
-            i18n.tr('导出审阅稿'), self._build_export_controls(),
+            i18n.tr('导出审阅稿'),
             hint=i18n.tr('选好文件夹后才能导出'))
         self.permissions_group.add_row(self.export_row)
+        self.permissions_group.add_row(self._build_export_controls(), line=False)
         content_layout.addWidget(self.permissions_group)
 
         # -- connection / copy config --------------------------------------
@@ -309,15 +312,21 @@ class AgentAccessPage(QWidget):
         self.recent_holder = QWidget()
         self.recent_grid = QGridLayout(self.recent_holder)
         self.recent_grid.setContentsMargins(0, theme_module.SPACE["xs"], 0, 0)
-        self.recent_grid.setHorizontalSpacing(theme_module.SPACE["md"])
+        self.recent_grid.setHorizontalSpacing(theme_module.SPACE["sm"])
         self.recent_grid.setVerticalSpacing(theme_module.SPACE["sm"])
         self.recent_grid.setColumnStretch(0, 0)
         self.recent_grid.setColumnStretch(1, 0)
-        self.recent_grid.setColumnStretch(2, 2)
+        self.recent_grid.setColumnStretch(2, 3)
         self.recent_grid.setColumnStretch(3, 1)
         self.recent_grid.setColumnStretch(4, 0)
+        self.recent_grid.setColumnMinimumWidth(3, 90)
         self.recent_group.add_row(self.recent_empty, line=False)
         self.recent_group.add_row(self.recent_holder, line=False)
+        self.recent_limit_label = QLabel(i18n.tr('只显示最近 100 条'))
+        self.recent_limit_label.setObjectName("rowHint")
+        self.recent_limit_label.setWordWrap(True)
+        self.recent_limit_label.setVisible(False)
+        self.recent_group.add_row(self.recent_limit_label, line=False)
         content_layout.addWidget(self.recent_group)
 
         self.status_label = QLabel("")
@@ -376,6 +385,7 @@ class AgentAccessPage(QWidget):
         self.privacy_banner.setVisible(self._privacy)
         self.master_group.setEnabled(not self._privacy)
         self._render_export()
+        self._save_warning = ""
         self._show_status("")
         if config.enabled and not self._privacy:
             self._set_projects(self._load_projects(data_dir))
@@ -415,6 +425,8 @@ class AgentAccessPage(QWidget):
     def _render_export(self) -> None:
         directory = str(getattr(self._config, "export_dir", "") or "").strip()
         self.export_path_label.setText(directory)
+        self.export_path_label.setToolTip(directory)
+        self.export_path_label.setAccessibleName(directory or i18n.tr('导出文件夹'))
         self.export_path_label.setVisible(bool(directory))
         self.change_export_button.setVisible(bool(directory))
         self.choose_export_button.setVisible(not directory)
@@ -424,11 +436,14 @@ class AgentAccessPage(QWidget):
 
     def _build_export_controls(self) -> QWidget:
         self.export_controls = QWidget()
-        row = FlowRow(self.export_controls, spacing=theme_module.SPACE["sm"], fill=False)
+        row = QHBoxLayout(self.export_controls)
+        row.setContentsMargins(0, theme_module.SPACE["xs"], 0, 0)
+        row.setSpacing(theme_module.SPACE["sm"])
         self.export_path_label = style_module.ElideLabel("", mode=Qt.TextElideMode.ElideMiddle)
         self.export_path_label.setObjectName("rowHint")
-        self.export_path_label.setMinimumWidth(80)
-        self.export_path_label.setMaximumWidth(280)
+        self.export_path_label.setMinimumWidth(0)
+        self.export_path_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.export_path_label.setVisible(False)
         self.change_export_button = QPushButton(i18n.tr('更改'))
         self.change_export_button.setAccessibleName(i18n.tr('更改导出文件夹'))
@@ -439,9 +454,9 @@ class AgentAccessPage(QWidget):
         self.choose_export_button.setAccessibleName(i18n.tr('选择导出文件夹'))
         style_module.set_button(self.choose_export_button, "secondary", small=True)
         self.choose_export_button.clicked.connect(self.choose_export_dir)
-        row.addWidget(self.export_path_label)
-        row.addWidget(self.change_export_button)
-        row.addWidget(self.choose_export_button)
+        row.addWidget(self.export_path_label, 1)
+        row.addWidget(self.change_export_button, 0)
+        row.addWidget(self.choose_export_button, 0)
         return self.export_controls
 
     def choose_export_dir(self) -> Optional[str]:
@@ -515,6 +530,11 @@ class AgentAccessPage(QWidget):
         return counts
 
     def _clear_projects(self) -> None:
+        for choice in list(self._project_choices.values()):
+            self.projects_grid.removeWidget(choice)
+            choice.hide()
+            choice.setParent(None)
+            choice.deleteLater()
         while self.projects_grid.count():
             item = self.projects_grid.takeAt(0)
             widget = item.widget() if item is not None else None
@@ -538,7 +558,8 @@ class AgentAccessPage(QWidget):
         self._project_order = [row["project_id"] for row in projects]
         self._project_names = {row["project_id"]: row["name"] for row in projects}
         row_height = max(30, self.fontMetrics().height() + 14)
-        for index, project in enumerate(projects):
+        self._project_row_height = row_height
+        for project in projects:
             pid = project["project_id"]
             choice = _ProjectChoice(
                 pid, project["name"], project["job_count"],
@@ -546,31 +567,36 @@ class AgentAccessPage(QWidget):
             choice.setFixedHeight(row_height)
             self._project_choices[pid] = choice
             self.project_checks[pid] = choice.checkbox
-            self.projects_grid.addWidget(choice, index // 2, index % 2)
         has_projects = bool(projects)
         self.projects_scroll.setVisible(has_projects)
         self.projects_empty.setVisible(not has_projects)
         show_search = len(projects) > 12
         self.project_search.setVisible(show_search)
-        rows = max(1, (len(projects) + 1) // 2) if has_projects else 0
-        visible_rows = min(rows, 6)
-        height = visible_rows * row_height + max(0, visible_rows - 1) * theme_module.SPACE["xs"]
-        if has_projects:
-            self.projects_scroll.setFixedHeight(height + 4)
         self._apply_project_filter(self.project_search.text())
         self._update_projects_count()
 
     def _apply_project_filter(self, text: str = "") -> None:
         query = str(text or "").strip().casefold()
+        visible_choices: list[_ProjectChoice] = []
         for project in self._projects:
             pid = project["project_id"]
             choice = self._project_choices.get(pid)
             if choice is None:
                 continue
+            self.projects_grid.removeWidget(choice)
             visible = not query or query in str(project["name"]).casefold()
             choice.setVisible(visible)
-        if query:
-            self.projects_grid.invalidate()
+            if visible:
+                visible_choices.append(choice)
+        for index, choice in enumerate(visible_choices):
+            self.projects_grid.addWidget(choice, index // 2, index % 2)
+        if self._projects:
+            rows = max(1, (len(visible_choices) + 1) // 2)
+            visible_rows = min(rows, 6)
+            height = (visible_rows * self._project_row_height
+                      + max(0, visible_rows - 1) * theme_module.SPACE["xs"])
+            self.projects_scroll.setFixedHeight(height + 4)
+        self.projects_grid.invalidate()
 
     def _update_projects_count(self) -> None:
         selected = sum(1 for project in self._projects
@@ -591,7 +617,7 @@ class AgentAccessPage(QWidget):
             self._selected.add(project_id)
         else:
             self._selected.discard(project_id)
-        if not self._save_config(project_ids=self._project_ids_for_save()):
+        if not self._save_config(project_toggle=(project_id, bool(checked))):
             if checked:
                 self._selected.discard(project_id)
             else:
@@ -612,7 +638,11 @@ class AgentAccessPage(QWidget):
             self.master_switch.setChecked(not bool(checked))
             self.master_switch.blockSignals(False)
             return
+        notice = self._save_warning
         self.refresh()
+        if notice:
+            self._save_warning = notice
+            self._show_status(notice, "warn")
 
     def _suggestions_toggled(self, checked: bool) -> None:
         if self._loading:
@@ -625,28 +655,61 @@ class AgentAccessPage(QWidget):
     def _save_config(self, **changes: Any) -> bool:
         from folith.mcp import access  # noqa: PLC0415
 
-        current = self._config or access.AccessConfig.closed()
+        base = self._base_dir()
+        fresh = access.load_access(base)
+        if "project_toggle" in changes:
+            toggled_id, toggled_on = changes["project_toggle"]
+            project_ids = list(fresh.project_ids)
+            if toggled_on:
+                if toggled_id not in project_ids:
+                    project_ids.append(str(toggled_id))
+            else:
+                project_ids = [pid for pid in project_ids if pid != toggled_id]
+            candidate_ids = tuple(project_ids)
+        elif "project_ids" in changes:
+            candidate_ids = tuple(
+                str(pid).strip() for pid in changes["project_ids"] if str(pid).strip())
+        else:
+            candidate_ids = tuple(fresh.project_ids)
+        export_dir = str(changes.get("export_dir", fresh.export_dir) or "").strip()
+        warning = ""
+        if "export_dir" not in changes and export_dir:
+            if access.export_dir_problem(base, export_dir):
+                export_dir = ""
+                warning = i18n.tr('导出文件夹已失效，请重新选择')
         candidate = access.AccessConfig(
-            enabled=bool(changes.get("enabled", current.enabled)),
-            project_ids=tuple(changes.get("project_ids", current.project_ids)),
+            enabled=bool(changes.get("enabled", fresh.enabled)),
+            project_ids=candidate_ids,
             allow_suggestions=bool(changes.get(
-                "allow_suggestions", current.allow_suggestions)),
-            export_dir=str(changes.get("export_dir", current.export_dir) or ""),
+                "allow_suggestions", fresh.allow_suggestions)),
+            export_dir=export_dir,
         )
         try:
-            saved = access.save_access(self._base_dir(), candidate)
+            saved = access.save_access(base, candidate)
         except Exception as exc:  # noqa: BLE001 - surface the reason, keep old config
+            reason = i18n.tr_dynamic(str(exc))
             self._show_status(
-                i18n.tr('无法保存 AI Agent 访问设置：{v0}', v0=str(exc)), "danger")
+                i18n.tr('无法保存 AI Agent 访问设置：{v0}', v0=reason), "danger")
             return False
         self._config = saved
         self._selected = set(saved.project_ids)
-        self._show_status("")
+        self._save_warning = warning
+        for pid, checkbox in self.project_checks.items():
+            wanted = pid in self._selected
+            if checkbox.isChecked() != wanted:
+                checkbox.blockSignals(True)
+                checkbox.setChecked(wanted)
+                checkbox.blockSignals(False)
+        self._render_export()
+        if warning:
+            self._show_status(warning, "warn")
+        else:
+            self._show_status("")
         return True
 
     def _show_status(self, text: str, tone: str = "muted") -> None:
         self.status_label.setText(str(text or ""))
-        self.status_label.setProperty("state", {"danger": "danger", "ok": "ok"}.get(tone, ""))
+        self.status_label.setProperty("state", {"danger": "danger", "ok": "ok", "warn": "warn"}.get(tone, ""))
         self.status_label.setVisible(bool(str(text or "").strip()))
         style_module.repolish(self.status_label)
 
@@ -687,6 +750,7 @@ class AgentAccessPage(QWidget):
         self._recent_rows = []
         self.recent_holder.setVisible(False)
         self.recent_empty.setVisible(True)
+        self.recent_limit_label.setVisible(False)
         self.view_all_button.setVisible(False)
         self.view_all_button.setText(i18n.tr('查看全部'))
 
@@ -694,8 +758,9 @@ class AgentAccessPage(QWidget):
         from folith.mcp import call_log  # noqa: PLC0415
 
         self._recent_expanded = bool(expanded)
+        limit = 100 if expanded else 5
         try:
-            rows = call_log.read_calls(self._base_dir())
+            rows = call_log.read_calls(self._base_dir(), limit=limit)
         except Exception:  # noqa: BLE001 - history is optional
             rows = []
         self._recent_rows = list(rows)
@@ -722,7 +787,8 @@ class AgentAccessPage(QWidget):
         has_rows = bool(self._recent_rows)
         self.recent_holder.setVisible(has_rows)
         self.recent_empty.setVisible(not has_rows)
-        self.view_all_button.setVisible(has_rows)
+        self.recent_limit_label.setVisible(bool(self._recent_expanded and has_rows))
+        self.view_all_button.setVisible(len(self._recent_rows) > 4)
         self.view_all_button.setText(
             i18n.tr('收起') if self._recent_expanded else i18n.tr('查看全部'))
         for index, row in enumerate(rows):

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from folith import i18n
 from folith import privacy_mode
 from folith import project as project_model
 from folith.engine.credential_file import write_credential_json
@@ -177,11 +178,11 @@ def export_dir_problem(data_dir: str | Path, export_dir: Any) -> str:
         data_real = Path(data_dir).expanduser().resolve()
         export_real = Path(text).expanduser().resolve()
     except (OSError, RuntimeError):
-        return "导出文件夹路径无法解析，请重新选择。"
+        return i18n.tr("导出文件夹路径无法解析，请重新选择。")
     if (export_real == data_real or export_real.is_relative_to(data_real)
             or data_real.is_relative_to(export_real)):
-        return ("导出文件夹不能是 Folith 数据目录本身、不能位于数据目录内，"
-                "也不能是数据目录的上级。")
+        return i18n.tr("导出文件夹不能是 Folith 数据目录本身、不能位于数据目录内，"
+                       "也不能是数据目录的上级。")
     return ""
 
 

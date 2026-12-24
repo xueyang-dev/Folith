@@ -98,8 +98,12 @@ def _recent(data_dir: Path, *, project_id: str = "", rows: int = 2) -> None:
         ("submit_suggestions", "denied", 0, "Claude Desktop", "1.0", "2026-12-24T10:32:00+00:00"),
         ("get_segments", "ok", 40, "Claude Desktop", "1.0", "2026-12-24T10:31:00+00:00"),
         ("lookup_terms", "ok", 12, "Cursor", "0.50", "2026-12-23T21:08:00+00:00"),
+        ("list_tasks", "ok", 3, "Cursor", "0.50", "2026-12-23T21:07:00+00:00"),
+        ("get_findings", "ok", 7, "Claude Desktop", "1.0", "2026-12-23T21:06:00+00:00"),
+        ("search_memory", "ok", 5, "Claude Desktop", "1.0", "2026-12-23T21:05:00+00:00"),
     ]
-    for index, (tool, code, count, client, version, stamp) in enumerate(entries[:rows]):
+    selected = entries[:rows]
+    for index, (tool, code, count, client, version, stamp) in enumerate(reversed(selected)):
         call_log.record_call(
             data_dir, tool=tool, result_code=code, count=count,
             project_id=project_id, task_id="", client={"name": client, "version": version},
@@ -250,7 +254,7 @@ def test_recent_access_renders_safe_rows_and_expands_in_page(app, _isolated):
     project_id = _project(data_dir, "海港来信")
     access.save_access(data_dir, access.AccessConfig(
         enabled=True, project_ids=(project_id,)))
-    _recent(data_dir, project_id=project_id, rows=3)
+    _recent(data_dir, project_id=project_id, rows=6)
     page = _page(app, data_dir)
     try:
         assert page.recent_empty.isVisible() is False
@@ -262,12 +266,17 @@ def test_recent_access_renders_safe_rows_and_expands_in_page(app, _isolated):
         assert "已拒绝" in labels and "40 段" in labels
         assert "海港来信" in labels
         assert "1.0" not in " ".join(labels), "client version is not a separate visible column"
+        assert len(labels) == 4 * 5
         page.view_all_button.click()
         _settle(app)
         assert page.view_all_button.text() == i18n.tr('收起')
+        assert page.recent_limit_label.isVisible() is True
+        assert page.recent_limit_label.text() == i18n.tr('只显示最近 100 条')
+        assert len(page.recent_holder.findChildren(QLabel)) == 6 * 5
         page.view_all_button.click()
         _settle(app)
         assert page.view_all_button.text() == i18n.tr('查看全部')
+        assert page.recent_limit_label.isVisible() is False
     finally:
         page.close()
         page.deleteLater()
@@ -564,6 +573,16 @@ def test_recent_result_counts_carry_units_for_every_tool(app, code):
                          "count": 1}) != "1"
     assert _result_text({"tool": "submit_suggestions", "result_code": "ok",
                          "count": 1}) != "1 "
+    if code == "en":
+        assert i18n.tr_n('{v0} 条', 12, v0=12) == "12"
+        assert i18n.tr_n('{v0} 条', 1, v0=1) == "1"
+        assert i18n.tr_n('{v0} 条结果', 1, v0=1) == "1 result"
+        assert _result_text({"tool": "list_projects", "result_code": "ok",
+                             "count": 1}) == "1 project"
+        assert _result_text({"tool": "get_segments", "result_code": "ok",
+                             "count": 1}) == "1 segment"
+        assert _result_text({"tool": "submit_suggestions", "result_code": "ok",
+                             "count": 12}) == "12 results"
 
 
 def test_russian_recent_columns_keep_one_line_and_scroll_to_bottom(app, _isolated):
@@ -574,8 +593,8 @@ def test_russian_recent_columns_keep_one_line_and_scroll_to_bottom(app, _isolate
     now = "2026-12-24T10:32:00+00:00"
     for index in range(6):
         call_log.record_call(
-            data_dir, tool="submit_suggestions", result_code="suggestions_disabled",
-            count=0, project_id=project_id, client={"name": "Claude Desktop", "version": "1.0"},
+            data_dir, tool="submit_suggestions", result_code="ok",
+            count=12, project_id=project_id, client={"name": "Claude Desktop", "version": "1.0"},
             timestamp=now, extra_secrets=())
     i18n.set_language("ru")
     dialog = _dialog(app, data_dir)
@@ -607,6 +626,246 @@ def test_russian_recent_columns_keep_one_line_and_scroll_to_bottom(app, _isolate
     finally:
         dialog.close()
         dialog.deleteLater()
+
+
+@pytest.mark.parametrize("action", ["master_off", "uncheck_project", "suggestions_off"])
+def test_revoking_access_always_succeeds_even_with_invalid_export_dir(
+        app, _isolated, action):
+    data_dir = _isolated
+    project_id = _project(data_dir, "海港来信")
+    bad_export = data_dir / "inside"
+    bad_export.mkdir()
+    (data_dir / access.ACCESS_FILENAME).write_text(json.dumps({
+        "enabled": True,
+        "project_ids": [project_id],
+        "allow_suggestions": True,
+        "export_dir": str(bad_export),
+    }), encoding="utf-8")
+    page = _page(app, data_dir)
+    try:
+        assert access.load_access(data_dir).export_dir == str(bad_export)
+        if action == "master_off":
+            page.master_switch.setChecked(False)
+        elif action == "uncheck_project":
+            page.project_checks[project_id].setChecked(False)
+        else:
+            page.suggestions_switch.setChecked(False)
+        _settle(app)
+        saved = access.load_access(data_dir)
+        assert saved.export_dir == ""
+        assert page.status_label.isVisible() is True
+        assert "导出文件夹已失效" in page.status_label.text()
+        if action == "master_off":
+            assert saved.enabled is False
+            assert saved.project_ids == (project_id,)
+            assert saved.allow_suggestions is True
+        elif action == "uncheck_project":
+            assert saved.enabled is True
+            assert saved.project_ids == ()
+            assert saved.allow_suggestions is True
+            assert page.project_checks[project_id].isChecked() is False
+        else:
+            assert saved.enabled is True
+            assert saved.project_ids == (project_id,)
+            assert saved.allow_suggestions is False
+            assert page.suggestions_switch.isChecked() is False
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_actively_choosing_invalid_export_dir_still_fails_with_translated_reason(
+        app, _isolated):
+    data_dir = _isolated
+    project_id = _project(data_dir, "海港来信")
+    access.save_access(data_dir, access.AccessConfig(
+        enabled=True, project_ids=(project_id,)))
+    i18n.set_language("en")
+    page = _page(app, data_dir)
+    try:
+        bad = data_dir / "inside"
+        bad.mkdir()
+        assert page.set_export_dir(str(bad)) is False
+        saved = access.load_access(data_dir)
+        assert saved.export_dir == ""
+        assert page.status_label.isVisible() is True
+        message = page.status_label.text()
+        assert message == i18n.tr(
+            '无法保存 AI Agent 访问设置：{v0}',
+            v0=i18n.tr('导出文件夹不能是 Folith 数据目录本身、不能位于数据目录内，'
+                       '也不能是数据目录的上级。'))
+        assert "导出文件夹" not in message
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_save_merges_fresh_disk_config_and_keeps_external_changes(app, _isolated):
+    data_dir = _isolated
+    first = _project(data_dir, "海港来信")
+    second = _project(data_dir, "田野笔记")
+    export_dir = data_dir.parent / "review exports"
+    export_dir.mkdir()
+    access.save_access(data_dir, access.AccessConfig(
+        enabled=True, project_ids=(first,), allow_suggestions=False, export_dir=""))
+    page = _page(app, data_dir)
+    try:
+        # Another process/window updates the config while this page is open.
+        access.save_access(data_dir, access.AccessConfig(
+            enabled=True, project_ids=(first, second), allow_suggestions=True,
+            export_dir=str(export_dir)))
+        page.master_switch.setChecked(False)
+        _settle(app)
+        saved = access.load_access(data_dir)
+        assert saved.enabled is False
+        assert set(saved.project_ids) == {first, second}
+        assert saved.allow_suggestions is True
+        assert saved.export_dir == str(export_dir)
+
+        page.refresh()
+        # Re-enable, then an external change adds a suggestion setting and this
+        # page toggles only one project membership.
+        page.master_switch.setChecked(True)
+        _settle(app)
+        access.save_access(data_dir, access.AccessConfig(
+            enabled=True, project_ids=(first, second), allow_suggestions=True,
+            export_dir=str(export_dir)))
+        page.project_checks[first].setChecked(False)
+        _settle(app)
+        saved = access.load_access(data_dir)
+        assert saved.enabled is True
+        assert saved.project_ids == (second,)
+        assert saved.allow_suggestions is True
+        assert saved.export_dir == str(export_dir)
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_recent_view_all_hides_for_four_or_fewer_and_caps_at_100(app, _isolated):
+    data_dir = _isolated
+    project_id = _project(data_dir, "海港来信")
+    access.save_access(data_dir, access.AccessConfig(
+        enabled=True, project_ids=(project_id,)))
+    _recent(data_dir, project_id=project_id, rows=4)
+    page = _page(app, data_dir)
+    try:
+        assert page.view_all_button.isVisible() is False
+        assert page.recent_limit_label.isVisible() is False
+        assert len(page.recent_holder.findChildren(QLabel)) == 4 * 5
+    finally:
+        page.close()
+        page.deleteLater()
+    log_path = data_dir / call_log.CALL_LOG_FILENAME
+    with log_path.open("a", encoding="utf-8") as handle:
+        for index in range(4000):
+            handle.write(json.dumps({
+                "schema_version": 1,
+                "timestamp": "2026-12-24T10:32:00+00:00",
+                "client_name": "Claude Desktop" if index % 2 else "Cursor",
+                "client_version": "1.0",
+                "tool": "get_segments",
+                "project_id": project_id,
+                "task_id": "",
+                "count": 10,
+                "result_code": "ok",
+            }, ensure_ascii=False) + "\n")
+    page = _page(app, data_dir)
+    try:
+        assert page.view_all_button.isVisible() is True
+        assert len(page.recent_holder.findChildren(QLabel)) == 4 * 5
+        page.view_all_button.click()
+        _settle(app, 4)
+        assert len(page._recent_rows) == 100
+        assert len(page.recent_holder.findChildren(QLabel)) == 100 * 5
+        assert page.recent_limit_label.isVisible() is True
+        assert page.recent_limit_label.text() == i18n.tr('只显示最近 100 条')
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_project_search_reflows_visible_choices_without_holes(app, _isolated):
+    data_dir = _isolated
+    names = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]
+    pids = [_project(data_dir, name) for name in names]
+    access.save_access(data_dir, access.AccessConfig(enabled=True))
+    page = _page(app, data_dir)
+    try:
+        page.project_search.setText("a")
+        _settle(app, 2)
+        order = list(page._project_order)
+        visible = [pid for pid in order if page._project_choices[pid].isVisible()]
+        assert len(visible) >= 4
+        for index, pid in enumerate(visible):
+            choice = page._project_choices[pid]
+            grid_index = page.projects_grid.indexOf(choice)
+            assert grid_index >= 0
+            row, column, _rows, _columns = page.projects_grid.getItemPosition(grid_index)
+            assert (row, column) == (index // 2, index % 2), (pid, row, column, index)
+        for pid in set(pids) - set(visible):
+            assert page.projects_grid.indexOf(page._project_choices[pid]) == -1
+        page.project_search.setText("Gamma")
+        _settle(app, 2)
+        visible = [pid for pid in order if page._project_choices[pid].isVisible()]
+        gamma = next(pid for pid, name in zip(pids, names) if name == "Gamma")
+        assert visible == [gamma]
+        grid_index = page.projects_grid.indexOf(page._project_choices[gamma])
+        assert page.projects_grid.getItemPosition(grid_index)[:2] == (0, 0)
+        page.project_search.clear()
+        _settle(app, 2)
+        for index, pid in enumerate(order):
+            grid_index = page.projects_grid.indexOf(page._project_choices[pid])
+            assert page.projects_grid.getItemPosition(grid_index)[:2] == (
+                index // 2, index % 2)
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_export_path_uses_available_width_and_full_tooltip(app, _isolated):
+    data_dir = _isolated
+    project_id = _project(data_dir, "海港来信")
+    export_dir = data_dir.parent / " ".join(["very long export folder name"] * 3)
+    export_dir.mkdir()
+    access.save_access(data_dir, access.AccessConfig(
+        enabled=True, project_ids=(project_id,), export_dir=str(export_dir)))
+    i18n.set_language("ru")
+    dialog = _dialog(app, data_dir)
+    try:
+        dialog.resize(940, 760)
+        _settle(app, 8)
+        page = dialog.agent_page
+        assert page.export_path_label.isVisible() is True
+        assert page.export_path_label.toolTip() == str(export_dir)
+        assert page.export_path_label.fullText() == str(export_dir)
+        assert page.export_path_label.width() >= 300
+        assert page.export_path_label.width() + page.change_export_button.width() <= (
+            page.export_controls.width() + 2)
+        assert page.export_row.title_label.width() >= 200
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru", "ar", "fr", "de"])
+def test_export_dir_error_reasons_are_translated(app, _isolated, code):
+    data_dir = _isolated
+    i18n.set_language(code)
+    texts = (
+        "导出文件夹路径无法解析，请重新选择。",
+        "导出文件夹不能是 Folith 数据目录本身、不能位于数据目录内，"
+        "也不能是数据目录的上级。",
+    )
+    for text in texts:
+        translated = i18n.tr_dynamic(text)
+        assert translated == i18n.tr(text)
+        if code != "zh-CN":
+            assert translated != text
+            assert translated.strip()
+    problem = access.export_dir_problem(data_dir, data_dir / "inside")
+    assert problem == i18n.tr(texts[1])
+    assert i18n.tr_dynamic(problem) == problem
 
 
 def test_page_does_not_touch_other_clients_config_files(app, _isolated, tmp_path):
