@@ -139,7 +139,10 @@ class TerminalCommandPanel(QWidget):
             text, tone, manual = self._feedback
         elif not self._status.get("writable"):
             if state == "installed":
-                manual = str(self._status.get("manual_remove_command") or "")
+                if self._status.get("points_to_current_app"):
+                    manual = str(self._status.get("manual_remove_command") or "")
+                else:
+                    manual = str(self._status.get("manual_install_command") or "")
             elif state == "not_installed":
                 manual = str(self._status.get("manual_install_command") or "")
         self._set_status(text, tone)
@@ -162,7 +165,7 @@ class TerminalCommandPanel(QWidget):
         if state == "conflict":
             return False
         if state == "move_to_applications":
-            return bool(self._status.get("is_folish_link"))
+            return bool(self._status.get("is_folith_link"))
         return False
 
     def _set_status(self, text: str, tone: str = "muted") -> None:

@@ -340,9 +340,15 @@ def _root_help_text() -> str:
     return parser.format_help()
 
 
+def _desktop_argv(argv: list[str] | None = None) -> list[str]:
+    """Drop Finder/LaunchServices process-serial arguments such as ``-psn_*``."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    return [str(item) for item in args if not str(item).startswith("-psn_")]
+
+
 def _main(argv: list[str] | None = None) -> int:
     _configure_desktop_stdio()
-    args = _parser().parse_args(argv)
+    args = _parser().parse_args(_desktop_argv(argv))
     if args.selftest_rounds:
         if args.selftest:
             print("--selftest-rounds and --selftest are mutually exclusive",

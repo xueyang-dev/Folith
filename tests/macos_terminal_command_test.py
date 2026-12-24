@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""OC-413: macOS terminal command (symlink in an injectable link directory).
+"""#1096: macOS terminal command (symlink in an injectable link directory).
 
 Everything writes only to temporary directories; the real /usr/local/bin and
 the user's shell profiles are never touched.
@@ -23,19 +23,21 @@ from folith.desktop import terminal_command as tc  # noqa: E402
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="macOS symlink behavior")
 
 
-def make_app(root: Path, name: str = "Folith.app", executable: str = "Folith") -> Path:
+def make_app(root: Path, name: str = "Folith.app", executable: str = "Folith",
+             bundle_id: str | None = "dev.folith.qt") -> Path:
     app = root / name
     macos = app / "Contents" / "MacOS"
     macos.mkdir(parents=True)
     binary = macos / executable
     binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     binary.chmod(0o755)
-    with (app / "Contents" / "Info.plist").open("wb") as handle:
-        plistlib.dump({
-            "CFBundleIdentifier": "dev.folith.qt",
-            "CFBundleName": "Folith",
-            "CFBundleExecutable": executable,
-        }, handle)
+    if bundle_id is not None:
+        with (app / "Contents" / "Info.plist").open("wb") as handle:
+            plistlib.dump({
+                "CFBundleIdentifier": bundle_id,
+                "CFBundleName": "Folith",
+                "CFBundleExecutable": executable,
+            }, handle)
     return app
 
 
@@ -131,7 +133,7 @@ def test_existing_foreign_symlink_is_never_overwritten_or_removed(tmp_path, inst
     assert other.exists()
 
 
-def test_owned_link_to_an_older_folish_app_is_updated_to_this_app(tmp_path, installed_app):
+def test_owned_link_to_an_older_folith_app_is_updated_to_this_app(tmp_path, installed_app):
     ctx = installed_app
     old_app = make_app(tmp_path / "old")
     old_target = old_app / "Contents" / "MacOS" / "Folith"
@@ -146,15 +148,73 @@ def test_owned_link_to_an_older_folish_app_is_updated_to_this_app(tmp_path, inst
     assert tc.macos_terminal_command_status(**_kw(ctx))["points_to_current_app"]
 
 
-def test_dangling_link_that_points_to_folish_is_removed(tmp_path, installed_app):
+def test_dangling_link_that_points_to_folith_is_removed(tmp_path, installed_app):
     ctx = installed_app
     missing = tmp_path / "gone" / "Folith.app" / "Contents" / "MacOS" / "Folith"
     ctx["link"].symlink_to(missing)
     status = tc.macos_terminal_command_status(**_kw(ctx))
-    assert status["is_folish_link"]
+    assert status["is_folith_link"]
     removed = tc.uninstall_macos_terminal_command(**_kw(ctx))
     assert removed["ok"] and removed["action"] == "removed"
     assert not os.path.lexists(ctx["link"])
+
+
+def test_symlink_to_folithx_app_with_other_bundle_id_is_conflict_and_untouched(
+        tmp_path, installed_app):
+    ctx = installed_app
+    other = make_app(tmp_path / "other", name="FolithX.app",
+                     bundle_id="com.example.folithx")
+    other_target = other / "Contents" / "MacOS" / "Folith"
+    ctx["link"].symlink_to(other_target)
+    status = tc.macos_terminal_command_status(**_kw(ctx))
+    assert status["state"] == "conflict" and status["conflict"]
+    assert status["reason"] == "exists_not_folith"
+    assert not status["is_folith_link"]
+    result = tc.install_macos_terminal_command(**_kw(ctx))
+    assert not result["ok"] and result["action"] == "conflict"
+    assert result["reason"] == "exists_not_folith"
+    removed = tc.uninstall_macos_terminal_command(**_kw(ctx))
+    assert not removed["ok"] and removed["action"] == "conflict"
+    assert removed["reason"] == "not_folith_link"
+    assert ctx["link"].is_symlink()
+    assert Path(os.readlink(ctx["link"])) == other_target.resolve()
+    assert other_target.is_file()
+
+
+def test_matching_name_without_matching_bundle_id_is_never_ours(tmp_path, installed_app):
+    ctx = installed_app
+    other = make_app(tmp_path / "other", name="Folith.app",
+                     bundle_id="com.example.impostor")
+    other_target = other / "Contents" / "MacOS" / "Folith"
+    ctx["link"].symlink_to(other_target)
+    status = tc.macos_terminal_command_status(**_kw(ctx))
+    assert status["state"] == "conflict" and status["reason"] == "exists_not_folith"
+    assert not tc.install_macos_terminal_command(**_kw(ctx))["ok"]
+    assert not tc.uninstall_macos_terminal_command(**_kw(ctx))["ok"]
+    assert Path(os.readlink(ctx["link"])) == other_target.resolve()
+
+    missing_plist = make_app(tmp_path / "other2", name="Folith.app",
+                             bundle_id=None)
+    missing_target = missing_plist / "Contents" / "MacOS" / "Folith"
+    ctx["link"].unlink()
+    ctx["link"].symlink_to(missing_target)
+    status = tc.macos_terminal_command_status(**_kw(ctx))
+    assert status["state"] == "conflict" and status["reason"] == "exists_not_folith"
+
+
+def test_dangling_link_outside_exact_legacy_folith_path_is_conflict(tmp_path, installed_app):
+    ctx = installed_app
+    for missing in (
+            tmp_path / "gone" / "FolithX.app" / "Contents" / "MacOS" / "Folith",
+            tmp_path / "gone" / "Folith.app" / "Contents" / "MacOS" / "FolithX",
+            tmp_path / "gone" / "Folith.app" / "Contents" / "Other" / "Folith"):
+        if os.path.lexists(ctx["link"]):
+            ctx["link"].unlink()
+        ctx["link"].symlink_to(missing)
+        status = tc.macos_terminal_command_status(**_kw(ctx))
+        assert status["state"] == "conflict" and status["reason"] == "exists_not_folith", missing
+        assert tc.uninstall_macos_terminal_command(**_kw(ctx))["action"] == "conflict"
+        assert ctx["link"].is_symlink(), missing
 
 
 def test_missing_link_directory_is_created_inside_the_injected_link_dir(installed_app, tmp_path):
@@ -348,6 +408,30 @@ def test_settings_panel_shows_copyable_command_when_not_writable(qt_app, install
         panel.close()
 
 
+def test_settings_panel_offers_install_command_for_not_writable_older_folith_link(
+        qt_app, tmp_path, installed_app, monkeypatch):
+    ctx = installed_app
+    old_app = make_app(tmp_path / "old")
+    old_target = old_app / "Contents" / "MacOS" / "Folith"
+    ctx["link"].symlink_to(old_target)
+    monkeypatch.setattr(tc, "_directory_writable", lambda _path: False)
+    panel = _panel(ctx)
+    try:
+        assert "另一份 Folith 应用" in panel.status_label.text()
+        assert panel.command_row.isVisibleTo(panel)
+        command = panel.manual_command.text()
+        assert command.startswith("sudo ln -sfn ")
+        assert shlex.quote(str(ctx["target"])) in command
+        assert shlex.quote(str(ctx["link"])) in command
+        assert "sudo rm" not in command
+        result = panel.install()
+        assert result["action"] == "permission_required"
+        assert panel.manual_command.text().startswith("sudo ln -sfn ")
+        assert Path(os.readlink(ctx["link"])) == old_target
+    finally:
+        panel.close()
+
+
 def test_settings_panel_is_on_the_general_page(qt_app, tmp_path, monkeypatch):
     from folith.qt import adapter, dialogs
 
@@ -384,3 +468,39 @@ def test_terminal_command_strings_exist_in_every_locale():
             assert key in data, (code, key)
             if code != "zh-CN":
                 assert data[key] != key, (code, key)
+
+
+# ---------------------------------------------------------- mistyped commands
+
+def test_mistyped_command_reports_usage_and_exits_2_without_opening_desktop(capsys, monkeypatch):
+    from folith.cli import is_cli_invocation
+    from folith.qt import app as qt_app
+
+    assert is_cli_invocation(["languages"])
+    opened = []
+    monkeypatch.setattr(qt_app, "_main", lambda *args, **kwargs: opened.append(args) or 0)
+    assert qt_app.main(["languages"]) == 2
+    captured = capsys.readouterr()
+    assert not opened
+    assert "usage: folith" in captured.err
+    assert "languages" in captured.err
+
+
+def test_desktop_launch_system_args_and_document_opening_are_preserved(monkeypatch, tmp_path):
+    from folith.qt import app as qt_app
+
+    desktop = []
+    cli = []
+    monkeypatch.setattr(qt_app, "_main", lambda argv=None: desktop.append(argv) or 0)
+    monkeypatch.setattr("folith.cli.main",
+                        lambda argv=None: cli.append(list(argv or [])) or 0)
+    book = tmp_path / "书.epub"
+    book.write_bytes(b"x")
+    qt_app.main([])
+    qt_app.main(["-psn_0_12345"])
+    qt_app.main([str(book)])
+    qt_app.main(["书.epub"])
+    assert desktop == [[], ["-psn_0_12345"], [str(book)], ["书.epub"]]
+    assert cli == []
+    parsed = qt_app._parser().parse_args(qt_app._desktop_argv(["-psn_0_12345", str(book)]))
+    assert parsed.files == [str(book)]

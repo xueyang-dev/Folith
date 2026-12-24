@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Terminal command installation for Windows and macOS (#1096, #OC-413).
+"""Terminal command installation for Windows and macOS (#1096).
 
 This module owns the small, testable boundary between the Folith desktop
 installer and the user's terminal environment.  It is deliberately stdlib-only
@@ -562,12 +562,25 @@ def _read_bundle_id(bundle: Path) -> str:
         return ""
 
 
-def _looks_like_folish_bundle(bundle: Optional[Path]) -> bool:
+def _looks_like_folith_bundle(bundle: Optional[Path], target: Optional[Any] = None) -> bool:
     if bundle is None or bundle.suffix.lower() != ".app":
         return False
-    if _read_bundle_id(bundle) == MACOS_APP_BUNDLE_ID:
-        return True
-    return bundle.name.lower().startswith("folith")
+    bundle_id = _read_bundle_id(bundle)
+    if bundle_id:
+        return bundle_id == MACOS_APP_BUNDLE_ID
+    # Without a readable bundle id, accept only the exact legacy path of a
+    # dangling link whose executable no longer exists.
+    target_path = (Path(str(target)).expanduser() if target is not None
+                   else bundle / "Contents" / "MacOS" / "Folith")
+    if os.path.lexists(str(target_path)):
+        return False
+    if bundle.name != "Folith.app":
+        return False
+    try:
+        relative = _resolved(target_path).relative_to(_resolved(bundle))
+    except (ValueError, OSError, RuntimeError):
+        return False
+    return relative == Path("Contents") / "MacOS" / "Folith"
 
 
 def macos_install_location_state(app_path: Any, *, home: Optional[Any] = None) -> str:
@@ -600,7 +613,7 @@ def _same_path(left: Path, right: Path) -> bool:
         return str(left) == str(right)
 
 
-def macos_link_points_to_folish(link_path: Any, *, target: Any = None) -> bool:
+def macos_link_points_to_folith(link_path: Any, *, target: Any = None) -> bool:
     """True only for a symlink to this app or to another Folith.app executable."""
     link = Path(str(link_path)).expanduser()
     if not link.is_symlink():
@@ -611,7 +624,7 @@ def macos_link_points_to_folish(link_path: Any, *, target: Any = None) -> bool:
         return False
     if target is not None and _same_path(existing, Path(str(target))):
         return True
-    return _looks_like_folish_bundle(_bundle_containing(existing))
+    return _looks_like_folith_bundle(_bundle_containing(existing), existing)
 
 
 def _directory_writable(link_dir: Any) -> bool:
@@ -675,11 +688,11 @@ def macos_terminal_command_status(
             existing_target = str(_macos_symlink_target(link_path))
         except OSError:
             existing_target = ""
-    folish_link = bool(is_symlink and macos_link_points_to_folish(
+    folith_link = bool(is_symlink and macos_link_points_to_folith(
         link_path, target=target if target is not None else None))
-    points_current = bool(folish_link and target is not None
+    points_current = bool(folith_link and target is not None
                           and existing_target and _same_path(Path(existing_target), target))
-    conflict = bool(link_exists and not folish_link)
+    conflict = bool(link_exists and not folith_link)
     writable = _directory_writable(directory)
     reason = ""
     if plat != "darwin":
@@ -692,13 +705,13 @@ def macos_terminal_command_status(
         state, reason = "move_to_applications", "transient_location"
     elif not link_exists:
         state = "not_installed"
-    elif folish_link:
+    elif folith_link:
         state = "installed"
     else:
-        state, reason = "conflict", "exists_not_folish"
+        state, reason = "conflict", "exists_not_folith"
     manual_install = (_manual_install_command(target, link_path)
                       if target is not None and target_exists else "")
-    manual_remove = _manual_remove_command(link_path) if folish_link else ""
+    manual_remove = _manual_remove_command(link_path) if folith_link else ""
     return {
         "ok": True, "supported": plat == "darwin", "platform": plat,
         "app_path": str(bundle) if bundle is not None else "",
@@ -707,7 +720,7 @@ def macos_terminal_command_status(
         "install_location": location,
         "link_dir": str(directory), "link_name": link_name, "link_path": str(link_path),
         "link_exists": link_exists, "is_symlink": is_symlink,
-        "existing_target": existing_target, "is_folish_link": folish_link,
+        "existing_target": existing_target, "is_folith_link": folith_link,
         "points_to_current_app": points_current, "conflict": conflict,
         "state": state, "reason": reason, "writable": writable,
         "manual_install_command": manual_install,
@@ -735,7 +748,7 @@ def install_macos_terminal_command(
         return result
     if status["state"] == "conflict":
         result["action"] = "conflict"
-        result["reason"] = "exists_not_folish"
+        result["reason"] = "exists_not_folith"
         return result
     if status["state"] == "installed" and status["points_to_current_app"]:
         result.update({"ok": True, "action": "unchanged", "reason": "",
@@ -749,13 +762,13 @@ def install_macos_terminal_command(
     link_path = Path(status["link_path"])
     target = Path(status["target"])
     action = "updated" if status["state"] == "installed" else "added"
-    old_target = status["existing_target"] if status["is_folish_link"] else ""
+    old_target = status["existing_target"] if status["is_folith_link"] else ""
     try:
         link_path.parent.mkdir(parents=True, exist_ok=True)
         if os.path.lexists(str(link_path)):
-            if not macos_link_points_to_folish(link_path, target=target):
+            if not macos_link_points_to_folith(link_path, target=target):
                 result["action"] = "conflict"
-                result["reason"] = "exists_not_folish"
+                result["reason"] = "exists_not_folith"
                 return result
         _replace_symlink(link_path, target)
         recorded = _macos_symlink_target(link_path)
@@ -796,8 +809,8 @@ def uninstall_macos_terminal_command(
     if not status["link_exists"]:
         result.update({"ok": True, "action": "absent", "reason": "", "verified": True})
         return result
-    if not status["is_folish_link"]:
-        result.update({"action": "conflict", "reason": "not_folish_link"})
+    if not status["is_folith_link"]:
+        result.update({"action": "conflict", "reason": "not_folith_link"})
         return result
     if not status["writable"]:
         result.update({"action": "permission_required", "reason": "not_writable",
