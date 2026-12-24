@@ -283,7 +283,10 @@ def test_workspace_term_edit_flows_through_the_existing_update_pathway(
     monkeypatch.setattr(window_module.dialogs, "TermEditDialog", AutoSaveDialog)
     chip.edit_button.setFocus()
     QTest.keyClick(chip.edit_button, Qt.Key.Key_Space)
-    _pump(client["app"], 1.5)
+    # The save runs on a worker; its callback ends the operation and refreshes
+    # the views in one step, so wait for that instead of a fixed delay.
+    assert _pump(client["app"], 15,
+                 lambda: not window.workbench.operation_active("wmterm00000001"))
     state = adapter.load_state("wmterm00000001")
     entry = next(e for e in state["glossary"] if e["id"] == entry_id)
     expected = dict(before["glossary"][0], **changes)

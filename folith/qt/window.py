@@ -4387,7 +4387,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
     def _restart_for_update(self) -> None:
         if self._exit_in_progress:
             return
-        if not self._confirm(i18n.tr('重启并更新'),
+        # Sparkle already asked; running tasks and unsaved terms still prompt below.
+        if self.updates.native is None and not self._confirm(i18n.tr('重启并更新'),
                              i18n.tr('将保存编辑并停止正在运行的任务，然后安装更新并重新打开 Folith。'),
                              yes=i18n.tr('重启并更新'), no=i18n.tr('稍后')):
             return
