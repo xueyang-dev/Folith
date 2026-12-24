@@ -138,7 +138,7 @@ class EngineDialog(QDialog):
 
     PAGES = (("general", "settings", "通用"), ("models", "sparkles", "模型"),
              ("vision", "image", "视觉与识别"), ("defaults", "package", "任务默认值"),
-             ("reading", "book-open", "阅读"),
+             ("reading", "book-open", "阅读"), ("agent", "code", "AI Agent 访问"),
              ("storage", "folder", "存储"), ("about", "info", "关于"))
 
     def __init__(self, config: adapter.EngineConfig, runner: TaskRunner,
@@ -179,9 +179,12 @@ class EngineDialog(QDialog):
         self._centered_once = False
 
         from .settings_pages import AboutPage, ReadingPage, StoragePage
+        from .agent_access_page import AgentAccessPage
 
         # 阅读排版（F6）：行距与阅读字体。默认跟随界面字体，不写死平台字体族。
         self.reading_page = ReadingPage()
+        self.agent_page = AgentAccessPage()
+        self.agent_page.openGeneralRequested.connect(self._open_privacy_general)
         self.storage_page = StoragePage(runner)
         self.storage_page.revealRequested.connect(self.revealRequested.emit)
         self.about_page = AboutPage(runner, updater=getattr(parent, "updates", None))
@@ -191,6 +194,7 @@ class EngineDialog(QDialog):
                     "vision": self._build_vision_tab,
                     "defaults": self._build_task_tab,
                     "reading": lambda: self.reading_page,
+                    "agent": lambda: self.agent_page,
                     "storage": lambda: self.storage_page,
                     "about": lambda: self.about_page}
         # 工作模式的复选框在「任务默认值」里，但「通用」页先建：先把它造出来。
@@ -266,6 +270,8 @@ class EngineDialog(QDialog):
         self.setWindowTitle(i18n.tr(label))
         if key == "storage":
             self.storage_page.refresh()
+        if key == "agent":
+            self.agent_page.refresh()
         if key == "general" and getattr(self, "terminal_command_panel", None) is not None:
             self.terminal_command_panel.refresh()
         _set_status(self._status, "")
@@ -1026,6 +1032,8 @@ class EngineDialog(QDialog):
         if getattr(self, "_loading", False):
             return
         self.privacyModeChanged.emit(bool(enabled))
+        if hasattr(self, "agent_page"):
+            self.agent_page.set_privacy_mode(bool(enabled))
         self.preferencesChanged.emit()
 
     def set_privacy_mode(self, enabled: bool) -> None:
@@ -1033,6 +1041,13 @@ class EngineDialog(QDialog):
             self.privacy_mode_switch.blockSignals(True)
             self.privacy_mode_switch.setChecked(bool(enabled))
             self.privacy_mode_switch.blockSignals(False)
+        if hasattr(self, "agent_page"):
+            self.agent_page.set_privacy_mode(bool(enabled))
+
+    def _open_privacy_general(self) -> None:
+        self.show_page("general")
+        if hasattr(self, "privacy_mode_switch"):
+            self.privacy_mode_switch.setFocus(Qt.FocusReason.TabFocusReason)
 
     def _build_appearance_picker(self) -> QWidget:
         """首次引导用的外观三段：和「外观」下拉框是同一个值，两边互相跟随。"""

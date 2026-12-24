@@ -76,7 +76,8 @@ def test_settings_is_a_non_modal_window_with_titled_pages(app):
     assert bool(dialog.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) == platform_ui.is_macos()
     assert not dialog.isModal()
     assert [key for key, _icon, _label in dialog.PAGES] == [
-        "general", "models", "vision", "defaults", "reading", "storage", "about"]
+        "general", "models", "vision", "defaults", "reading", "agent",
+        "storage", "about"]
     for key, _icon, label in dialog.PAGES:
         dialog.show_page(key)
         assert dialog.current_page() == key
