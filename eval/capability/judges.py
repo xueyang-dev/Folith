@@ -192,6 +192,20 @@ def validate_judge_response(raw: Any, item: Mapping[str, Any],
     missing = sorted(required_ids - seen)
     if missing:
         errors.append("missing_required_criteria: " + ", ".join(missing))
+    failed_required = sorted({
+        row["criterion_id"] for row in criteria
+        if row["verdict"] == "fail" and row["criterion_id"] in required_ids
+    })
+    failed_any = sorted({
+        row["criterion_id"] for row in criteria if row["verdict"] == "fail"
+    })
+    if verdict == "pass" and failed_required:
+        errors.append(
+            "inconsistent_verdict: overall pass contradicts failed required "
+            "criteria: " + ", ".join(failed_required))
+    elif verdict == "fail" and not failed_any:
+        errors.append(
+            "inconsistent_verdict: overall fail contradicts all criteria passing")
     score = _optional_score(raw.get("score"), errors)
     if errors:
         return None, errors

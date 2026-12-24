@@ -48,22 +48,35 @@ def _replay_transport(responses: Mapping[str, Mapping[str, Any]],
     for item in items:
         item_id = str(item.get("id") or "")
         entry = hypotheses.get(item_id)
-        hypothesis = (entry.get("hypothesis") if isinstance(entry, Mapping)
-                      else entry) or ""
-        lookup[(str(item.get("source") or ""), str(hypothesis))] = item_id
+        entries = entry if isinstance(entry, list) else [entry]
+        for run in entries:
+            if isinstance(run, Mapping):
+                hypothesis = run.get("hypothesis") or ""
+                run_index = run.get("run_index", 0)
+            else:
+                hypothesis = run or ""
+                run_index = 0
+            lookup[(str(item.get("source") or ""), str(hypothesis))] = (
+                item_id, run_index)
 
     def transport(spec, _system: str, user: str):
         payload = json.loads(user)
-        item_id = lookup.get((str(payload.get("source") or ""),
-                              str(payload.get("hypothesis") or "")))
-        if item_id is None:
+        found = lookup.get((str(payload.get("source") or ""),
+                            str(payload.get("hypothesis") or "")))
+        if found is None:
             raise KeyError("no matching item for judge replay")
+        item_id, run_index = found
         rows = responses.get(item_id)
         if not isinstance(rows, Mapping):
             raise KeyError(f"no judge responses for {item_id!r}")
         for key in (spec.get("judge_id"), spec.get("vendor")):
             if key and key in rows:
                 return rows[key]
+        nested = rows.get(str(run_index))
+        if isinstance(nested, Mapping):
+            for key in (spec.get("judge_id"), spec.get("vendor")):
+                if key and key in nested:
+                    return nested[key]
         raise KeyError(f"no response for judge {spec.get('judge_id')!r} on {item_id!r}")
     return transport
 

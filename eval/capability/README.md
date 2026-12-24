@@ -34,17 +34,32 @@ failed item without one is conservatively recorded as
   (limiting/hedging words), `quotes` (allowed/forbidden quote pairs and quoted
   content) and `entity` (proper-name/entity renderings). Every assertion accepts
   a list of allowed renderings so multiple valid translations pass; forbidden
-  renderings fail.
+  renderings fail. Latin-letter terms match on word boundaries (so `Ann` does
+  not match `annual`) while CJK terms keep substring matching; a forbidden hit
+  fully inside an allowed rendering (for example `智能体` inside `人工智能体`)
+  is ignored, but a standalone occurrence still fails. Candidate rows may carry
+  `run_index` (also accepted as `run`, `run_id`, `repeat` or `attempt`); the
+  loader keeps every run, rejects duplicate `(item_id, run_index)` rows, and
+  returns a single entry for one run or a list ordered by run number for
+  repeated runs.
 - `deterministic.py`: deterministic assertion scorer.
 - `judges.py`: two-judge structured rubric scorer. Judges must be two distinct
   vendors (`validate_judge_specs`), see only source/context/hypothesis/rubric
   (never the item's experiment group/provenance), return per-criterion verdicts
   with exact citations, and any malformed response, missing/unknown citation,
   exception or timeout becomes a structured judge failure rather than a pass.
-  No provider is called on import or by default; a transport callable is
-  injected by the caller/E3 runner.
+  An overall verdict that contradicts its criteria (for example `pass` while a
+  required criterion says `fail`, or `fail` while every criterion passes) is a
+  judge failure. No provider is called on import or by default; a transport
+  callable is injected by the caller/E3 runner.
 - `scorer.py`: combines deterministic + rubric results and aggregates pass
-  rates by capability and failure attribution.
+  rates by capability and failure attribution. Missing translations
+  (`missing_translation`) and judge call/response failures (`judge_failed`)
+  are counted separately in totals and excluded from the pass-rate denominator
+  and the four attribution buckets. Two-judge results and deterministic-only
+  results are reported under separate `two_judge` and `deterministic_only`
+  rates (top-level `pass_rate` is the two-judge rate only). The summary also
+  reports per-item run consistency (`item_consistency`, `inconsistent_items`).
 - `run.py`: offline CLI:
   ```bash
   python eval/capability/run.py validate \

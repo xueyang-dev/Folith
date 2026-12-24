@@ -17,18 +17,79 @@ def _norm(text: Any) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
-def _contains(text: Any, needle: Any) -> bool:
+def _is_latin_letter(ch: str) -> bool:
+    if not ch.isalpha():
+        return False
+    return ch.isascii() or unicodedata.name(ch, "").startswith("LATIN")
+
+
+def _is_word_char(ch: str) -> bool:
+    return ch == "_" or ch.isdigit() or _is_latin_letter(ch)
+
+
+def _uses_word_boundary(needle: str) -> bool:
+    return any(_is_latin_letter(ch) for ch in needle)
+
+
+def _find_spans(text: Any, needle: Any) -> List[tuple[int, int]]:
+    """Return matching spans after normalization.
+
+    Latin-letter needles match only at word boundaries, so an abbreviation such
+    as ``Ann`` does not fire inside ``annual``; CJK needles remain substring
+    matches.  Boundaries treat only Latin letters and digits as word
+    characters, so ``Ann写道`` still matches ``Ann`` next to CJK text.
+    """
     target = _norm(text)
     wanted = _norm(needle)
-    return bool(wanted) and wanted in target
+    if not wanted:
+        return []
+    boundary = _uses_word_boundary(wanted)
+    spans: List[tuple[int, int]] = []
+    start = 0
+    while True:
+        index = target.find(wanted, start)
+        if index < 0:
+            break
+        end = index + len(wanted)
+        if (not boundary
+                or ((index == 0 or not _is_word_char(target[index - 1]))
+                    and (end == len(target) or not _is_word_char(target[end])))):
+            spans.append((index, end))
+        start = index + 1
+    return spans
+
+
+def _contains(text: Any, needle: Any) -> bool:
+    return bool(_find_spans(text, needle))
 
 
 def _matches_term(term: Mapping[str, Any], hypothesis: str) -> Dict[str, Any]:
     allowed = [str(item) for item in (term.get("allowed") or []) if str(item).strip()]
     forbidden = [str(item) for item in (term.get("forbidden") or []) if str(item).strip()]
     required = term.get("required", True)
-    hits = [item for item in allowed if _contains(hypothesis, item)]
-    bad = [item for item in forbidden if _contains(hypothesis, item)]
+    hits: List[str] = []
+    allowed_spans: List[tuple[int, int]] = []
+    for item in allowed:
+        spans = _find_spans(hypothesis, item)
+        if spans:
+            hits.append(item)
+            allowed_spans.extend(spans)
+    merged: List[tuple[int, int]] = []
+    for start, end in sorted(allowed_spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    bad: List[str] = []
+    for item in forbidden:
+        spans = _find_spans(hypothesis, item)
+        outside = [
+            span for span in spans
+            if not any(start <= span[0] and span[1] <= end
+                       for start, end in merged)
+        ]
+        if outside:
+            bad.append(item)
     ok = not bad and (bool(hits) or not required)
     if bad:
         reason = "forbidden rendering present: " + ", ".join(bad)

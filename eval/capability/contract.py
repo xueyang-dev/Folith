@@ -239,35 +239,112 @@ def load_items(path: str | Path) -> List[Dict[str, Any]]:
     return validate_items(data)
 
 
-def load_hypotheses(path: str | Path) -> Dict[str, Dict[str, Any]]:
-    """Load candidate outputs keyed by item id from JSON/JSONL."""
+def _run_index_value(row: Mapping[str, Any], path: str) -> Any:
+    """Read an optional run number (0 when absent)."""
+    for key in ("run_index", "run", "run_id", "run_number", "repeat", "attempt"):
+        if key not in row or row[key] in (None, ""):
+            continue
+        value = row[key]
+        if isinstance(value, bool):
+            raise CapabilityItemError(
+                "run_index must be a non-negative number or non-empty string",
+                path=f"{path}.{key}")
+        if isinstance(value, int):
+            if value < 0:
+                raise CapabilityItemError(
+                    "run_index must be non-negative", path=f"{path}.{key}")
+            return value
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        raise CapabilityItemError(
+            "run_index must be a non-negative number or non-empty string",
+            path=f"{path}.{key}")
+    return 0
+
+
+def _run_sort_key(value: Any) -> Tuple[int, Any]:
+    return (0, value) if isinstance(value, int) else (1, str(value))
+
+
+def _hypothesis_entries(raw: Mapping[str, Any], path: str) -> Dict[str, Any]:
+    hypothesis = raw.get("hypothesis")
+    if hypothesis is None:
+        hypothesis = ""
+    if not isinstance(hypothesis, str):
+        raise CapabilityItemError("'hypothesis' must be a string", path=path)
+    entry: Dict[str, Any] = {
+        "hypothesis": hypothesis,
+        "run_index": _run_index_value(raw, path),
+    }
+    if "group" in raw:
+        if not isinstance(raw["group"], str):
+            raise CapabilityItemError("'group' must be a string", path=path)
+        entry["group"] = raw["group"]
+    return entry
+
+
+def load_hypotheses(path: str | Path) -> Dict[str, Any]:
+    """Load candidate outputs keyed by item id; keep all run numbers.
+
+    A single run per item is returned as its entry object (legacy shape);
+    repeated runs are returned as a list of entry objects ordered by
+    ``run_index``.  Duplicate ``(item_id, run_index)`` rows are rejected.
+    """
     p = Path(path)
     data = _read_json_or_jsonl(p)
-    rows: List[Mapping[str, Any]]
+    rows: List[Tuple[Mapping[str, Any], str, str | None]] = []
     if isinstance(data, Mapping):
         if "hypotheses" in data and isinstance(data["hypotheses"], list):
-            rows = data["hypotheses"]
+            for index, row in enumerate(data["hypotheses"]):
+                if not isinstance(row, Mapping):
+                    raise CapabilityItemError(
+                        "hypothesis row must be an object",
+                        path=f"{p}.hypotheses[{index}]")
+                rows.append((row, f"{p}.hypotheses[{index}]", None))
         else:
-            rows = []
             for item_id, value in data.items():
-                if isinstance(value, Mapping):
-                    rows.append({"item_id": item_id, **value})
+                if isinstance(value, list):
+                    for index, row in enumerate(value):
+                        if not isinstance(row, Mapping):
+                            raise CapabilityItemError(
+                                "hypothesis row must be an object",
+                                path=f"{p}.{item_id}[{index}]")
+                        rows.append((row, f"{p}.{item_id}[{index}]", str(item_id)))
+                elif isinstance(value, Mapping):
+                    rows.append((value, f"{p}.{item_id}", str(item_id)))
                 else:
-                    rows.append({"item_id": item_id, "hypothesis": value})
+                    rows.append(({"hypothesis": value}, f"{p}.{item_id}", str(item_id)))
     elif isinstance(data, list):
-        rows = data
+        for index, row in enumerate(data):
+            if not isinstance(row, Mapping):
+                raise CapabilityItemError(
+                    "hypothesis row must be an object", path=f"{p}[{index}]")
+            rows.append((row, f"{p}[{index}]", None))
     else:
         raise CapabilityItemError("hypotheses must be a JSON object or list", path=str(p))
-    result: Dict[str, Dict[str, Any]] = {}
-    for row in rows:
-        if not isinstance(row, Mapping):
-            raise CapabilityItemError("hypothesis row must be an object", path=str(p))
-        item_id = _require_str(row, "item_id", str(p))
-        hypothesis = _require_str(row, "hypothesis", str(p))
-        entry = {"hypothesis": hypothesis}
-        if "group" in row:
-            if not isinstance(row["group"], str):
-                raise CapabilityItemError("'group' must be a string", path=str(p))
-            entry["group"] = row["group"]
-        result[item_id] = entry
+
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    seen: Dict[str, set[str]] = {}
+    for row, row_path, fixed_item_id in rows:
+        item_id = (fixed_item_id if fixed_item_id is not None
+                   else _require_str(row, "item_id", row_path))
+        if fixed_item_id is not None and "item_id" in row:
+            declared = _require_str(row, "item_id", row_path)
+            if declared != item_id:
+                raise CapabilityItemError(
+                    "item_id does not match mapping key", path=row_path)
+        entry = _hypothesis_entries(row, row_path)
+        run_key = str(entry["run_index"])
+        seen_for_item = seen.setdefault(item_id, set())
+        if run_key in seen_for_item:
+            raise CapabilityItemError(
+                f"duplicate hypothesis for item {item_id!r} run {entry['run_index']!r}",
+                path=row_path)
+        seen_for_item.add(run_key)
+        grouped.setdefault(item_id, []).append(entry)
+
+    result: Dict[str, Any] = {}
+    for item_id, entries in grouped.items():
+        entries.sort(key=lambda entry: _run_sort_key(entry["run_index"]))
+        result[item_id] = entries[0] if len(entries) == 1 else entries
     return result
