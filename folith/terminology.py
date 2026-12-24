@@ -2897,10 +2897,8 @@ def select_glossary_for_segments(
             continue
         # scope 过滤
         scope = (e.get("scope") or "").strip()
-        if scope and scope != "global":
-            if scope == "document":
-                pass  # 文档级术语对批次可见（仅当文档画像存在时视为已确认）
-            elif scope.startswith("section:"):
+        if not models.is_book_wide_scope(scope):
+            if scope.startswith("section:"):
                 if not section_profile or section_profile.get("section_id") != scope[8:]:
                     continue
             elif scope.startswith("segment:"):
@@ -3002,7 +3000,7 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
     translations_by_source = {}
     for entry in translate:
         scope = str(entry.get("scope") or "").strip()
-        scope = "document" if scope in ("", "global", "document") else scope
+        scope = "document" if models.is_book_wide_scope(scope) else scope
         key = (entry["source"].casefold(), scope)
         translations_by_source.setdefault(key, set()).add(
             str(entry.get("preferred") or entry.get("target") or "").casefold())
@@ -3014,7 +3012,7 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
 
     def unambiguous(entry):
         scope = str(entry.get("scope") or "").strip()
-        scope = "document" if scope in ("", "global", "document") else scope
+        scope = "document" if models.is_book_wide_scope(scope) else scope
         return (entry["source"].casefold(), scope) not in ambiguous
 
     locked_translate = [e for e in translate
@@ -3620,7 +3618,7 @@ def _scope_applies(e: models.GlossaryEntry,
     - 未知 scope：保守不适用（避免跨范围误报）。
     """
     scope = (e.get("scope") or "").strip()
-    if not scope or scope in ("global", "document"):
+    if models.is_book_wide_scope(scope):
         return True
     if scope.startswith("section:"):
         return bool(section_profile) and \

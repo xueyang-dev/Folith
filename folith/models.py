@@ -294,6 +294,11 @@ def entry_id(source: str, target: str, behavior: str) -> str:
                      clean_str(behavior), prefix="t")
 
 
+def is_book_wide_scope(scope: Any) -> bool:
+    """条目是否全篇适用：空、``global``、``document``、``project``（项目术语库）。"""
+    return str(scope or "").strip().casefold() in ("", "global", "document", "project")
+
+
 def normalize_glossary_entry(raw: Any) -> Optional[GlossaryEntry]:
     """归一化单条术语。
 
