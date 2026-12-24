@@ -178,9 +178,9 @@ class WelcomeDialog(QDialog):
         # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
         right = QVBoxLayout()
         layout.addLayout(right, 1)
-        right.setContentsMargins(theme_module.SPACE["xl"], theme_module.SPACE["xl"],
-                                 theme_module.SPACE["xl"], theme_module.SPACE["lg"])
-        right.setSpacing(theme_module.SPACE["md"])
+        right.setContentsMargins(theme_module.SPACE["lg"], theme_module.SPACE["lg"],
+                                 theme_module.SPACE["lg"], theme_module.SPACE["md"])
+        right.setSpacing(theme_module.SPACE["sm"])
         right.addWidget(self.stack, 1)
         footer = QHBoxLayout()
         right.addLayout(footer)
@@ -206,7 +206,6 @@ class WelcomeDialog(QDialog):
             note.setObjectName("hint")
             note.setWordWrap(True)
             column.addWidget(note)
-        column.addSpacing(theme_module.SPACE["sm"])
         return page, column
 
     def _welcome_page(self) -> QWidget:
@@ -226,6 +225,7 @@ class WelcomeDialog(QDialog):
             badge = icons.IconLabel(icon, 24, "accent")
             name = QLabel(i18n.tr(title))
             name.setObjectName("cardTitle")
+            name.setWordWrap(True)
             body = QLabel(i18n.tr(text))
             body.setObjectName("hint")
             body.setWordWrap(True)
@@ -281,6 +281,7 @@ class WelcomeDialog(QDialog):
             badge = icons.IconLabel(icon, 22, "accent")
             name = QLabel(i18n.tr(title))
             name.setObjectName("cardTitle")
+            name.setWordWrap(True)
             hint = QLabel(i18n.tr(text))
             hint.setObjectName("hint")
             hint.setWordWrap(True)
