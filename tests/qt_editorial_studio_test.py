@@ -1442,6 +1442,53 @@ def test_narrow_studio_inspector_title_and_scope_fit_at_924(
         i18n.set_language(previous)
 
 
+@pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru", "ar", "fr", "de"])
+def test_inspector_titles_fit_all_roles_in_every_locale_at_1440_and_924(
+        client, code):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFontMetrics
+
+    from folith.qt import i18n
+
+    previous = i18n.language()
+    try:
+        i18n.set_language(code)
+        b = _open(
+            client,
+            batch_plan={"concurrency": 2, "review_overlap_in_flight_cap": 2},
+            translation_core_review_required=True,
+        )
+        window, app = client["window"], client["app"]
+        _quiesce_poll(window, app)
+        _apply_runtime_translation(b, in_flight=(1,))
+        for width in (1440, 924):
+            window.resize(width, 760)
+            app.processEvents()
+            QTest.qWait(80)
+            app.processEvents()
+            stage, inspector = b.studio.stage, b.studio.inspector
+            for seat_id in list(stage._seat_order):
+                stage.select_seat(seat_id)
+                app.processEvents()
+                QTest.qWait(30)
+                app.processEvents()
+                label = inspector.title
+                expected = stage._seats[seat_id].state.title
+                assert label.fullText() == expected
+                room = label.width()
+                assert room > 0
+                metrics = QFontMetrics(label.font())
+                text_width = metrics.horizontalAdvance(label.fullText())
+                assert metrics.elidedText(
+                    label.fullText(), Qt.TextElideMode.ElideRight, room
+                ) == label.fullText(), (code, width, seat_id, label.fullText(), room)
+                assert text_width / room <= 0.80, (
+                    code, width, seat_id, label.fullText(), text_width, room,
+                    text_width / room)
+    finally:
+        i18n.set_language(previous)
+
+
 def test_studio_inspector_role_event_reason_and_sample_hide_host_paths(client, monkeypatch):
     from folith import role_events
 

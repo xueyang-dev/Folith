@@ -40,10 +40,10 @@ class LiveInspector(style.Surface):
         self.grid = QGridLayout(self)
         self.grid.setHorizontalSpacing(20)
         self.identity = QWidget()
-        header = QGridLayout(self.identity)
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setHorizontalSpacing(10)
-        header.setVerticalSpacing(5)
+        self.header = QGridLayout(self.identity)
+        self.header.setContentsMargins(0, 0, 0, 0)
+        self.header.setHorizontalSpacing(10)
+        self.header.setVerticalSpacing(5)
         self.avatar = _Portrait()
         self.avatar.setFixedSize(52, 46)
         self.title = style.set_text_role(style.ElideLabel(), "card-title")
@@ -51,12 +51,9 @@ class LiveInspector(style.Surface):
         self.status_chip.setMaximumWidth(158)
         self.scope = style.set_text_role(style.ElideLabel(), "label")
         self.connection = style.set_text_role(style.ElideLabel(), "meta")
-        header.addWidget(self.avatar, 0, 0, 2, 1)
-        header.addWidget(self.title, 0, 1)
-        header.addWidget(self.status_chip, 0, 2)
-        header.addWidget(self.connection, 1, 1, 1, 2)
-        header.addWidget(self.scope, 2, 0, 1, 3)
-        header.setColumnStretch(1, 1)
+        self._header_wrapped: bool | None = None
+        self._apply_header_layout(False)
+        self.identity.installEventFilter(self)
         self.rule = _Hairline(self)
 
         # Only the evidence scrolls. Navigation stays in reach at every text length.
@@ -100,6 +97,8 @@ class LiveInspector(style.Surface):
         self.b.privacy_badge.installEventFilter(self)
 
     def eventFilter(self, obj, event):  # noqa: N802
+        if obj is self.identity and event.type() == QEvent.Type.Resize:
+            self._fit_header()
         if obj is self.b.privacy_badge and event.type() in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
             self.sync_footer()
         return super().eventFilter(obj, event)
@@ -120,8 +119,8 @@ class LiveInspector(style.Surface):
         grid.setColumnStretch(2, 2 if narrow else 0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed if narrow
                            else QSizePolicy.Policy.Expanding)
-        self.setMinimumWidth(0 if narrow else 312)
-        self.setMaximumWidth(16777215 if narrow else 328)
+        self.setMinimumWidth(0 if narrow else 400)
+        self.setMaximumWidth(16777215 if narrow else 420)
         self.setMinimumHeight(178 if narrow else 0)
         self.setMaximumHeight(178 if narrow else 16777215)
         if narrow:
@@ -133,6 +132,48 @@ class LiveInspector(style.Surface):
         else:
             for row, widget in enumerate((self.identity, self.rule, self.preview, self.actions, self.footer)):
                 grid.addWidget(widget, row, 0)
+
+    def _apply_header_layout(self, wrapped: bool) -> None:
+        if self._header_wrapped == wrapped:
+            return
+        self._header_wrapped = wrapped
+        for widget in (self.avatar, self.title, self.status_chip,
+                       self.connection, self.scope):
+            self.header.removeWidget(widget)
+        if wrapped:
+            self.header.addWidget(self.avatar, 0, 0, 2, 1)
+            self.header.addWidget(self.title, 0, 1, 1, 2)
+            self.header.addWidget(self.status_chip, 1, 1, 1, 2,
+                                  Qt.AlignmentFlag.AlignLeft)
+            self.header.addWidget(self.connection, 2, 1, 1, 2)
+            self.header.addWidget(self.scope, 3, 0, 1, 3)
+        else:
+            self.header.addWidget(self.avatar, 0, 0, 2, 1)
+            self.header.addWidget(self.title, 0, 1)
+            self.header.addWidget(self.status_chip, 0, 2)
+            self.header.addWidget(self.connection, 1, 1, 1, 2)
+            self.header.addWidget(self.scope, 2, 0, 1, 3)
+        self.header.setColumnStretch(1, 1)
+
+    def _fit_header(self) -> None:
+        inner = self.identity.width()
+        if inner <= 0:
+            return
+        gap = self.header.horizontalSpacing()
+        avatar = self.avatar.width() or self.avatar.sizeHint().width()
+        chip = min(self.status_chip.maximumWidth(),
+                   self.status_chip.sizeHint().width())
+        single_room = inner - avatar - 2 * gap - chip
+        text_room = self.title.fontMetrics().horizontalAdvance(
+            self.title.fullText())
+        # Keep the same 80% comfort margin the narrow layout tests require so
+        # a slightly wider Linux fallback font still fits without eliding.
+        required = int(text_room / 0.80) + 1
+        self._apply_header_layout(single_room < required)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self._fit_header()
 
     def show_seat(self, state: SeatState | None) -> None:
         if state == self._state and state is not None:
@@ -173,6 +214,7 @@ class LiveInspector(style.Surface):
             self.event_body.setText("")
             self.locate_btn.setVisible(False)
             self.open_btn.setVisible(True)
+            self._fit_header()
             self.sync_footer()
             return
 
@@ -192,6 +234,7 @@ class LiveInspector(style.Surface):
         self.status_chip.setToolTip(chip_text)
         if self.status_chip.property("tone") != chip_tone:
             self.status_chip.set_tone(chip_tone)
+        self._fit_header()
 
         self.scope.setText(state.scope or "—")
         self.connection.setText(state.connection)
