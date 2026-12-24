@@ -78,6 +78,11 @@ def _import(data_dir: Path, name: str, texts: list[str], *,
             config: adapter.EngineConfig | None = None) -> str:
     source = data_dir.parent / name
     source.write_bytes(_docx(texts))
+    return _import_file(source, config)
+
+
+def _import_file(source: Path,
+                 config: adapter.EngineConfig | None = None) -> str:
     config = config or adapter.EngineConfig(target_lang="简体中文")
     return adapter.import_documents([source], config)[0].job_id
 
@@ -159,8 +164,8 @@ def test_default_cap_only_applies_to_new_tasks(isolated):
     assert core.load_job_state(second)["usage_caps"] == {
         "max_calls": 17, "max_tokens": None}
     # Re-importing an old task (same content/context) keeps its own defaults.
-    again = _import(isolated, "first.docx", ["First document sentence."],
-                    config=fixed_cfg)
+    # Same file on disk: regenerating a docx changes its zip timestamps.
+    again = _import_file(isolated.parent / "first.docx", config=fixed_cfg)
     assert again == first
     assert core.load_job_state(first).get("usage_caps") is None
 
