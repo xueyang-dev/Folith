@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
+from folith import concept_prompt as _concept_prompt
 from folith import i18n
 from folith import model_roles, usage_caps
 from folith import project_style as _project_style
@@ -1608,7 +1609,9 @@ def suggest_translation(job_id: str, index: int, instruction: str,
     try:
         result = core.translate_batch(
             [source], paras[max(0, index - 2):index], paras[index + 1:index + 3],
-            core.glossary_block(glossary), rules, target_lang,
+            _concept_prompt.retranslate_block(
+                core.glossary_block, glossary, state.get("concept_decisions"),
+                source, index), rules, target_lang,
             config.provider, config.api_key, config.model)
     except Exception as exc:  # noqa: BLE001 - 把模型错误原样告诉用户
         raise AdapterError(f"没有生成候选译文：{exc}") from exc

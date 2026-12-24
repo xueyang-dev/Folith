@@ -283,7 +283,8 @@ def _apply_concept_decision(entry: Mapping[str, Any],
                             local_segments: Iterable[int],
                             segment_ids: Optional[Sequence[int]],
                             document_profile: Any,
-                            section_profile: Any) -> Dict[str, Any]:
+                            section_profile: Any,
+                            segments: Sequence[str] = ()) -> Dict[str, Any]:
     """给选中的条目附上概念决策（首选译名 / 例外 / keep_variants）。"""
     keys = _concept_keys(entry)
     document_decision = concept.for_keys(keys)
@@ -294,6 +295,12 @@ def _apply_concept_decision(entry: Mapping[str, Any],
     note = str(document_decision.get("note") or "").strip()
     if document_decision.get("keep_variants"):
         item["concept_keep_variants"] = True
+        if document_decision.get("contextual_variants"):
+            from . import concept_prompt
+            item["concept_contextual"] = document_decision["contextual_variants"]
+            item["concept_matches"] = concept_prompt.matches(document_decision, [
+                (segment_ids[i] if segment_ids is not None else i, segments[i])
+                for i in local_segments if i < len(segments)])
         if card_id:
             item["concept_card_id"] = card_id
         if note:
@@ -2799,7 +2806,11 @@ def select_glossary_for_segments(
         return [], []
     from folith import metalinguistic as _meta
     protection_on = _meta.protection_enabled(document_profile)
-    if not glossary and not protection_on:
+    concept = _concept_input(concept_decisions, state)
+    contextual_cards = {} if concept is None or concept.disabled else {
+        key: card for key, card in concept.decisions["cards"].items()
+        if card.get("contextual_variants")}
+    if not glossary and not protection_on and not contextual_cards:
         return [], []
     selected: List[models.GlossaryEntry] = []
     seen_ids = set()
@@ -2872,7 +2883,6 @@ def select_glossary_for_segments(
                 return True
         return False
 
-    concept = _concept_input(concept_decisions, state)
     entry_segments: Dict[int, List[int]] = {}
     for local_index, hits in enumerate(matched_terms):
         terms_by_owner: Dict[int, List[str]] = {}
@@ -2918,9 +2928,16 @@ def select_glossary_for_segments(
         if concept is not None and e.get("behavior") == "translate":
             selected.append(_apply_concept_decision(
                 e, concept, entry_segments.get(index, ()), segment_ids,
-                document_profile, section_profile))
+                document_profile, section_profile, segments))
         else:
             selected.append(e)
+    if contextual_cards:
+        from . import concept_prompt
+        selected.extend(concept_prompt.prompt_only_entries(
+            contextual_cards, segments,
+            segment_ids if segment_ids is not None else range(len(segments)),
+            set().union(*(_concept_keys(e) for e in normalized
+                          if e["status"] != "rejected"))))
     # #867: opted-in metalinguistic spans are prompt-only preserve entries.
     # They are appended after normal selection, never persisted to the project
     # glossary, and never enter ``injected_ids`` (the durable-term guard).
@@ -2993,7 +3010,9 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
             and not e.get("concept_exceptions") else e
             for e in entries
         ]
-    keep_variants = [e for e in entries if e.get("concept_keep_variants")]
+    keep_variants = [e for e in entries if e.get("concept_keep_variants")
+                     and not e.get("concept_contextual")]
+    contextual = [e for e in entries if e.get("concept_contextual")]
     translate = [e for e in entries if e["behavior"] == "translate"
                  and not e.get("concept_keep_variants")
                  and str(e.get("preferred") or e.get("target") or "").strip()]
@@ -3083,6 +3102,18 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
     if exception_lines:
         lines.append("【概念例外（指定段落覆盖锁定术语，必须使用例外译名）】：")
         lines.extend(exception_lines)
+    if contextual:
+        # Locked terms keep their room: conditions only take what is left.
+        from . import concept_prompt
+        from .context import GLOSSARY_CHARS_LIMIT
+        header = "【人工已允许保留多种译法（按语境选择，不必强行统一）】："
+        has_header = header in lines
+        room = (GLOSSARY_CHARS_LIMIT - len("\n".join(lines))
+                - (0 if has_header else len(header) + 1))
+        added = concept_prompt.render(contextual, include_ids=include_ids, room=room)
+        if added:
+            at = (lines.index(header) + 1 + len(keep_variants)) if has_header else len(lines)
+            lines[at:at] = added if has_header else [header, *added]
     return "\n".join(lines)
 
 

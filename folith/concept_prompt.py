@@ -1,0 +1,99 @@
+"""分译条件怎样写进提示词（#976）。只进提示词：不写术语表，不算锁定术语。
+
+只对带 ``contextual_variants`` 的概念决策生效；没有时调用方拿到的文字与以前相同。
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any, Callable, Dict, List, Sequence
+
+from . import contextual_terms, terminology
+
+#: 每个概念最多这么多字符；放不下就整条省略，不截半句。
+MAX_CONCEPT_CHARS = 240
+
+_LOG = logging.getLogger(__name__)
+
+
+def matches(decision: Any, segments: Sequence[tuple]) -> List[Dict[str, Any]]:
+    """``segments`` 是命中本概念的 ``(全局段号, 原文)``。"""
+    return [{"segment_id": segment_id, **contextual_terms.match(decision, source)}
+            for segment_id, source in segments]
+
+
+def line(entry: Dict[str, Any]) -> str:
+    """一个概念的提示词行，不含 ``- 词形`` 前缀。"""
+    single: Dict[str, List[str]] = {}
+    unclear = False
+    for hit in entry.get("concept_matches") or []:
+        if hit.get("status") == "matched":
+            single.setdefault(hit["variant"], []).append(str(int(hit["segment_id"]) + 1))
+        else:
+            unclear = True
+    parts = [f"第 {'、'.join(numbers)} 段倾向用「{target}」"
+             for target, numbers in single.items()]
+    if unclear or not parts:
+        choices = []
+        for variant in entry.get("concept_contextual") or []:
+            cues = "、".join(variant.get("context_cues") or [])
+            choices.append(variant["target"] + (f"（线索：{cues}）" if cues else ""))
+        parts.append(("其余" if parts else "") + "按语境选择：" + "／".join(choices))
+    return "；".join(parts)
+
+
+def render(entries: Sequence[Dict[str, Any]], *, include_ids: bool,
+           room: int) -> List[str]:
+    """按顺序写出放得下的概念行；``room`` 是术语段还剩的字符数。"""
+    lines: List[str] = []
+    for entry in entries:
+        text = f"- {' / '.join(terminology.source_forms(entry))}：{line(entry)}"
+        if include_ids:
+            text += f"（ID: {entry['id']}）"
+        if len(text) > MAX_CONCEPT_CHARS or len(text) + 1 > room:
+            _LOG.warning("contextual variants omitted from prompt: concept %s (%d chars)",
+                         entry.get("concept_card_id") or entry.get("id"), len(text))
+            continue
+        lines.append(text)
+        room -= len(text) + 1
+    return lines
+
+
+def prompt_only_entries(cards: Dict[str, Any], segments: Sequence[str],
+                        segment_ids: Sequence[int], covered: set) -> List[Dict[str, Any]]:
+    """术语表里没有的概念：命中本批原文时补一条只进提示词的条目。"""
+    added = []
+    for card_id, decision in cards.items():
+        keys = decision.get("member_keys") or []
+        if not decision.get("contextual_variants") or covered.intersection(keys):
+            continue
+        for key in keys:
+            hits = [(segment_ids[i], text) for i, text in enumerate(segments)
+                    if terminology.term_matches(key, text)]
+            if hits:
+                added.append({
+                    "id": f"concept:{card_id}", "source": key, "source_aliases": [],
+                    "target": "", "preferred": "", "forbidden": [], "note": "",
+                    "status": "locked", "behavior": "translate", "scope": "document",
+                    "concept_card_id": card_id, "concept_keep_variants": True,
+                    "concept_contextual": decision["contextual_variants"],
+                    "concept_matches": matches(decision, hits)})
+                break
+    return added
+
+
+def retranslate_block(render_plain: Callable, glossary: list, decisions: Any,
+                      source: str, index: int) -> str:
+    """定点重译的术语段：有分译条件的概念改用与批量翻译相同的写法。"""
+    concept = terminology._concept_input(decisions)
+    if concept is None or concept.disabled:
+        return render_plain(glossary)
+    selected, _ids = terminology.select_glossary_for_segments(
+        [source], glossary, segment_ids=[index], concept_decisions=concept)
+    contextual = [e for e in selected if e.get("concept_contextual")]
+    if not contextual:
+        return render_plain(glossary)
+    keys = set().union(*(terminology._concept_keys(e) for e in contextual))
+    plain = render_plain(
+        [e for e in glossary if not keys & terminology._concept_keys(e)])
+    block = terminology.glossary_block(contextual, include_ids=False)
+    return "\n".join(part for part in (plain, block) if part)
