@@ -5591,23 +5591,28 @@ _EST_SECONDS = {"translation": 8.2, "review": 7.7, "auxiliary": 8.4}
 # 31,751 字符的合成书上，标准档从 62 批降到 16 批，翻译调用从 62 次降到 16 次。
 # 继续用按句批的 1.6 次/批会把调用数放大 4 倍以上（面板高估，用户看得见）。
 #
-# 下面这组数字来自 `scripts/estimate_benchmark.py`（同一份合成书、零延迟 mock、
-# 2026-12-01）：快速 9 次 / 12,593 token，标准 38 / 39,645，学术增强 39 / 41,325。
-# 按句组批的旧系数保持不变，老任务（`batch_strategy = "sentence"`）的估算与以前
+# 下面的 token 系数来自 2026-12-24 的真实调用记录（英译中、单一模型）；其他语言和
+# 模型没有验证，所以仍是估算。调用次数系数沿用 2026-12-01 的合成书实测。
+# 按句组批的系数保持不变，老任务（`batch_strategy = "sentence"`）的估算与以前
 # 逐位相同。
-_EST_PARAGRAPH_TOKENS_PER_CALL = 498    # 每次翻译调用的固定开销（指令 + 上下文前缀）
+_EST_PARAGRAPH_TOKENS_PER_CALL = 690    # 每次翻译调用的固定开销（指令 + 上下文前缀）
+_EST_PARAGRAPH_UNDERSTOOD_TOKENS_PER_CALL = 2600  # 开了全文理解，前缀带画像与摘要
+_EST_PARAGRAPH_STRICT_TOKENS_PER_CALL = 2380      # 严格术语治理
 
-_EST_PARAGRAPH_TOKENS_PER_CHAR = 0.216  # 原文每字符折合的输入 token（翻译）
+_EST_PARAGRAPH_TOKENS_PER_CHAR = 0.32   # 原文每字符折合的输入 token（翻译）
 
 _EST_PARAGRAPH_REPAIR_CALLS = 1.0       # 正常任务整份文档约一轮修复
 
 _EST_PARAGRAPH_FEEDBACK_SHARE = 0.95    # 段落批更大，几乎每批都可能出现新专名
 
-_EST_PARAGRAPH_FEEDBACK_TOKENS_PER_CALL = 833
+_EST_PARAGRAPH_FEEDBACK_TOKENS_PER_CALL = 1130
+
+_EST_PARAGRAPH_UNDERSTANDING_TOKENS = 2700     # 全文理解的固定开销
+_EST_PARAGRAPH_UNDERSTANDING_PER_CHAR = 0.33
 
 _EST_PARAGRAPH_REVIEW_SHARE = 0.10      # 风险门控只把有风险的批次送去独立审校
 
-_EST_PARAGRAPH_REVIEW_TOKENS_PER_CALL = 1680
+_EST_PARAGRAPH_REVIEW_TOKENS_PER_CALL = 4700
 
 #: 语义单元切分（understanding）的段长上限；批次不跨单元，单元边界会浪费半批。
 _EST_PARAGRAPH_UNIT_CHARS = 12000
@@ -5644,14 +5649,20 @@ def _paragraph_estimate(strategy: dict, segments: int, chars: int) -> dict:
     batches = _paragraph_batches(strategy, segments, chars)
     strict = bool(strategy.get("strict_terminology_governance"))
     translation = batches + _EST_PARAGRAPH_REPAIR_CALLS
-    tokens = (translation * _EST_PARAGRAPH_TOKENS_PER_CALL
-              + chars * _EST_PARAGRAPH_TOKENS_PER_CHAR)
+    # 没开全文理解时实测不出现修复调用，token 只按实际批次算；调用次数口径不变。
+    understood = bool(strategy.get("enable_understanding"))
+    token_calls = translation if understood else max(1, math.ceil(batches))
+    per_call = (_EST_PARAGRAPH_STRICT_TOKENS_PER_CALL if strict
+                else _EST_PARAGRAPH_UNDERSTOOD_TOKENS_PER_CALL if understood
+                else _EST_PARAGRAPH_TOKENS_PER_CALL)
+    tokens = token_calls * per_call + chars * _EST_PARAGRAPH_TOKENS_PER_CHAR
     auxiliary = 0.0
     if strategy.get("enable_understanding"):
         units = max(1, math.ceil(chars / _EST_PARAGRAPH_UNIT_CHARS))
         # 画像 1 次 + 全文概要 1 次 + 每个语义单元 1 次摘要 + 术语抽取（开了才做）。
         auxiliary += units + 2 + (1 if strategy.get("auto_term") else 0)
-        tokens += chars * _EST_UNDERSTANDING_PER_CHAR
+        tokens += (_EST_PARAGRAPH_UNDERSTANDING_TOKENS
+                   + chars * _EST_PARAGRAPH_UNDERSTANDING_PER_CHAR)
     if strategy.get("knowledge_feedback", True) or strict:
         feedback = batches * (1.0 if strict else _EST_PARAGRAPH_FEEDBACK_SHARE)
         auxiliary += feedback
@@ -6318,8 +6329,12 @@ __all__ = [
     '_EST_PARAGRAPH_REPAIR_CALLS',
     '_EST_PARAGRAPH_REVIEW_SHARE',
     '_EST_PARAGRAPH_REVIEW_TOKENS_PER_CALL',
+    '_EST_PARAGRAPH_STRICT_TOKENS_PER_CALL',
     '_EST_PARAGRAPH_TOKENS_PER_CALL',
     '_EST_PARAGRAPH_TOKENS_PER_CHAR',
+    '_EST_PARAGRAPH_UNDERSTANDING_PER_CHAR',
+    '_EST_PARAGRAPH_UNDERSTANDING_TOKENS',
+    '_EST_PARAGRAPH_UNDERSTOOD_TOKENS_PER_CALL',
     '_EST_PARAGRAPH_UNIT_CHARS',
     '_EST_REVIEW_CALLS_PER_TRANSLATION',
     '_EST_REVIEW_PER_CHAR',

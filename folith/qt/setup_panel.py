@@ -1732,8 +1732,9 @@ class TaskSetupPanel(QWidget):
                     self._strategy_value(key) != value for key, value in standard.items()
                     if key in _MANAGED_STRATEGY_KEYS):
                 ratio = _ratio(estimate["input_tokens"] / base["input_tokens"])
-                line += (i18n.tr('（约为「标准」的 {v0} 倍）', v0=ratio) if line
-                         else i18n.tr('约为「标准」的 {v0} 倍', v0=ratio))
+                if ratio != "1":  # 「约为标准的 1 倍」没有信息量
+                    line += (i18n.tr('（约为「标准」的 {v0} 倍）', v0=ratio) if line
+                             else i18n.tr('约为「标准」的 {v0} 倍', v0=ratio))
             if self._local_cost and mode:
                 local_note = i18n.tr('本地（0 费用）')
                 line = f"{local_note} · {line}" if line else local_note
