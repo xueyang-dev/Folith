@@ -1,6 +1,7 @@
 """P8：新手指南与情境提示（acceptance-feedback 第 9 条，9.4 的验收项）。"""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -462,3 +463,119 @@ def test_coach_mark_shows_the_whole_wrapped_tip_in_five_languages(
     finally:
         i18n.set_language(previous)
         host.close()
+
+
+# ---- 首次引导的缩放回归（100% / 125% / 150% × 七种语言） --------------------
+_SCALE_PROBE = r"""
+import json, os, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+tmp = Path(tempfile.mkdtemp(prefix="onboarding-scale-"))
+data = tmp / "data"
+data.mkdir()
+os.environ["FOLITH_OUTPUT_DIR"] = str(data)
+os.environ["FOLITH_DESKTOP_DATA_DIR"] = str(data)
+os.environ["FOLITH_DESKTOP_LOG_DIR"] = str(tmp / "logs")
+os.environ["FOLITH_QT_SETTINGS_DIR"] = str(tmp / "settings")
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+import core
+core.OUTPUT_DIR = data
+from folith.qt import adapter, dialog_fit, i18n, onboarding, style
+from folith.qt.dialogs import EngineDialog
+from folith.qt.layout_direction import set_layout_direction
+style.apply_theme(app, "light")
+plain = style.font_for
+def wide(*args, **kwargs):
+    font = QFont(plain(*args, **kwargs))
+    font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 130)
+    return font
+style.font_for = wide
+app.setFont(wide("light"))
+style.apply_theme(app, "light")
+height = int(sys.argv[3])
+dialog_fit.available_area = lambda _widget: QRect(0, 0, 1800, height)
+class Runner:
+    def submit(self, *args, **kwargs):
+        return None
+rows = []
+for code in ("zh-CN", "en", "es", "ru", "ar", "fr", "de"):
+    i18n.set_language(code)
+    set_layout_direction(app, Qt.LayoutDirection.RightToLeft if code == "ar"
+                         else Qt.LayoutDirection.LeftToRight)
+    form = EngineDialog(adapter.EngineConfig(target_lang="English"), Runner())
+    wizard = onboarding.WelcomeDialog(form)
+    wizard.show()
+    for _ in range(15):
+        app.processEvents()
+    first = wizard.width()
+    wizard.go(1)
+    for _ in range(15):
+        app.processEvents()
+    scroll = form.connection_library.editor_scroll
+    rows.append({
+        "language": code,
+        "width": wizard.width(),
+        "first_width": first,
+        "min_width": wizard.minimumSizeHint().width(),
+        "scroll_max": scroll.verticalScrollBar().maximum(),
+    })
+    wizard.close()
+    form.close()
+    form.deleteLater()
+    for _ in range(3):
+        app.processEvents()
+print("ONBOARDING_SCALE_RESULT:" + json.dumps(rows, ensure_ascii=False))
+"""
+
+
+def _run_scale_probe(tmp_path, monkeypatch, scale: float, area_height: int):
+    env = dict(os.environ)
+    env.update({
+        "QT_QPA_PLATFORM": "offscreen",
+        "FOLITH_SKIP_ONBOARDING": "1",
+        "FOLITH_QT_NONINTERACTIVE": "1",
+        "CI": "1",
+        "QT_SCALE_FACTOR": str(scale),
+    })
+    env.pop("FOLITH_UI_LANGUAGE", None)
+    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(tmp_path / "data"))
+    (tmp_path / "data").mkdir(exist_ok=True)
+    completed = subprocess.run(
+        [sys.executable, "-c", _SCALE_PROBE, str(ROOT), str(scale), str(area_height)],
+        cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8",
+        timeout=120, check=False)
+    assert completed.returncode == 0, completed.stderr
+    lines = [line for line in completed.stdout.splitlines()
+             if line.startswith("ONBOARDING_SCALE_RESULT:")]
+    assert lines, (completed.stdout[-1000:], completed.stderr[-1000:])
+    return json.loads(lines[-1].split(":", 1)[1])
+
+
+@pytest.mark.parametrize("scale", (1.0, 1.25, 1.5))
+def test_welcome_fits_its_design_width_at_every_scale_and_language(
+        tmp_path, monkeypatch, scale):
+    # A 2560×1440 work area at each scale leaves enough height for the full
+    # connect step; only the design width (860) and card wrapping are checked.
+    rows = _run_scale_probe(
+        tmp_path, monkeypatch, scale, int(1440 / scale) - 63)
+    assert len(rows) == 7
+    for row in rows:
+        assert row["first_width"] <= 860, (scale, row)
+        assert row["width"] <= 860, (scale, row)
+        assert row["min_width"] <= 860, (scale, row)
+        assert row["scroll_max"] == 0, (scale, row)
+
+
+def test_connect_step_needs_no_scroll_at_125_percent_laptop_work_area(
+        tmp_path, monkeypatch):
+    # 1080p at 125% gives a 1536×864 logical screen; after Windows taskbar and
+    # title-bar/frame budgets the usable work area is about 801 px tall. The
+    # full connect step must fit without an extra scrollbar at this size.
+    rows = _run_scale_probe(tmp_path, monkeypatch, 1.25, 801)
+    assert len(rows) == 7
+    for row in rows:
+        assert row["width"] == 860, row
+        assert row["scroll_max"] == 0, row
