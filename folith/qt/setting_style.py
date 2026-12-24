@@ -22,6 +22,8 @@ def _rows(t: dict) -> str:
 /* ================= 设置行 ================= */
 QWidget#settingsGroup, QWidget#settingsGroup QWidget#groupRow {{ background: transparent; }}
 QLabel#groupHeader {{ font-size: {f['body']}px; font-weight: 600; color: {t['library-ink']}; }}
+QScrollArea#agentProjectsScroll,
+QScrollArea#agentProjectsScroll > QWidget > QWidget {{ background: transparent; border: none; }}
 QLabel#rowTitle {{ font-size: {f['body']}px; color: {t['library-ink']}; }}
 QLabel#rowTitle:disabled {{ color: {t['disabled-ink']}; }}
 QLabel#rowValue {{ font-size: {f['body']}px; color: {t['library-ink-2']}; }}

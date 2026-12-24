@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
@@ -178,9 +178,9 @@ class WelcomeDialog(QDialog):
         # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
         right = QVBoxLayout()
         layout.addLayout(right, 1)
-        right.setContentsMargins(theme_module.SPACE["xl"], theme_module.SPACE["xl"],
-                                 theme_module.SPACE["xl"], theme_module.SPACE["lg"])
-        right.setSpacing(theme_module.SPACE["md"])
+        right.setContentsMargins(theme_module.SPACE["lg"], theme_module.SPACE["lg"],
+                                 theme_module.SPACE["lg"], theme_module.SPACE["md"])
+        right.setSpacing(theme_module.SPACE["sm"])
         right.addWidget(self.stack, 1)
         footer = QHBoxLayout()
         right.addLayout(footer)
@@ -189,6 +189,9 @@ class WelcomeDialog(QDialog):
         footer.addWidget(self.back_button)
         footer.addWidget(self.next_button)
         form.connectionApplied.connect(self._connection_ok)
+        self._grown = 0
+        form.connection_library.editor_scroll.verticalScrollBar(
+        ).rangeChanged.connect(self._queue_grow)
         self.go(0)
 
     # ---- 页面 ----
@@ -206,7 +209,6 @@ class WelcomeDialog(QDialog):
             note.setObjectName("hint")
             note.setWordWrap(True)
             column.addWidget(note)
-        column.addSpacing(theme_module.SPACE["sm"])
         return page, column
 
     def _welcome_page(self) -> QWidget:
@@ -226,6 +228,7 @@ class WelcomeDialog(QDialog):
             badge = icons.IconLabel(icon, 24, "accent")
             name = QLabel(i18n.tr(title))
             name.setObjectName("cardTitle")
+            name.setWordWrap(True)
             body = QLabel(i18n.tr(text))
             body.setObjectName("hint")
             body.setWordWrap(True)
@@ -281,6 +284,7 @@ class WelcomeDialog(QDialog):
             badge = icons.IconLabel(icon, 22, "accent")
             name = QLabel(i18n.tr(title))
             name.setObjectName("cardTitle")
+            name.setWordWrap(True)
             hint = QLabel(i18n.tr(text))
             hint.setObjectName("hint")
             hint.setWordWrap(True)
@@ -305,6 +309,20 @@ class WelcomeDialog(QDialog):
         return page
 
     # ---- 大小 ----
+    def _grow_for_connect(self) -> None:
+        """Make up what the estimate missed once the real layout is known."""
+        bar = self.form.connection_library.editor_scroll.verticalScrollBar()
+        if bar.maximum() <= 0 or self.stack.currentIndex() != 1 or self._grown >= 2:
+            return
+        self._grown += 1
+        self.resize(self.width(), self.height() + bar.maximum())
+        dialog_fit.fit_to_screen(self, recenter=True)
+
+    def _queue_grow(self, _minimum: int, overflow: int) -> None:
+        # Resizing while the layout is still reporting its range is not safe.
+        if overflow > 0:
+            QTimer.singleShot(0, self, self._grow_for_connect)
+
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
         if not self._sized:

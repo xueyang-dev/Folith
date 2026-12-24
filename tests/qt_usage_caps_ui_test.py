@@ -78,6 +78,11 @@ def _import(data_dir: Path, name: str, texts: list[str], *,
             config: adapter.EngineConfig | None = None) -> str:
     source = data_dir.parent / name
     source.write_bytes(_docx(texts))
+    return _import_file(source, config)
+
+
+def _import_file(source: Path,
+                 config: adapter.EngineConfig | None = None) -> str:
     config = config or adapter.EngineConfig(target_lang="简体中文")
     return adapter.import_documents([source], config)[0].job_id
 
@@ -108,13 +113,15 @@ def _task_state(job_id: str, *, pairs: int = 4) -> dict:
 # policy / defaults
 # --------------------------------------------------------------------------
 
-def test_multiplier_rounds_up_and_adds_five_call_floor():
+def test_multiplier_rounds_up_and_adds_a_call_floor():
     assert task_setup.calls_cap_for_multiplier(38, 1.5) == 57
-    assert task_setup.calls_cap_for_multiplier(8, 1.5) == 13
-    assert task_setup.calls_cap_for_multiplier(2, 1.5) == 7
+    assert task_setup.calls_cap_for_multiplier(8, 1.5) == 20
+    assert task_setup.calls_cap_for_multiplier(2, 1.5) == 14
     assert task_setup.calls_cap_for_multiplier(38, 2) == 76
     assert task_setup.calls_cap_for_multiplier(0, 1.5) is None
-    assert task_setup.calls_cap_for_multiplier(5, 2) == 10
+    assert task_setup.calls_cap_for_multiplier(5, 2) == 17
+    assert task_setup.calls_cap_for_multiplier(18, 1.5) == 30
+    assert task_setup.calls_cap_for_multiplier(200, 1.5) == 300
 
 
 def test_no_estimate_multiplier_stays_unlimited_with_a_reason():
@@ -157,8 +164,8 @@ def test_default_cap_only_applies_to_new_tasks(isolated):
     assert core.load_job_state(second)["usage_caps"] == {
         "max_calls": 17, "max_tokens": None}
     # Re-importing an old task (same content/context) keeps its own defaults.
-    again = _import(isolated, "first.docx", ["First document sentence."],
-                    config=fixed_cfg)
+    # Same file on disk: regenerating a docx changes its zip timestamps.
+    again = _import_file(isolated.parent / "first.docx", config=fixed_cfg)
     assert again == first
     assert core.load_job_state(first).get("usage_caps") is None
 
@@ -265,13 +272,13 @@ def test_prepare_row_opens_panel_and_multiplier_fills_calls_only(qt_app, isolate
         panel.usage_cap_panel.tokens_edit.setText("1500")
         panel.usage_cap_panel.set_estimate(8)
         assert panel.usage_cap_panel.apply_multiplier() is True
-        assert panel.usage_cap_panel.calls_edit.text() == "13"
+        assert panel.usage_cap_panel.calls_edit.text() == "20"
         assert panel.usage_cap_panel.tokens_edit.text() == "1500"
         assert panel.usage_cap_panel.caps == {
-            "max_calls": 13, "max_tokens": 1500}
+            "max_calls": 20, "max_tokens": 1500}
         assert "usage_caps" in panel._dirty
         assert panel.payload()["usage_caps"] == {
-            "max_calls": 13, "max_tokens": 1500}
+            "max_calls": 20, "max_tokens": 1500}
         # No money is rendered anywhere in the new panel/row.
         texts = []
         widgets = [panel.usage_cap_panel]

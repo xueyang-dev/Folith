@@ -115,9 +115,13 @@ It also covers `init` (set up the data folder), `run --detach` with `pause` / `c
 
 New in 0.9.0: `consistency` writes a whole-book consistency report, `bible preview` shows which segments a change of name would affect, and `approval` submits, approves or rejects a Book Bible work order. `bible apply`, `approval approve` and `approval reject` run only when a person adds `--confirm`.
 
+New in 0.9.1: `batch plan` / `run` / `resume` translate a folder of books one by one; `--max-calls` and `--max-tokens` cap a task's usage (also settable in the desktop client), and work already translated is kept when the cap is reached.
+
+**MCP access for AI agents (new in 0.9.1).** `folith mcp serve` lets a local MCP client read the projects you authorise, submit suggestions for you to review, and export review copies. It is **off by default**, and you switch it on **project by project** in Settings › AI Agent access. What the agent reads may be sent to its own servers. See the [setup guide](docs/agent-access.md) (in Chinese); it has been checked with a local script, not yet in Claude Desktop, Cursor or Cherry Studio.
+
 - Exit codes: `0` done · `3` stopped for a human decision or blocked by Privacy Mode · `4` interrupted or timed out (the task is kept and can be resumed with `folith resume`) · `5` export not ready.
 - Accepting translations, accepting risks and creating a delivery stay in the desktop client; the CLI only reports the `gui:` link to open.
-- The CLI needs a [source install](#run-from-source-developers) for now. A local gateway that forwards to a cloud model (for example a relay on `127.0.0.1`) is not "offline": mark that connection as forwarding to the cloud.
+- From 0.9.1 the desktop packages include the command line: the Windows installer adds `folith` to your terminal, and on macOS you install it from Settings (earlier versions need a [source install](#run-from-source-developers)). A local gateway that forwards to a cloud model (for example a relay on `127.0.0.1`) is not "offline": mark that connection as forwarding to the cloud.
 
 ---
 
@@ -311,7 +315,7 @@ Before upgrading, quit Folith and back up the whole data folder (see Privacy and
 
 **Next**:
 
-- [ ] The command line bundled with the desktop packages, and MCP access for AI agents
+- [x] The command line bundled with the desktop packages, and MCP access for AI agents (0.9.1)
 - [ ] Code signing and notarization
 - [ ] Acceptance on more Windows versions and a clean VM
 - [ ] Desktop round-trip verification in Trados Studio / memoQ and real-translator trials for bilingual CAT interop (pre-1.0)

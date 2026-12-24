@@ -530,7 +530,7 @@ def usage_cap_default_rule_from_state(
 
 
 def calls_cap_for_multiplier(estimate_calls: Any, multiplier: float) -> int | None:
-    """``max(ceil(estimate × multiplier), estimate + 5)``, or ``None`` without one."""
+    """``max(ceil(estimate × multiplier), estimate + 12)``, or ``None`` without one."""
     try:
         estimate = int(estimate_calls or 0)
     except (TypeError, ValueError):
@@ -538,7 +538,7 @@ def calls_cap_for_multiplier(estimate_calls: Any, multiplier: float) -> int | No
     if estimate <= 0:
         return None
     scaled = math.ceil(Fraction(estimate) * Fraction(str(multiplier)))
-    return max(scaled, estimate + 5)
+    return max(scaled, estimate + 12)
 
 
 def resolve_usage_cap_default(rule: Mapping[str, Any] | None,
