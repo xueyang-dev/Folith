@@ -18,10 +18,14 @@
 - 导入中断不再留下永远无法启动的任务，用原文件重新运行即可恢复。
 - 敲错命令时显示用法并退出，不再打开应用。
 - 界面文字截断、换行和事件里显示本机路径的问题修复。
+- 项目术语（手动添加、导入、从任务提升）以前没有进入翻译提示词和事后检查，现在会。用旧版本翻译的书可能没有用到这些术语。
+- 选「保留变体」后，交付检查会立即按新决定更新；撤销决定也一样。
 
 ### 升级须知
 - 从 0.9.0.1 起可在应用内一键更新（Windows 便携版需手动下载）。升级前请退出 Folith 并备份整个数据文件夹。
 - 加入命令行后，Windows 安装包约大 27 MB。
+- 没交付的旧任务，译文里残留项目术语原文或丢了型号时会被拦下，改掉提示里指出的那一段即可，不用重译。
+- 已交付的版本和文件不变；要给它补生成其他格式，得先改好被指出的段落。
 
 ### 已知限制
 - **真实客户端未验收**：MCP 只用本机脚本验证过，尚未在 Claude Desktop、Cursor、Cherry Studio 里实测。
@@ -51,10 +55,14 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - An interrupted import no longer leaves a task that can never start; run the original file again.
 - A mistyped command prints usage and exits instead of opening the app.
 - Fixes for truncated or wrapping interface text and local paths shown in event text.
+- Project glossary terms (added, imported or promoted from a task) were not used in translation prompts or checks before; they are now. Books translated with earlier versions may not have used them.
+- Choosing to keep variants now updates the delivery check at once, and so does withdrawing that choice.
 
 ### Upgrading
 - From 0.9.0.1 the app can update itself in one click (the Windows portable ZIP still needs a manual download). Quit Folith and back up the whole data folder first.
 - With the command line included, the Windows installer is about 27 MB larger.
+- Unfinished tasks may now be blocked where a project term's source text or a model number was left or lost; edit the segment named in the message. No retranslation needed.
+- Delivered versions and files are unchanged; to add another format to one, fix the named segment first.
 
 ### Known limitations
 - **Not yet tried with real clients**: MCP was verified with a local script only, not in Claude Desktop, Cursor or Cherry Studio.
