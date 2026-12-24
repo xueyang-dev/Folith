@@ -4665,6 +4665,11 @@ def add_delivery_outputs(job_id: str, keys: list[str], config: Any) -> dict:
     if not ((preview.get("snapshot") or {}).get("current") or preview.get("can_deliver")):
         raise AdapterError(friendly_gate_message("；".join(
             str(item) for item in preview.get("issues") or []) or "尚未完成"))
+    if (preview.get("validation") or {}).get("blocking"):
+        # The gate would refuse, and a refusal is recorded on the task, which
+        # takes it off the version already delivered. Refuse before writing.
+        raise AdapterError(friendly_gate_message("；".join(
+            str(item) for item in preview.get("issues") or []) or "尚未完成"))
     try:
         previous = _commands.enable_delivery_outputs(job_id, wanted)
     except _commands.ApplicationError as exc:
