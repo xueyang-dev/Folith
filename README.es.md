@@ -243,7 +243,7 @@ El idioma de origen también guía la ubicación de líneas en las páginas esca
 
 - **Modo de privacidad sin salida a red**: al activarlo en Ajustes, Folith solo permite puntos locales de bucle invertido (`127.0.0.1` / `::1` / `localhost`) y bloquea todas las llamadas a modelos remotos y las comprobaciones de actualización en línea. El indicador «totalmente local» se basa en el recuento real de llamadas y se retira si el modo se desactiva a mitad de la tarea. Una pasarela local que reenvía a la nube debe marcarse en su conexión como «Pasarela local · reenvía a la nube»; si no, el modo de privacidad no la bloquea.
 - **Quién recibe qué**: en modo normal, el texto del documento y las imágenes de las páginas escaneadas se envían a los proveedores de modelos **que tú configures**, y se tratan según sus condiciones de privacidad. La explicación con IA de solo lectura del panel de revisión envía únicamente campos permitidos (origen, traducción, tipo de problema y resumen de evidencia) y no escribe resultados en la entrega. Asegúrate de que puedes procesar el documento de ese modo.
-- **No se sube nada más**: la aplicación no tiene telemetría, analítica ni cuentas. Aparte de los proveedores de modelos, la única petición externa es consultar en GitHub Releases la información de la última versión (comprobación en segundo plano al iniciar, desactivable en Ajustes y omitida en modo de privacidad, o manual con Buscar actualizaciones); los paquetes actuales no descargan ni instalan actualizaciones automáticamente, y no se envían datos de documentos.
+- **No se sube nada más**: la aplicación no tiene telemetría, analítica ni cuentas. Aparte de los proveedores de modelos, la única petición externa es consultar en GitHub Releases la información de la última versión (comprobación en segundo plano al iniciar, desactivable en Ajustes y omitida en modo de privacidad, o manual con Buscar actualizaciones); una actualización solo se descarga de GitHub si la eliges o si activas la descarga automática (Windows), y no se envían datos de documentos.
 - **Los datos se quedan en tu equipo**: tareas, términos, memoria de traducción y ajustes están en el directorio de datos local — macOS: `~/Library/Application Support/Folith/data`; Windows: `%LOCALAPPDATA%\Folith\data`.
 - **Cómo se guardan las claves de API**: en un archivo de configuración JSON local dentro del directorio de datos (permisos 0600, legible solo por el usuario actual). **No** están en el llavero del sistema y no tienen cifrado adicional. Las copias de seguridad completas excluyen por defecto los archivos de credenciales de conexión; no sincronices el directorio de datos en lugares compartidos ni lo compartas con otras personas. Consulta el [aviso de privacidad](https://folith.de/privacy/) en el sitio web.
 
@@ -270,7 +270,6 @@ Folith es gratuito y de código abierto. Las llamadas a modelos que se hacen al 
 - La biblia del libro no garantiza nombres más coherentes: las comparaciones con muestras pequeñas no mostraron una diferencia estable.
 - Si cambias la traducción de un nombre después de traducir, todos los segmentos cuyo original contiene esa entrada pasan a ser obligatorios y bloquean la entrega hasta que los confirmes uno a uno en la página de revisión.
 - El panel derecho del estudio editorial puede mostrar rutas locales completas, con el nombre de tu cuenta del ordenador; compruébalo antes de compartir capturas.
-- La actualización con un clic dentro de la aplicación aún no está activa: hay que descargar el paquete a mano.
 - Las páginas escaneadas las reconoce el modelo de visión y pueden contener errores; compáralas con la página original.
 
 ---
@@ -291,7 +290,7 @@ La interfaz está en chino simplificado por defecto. English, Español, Русс
 
 **¿Se interrumpió una tarea?** El progreso se guarda continuamente. Abre la tarea en la biblioteca y pulsa Continuar traducción; se reanuda desde el último lote completado y los lotes que tuvieron éxito no se repiten.
 
-**¿Cómo actualizo, desinstalo o borro mis datos?** Folith puede comprobar en segundo plano al iniciar si hay una nueva versión en GitHub Releases y mostrar un aviso en la barra lateral (se puede desactivar en Ajustes y se omite en modo de privacidad), o puedes pulsar Buscar actualizaciones manualmente. Los paquetes actuales todavía no pueden actualizarse solos, y el interruptor «Descargar actualizaciones automáticamente» no tiene efecto por ahora: descarga el paquete nuevo desde [folith.de](https://folith.de) o la [página de Releases](https://github.com/xueyang-dev/Folith/releases/latest). En macOS, arrástralo a Aplicaciones para sustituir la versión anterior; en Windows, ejecuta el nuevo instalador. Las tareas y los ajustes se conservan.
+**¿Cómo actualizo, desinstalo o borro mis datos?** Folith puede comprobar en segundo plano al iniciar si hay una nueva versión en GitHub Releases y mostrar un aviso en la barra lateral (se puede desactivar en Ajustes y se omite en modo de privacidad), o puedes pulsar Buscar actualizaciones manualmente. Desde 0.9.0.1, la aplicación de macOS y la versión instalada de Windows se descargan, verifican, instalan y vuelven a abrirse solas con un clic. Las versiones 0.9.0 y anteriores, y el ZIP portátil de Windows, necesitan el paquete nuevo desde [folith.de](https://folith.de) o la [página de Releases](https://github.com/xueyang-dev/Folith/releases/latest). En macOS, arrástralo a Aplicaciones para sustituir la versión anterior; en Windows, ejecuta el nuevo instalador. Las tareas y los ajustes se conservan.
 
 Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (su ubicación está en la sección de privacidad). En 0.8.9 y versiones anteriores, al guardar se podía sobrescribir una memoria de traducción que no se pudiera leer en ese momento, por lo que recomendamos pasar a 0.9.0; después no es recomendable volver a una versión anterior. Antes de desinstalar o borrar nada, exporta las traducciones y los TMX / TBX que quieras conservar.
 
@@ -312,7 +311,6 @@ Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (
 
 **Próximos pasos**:
 
-- [ ] Actualización con un clic dentro de la aplicación
 - [ ] Línea de comandos incluida en los paquetes de escritorio y acceso por MCP para agentes de IA
 - [ ] Firma de código y notarización
 - [ ] Aceptación en más versiones de Windows y en una VM limpia
@@ -328,7 +326,7 @@ Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (
 (La mayoría de los documentos del repositorio están en chino.)
 
 - [Sitio web oficial (folith.de)](https://folith.de) · [Guía rápida en línea](https://folith.de/guide/) · [Privacidad](https://folith.de/privacy/)
-- [Notas de la última versión (v0.9.0)](docs/release-notes-0.9.0.md)
+- [Notas de la última versión (v0.9.0.1)](docs/release-notes-0.9.0.1.md)
 - [Declaración de límites de soporte para archivos bilingües](docs/v0.9.0-acceptance/support-boundary.md)
 - [Plan de publicación](docs/release-plan.md)
 - [Proyectos y memoria a largo plazo](docs/project-memory.md)

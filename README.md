@@ -243,7 +243,7 @@ The source language also guides line positioning on scanned pages (the bundled T
 
 - **Zero-egress privacy mode**: when enabled in Settings, Folith allows only loopback local endpoints (`127.0.0.1` / `::1` / `localhost`) and blocks all remote model calls and online update checks. The "fully local" indicator is based on actual call counts and is cleared if privacy mode is turned off mid-task. A local gateway that forwards to the cloud must be marked "Local gateway · forwards to cloud" in its connection; otherwise privacy mode does not block it.
 - **Who receives what**: in standard mode, document text and scanned page images are sent to the model provider(s) **you configure**, and are handled under their privacy terms. Read-only AI explain in the review panel sends only allowlisted fields (source, translation, issue type and evidence summary) and does not write results into deliverables. Make sure you are allowed to process the document that way.
-- **Nothing else is uploaded**: the app itself has no telemetry, analytics or accounts. Apart from model providers, the only external network request is checking GitHub Releases for the latest version info (an optional background check on startup that can be turned off in Settings and is skipped in privacy mode, or triggered manually via Check for Updates); current packages do not download or install updates automatically, and no document data is sent.
+- **Nothing else is uploaded**: the app itself has no telemetry, analytics or accounts. Apart from model providers, the only external network request is checking GitHub Releases for the latest version info (an optional background check on startup that can be turned off in Settings and is skipped in privacy mode, or triggered manually via Check for Updates); an update is downloaded from GitHub only after you choose it or turn on automatic download (Windows), and no document data is sent.
 - **Data stays on your machine**: tasks, terms, translation memory and settings live in the local data directory — macOS: `~/Library/Application Support/Folith/data`; Windows: `%LOCALAPPDATA%\Folith\data`.
 - **How API keys are stored**: in a local JSON config file inside the data directory (permissions 0600, readable only by the current user). They are **not** in the system keychain and are not otherwise encrypted. Full-data backups exclude connection credential files by default; do not sync the data directory to shared locations or share it with others. See the [privacy notice](https://folith.de/privacy/) on the website.
 
@@ -270,7 +270,6 @@ Folith itself is free and open source. The model calls made while translating ar
 - The Book Bible does not guarantee more consistent names: small-sample comparisons showed no stable difference.
 - Changing a translated name after translation marks every segment whose source contains that entry as must-fix and blocks delivery until you confirm each one on the Review page.
 - The right-hand panel of the Editorial Studio can show full local paths, including your computer account name; check before sharing screenshots.
-- One-click in-app updates are not enabled yet; upgrading means downloading the package yourself.
 - Scanned pages are recognized by the vision model and can contain errors; check against the original page.
 
 ---
@@ -291,7 +290,7 @@ The interface is Simplified Chinese by default. English, Español, Русски�
 
 **A task was interrupted?** Progress is saved continuously. Open the task in the library and press Continue translating; it resumes from the last completed batch, and batches that succeeded are not rerun.
 
-**How do I update, uninstall or clear my data?** Folith can check for a new version in the background at startup and show a notice in the sidebar (turn it off in Settings; skipped in privacy mode), or you can press Check for Updates at any time. Current packages cannot update themselves yet, and the "Download updates automatically" switch has no effect for now: download the new package from [folith.de](https://folith.de) or the [GitHub release page](https://github.com/xueyang-dev/Folith/releases/latest). On macOS, drag it into Applications to replace the old version; on Windows, run the new installer. Tasks and settings are kept.
+**How do I update, uninstall or clear my data?** Folith can check for a new version in the background at startup and show a notice in the sidebar (turn it off in Settings; skipped in privacy mode), or you can press Check for Updates at any time. From 0.9.0.1 on, the macOS app and the installed Windows version download, verify, install and reopen by themselves after one click. Versions 0.9.0 and earlier, and the Windows portable ZIP, need the new package from [folith.de](https://folith.de) or the [GitHub release page](https://github.com/xueyang-dev/Folith/releases/latest): on macOS, drag it into Applications to replace the old version; on Windows, run the new installer. Tasks and settings are kept.
 
 Before upgrading, quit Folith and back up the whole data folder (see Privacy and data for its location). In 0.8.9 and earlier, a save could overwrite a translation memory file that was temporarily unreadable, so we recommend upgrading to 0.9.0; going back to an older version afterwards is not recommended. Before uninstalling or deleting anything, export the translations and TMX / TBX you want to keep.
 
@@ -312,7 +311,6 @@ Before upgrading, quit Folith and back up the whole data folder (see Privacy and
 
 **Next**:
 
-- [ ] One-click in-app updates
 - [ ] The command line bundled with the desktop packages, and MCP access for AI agents
 - [ ] Code signing and notarization
 - [ ] Acceptance on more Windows versions and a clean VM
@@ -328,7 +326,7 @@ Before upgrading, quit Folith and back up the whole data folder (see Privacy and
 (Most repository documents are in Chinese.)
 
 - [Official website (folith.de)](https://folith.de) · [Online Quick Start](https://folith.de/guide/) · [Privacy notice](https://folith.de/privacy/)
-- [Latest release notes (v0.9.0)](docs/release-notes-0.9.0.md)
+- [Latest release notes (v0.9.0.1)](docs/release-notes-0.9.0.1.md)
 - [Support boundary statement for bilingual files](docs/v0.9.0-acceptance/support-boundary.md)
 - [Release plan](docs/release-plan.md)
 - [Projects and long-term memory](docs/project-memory.md)

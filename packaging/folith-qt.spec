@@ -99,14 +99,8 @@ if BUILD_INFO.exists():
 # Studio poses are drawn by Qt. Retain the original sheets in the source tree only.
 datas += collect_data_files("folith", includes=["resources/**"], excludes=["resources/studio/*_sheet.png"])
 datas += [(str(ROOT / "folith/desktop/install-update.ps1"), "folith/desktop")]
-_update_key = os.environ.get("FOLITH_UPDATE_PUBLIC_KEY", "").strip()
-if _update_key:
-    import base64
-    if len(base64.b64decode(_update_key, validate=True)) != 32:
-        raise ValueError("FOLITH_UPDATE_PUBLIC_KEY must be a base64 Ed25519 public key")
-    _update_key_path = OUT_DIR / "update-public-key.txt"
-    _update_key_path.write_text(_update_key, encoding="ascii")
-    datas.append((str(_update_key_path), "folith/resources"))
+# folith/resources/update-public-key.txt (the trust root for in-app updates) is
+# a normal package resource collected above.
 
 # ------------------------------------------------------ bundled OCR payload
 # eng/chi_sim/ara plus the engine, staged by scripts/stage_tesseract_payload.py

@@ -43,14 +43,8 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/folith-sparkle"
-          curl --fail --location --retry 3 \
-            https://github.com/sparkle-project/Sparkle/releases/download/2.10.0/Sparkle-2.10.0.tar.xz \
-            -o "$RUNNER_TEMP/folith-sparkle/Sparkle.tar.xz"
-          printf '%s  %s\n' c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c \
-            "$RUNNER_TEMP/folith-sparkle/Sparkle.tar.xz" | shasum -a 256 -c -
-          tar -xf "$RUNNER_TEMP/folith-sparkle/Sparkle.tar.xz" -C "$RUNNER_TEMP/folith-sparkle"
-          echo "FOLITH_TEST_SPARKLE_FRAMEWORK=$RUNNER_TEMP/folith-sparkle/Sparkle.framework" >> "$GITHUB_ENV"
+          framework=$(bash scripts/fetch_sparkle.sh "$RUNNER_TEMP/folith-sparkle")
+          echo "FOLITH_TEST_SPARKLE_FRAMEWORK=$framework" >> "$GITHUB_ENV"
       - name: Compile and load the native Sparkle bridge
         if: runner.os == 'macOS'
         run: python -m pytest -q tests/macos_sparkle_native_test.py

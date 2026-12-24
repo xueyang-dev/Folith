@@ -30,6 +30,11 @@ def test_embed_preserves_framework_and_sets_manual_signed_updates(tmp_path, monk
     assert calls[0][0] == "ditto"
     assert (contents / "Resources/Sparkle-LICENSE.txt").read_text() == "Sparkle license fixture"
     assert "-mmacosx-version-min=15.0" in calls[1]
+    # The edited bundle is sealed again, inside out, and checked.
+    assert [call[-1] for call in calls[2:]] == [
+        str(contents / "Frameworks/FolithUpdater.dylib"), str(app), str(app)]
+    assert "--verify" in calls[4]
+    assert embed_macos_updater.FEED.startswith("https://github.com/xueyang-dev/Folith/releases/latest/")
 
 
 def test_signing_targets_are_inside_out(tmp_path):
