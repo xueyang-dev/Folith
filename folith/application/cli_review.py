@@ -574,6 +574,10 @@ def _inspect_job_fidelity(
                     ("translation.docx", "docx_export_report.json"),
                     ("translation.epub", "epub_export_report.json"),
                 ),
+                "pdf": (
+                    ("original_layout.pdf", "original_layout_report.json"),
+                    ("translation.pdf", ""),
+                ),
             }
             for asset_candidate, report_candidate in preferred.get(src_fmt, ()):
                 if asset_candidate in asset_names:

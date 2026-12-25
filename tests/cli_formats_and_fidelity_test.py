@@ -63,19 +63,53 @@ def _seed_markdown_job(data_dir: Path, job_id: str, *, freeze_delivery: bool = T
         core.OUTPUT_DIR = old
 
 
-def _seed_pdf_job(data_dir: Path, job_id: str) -> None:
+def _seed_xliff_job(data_dir: Path, job_id: str) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     old = core.OUTPUT_DIR
     core.OUTPUT_DIR = data_dir
     try:
-        state = core.new_job_state("paper.pdf")
+        state = core.new_job_state("strings.xliff")
         state["source_paras"] = ["Abstract text."]
         state["paras"] = ["Abstract text."]
         state["pairs"] = [{"source": "Abstract text.", "target": "摘要文本。", "reviewed": True}]
         state["p1_done"] = True
         state["p2_done"] = True
         core.save_job_state(job_id, state)
-        core.save_source(job_id, b"%PDF-1.4\n%%EOF\n")
+        core.save_source(job_id, b"<xliff/>")
+    finally:
+        core.OUTPUT_DIR = old
+
+
+def _seed_pdf_job(data_dir: Path, job_id: str, *, src_pages: list[str], tgt_pages: list[str]) -> None:
+    import fitz
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    old = core.OUTPUT_DIR
+    core.OUTPUT_DIR = data_dir
+    try:
+        doc = fitz.open()
+        for txt in src_pages:
+            page = doc.new_page(width=400, height=240)
+            page.insert_text((36, 60), txt, fontsize=11, fontname="helv")
+        src_bytes = doc.tobytes()
+        doc.close()
+
+        state = core.new_job_state("paper.pdf")
+        state["source_paras"] = list(src_pages)
+        state["paras"] = list(src_pages)
+        state["pairs"] = [
+            {
+                "source": src_pages[i],
+                "target": tgt_pages[i],
+                "reviewed": True,
+                "source_spans": [{"page_id": f"p{i + 1}"}],
+            }
+            for i in range(len(src_pages))
+        ]
+        state["p1_done"] = True
+        state["p2_done"] = True
+        core.save_job_state(job_id, state)
+        core.save_source(job_id, src_bytes)
     finally:
         core.OUTPUT_DIR = old
 
@@ -106,6 +140,8 @@ def test_formats_command_schema_and_lock_with_cli_export_formats():
 
     # original-docx does not claim full emphasis preservation (untagged translated emphasis drops)
     by_id = {row["id"]: row for row in payload["formats"]}
+    assert by_id["pdf"]["fidelity_checked"] is True
+    assert by_id["original-pdf"]["fidelity_checked"] is True
     assert "emphasis" not in by_id["original-docx"]["preserves"]
     assert "emphasis" in by_id["original-docx"]["partially_preserves"]
     from folith.fidelity import STRUCTURE_KINDS
@@ -172,18 +208,18 @@ def test_validate_fidelity_bad_job_missing_export_and_unsupported_format(tmp_pat
     assert no_exp_payload["fidelity"]["status"] == "missing_output"
     assert no_exp_payload["fidelity"]["ok"] is False
 
-    # 3. Unsupported format (PDF) -> not_checked, ok=False, exit code follows validate (0)
-    _seed_pdf_job(data_dir, "pdf-job")
-    pdf_res = _run_cli(
-        ["validate", "pdf-job", "--fidelity", "--json", "--data-dir", str(data_dir)],
+    # 3. Unsupported format (XLIFF) -> not_checked, ok=False, exit code follows validate (0)
+    _seed_xliff_job(data_dir, "xliff-job")
+    xliff_res = _run_cli(
+        ["validate", "xliff-job", "--fidelity", "--json", "--data-dir", str(data_dir)],
         data_dir=data_dir,
     )
-    assert pdf_res.returncode == 0, pdf_res.stderr
-    pdf_payload = json.loads(pdf_res.stdout)
-    _assert_matches_schema(pdf_payload, COMMANDS["validate"]["result_schema"], path="$.validate")
-    assert pdf_payload["fidelity"]["status"] == "not_checked"
-    assert pdf_payload["fidelity"]["checked"] is False
-    assert pdf_payload["fidelity"]["ok"] is False
+    assert xliff_res.returncode == 0, xliff_res.stderr
+    xliff_payload = json.loads(xliff_res.stdout)
+    _assert_matches_schema(xliff_payload, COMMANDS["validate"]["result_schema"], path="$.validate")
+    assert xliff_payload["fidelity"]["status"] == "not_checked"
+    assert xliff_payload["fidelity"]["checked"] is False
+    assert xliff_payload["fidelity"]["ok"] is False
 
     # 4. Tampered artifact via --artifact -> reports missing structure, exit code follows validate (0)
     tampered = tmp_path / "tampered.md"
@@ -201,3 +237,63 @@ def test_validate_fidelity_bad_job_missing_export_and_unsupported_format(tmp_pat
     by_k = {r["kind"]: r for r in tamp_payload["fidelity"]["rows"]}
     assert by_k["code_block"]["status"] == "pending"
     assert by_k["link"]["status"] == "pending"
+
+
+def test_validate_fidelity_pdf_job_normal_impostor_half_and_scanned(tmp_path):
+    from fidelity_test import _make_scanned_image_only_pdf, _make_text_pdf
+
+    data_dir = tmp_path / "data"
+    src_pages = ["Page one English text.", "Page two English text."]
+    tgt_pages = ["Page un texte traduit.", "Page deux texte traduit."]
+    _seed_pdf_job(data_dir, "pdf-job", src_pages=src_pages, tgt_pages=tgt_pages)
+
+    # 1. Normal translated PDF -> ok=True, written_pages=2
+    good_pdf = tmp_path / "original_layout.pdf"
+    good_pdf.write_bytes(_make_text_pdf(tgt_pages))
+    res_good = _run_cli(
+        ["validate", "pdf-job", "--fidelity", "--artifact", str(good_pdf), "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir,
+    )
+    assert res_good.returncode == 0, res_good.stderr
+    p_good = json.loads(res_good.stdout)
+    _assert_matches_schema(p_good, COMMANDS["validate"]["result_schema"], path="$.validate")
+    assert p_good["fidelity"]["ok"] is True
+    assert p_good["fidelity"]["pdf_pages"]["written_pages"] == 2
+
+    # 2. Source-copy impostor PDF -> ok=False
+    impostor_pdf = tmp_path / "impostor.pdf"
+    impostor_pdf.write_bytes(_make_text_pdf(src_pages))
+    res_imp = _run_cli(
+        ["validate", "pdf-job", "--fidelity", "--artifact", str(impostor_pdf), "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir,
+    )
+    p_imp = json.loads(res_imp.stdout)
+    _assert_matches_schema(p_imp, COMMANDS["validate"]["result_schema"], path="$.validate")
+    assert p_imp["fidelity"]["ok"] is False
+    assert p_imp["fidelity"]["pdf_pages"]["unwritten_pages"] == 2
+
+    # 3. Half-written PDF -> ok=False, written=1, unwritten=1
+    half_pdf = tmp_path / "half.pdf"
+    half_pdf.write_bytes(_make_text_pdf([tgt_pages[0], src_pages[1]]))
+    res_half = _run_cli(
+        ["validate", "pdf-job", "--fidelity", "--artifact", str(half_pdf), "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir,
+    )
+    p_half = json.loads(res_half.stdout)
+    _assert_matches_schema(p_half, COMMANDS["validate"]["result_schema"], path="$.validate")
+    assert p_half["fidelity"]["ok"] is False
+    assert p_half["fidelity"]["pdf_pages"]["written_pages"] == 1
+    assert p_half["fidelity"]["pdf_pages"]["unwritten_pages"] == 1
+
+    # 4. Scanned image-only PDF -> not_checked, ok=False, no_text_layer_pages=2
+    scan_pdf = tmp_path / "scanned.pdf"
+    scan_pdf.write_bytes(_make_scanned_image_only_pdf(page_count=2))
+    res_scan = _run_cli(
+        ["validate", "pdf-job", "--fidelity", "--artifact", str(scan_pdf), "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir,
+    )
+    p_scan = json.loads(res_scan.stdout)
+    _assert_matches_schema(p_scan, COMMANDS["validate"]["result_schema"], path="$.validate")
+    assert p_scan["fidelity"]["status"] == "not_checked"
+    assert p_scan["fidelity"]["ok"] is False
+    assert p_scan["fidelity"]["pdf_pages"]["no_text_layer_pages"] == 2

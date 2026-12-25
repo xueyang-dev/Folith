@@ -1361,6 +1361,32 @@ FIDELITY_ROW_SCHEMA = {
     },
 }
 
+PDF_PAGE_FIDELITY_SCHEMA = {
+    "type": "object",
+    "required": ["page", "status"],
+    "properties": {
+        "page": _INT,
+        "status": _STR,
+    },
+}
+
+PDF_PAGES_FIDELITY_SCHEMA = {
+    "type": "object",
+    "required": [
+        "source_page_count", "exported_page_count", "page_count_match",
+        "written_pages", "unwritten_pages", "no_text_layer_pages", "pages",
+    ],
+    "properties": {
+        "source_page_count": _INT,
+        "exported_page_count": _INT,
+        "page_count_match": _BOOL,
+        "written_pages": _INT,
+        "unwritten_pages": _INT,
+        "no_text_layer_pages": _INT,
+        "pages": {"type": "array", "items": PDF_PAGE_FIDELITY_SCHEMA},
+    },
+}
+
 FIDELITY_RESULT_SCHEMA = {
     "type": "object",
     "required": [
@@ -1369,6 +1395,7 @@ FIDELITY_RESULT_SCHEMA = {
     ],
     "properties": {
         "status": _STR,
+        "reason": _STR,
         "checked": _BOOL,
         "ok": _BOOL,
         "source_format": _STR,
@@ -1379,6 +1406,7 @@ FIDELITY_RESULT_SCHEMA = {
         "summary": {"type": "object"},
         "rows": {"type": "array", "items": FIDELITY_ROW_SCHEMA},
         "report_discrepancies": {"type": "array", "items": {"type": "object"}},
+        "pdf_pages": PDF_PAGES_FIDELITY_SCHEMA,
     },
 }
 

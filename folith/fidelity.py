@@ -43,7 +43,7 @@ ROW_STATUSES: Tuple[str, ...] = (
     "unsupported",
 )
 
-SUPPORTED_FORMATS: Tuple[str, ...] = ("docx", "epub", "markdown", "txt")
+SUPPORTED_FORMATS: Tuple[str, ...] = ("docx", "epub", "markdown", "txt", "pdf")
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -326,6 +326,8 @@ def detect_format(filename: str = "", data: bytes | None = None) -> str:
         return "pdf"
     if lower.endswith((".xlf", ".xliff", ".sdlxliff", ".mqxliff")):
         return "xliff"
+    if data and data[:4] == b"%PDF":
+        return "pdf"
     if data and data[:4] == b"PK\x03\x04":
         try:
             with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
@@ -1121,6 +1123,250 @@ def _check_translated_content(
     return matched > 0, matched, len(sampled)
 
 
+def _compact_text(text: str) -> str:
+    return re.sub(r"\s+", "", str(text or ""))
+
+
+def _target_matches_text(target: str, norm_text: str, compact_text: str) -> bool:
+    norm_t = " ".join(str(target or "").split())
+    if not norm_t:
+        return False
+    if norm_t in norm_text:
+        return True
+    compact_t = _compact_text(norm_t)
+    if not compact_t:
+        return False
+    probe = compact_t[:24] if len(compact_t) > 24 else compact_t
+    return probe in compact_text
+
+
+def _pair_page_indexes(pair: Mapping[str, Any], src_page_count: int) -> List[int]:
+    pages: List[int] = []
+    for span in pair.get("source_spans") or ():
+        if not isinstance(span, Mapping):
+            continue
+        p_idx: int | None = None
+        pid = span.get("page_id")
+        if isinstance(pid, str) and pid.lower().startswith("p") and pid[1:].isdigit():
+            p_idx = int(pid[1:]) - 1
+        elif isinstance(span.get("page"), int) and not isinstance(span.get("page"), bool):
+            p_idx = int(span["page"]) - 1
+        elif isinstance(span.get("page_index"), int) and not isinstance(span.get("page_index"), bool):
+            p_idx = int(span["page_index"])
+        if p_idx is not None and 0 <= p_idx < src_page_count and p_idx not in pages:
+            pages.append(p_idx)
+    return pages
+
+
+def _inspect_pdf_delivery_fidelity(
+    state: Mapping[str, Any] | None,
+    source_bytes: bytes,
+    exported_bytes: bytes,
+) -> Dict[str, Any]:
+    """Read-only page-level translation delivery verification for PDF -> PDF."""
+    import fitz
+
+    try:
+        with fitz.open(stream=source_bytes, filetype="pdf") as src_doc:
+            src_page_texts = [page.get_text("text") or "" for page in src_doc]
+    except Exception:
+        return {
+            "status": "corrupt_source",
+            "checked": False,
+            "ok": False,
+            "source_format": "pdf",
+            "exported_format": "pdf",
+            "has_translated_content": False,
+            "summary": {s: 0 for s in ROW_STATUSES},
+            "rows": [],
+            "report_discrepancies": [],
+        }
+
+    if not src_page_texts:
+        return {
+            "status": "corrupt_source",
+            "checked": False,
+            "ok": False,
+            "source_format": "pdf",
+            "exported_format": "pdf",
+            "has_translated_content": False,
+            "summary": {s: 0 for s in ROW_STATUSES},
+            "rows": [],
+            "report_discrepancies": [],
+        }
+
+    try:
+        with fitz.open(stream=exported_bytes, filetype="pdf") as exp_doc:
+            exp_page_texts = [page.get_text("text") or "" for page in exp_doc]
+    except Exception:
+        return {
+            "status": "corrupt_output",
+            "checked": False,
+            "ok": False,
+            "source_format": "pdf",
+            "exported_format": "pdf",
+            "has_translated_content": False,
+            "summary": {s: 0 for s in ROW_STATUSES},
+            "rows": [],
+            "report_discrepancies": [],
+        }
+
+    if not exp_page_texts:
+        return {
+            "status": "corrupt_output",
+            "checked": False,
+            "ok": False,
+            "source_format": "pdf",
+            "exported_format": "pdf",
+            "has_translated_content": False,
+            "summary": {s: 0 for s in ROW_STATUSES},
+            "rows": [],
+            "report_discrepancies": [],
+        }
+
+    src_count = len(src_page_texts)
+    exp_count = len(exp_page_texts)
+    page_count_match = src_count == exp_count
+
+    # Exported PDF with no readable text layer on any page cannot be verified -> not_checked, ok=False
+    if all(not txt.strip() for txt in exp_page_texts):
+        return {
+            "status": "not_checked",
+            "reason": "no_text_layer",
+            "checked": False,
+            "ok": False,
+            "source_format": "pdf",
+            "exported_format": "pdf",
+            "has_translated_content": False,
+            "summary": {s: 0 for s in ROW_STATUSES},
+            "rows": [],
+            "report_discrepancies": [],
+            "pdf_pages": {
+                "source_page_count": src_count,
+                "exported_page_count": exp_count,
+                "page_count_match": page_count_match,
+                "written_pages": 0,
+                "unwritten_pages": 0,
+                "no_text_layer_pages": exp_count,
+                "pages": [
+                    {"page": idx + 1, "status": "no_text_layer"}
+                    for idx in range(exp_count)
+                ],
+            },
+        }
+
+    # Build per-page expected target list from state["pairs"] (via source_spans or source-page match)
+    src_norms = [" ".join(t.split()) for t in src_page_texts]
+    src_compacts = [_compact_text(t) for t in src_norms]
+    pairs = (state.get("pairs") or []) if isinstance(state, Mapping) else []
+    changed_by_page: Dict[int, List[str]] = collections.defaultdict(list)
+    targets_by_page: Dict[int, List[str]] = collections.defaultdict(list)
+    changed_all_targets: List[str] = []
+    all_targets: List[str] = []
+
+    for pair in pairs:
+        if not isinstance(pair, Mapping):
+            continue
+        tgt = str(pair.get("target") or "").strip()
+        src = str(pair.get("source") or "").strip()
+        if not tgt:
+            continue
+        is_changed = _compact_text(tgt) != _compact_text(src)
+        all_targets.append(tgt)
+        if is_changed:
+            changed_all_targets.append(tgt)
+        p_idxs = _pair_page_indexes(pair, src_count)
+        if not p_idxs and src:
+            for p_i in range(src_count):
+                if _target_matches_text(src, src_norms[p_i], src_compacts[p_i]):
+                    p_idxs.append(p_i)
+                    break
+        for p_i in p_idxs:
+            targets_by_page[p_i].append(tgt)
+            if is_changed:
+                changed_by_page[p_i].append(tgt)
+
+    # Sample up to 20 targets overall for aggregate translated-content check
+    # (prefer targets that actually differ from source so an unchanged source copy cannot pass)
+    full_exp_text = "\n".join(exp_page_texts)
+    if changed_all_targets:
+        probe_state: Mapping[str, Any] = {
+            "pairs": [{"target": t} for t in changed_all_targets]
+        }
+    else:
+        probe_state = state if isinstance(state, Mapping) else {}
+    has_translated, matched_targets, sampled_targets = _check_translated_content(
+        probe_state, full_exp_text
+    )
+
+    page_rows: List[Dict[str, Any]] = []
+    written_pages = 0
+    unwritten_pages = 0
+    no_text_layer_pages = 0
+
+    for p_idx, raw_text in enumerate(exp_page_texts):
+        if not raw_text.strip():
+            no_text_layer_pages += 1
+            page_rows.append({"page": p_idx + 1, "status": "no_text_layer"})
+            continue
+
+        norm_p = " ".join(raw_text.split())
+        compact_p = _compact_text(norm_p)
+        expected_on_page = changed_by_page.get(p_idx) or targets_by_page.get(p_idx)
+        candidates = (
+            expected_on_page
+            if expected_on_page
+            else (changed_all_targets if changed_all_targets else all_targets)
+        )
+
+        if not candidates:
+            unwritten_pages += 1
+            page_rows.append({"page": p_idx + 1, "status": "unwritten"})
+            continue
+
+        step = max(1, len(candidates) // 10)
+        sampled = candidates[::step][:10]
+        found = any(_target_matches_text(t, norm_p, compact_p) for t in sampled)
+        if found:
+            written_pages += 1
+            page_rows.append({"page": p_idx + 1, "status": "written"})
+        else:
+            unwritten_pages += 1
+            page_rows.append({"page": p_idx + 1, "status": "unwritten"})
+
+    all_pages_written = (
+        page_count_match
+        and written_pages == exp_count
+        and unwritten_pages == 0
+        and no_text_layer_pages == 0
+    )
+    ok = bool(has_translated and all_pages_written)
+    top_status = "checked" if has_translated else "missing_translation"
+
+    return {
+        "status": top_status,
+        "checked": True,
+        "ok": ok,
+        "source_format": "pdf",
+        "exported_format": "pdf",
+        "has_translated_content": has_translated,
+        "translated_sample_matched": matched_targets,
+        "translated_sample_total": sampled_targets,
+        "summary": {s: 0 for s in ROW_STATUSES},
+        "rows": [],
+        "report_discrepancies": [],
+        "pdf_pages": {
+            "source_page_count": src_count,
+            "exported_page_count": exp_count,
+            "page_count_match": page_count_match,
+            "written_pages": written_pages,
+            "unwritten_pages": unwritten_pages,
+            "no_text_layer_pages": no_text_layer_pages,
+            "pages": page_rows,
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -1184,6 +1430,21 @@ def inspect_delivery_fidelity(
     exp_fmt = detect_format(exported_filename, exported_bytes)
     if exp_fmt == "unknown":
         exp_fmt = src_fmt
+
+    if src_fmt == "pdf":
+        if exp_fmt != "pdf":
+            return {
+                "status": "not_checked",
+                "checked": False,
+                "ok": False,
+                "source_format": src_fmt,
+                "exported_format": exp_fmt,
+                "has_translated_content": False,
+                "summary": {s: 0 for s in ROW_STATUSES},
+                "rows": [],
+                "report_discrepancies": [],
+            }
+        return _inspect_pdf_delivery_fidelity(state, source_bytes, exported_bytes)
 
     unit_to_raw_ref = _build_unit_to_raw_ref_map(state)
 

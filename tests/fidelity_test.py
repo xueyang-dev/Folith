@@ -212,18 +212,18 @@ def test_tampered_artifacts_are_caught_even_if_exporter_report_lies():
 
 
 def test_unsupported_format_missing_translation_and_empty_output_never_pass():
-    # Unsupported format (PDF) -> not_checked, ok=False
-    res_pdf = inspect_delivery_fidelity(
-        {"filename": "paper.pdf", "pairs": [{"source": "A", "target": "甲"}]},
-        b"%PDF-1.4 dummy",
-        b"%PDF-1.4 dummy",
-        source_filename="paper.pdf",
-        exported_filename="original_layout.pdf",
+    # Unsupported format (XLIFF) -> not_checked, ok=False
+    res_xliff = inspect_delivery_fidelity(
+        {"filename": "strings.xliff", "pairs": [{"source": "A", "target": "甲"}]},
+        b"<xliff/>",
+        b"<xliff/>",
+        source_filename="strings.xliff",
+        exported_filename="strings.xliff",
     )
-    assert res_pdf["status"] == "not_checked"
-    assert res_pdf["checked"] is False
-    assert res_pdf["ok"] is False
-    _assert_clean_schema(res_pdf)
+    assert res_xliff["status"] == "not_checked"
+    assert res_xliff["checked"] is False
+    assert res_xliff["ok"] is False
+    _assert_clean_schema(res_xliff)
 
     # Exported artifact missing translated text -> never ok
     md_src = b"# Title\n\nBody text.\n"
@@ -777,3 +777,133 @@ def test_malformed_urls_do_not_mark_corrupt_and_still_detect_target_swaps():
     assert tk["matched_count"] == 1 and tk["mismatched_count"] == 1
     assert tk["status"] == "pending"
     _assert_clean_schema(res_txt_bad, forbidden_snippets=(bad_ipv6_a, bad_ipv6_b, good_url))
+
+
+def _make_text_pdf(page_texts: list[str]) -> bytes:
+    import fitz
+
+    doc = fitz.open()
+    for txt in page_texts:
+        page = doc.new_page(width=400, height=240)
+        if txt:
+            page.insert_text((36, 60), txt, fontsize=11, fontname="helv")
+    raw = doc.tobytes()
+    doc.close()
+    return raw
+
+
+def _make_scanned_image_only_pdf(page_count: int = 2) -> bytes:
+    import fitz
+
+    img = _synthetic_png(rgb=(0.9, 0.9, 0.9))
+    doc = fitz.open()
+    for _ in range(page_count):
+        page = doc.new_page(width=400, height=240)
+        page.insert_image(fitz.Rect(20, 20, 380, 220), stream=img)
+    raw = doc.tobytes()
+    doc.close()
+    return raw
+
+
+def test_pdf_delivery_fidelity_normal_impostor_half_written_and_scanned():
+    src_pages = [
+        "Page one English source text about systems.",
+        "Page two English source text about networks.",
+        "Page three English source text about storage.",
+        "Page four English source text about testing.",
+    ]
+    tgt_pages = [
+        "Page un texte traduit sur les systemes.",
+        "Page deux texte traduit sur les reseaux.",
+        "Page trois texte traduit sur le stockage.",
+        "Page quatre texte traduit sur les tests.",
+    ]
+    source_pdf = _make_text_pdf(src_pages)
+    state = {
+        "filename": "manual.pdf",
+        "pairs": [
+            {
+                "source": src_pages[i],
+                "target": tgt_pages[i],
+                "source_spans": [{"page_id": f"p{i + 1}"}],
+            }
+            for i in range(4)
+        ],
+    }
+
+    # 1. Normal translated PDF: all 4 pages written, page count matches -> ok=True
+    normal_pdf = _make_text_pdf(tgt_pages)
+    res_ok = inspect_delivery_fidelity(
+        state, source_pdf, normal_pdf,
+        source_filename="manual.pdf", exported_filename="original_layout.pdf",
+    )
+    assert res_ok["checked"] is True
+    assert res_ok["ok"] is True
+    assert res_ok["status"] == "checked"
+    pp = res_ok["pdf_pages"]
+    assert pp["source_page_count"] == 4
+    assert pp["exported_page_count"] == 4
+    assert pp["page_count_match"] is True
+    assert pp["written_pages"] == 4
+    assert pp["unwritten_pages"] == 0
+    assert pp["no_text_layer_pages"] == 0
+    assert [p["status"] for p in pp["pages"]] == ["written", "written", "written", "written"]
+    _assert_clean_schema(res_ok, forbidden_snippets=("English source", "texte traduit"))
+
+    # 2. Source-copy impostor PDF (exact copy of source bytes): 0 written, 4 unwritten -> ok=False
+    res_impostor = inspect_delivery_fidelity(
+        state, source_pdf, source_pdf,
+        source_filename="manual.pdf", exported_filename="original_layout.pdf",
+    )
+    assert res_impostor["ok"] is False
+    assert res_impostor["has_translated_content"] is False
+    assert res_impostor["status"] == "missing_translation"
+    ip = res_impostor["pdf_pages"]
+    assert ip["written_pages"] == 0
+    assert ip["unwritten_pages"] == 4
+    assert ip["no_text_layer_pages"] == 0
+    _assert_clean_schema(res_impostor)
+
+    # 3. Half-pages-translated PDF (pages 1-2 translated, pages 3-4 still source) -> ok=False
+    half_pdf = _make_text_pdf([tgt_pages[0], tgt_pages[1], src_pages[2], src_pages[3]])
+    res_half = inspect_delivery_fidelity(
+        state, source_pdf, half_pdf,
+        source_filename="manual.pdf", exported_filename="original_layout.pdf",
+    )
+    assert res_half["checked"] is True
+    assert res_half["ok"] is False
+    hp = res_half["pdf_pages"]
+    assert hp["page_count_match"] is True
+    assert hp["written_pages"] == 2
+    assert hp["unwritten_pages"] == 2
+    assert hp["no_text_layer_pages"] == 0
+    assert [p["status"] for p in hp["pages"]] == ["written", "written", "unwritten", "unwritten"]
+    _assert_clean_schema(res_half)
+
+    # 4. Scanned / image-only PDF (no extractable text layer) -> not_checked, ok=False
+    scanned_pdf = _make_scanned_image_only_pdf(page_count=4)
+    res_scan = inspect_delivery_fidelity(
+        state, source_pdf, scanned_pdf,
+        source_filename="manual.pdf", exported_filename="original_layout.pdf",
+    )
+    assert res_scan["status"] == "not_checked"
+    assert res_scan["reason"] == "no_text_layer"
+    assert res_scan["checked"] is False
+    assert res_scan["ok"] is False
+    sp = res_scan["pdf_pages"]
+    assert sp["written_pages"] == 0
+    assert sp["unwritten_pages"] == 0
+    assert sp["no_text_layer_pages"] == 4
+    assert [p["status"] for p in sp["pages"]] == ["no_text_layer"] * 4
+    _assert_clean_schema(res_scan)
+
+    # 5. Page-count mismatch (only 2 translated pages out of 4 source pages) -> ok=False
+    short_pdf = _make_text_pdf(tgt_pages[:2])
+    res_short = inspect_delivery_fidelity(
+        state, source_pdf, short_pdf,
+        source_filename="manual.pdf", exported_filename="original_layout.pdf",
+    )
+    assert res_short["ok"] is False
+    assert res_short["pdf_pages"]["page_count_match"] is False
+    assert res_short["pdf_pages"]["source_page_count"] == 4
+    assert res_short["pdf_pages"]["exported_page_count"] == 2

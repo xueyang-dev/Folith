@@ -10837,6 +10837,59 @@
                 "ok": {
                   "type": "boolean"
                 },
+                "pdf_pages": {
+                  "properties": {
+                    "exported_page_count": {
+                      "type": "integer"
+                    },
+                    "no_text_layer_pages": {
+                      "type": "integer"
+                    },
+                    "page_count_match": {
+                      "type": "boolean"
+                    },
+                    "pages": {
+                      "items": {
+                        "properties": {
+                          "page": {
+                            "type": "integer"
+                          },
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "page",
+                          "status"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "source_page_count": {
+                      "type": "integer"
+                    },
+                    "unwritten_pages": {
+                      "type": "integer"
+                    },
+                    "written_pages": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "source_page_count",
+                    "exported_page_count",
+                    "page_count_match",
+                    "written_pages",
+                    "unwritten_pages",
+                    "no_text_layer_pages",
+                    "pages"
+                  ],
+                  "type": "object"
+                },
+                "reason": {
+                  "type": "string"
+                },
                 "report_discrepancies": {
                   "items": {
                     "type": "object"
@@ -11887,6 +11940,59 @@
                     },
                     "ok": {
                       "type": "boolean"
+                    },
+                    "pdf_pages": {
+                      "properties": {
+                        "exported_page_count": {
+                          "type": "integer"
+                        },
+                        "no_text_layer_pages": {
+                          "type": "integer"
+                        },
+                        "page_count_match": {
+                          "type": "boolean"
+                        },
+                        "pages": {
+                          "items": {
+                            "properties": {
+                              "page": {
+                                "type": "integer"
+                              },
+                              "status": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "page",
+                              "status"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "source_page_count": {
+                          "type": "integer"
+                        },
+                        "unwritten_pages": {
+                          "type": "integer"
+                        },
+                        "written_pages": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "source_page_count",
+                        "exported_page_count",
+                        "page_count_match",
+                        "written_pages",
+                        "unwritten_pages",
+                        "no_text_layer_pages",
+                        "pages"
+                      ],
+                      "type": "object"
+                    },
+                    "reason": {
+                      "type": "string"
                     },
                     "report_discrepancies": {
                       "items": {
@@ -19041,7 +19147,7 @@
         "extensions": [
           ".pdf"
         ],
-        "fidelity_checked": false,
+        "fidelity_checked": true,
         "id": "pdf",
         "partially_preserves": [],
         "preserves": [
@@ -19071,7 +19177,7 @@
         "extensions": [
           ".pdf"
         ],
-        "fidelity_checked": false,
+        "fidelity_checked": true,
         "id": "original-pdf",
         "partially_preserves": [],
         "preserves": [
