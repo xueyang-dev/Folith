@@ -45,6 +45,42 @@ def normalize_precedents(raw: Any) -> List[dict]:
     return result
 
 
+def from_decisions(raw: Any, *, job_id: str, title: str) -> List[dict]:
+    """任务里可以带进项目的判断。
+
+    ``concept_decisions`` 只由人工操作写入（概念卡、审批单），模型分析的建议不
+    落在这里。旧记录没有 ``status``：带人工决定时间的按已确认处理；写了别的
+    状态的一律不带。停用继承或没有给出译法的卡片不算判断。
+    """
+    decisions = normalize_concept_decisions(raw)
+    if decisions["disabled"]:
+        return []
+    entries = []
+    for card in decisions["cards"].values():
+        if not (card["preferred_target"] or card["keep_variants"]) \
+                or not card["decided_at"]:
+            continue
+        entries.append({**card, "status": card.get("status") or "confirmed",
+                        "source_job_id": job_id, "source_title": title,
+                        "confirmed_at": card["decided_at"]})
+    return normalize_precedents(entries)
+
+
+def merge(existing: Any, incoming: List[dict]) -> "tuple[List[dict], int]":
+    """``(合并结果, 新增或改过的条数)``。
+
+    同一任务对同一概念（词形有交集）的旧记录被新判断替换；别的任务的记录
+    原样并列保留，不比较、不覆盖。内容没变时结果与原列表相同。
+    """
+    current = normalize_precedents(existing)
+    fresh = [entry for entry in incoming if entry not in current]
+    # 任务还持有的旧判断（在 incoming 里）不动，哪怕与改过的那张卡词形有交集。
+    replaced = [old for old in current if old not in incoming for new in fresh
+                if new["source_job_id"] and old["source_job_id"] == new["source_job_id"]
+                and set(old["member_keys"]) & set(new["member_keys"])]
+    return [old for old in current if old not in replaced] + fresh, len(fresh)
+
+
 def read_backup(directory: Path) -> "List[dict] | None":
     """副本不存在或读不出时返回 None（与“空列表”区分）。纯读取。"""
     try:

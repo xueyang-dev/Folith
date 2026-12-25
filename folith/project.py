@@ -474,9 +474,13 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     # 键缺失与空列表含义不同（见 project_precedents），所以有才带上。
     if isinstance(raw.get(_precedents.KEY), list):
         project[_precedents.KEY] = _precedents.normalize_precedents(raw[_precedents.KEY])
+    if isinstance(raw.get(DISMISSED_STYLE_KEY), list):
+        project[DISMISSED_STYLE_KEY] = [str(k) for k in raw[DISMISSED_STYLE_KEY] if k]
     return project
 
 
+#: 忽略过的风格规则候选（#478）。旧版本保存会丢掉它，后果只是候选再次出现。
+DISMISSED_STYLE_KEY = "dismissed_style_candidates"
 CONFLICT_KINDS = ("glossary", "translation_memory")
 
 
@@ -630,6 +634,7 @@ def merge_confirmed_knowledge(
     glossary: Iterable[Any] | None = None,
     style_rules: Iterable[Any] | None = None,
     human_decisions: Iterable[Any] | None = None,
+    concept_decisions: Any = None,
     source_job_id: str = "",
     source_job_name: str = "",
     actor: str = "",
@@ -700,6 +705,15 @@ def merge_confirmed_knowledge(
         decision_keys.add(_key(record))
         added["human_decisions"] += 1
     project["human_decisions"] = decisions
+
+    if concept_decisions and not is_system_project(project):
+        judgments, changed = _precedents.merge(
+            project.get(_precedents.KEY), _precedents.from_decisions(
+                concept_decisions, job_id=str(source_job_id or ""),
+                title=str(source_job_name or "")))
+        if changed:  # 没有新判断时不建空列表：空列表表示用户清空过
+            project[_precedents.KEY] = judgments
+            added["judgments"] = changed
 
     if any(added.values()):
         project["promotion_log"] = list(project["promotion_log"]) + [{

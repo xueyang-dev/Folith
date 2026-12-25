@@ -108,3 +108,81 @@ def test_save_without_the_key_is_recovered_from_the_backup(tmp_path):
     saved = _save(tmp_path, [_entry()])[precedents.KEY]
     projects.save_project(tmp_path, projects.empty_project(PID, "Demo"))
     assert projects.load_project(tmp_path, PID)[precedents.KEY] == saved
+
+
+def _decisions(target="灯塔", **card):
+    return {"cards": {"c": {"member_keys": ["beacon"], "preferred_target": target,
+                            "decided_at": "2026-12-25T01:00:00", **card}}}
+
+
+def _promote(record, decisions, job="job-1"):
+    return projects.merge_confirmed_knowledge(
+        record, concept_decisions=decisions, source_job_id=job,
+        source_job_name=job)
+
+
+def _judgments(record):
+    return [(e["source_job_id"], e["preferred_target"])
+            for e in record.get(precedents.KEY, [])]
+
+
+def test_promoting_twice_changes_nothing_and_a_correction_replaces():
+    once = _promote(projects.empty_project(PID, "Demo"), _decisions())
+    twice = _promote(once, _decisions())
+    assert twice[precedents.KEY] == once[precedents.KEY]
+    assert twice["promotion_log"] == once["promotion_log"]
+    fixed = _promote(twice, _decisions("信标", decided_at="2026-12-26T01:00:00"))
+    assert _judgments(fixed) == [("job-1", "信标")]
+
+
+def test_judgments_from_two_books_are_kept_side_by_side():
+    record = _promote(projects.empty_project(PID, "Demo"), _decisions())
+    record = _promote(record, _decisions("信号灯"), job="job-2")
+    assert _judgments(record) == [("job-1", "灯塔"), ("job-2", "信号灯")]
+    assert record["pending_conflicts"] == []
+
+
+@pytest.mark.parametrize("decisions", [
+    _decisions(status="suggested"),
+    _decisions(decided_at=""),
+    _decisions(""),
+    {**_decisions(), "disabled": True},
+    None,
+])
+def test_only_human_confirmed_judgments_enter_the_project(decisions):
+    record = _promote(projects.empty_project(PID, "Demo"), decisions)
+    assert precedents.KEY not in record
+
+
+def test_system_workspace_takes_no_judgments():
+    assert precedents.KEY not in _promote(projects.empty_system_project(), _decisions())
+
+
+def test_promoting_a_task_carries_its_judgments(tmp_path, monkeypatch):
+    import core
+    from folith.engine import projects as engine
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    created = engine.create_project("Demo")
+    state = {"project_id": created["project_id"], "filename": "book.txt",
+             "concept_decisions": _decisions()}
+    engine.promote_job_to_project("job-9", state=state)
+    saved = engine.load_project(created["project_id"])
+    assert _judgments(saved) == [("job-9", "灯塔")]
+    assert saved[precedents.KEY][0]["source_title"] == "book.txt"
+
+
+def test_changing_one_of_two_overlapping_cards_keeps_the_other():
+    def cards(first, when="2026-12-25T01:00:00"):
+        return {"cards": {
+            "a": {"member_keys": ["beacon", "light"], "preferred_target": first,
+                  "decided_at": when},
+            "b": {"member_keys": ["light"], "preferred_target": "光",
+                  "decided_at": "2026-12-25T01:00:00"}}}
+
+    record = _promote(projects.empty_project(PID, "Demo"), cards("灯塔"))
+    changed = _promote(record, cards("信标", "2026-12-26T01:00:00"))
+    assert sorted(t for _job, t in _judgments(changed)) == sorted(["光", "信标"])
+    again = _promote(changed, cards("信标", "2026-12-26T01:00:00"))
+    assert again[precedents.KEY] == changed[precedents.KEY]
+    assert again["promotion_log"] == changed["promotion_log"]
