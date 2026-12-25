@@ -58,11 +58,24 @@ _ATTR_R_ID = f"{{{_REL_NS}}}id"
 
 _DTD_DECL_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _XML_ILLEGAL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
-_CELL_REF_RE = re.compile(r"^([A-Za-z]+)([0-9]+)$")
+_CELL_REF_RE = re.compile(r"^([A-Za-z]+)([1-9][0-9]*)$")
 _SHEET_DATA_SPAN_RE = re.compile(
-    r"<(?P<pfx>[A-Za-z_][\w.-]*:)?sheetData\b[^>]*>(?P<inner>.*?)</(?P=pfx)?sheetData>",
+    r"<(?P<pfx>[A-Za-z_][\w.-]*:)?sheetData\b(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*)(?:/\s*>|>(?P<inner>.*?)</(?P=pfx)?sheetData>)",
     re.DOTALL,
 )
+_ROW_ELEM_RE = re.compile(
+    r"<(?P<pfx>[A-Za-z_][\w.-]*:)?row\b(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*)(?:(?P<self>/\s*>)|>(?P<body>.*?)</(?P=pfx)?row>)",
+    re.DOTALL,
+)
+_CELL_ELEM_RE = re.compile(
+    r"<(?P<pfx>[A-Za-z_][\w.-]*:)?c\b(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*)(?:(?P<self>/\s*>)|>(?P<body>.*?)</(?P=pfx)?c>)",
+    re.DOTALL,
+)
+_DIMENSION_RE = re.compile(
+    r"<(?P<pfx>[A-Za-z_][\w.-]*:)?dimension\b(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*)(?P<tail>/?\s*>)",
+    re.DOTALL,
+)
+_REF_ATTR_RE = re.compile(r"""(\bref\s*=\s*)(?:"([^"]+)"|'([^']+)')""")
 _ROW_OPEN_OR_CELL_RE = re.compile(
     r"<(?P<rpfx>[A-Za-z_][\w.-]*:)?row\b(?P<rattrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*)/?\s*>"
     r"|<(?P<cpfx>[A-Za-z_][\w.-]*:)?c\b(?P<cattrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*)(?:/\s*>|>(?P<cbody>.*?)</(?P=cpfx)?c>)",
@@ -879,8 +892,555 @@ def write(data: bytes, edits: EditSpec) -> bytes:
         return out_buf.getvalue()
 
 
+def _expand_dimension_xml(text: str, written_coords: Sequence[Tuple[int, int]]) -> str:
+    if not written_coords:
+        return text
+    m_dim = _DIMENSION_RE.search(text)
+    if m_dim is None:
+        return text
+    attrs = m_dim.group("attrs")
+    m_ref = _REF_ATTR_RE.search(attrs)
+    if m_ref is None:
+        return text
+    old_ref = (m_ref.group(2) or m_ref.group(3) or "").strip()
+    if ":" in old_ref:
+        tl, br = old_ref.split(":", 1)
+        try:
+            min_r, min_c = _split_cell_ref(tl.strip())
+            max_r, max_c = _split_cell_ref(br.strip())
+        except ParseError:
+            return text
+    else:
+        try:
+            min_r, min_c = _split_cell_ref(old_ref)
+            max_r, max_c = min_r, min_c
+        except ParseError:
+            return text
+    new_min_r = min(min_r, *(r for r, _c in written_coords))
+    new_min_c = min(min_c, *(c for _r, c in written_coords))
+    new_max_r = max(max_r, *(r for r, _c in written_coords))
+    new_max_c = max(max_c, *(c for _r, c in written_coords))
+    if (new_min_r, new_min_c, new_max_r, new_max_c) == (min_r, min_c, max_r, max_c):
+        return text
+    if (new_min_r, new_min_c) == (new_max_r, new_max_c):
+        new_ref = f"{_int_to_col_letters(new_min_c)}{new_min_r}"
+    else:
+        new_ref = f"{_int_to_col_letters(new_min_c)}{new_min_r}:{_int_to_col_letters(new_max_c)}{new_max_r}"
+    quote = '"' if m_ref.group(2) is not None else "'"
+    new_attrs = attrs[: m_ref.start()] + f"{m_ref.group(1)}{quote}{new_ref}{quote}" + attrs[m_ref.end() :]
+    pfx = m_dim.group("pfx") or ""
+    tail = m_dim.group("tail")
+    return text[: m_dim.start()] + f"<{pfx}dimension{new_attrs}{tail}" + text[m_dim.end() :]
+
+
+def _render_new_inline_cell(cell_ref: str, text_val: str, style_index: Optional[int], pfx: str = "") -> str:
+    s_attr = f' s="{style_index}"' if style_index is not None else ""
+    t_xml = _render_t_element(text_val, prefix=pfx)
+    return f'<{pfx}c r="{cell_ref}"{s_attr} t="inlineStr"><{pfx}is>{t_xml}</{pfx}is></{pfx}c>'
+
+
+def _patch_sheet_xml_set_cells(
+    sheet_bytes: bytes,
+    existing_updates: Mapping[str, Tuple[str, str, str]],
+    empty_cell_updates: Mapping[str, str],
+    insert_cells: Mapping[Tuple[int, int], Tuple[str, str, Optional[int]]],
+    written_coords: Sequence[Tuple[int, int]],
+) -> bytes:
+    """Surgically update existing cells, fill styled empty cells, and insert missing cells/rows."""
+    if not existing_updates and not empty_cell_updates and not insert_cells:
+        return sheet_bytes
+
+    # Fast path when only updating existing string cells (identical to write())
+    if existing_updates and not empty_cell_updates and not insert_cells:
+        return _patch_sheet_xml(sheet_bytes, existing_updates)
+
+    text = sheet_bytes.decode("utf-8")
+    m_sd = _SHEET_DATA_SPAN_RE.search(text)
+    if m_sd is None:
+        raise ParseError("Worksheet XML is missing <sheetData>.")
+    sd_pfx = m_sd.group("pfx") or ""
+    sd_attrs = m_sd.group("attrs") or ""
+    inner_text = m_sd.group("inner")
+
+    # Group missing-cell insertions by 1-based row number
+    inserts_by_row: Dict[int, List[Tuple[int, str, str, Optional[int]]]] = {}
+    for (r_num, c_num), (c_ref, val, style_idx) in insert_cells.items():
+        inserts_by_row.setdefault(r_num, []).append((c_num, c_ref, val, style_idx))
+    for lst in inserts_by_row.values():
+        lst.sort(key=lambda item: item[0])
+
+    # Self-closing empty <sheetData/> -> build all rows in ascending row order
+    if inner_text is None:
+        row_chunks: List[str] = []
+        for r_num in sorted(inserts_by_row.keys()):
+            cells_xml = "".join(
+                _render_new_inline_cell(c_ref, val, style_idx, pfx=sd_pfx)
+                for _c_num, c_ref, val, style_idx in inserts_by_row[r_num]
+            )
+            row_chunks.append(f'<{sd_pfx}row r="{r_num}">{cells_xml}</{sd_pfx}row>')
+        rebuilt = (
+            text[: m_sd.start()]
+            + f"<{sd_pfx}sheetData{sd_attrs}>{''.join(row_chunks)}</{sd_pfx}sheetData>"
+            + text[m_sd.end() :]
+        )
+        rebuilt = _expand_dimension_xml(rebuilt, written_coords)
+        return rebuilt.encode("utf-8")
+
+    # Determine which rows need patching
+    touched_rows: Set[int] = set(inserts_by_row.keys())
+    for ref in existing_updates:
+        r_num, _c = _split_cell_ref(ref)
+        touched_rows.add(r_num)
+    for ref in empty_cell_updates:
+        r_num, _c = _split_cell_ref(ref)
+        touched_rows.add(r_num)
+
+    inner_start = m_sd.start("inner")
+    inner_end = m_sd.end("inner")
+    remaining_existing = set(existing_updates.keys())
+    remaining_empty = set(empty_cell_updates.keys())
+    pending_new_rows = set(inserts_by_row.keys())
+
+    # Scan rows inside <sheetData> and build surgical spans
+    sd_spans: List[Tuple[int, int, str]] = []
+    implicit_row = 0
+
+    for rm in _ROW_ELEM_RE.finditer(inner_text):
+        rpfx = rm.group("pfx") or sd_pfx
+        rattrs = rm.group("attrs") or ""
+        m_rr = _ATTR_R_RE.search(rattrs)
+        if m_rr:
+            raw_r = m_rr.group(1) or m_rr.group(2)
+            row_num = int(raw_r) if raw_r.isdigit() else implicit_row + 1
+        else:
+            row_num = implicit_row + 1
+        implicit_row = row_num
+
+        # Insert any new rows with row_num < current row_num right before this row
+        before_rows = sorted(r for r in pending_new_rows if r < row_num)
+        if before_rows:
+            new_rows_xml: List[str] = []
+            for nr in before_rows:
+                pending_new_rows.remove(nr)
+                cells_xml = "".join(
+                    _render_new_inline_cell(c_ref, val, style_idx, pfx=sd_pfx)
+                    for _c_num, c_ref, val, style_idx in inserts_by_row[nr]
+                )
+                new_rows_xml.append(f'<{sd_pfx}row r="{nr}">{cells_xml}</{sd_pfx}row>')
+            sd_spans.append((inner_start + rm.start(), inner_start + rm.start(), "".join(new_rows_xml)))
+
+        if row_num not in touched_rows:
+            continue
+
+        # This row exists in <sheetData>, so any inserts for row_num go inside it
+        pending_new_rows.discard(row_num)
+        row_inserts = list(inserts_by_row.get(row_num, ()))
+
+        # Self-closing empty <row r="5" .../>
+        if rm.group("self") is not None:
+            cells_xml = "".join(
+                _render_new_inline_cell(c_ref, val, style_idx, pfx=rpfx)
+                for _c_num, c_ref, val, style_idx in row_inserts
+            )
+            clean_rattrs = rattrs.rstrip()
+            repl = f"<{rpfx}row{clean_rattrs}>{cells_xml}</{rpfx}row>"
+            sd_spans.append((inner_start + rm.start(), inner_start + rm.end(), repl))
+            continue
+
+        # Existing non-empty <row ...>...</row>: splice only touched cells and column-ordered inserts
+        rbody = rm.group("body") or ""
+        rbody_abs_start = inner_start + rm.start("body")
+        rbody_abs_end = inner_start + rm.end("body")
+        row_spans: List[Tuple[int, int, str]] = []
+        implicit_col = 0
+        ins_idx = 0
+
+        for cm in _CELL_ELEM_RE.finditer(rbody):
+            cpfx = cm.group("pfx") or rpfx
+            cattrs = cm.group("attrs") or ""
+            m_cr = _ATTR_R_RE.search(cattrs)
+            if m_cr:
+                c_ref = (m_cr.group(1) or m_cr.group(2)).strip().upper()
+                _r, col_num = _split_cell_ref(c_ref)
+                implicit_col = col_num
+            else:
+                implicit_col += 1
+                col_num = implicit_col
+                c_ref = f"{_int_to_col_letters(col_num)}{row_num}"
+
+            # Insert any missing cells with col < col_num right before this <c>
+            before_cells: List[str] = []
+            while ins_idx < len(row_inserts) and row_inserts[ins_idx][0] < col_num:
+                _ic, ic_ref, ic_val, ic_style = row_inserts[ins_idx]
+                before_cells.append(_render_new_inline_cell(ic_ref, ic_val, ic_style, pfx=rpfx))
+                ins_idx += 1
+            if before_cells:
+                row_spans.append((rbody_abs_start + cm.start(), rbody_abs_start + cm.start(), "".join(before_cells)))
+
+            if c_ref in remaining_existing:
+                remaining_existing.remove(c_ref)
+                cell_type, payload, first_rpr_xml = existing_updates[c_ref]
+                cbody = cm.group("cbody") if "cbody" in cm.groupdict() else (cm.group("body") or "")
+                if cell_type == "s":
+                    m_v = _V_ELEM_RE.search(cbody)
+                    if m_v is None:
+                        raise ParseError(f"Shared string cell {c_ref} is missing <v> element.")
+                    vpfx = m_v.group("pfx") or cpfx
+                    new_body = cbody[: m_v.start()] + f"<{vpfx}v>{payload}</{vpfx}v>" + cbody[m_v.end() :]
+                else:
+                    m_is = _IS_ELEM_RE.search(cbody)
+                    if m_is is None:
+                        raise ParseError(f"Inline string cell {c_ref} is missing <is> element.")
+                    ispfx = m_is.group("pfx") or cpfx
+                    is_inner = _build_is_inner_xml(payload, first_rpr_xml, prefix=ispfx)
+                    new_body = cbody[: m_is.start()] + f"<{ispfx}is>{is_inner}</{ispfx}is>" + cbody[m_is.end() :]
+                row_spans.append((
+                    rbody_abs_start + cm.start(),
+                    rbody_abs_start + cm.end(),
+                    f"<{cpfx}c{cattrs}>{new_body}</{cpfx}c>",
+                ))
+            elif c_ref in remaining_empty:
+                remaining_empty.remove(c_ref)
+                new_val = empty_cell_updates[c_ref]
+                clean_cattrs = cattrs.rstrip()
+                # Preserve existing attributes (including s="..."), set t="inlineStr"
+                if re.search(r'\bt\s*=', clean_cattrs):
+                    clean_cattrs = re.sub(r"""(\bt\s*=\s*)(?:"[^"]*"|'[^']*')""", r'\1"inlineStr"', clean_cattrs, count=1)
+                else:
+                    clean_cattrs = f'{clean_cattrs} t="inlineStr"'
+                t_xml = _render_t_element(new_val, prefix=cpfx)
+                row_spans.append((
+                    rbody_abs_start + cm.start(),
+                    rbody_abs_start + cm.end(),
+                    f"<{cpfx}c{clean_cattrs}><{cpfx}is>{t_xml}</{cpfx}is></{cpfx}c>",
+                ))
+
+        # Any remaining inserts for this row go at the end of the row (before </row>)
+        if ins_idx < len(row_inserts):
+            tail_cells = "".join(
+                _render_new_inline_cell(ic_ref, ic_val, ic_style, pfx=rpfx)
+                for _ic, ic_ref, ic_val, ic_style in row_inserts[ins_idx:]
+            )
+            row_spans.append((rbody_abs_end, rbody_abs_end, tail_cells))
+
+        sd_spans.extend(row_spans)
+
+    # Append any remaining new rows (greater than all existing rows) before </sheetData>
+    if pending_new_rows:
+        tail_rows: List[str] = []
+        for nr in sorted(pending_new_rows):
+            cells_xml = "".join(
+                _render_new_inline_cell(c_ref, val, style_idx, pfx=sd_pfx)
+                for _c_num, c_ref, val, style_idx in inserts_by_row[nr]
+            )
+            tail_rows.append(f'<{sd_pfx}row r="{nr}">{cells_xml}</{sd_pfx}row>')
+        sd_spans.append((inner_end, inner_end, "".join(tail_rows)))
+
+    if remaining_existing or remaining_empty:
+        missing = sorted(remaining_existing | remaining_empty)
+        raise EditConflictError(f"Could not locate target cell(s) in worksheet XML: {missing}")
+
+    # Apply spans in order (stable sort preserves insertion order at identical offsets)
+    sd_spans.sort(key=lambda item: (item[0], item[1]))
+    pieces: List[str] = []
+    cursor = 0
+    for start, end, repl in sd_spans:
+        if start > cursor:
+            pieces.append(text[cursor:start])
+        pieces.append(repl)
+        cursor = end
+    if cursor < len(text):
+        pieces.append(text[cursor:])
+    rebuilt = "".join(pieces)
+    rebuilt = _expand_dimension_xml(rebuilt, written_coords)
+    return rebuilt.encode("utf-8")
+
+
+def _inspect_sheet_for_set_cells(
+    sheet: _SheetInfo,
+    sheet_xml: bytes,
+    shared_strings: Sequence[_SharedStringItem],
+) -> Tuple[
+    Dict[str, Entry],
+    Dict[str, Optional[int]],
+    Set[str],
+    Dict[str, Optional[int]],
+    List[Tuple[int, int, int, int]],
+]:
+    """Return ``(string_entries_by_ref, empty_styled_cells, forbidden_refs, all_style_by_ref, merged_rects)``."""
+    root = _xml_parse(sheet_xml, context=sheet.path)
+
+    merged_rects: List[Tuple[int, int, int, int]] = []
+    mc_el = root.find(_TAG_MERGE_CELLS)
+    if mc_el is not None:
+        for mc in mc_el.findall(_TAG_MERGE_CELL):
+            ref = str(mc.get("ref") or "").strip()
+            if ":" in ref:
+                tl, br = ref.split(":", 1)
+                try:
+                    r1, c1 = _split_cell_ref(tl.strip())
+                    r2, c2 = _split_cell_ref(br.strip())
+                    merged_rects.append((r1, c1, r2, c2))
+                except ParseError:
+                    continue
+
+    string_entries: Dict[str, Entry] = {}
+    empty_cells: Dict[str, Optional[int]] = {}
+    forbidden_refs: Set[str] = set()
+    all_style_by_ref: Dict[str, Optional[int]] = {}
+
+    sheet_data = root.find(_TAG_SHEET_DATA)
+    if sheet_data is None:
+        return string_entries, empty_cells, forbidden_refs, all_style_by_ref, merged_rects
+
+    implicit_row = 0
+    for row_el in sheet_data.findall(_TAG_ROW):
+        r_attr = row_el.get("r")
+        if r_attr and r_attr.isdigit():
+            row_idx = int(r_attr)
+        else:
+            row_idx = implicit_row + 1
+        implicit_row = row_idx
+        implicit_col = 0
+
+        for c_el in row_el.findall(_TAG_C):
+            c_ref_raw = c_el.get("r")
+            if c_ref_raw:
+                c_ref = c_ref_raw.strip().upper()
+                row_num, col_num = _split_cell_ref(c_ref)
+                implicit_col = col_num
+            else:
+                implicit_col += 1
+                row_num = row_idx
+                col_num = implicit_col
+                c_ref = f"{_int_to_col_letters(col_num)}{row_num}"
+
+            s_attr = c_el.get("s")
+            style_index = int(s_attr) if s_attr is not None and s_attr.isdigit() else None
+            if style_index is not None:
+                all_style_by_ref[c_ref] = style_index
+
+            if c_el.find(_TAG_F) is not None:
+                forbidden_refs.add(c_ref)
+                continue
+
+            cell_type = c_el.get("t")
+            v_el = c_el.find(_TAG_V)
+            is_el = c_el.find(_TAG_IS)
+
+            if cell_type == "s":
+                if v_el is None or v_el.text is None:
+                    empty_cells[c_ref] = style_index
+                    continue
+                try:
+                    ss_idx = int(v_el.text.strip())
+                except ValueError as exc:
+                    raise ParseError(f"Invalid shared string index at {sheet.name}!{c_ref}") from exc
+                if not (0 <= ss_idx < len(shared_strings)):
+                    raise ParseError(f"Shared string index out of range at {sheet.name}!{c_ref}")
+                ss_item = shared_strings[ss_idx]
+                meta: Dict[str, Any] = {
+                    "cell": c_ref,
+                    "cell_type": "s",
+                    "style_index": style_index,
+                }
+                if ss_item.first_rpr_xml:
+                    meta["_first_rpr_xml"] = ss_item.first_rpr_xml
+                string_entries[c_ref] = Entry(
+                    entry_id=f"{sheet.name}!{c_ref}",
+                    start=col_num,
+                    end=col_num,
+                    source=ss_item.text,
+                    key=c_ref,
+                    line=row_num,
+                    meta=meta,
+                )
+            elif cell_type == "inlineStr":
+                if is_el is None:
+                    empty_cells[c_ref] = style_index
+                    continue
+                text_val, _rich, first_rpr_xml = _extract_rich_container(is_el)
+                meta = {
+                    "cell": c_ref,
+                    "cell_type": "inlineStr",
+                    "style_index": style_index,
+                }
+                if first_rpr_xml:
+                    meta["_first_rpr_xml"] = first_rpr_xml
+                string_entries[c_ref] = Entry(
+                    entry_id=f"{sheet.name}!{c_ref}",
+                    start=col_num,
+                    end=col_num,
+                    source=text_val,
+                    key=c_ref,
+                    line=row_num,
+                    meta=meta,
+                )
+            elif cell_type in {"b", "e", "d", "str"}:
+                forbidden_refs.add(c_ref)
+            elif cell_type in (None, "n"):
+                if v_el is not None and (v_el.text or "").strip() != "":
+                    # Numeric / date value
+                    forbidden_refs.add(c_ref)
+                else:
+                    # Empty styled or unstyled cell (<c r="A1" s="1"/> or <c r="A1" s="1" t="n"/>)
+                    empty_cells[c_ref] = style_index
+            else:
+                forbidden_refs.add(c_ref)
+
+    return string_entries, empty_cells, forbidden_refs, all_style_by_ref, merged_rects
+
+
+def _is_non_top_left_merged(row_num: int, col_num: int, merged_rects: Sequence[Tuple[int, int, int, int]]) -> bool:
+    for r1, c1, r2, c2 in merged_rects:
+        if r1 <= row_num <= r2 and c1 <= col_num <= c2:
+            if (row_num, col_num) != (r1, c1):
+                return True
+    return False
+
+
+def set_cells(
+    data: bytes,
+    cells: EditSpec,
+    *,
+    style_sources: Optional[Mapping[str, Any]] = None,
+) -> bytes:
+    """Write text into existing string cells, styled empty cells, or missing cells/rows.
+
+    - Existing string cells follow the same surgical path as :func:`write`.
+    - Styled empty cells keep their ``s`` attribute and become ``inlineStr``.
+    - Missing cells/rows are inserted in column/row order, expanding
+      ``<dimension>`` and optionally cloning style ``s`` from ``style_sources``.
+    - Targeting formulas, numbers, dates, booleans, errors, or non-top-left
+      merged cells raises :class:`EditConflictError` and writes nothing.
+    """
+    normalized = normalize_edits(cells)
+    for eid, new_val in normalized:
+        m_bad = _XML_ILLEGAL_CHAR_RE.search(new_val)
+        if m_bad is not None:
+            raise EditConflictError(
+                f"Replacement for {eid!r} contains illegal XML 1.0 control character U+{ord(m_bad.group(0)):04X}."
+            )
+
+    with _BudgetedZip(data) as bz:
+        _wb_path, sheets, sst_path = _load_workbook_structure(bz)
+        if not normalized:
+            bz.verify_all_entries_within_budget()
+            return bytes(data)
+
+        shared_strings = _load_shared_strings(bz, sst_path)
+        sheet_by_name: Dict[str, _SheetInfo] = {s.name: s for s in sheets}
+
+        # Group targets by sheet using rsplit("!", 1) so sheet names containing '!' work cleanly
+        targets_by_sheet: Dict[str, List[Tuple[str, str, int, int, str]]] = {}
+        seen_sheet_cell: Set[Tuple[str, str]] = set()
+        for eid, new_val in normalized:
+            if "!" not in eid:
+                raise EditConflictError(f"Invalid target cell id (expected 'Sheet!Cell'): {eid!r}")
+            s_name, raw_ref = eid.rsplit("!", 1)
+            if s_name not in sheet_by_name:
+                raise EditConflictError(f"Unknown worksheet in cell id: {eid!r}")
+            c_ref = raw_ref.strip().upper()
+            try:
+                r_num, c_num = _split_cell_ref(c_ref)
+            except ParseError as exc:
+                raise EditConflictError(f"Invalid cell address in {eid!r}") from exc
+            sc_key = (s_name, c_ref)
+            if sc_key in seen_sheet_cell:
+                raise EditConflictError(f"Duplicate cell target: {eid!r}")
+            seen_sheet_cell.add(sc_key)
+            targets_by_sheet.setdefault(s_name, []).append((eid, c_ref, r_num, c_num, new_val))
+
+        style_map = style_sources or {}
+        appended_ss: List[Tuple[str, str]] = []
+        next_ss_idx = len(shared_strings)
+        sheet_plans: Dict[
+            str,
+            Tuple[
+                Dict[str, Tuple[str, str, str]],
+                Dict[str, str],
+                Dict[Tuple[int, int], Tuple[str, str, Optional[int]]],
+                List[Tuple[int, int]],
+            ],
+        ] = {}
+
+        for s_name, items in targets_by_sheet.items():
+            sheet = sheet_by_name[s_name]
+            sheet_xml = bz.read_entry(sheet.path)
+            str_entries, empty_cells, forbidden_refs, all_styles, merged_rects = _inspect_sheet_for_set_cells(
+                sheet, sheet_xml, shared_strings
+            )
+
+            existing_updates: Dict[str, Tuple[str, str, str]] = {}
+            empty_updates: Dict[str, str] = {}
+            insert_cells: Dict[Tuple[int, int], Tuple[str, str, Optional[int]]] = {}
+            written_coords: List[Tuple[int, int]] = []
+
+            for eid, c_ref, r_num, c_num, new_val in items:
+                if _is_non_top_left_merged(r_num, c_num, merged_rects):
+                    raise EditConflictError(
+                        f"Cannot write to non-top-left merged cell: {eid!r}"
+                    )
+                if c_ref in forbidden_refs:
+                    raise EditConflictError(
+                        f"Cannot overwrite non-string/formula cell: {eid!r}"
+                    )
+                written_coords.append((r_num, c_num))
+
+                if c_ref in str_entries:
+                    entry = str_entries[c_ref]
+                    cell_type = str(entry.meta.get("cell_type") or "")
+                    first_rpr = str(entry.meta.get("_first_rpr_xml") or "")
+                    if cell_type == "s":
+                        if sst_path is None:
+                            raise ParseError("Workbook has shared string cell without sharedStrings.xml.")
+                        new_idx = next_ss_idx
+                        next_ss_idx += 1
+                        appended_ss.append((new_val, first_rpr))
+                        existing_updates[c_ref] = ("s", str(new_idx), "")
+                    else:
+                        existing_updates[c_ref] = ("inlineStr", new_val, first_rpr)
+                elif c_ref in empty_cells:
+                    empty_updates[c_ref] = new_val
+                else:
+                    # Resolve optional style from style_sources
+                    style_idx: Optional[int] = None
+                    src_spec = style_map.get(eid)
+                    if src_spec is None:
+                        src_spec = style_map.get(f"{s_name}!{c_ref}")
+                    if isinstance(src_spec, int) and not isinstance(src_spec, bool) and src_spec >= 0:
+                        style_idx = src_spec
+                    elif isinstance(src_spec, str) and src_spec.strip():
+                        src_ref = src_spec.rsplit("!", 1)[-1].strip().upper()
+                        style_idx = all_styles.get(src_ref)
+                    insert_cells[(r_num, c_num)] = (c_ref, new_val, style_idx)
+
+            sheet_plans[sheet.path] = (existing_updates, empty_updates, insert_cells, written_coords)
+
+        bz.verify_all_entries_within_budget()
+
+        patched: Dict[str, bytes] = {}
+        for s_path, (ex_upd, em_upd, ins_cells, coords) in sheet_plans.items():
+            patched[s_path] = _patch_sheet_xml_set_cells(
+                bz.read_entry(s_path), ex_upd, em_upd, ins_cells, coords
+            )
+        if appended_ss and sst_path is not None:
+            patched[sst_path] = _patch_shared_strings_xml(bz.read_entry(sst_path), appended_ss)
+
+        out_buf = io.BytesIO()
+        with zipfile.ZipFile(out_buf, "w") as zout:
+            for info in bz.infolist:
+                cloned = _clone_zip_info(info)
+                if info.filename in patched:
+                    zout.writestr(cloned, patched[info.filename])
+                else:
+                    zout.writestr(cloned, bz.read_entry(info.filename))
+        return out_buf.getvalue()
+
+
 __all__ = [
     "MAX_DECOMPRESSED_BYTES",
     "read",
+    "set_cells",
     "write",
 ]
