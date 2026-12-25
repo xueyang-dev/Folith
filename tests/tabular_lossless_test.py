@@ -426,3 +426,31 @@ def test_50k_row_csv_read_and_write_under_5_seconds():
 
     _assert_only_span_changed(data, out, target_entry.start, target_entry.end, "utf-8", b"")
     assert csv_tsv.write_csv(data, {}) == data
+
+
+def test_json_deep_nesting_raises_parse_error_not_recursion_error():
+    """Director review AG-21 #1: 5000 nested arrays raise ParseError instead of RecursionError."""
+    from folith.tabular import ParseError
+
+    deep = (b"[" * 5000) + b'"x"' + (b"]" * 5000)
+    with pytest.raises(ParseError):
+        json_kv.read(deep)
+    with pytest.raises(ParseError):
+        json_kv.write(deep, {})
+
+
+def test_json_preserves_ascii_unicode_escape_style_only_when_file_is_pure_ascii():
+    """Director review AG-21 #2: pure \\uXXXX ASCII JSON writes \\uXXXX; any raw non-ASCII writes raw chars."""
+    # Case 1: entire file is ASCII (non-ASCII written as \uXXXX) -> edited Chinese uses \uXXXX
+    ascii_only = b'{\n  "a": "\\u4f60\\u597d",\n  "b": "hello"\n}\n'
+    out_ascii = json_kv.write(ascii_only, {"$/b": "世界"})
+    assert out_ascii.decode("utf-8").isascii()
+    assert b"\\u4e16\\u754c" in out_ascii
+    assert json.loads(out_ascii.decode("utf-8")) == {"a": "你好", "b": "世界"}
+
+    # Case 2: file contains at least one raw non-ASCII char -> edited Chinese writes raw UTF-8 chars
+    mixed = '{\n  "a": "你好",\n  "b": "\\u0068\\u0069"\n}\n'.encode("utf-8")
+    out_raw = json_kv.write(mixed, {"$/b": "世界"})
+    assert "世界" in out_raw.decode("utf-8")
+    assert "\\u4e16\\u754c" not in out_raw.decode("utf-8")
+    assert json.loads(out_raw.decode("utf-8")) == {"a": "你好", "b": "世界"}
