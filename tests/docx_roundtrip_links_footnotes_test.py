@@ -192,7 +192,8 @@ def test_docx_hyperlinks_fixture_plain_translation_preserves_links_rels_and_book
     ext_link = next(h for h in hyperlinks if h.get(f"{{{R_NS}}}id") == "rId9")
     int_link = next(h for h in hyperlinks if h.get(f"{{{W_NS}}}anchor") == "sec_compliance")
     assert "".join(ext_link.itertext()) == "Example Documentation"
-    assert "".join(int_link.itertext()) == "[1]"
+    assert "".join(int_link.itertext()) == "↗"
+    assert int_link.get(f"{{{W_NS}}}tooltip") == "internal compliance guidelines"
     reopened = Document(io.BytesIO(out_bytes))
     assert "internal compliance guidelines" not in reopened.paragraphs[2].text
 
@@ -203,9 +204,17 @@ def test_docx_hyperlinks_fixture_plain_translation_preserves_links_rels_and_book
     inferred = report.get("inferred_placements") or []
     by_id = {(item.get("id") or item.get("anchor")): item for item in inferred}
     assert by_id["rId9"]["placement"] == "matched_text"
-    assert by_id["rId9"]["inferred"] is True
+    assert by_id["rId9"]["inferred"] is False
     assert by_id["sec_compliance"]["placement"] == "appended_at_end"
     assert by_id["sec_compliance"]["inferred"] is True
+    assert by_id["sec_compliance"]["marker"] == "↗"
+
+    # Delivery note counts only inferred (non-matched) links: 1 link, 0 footnotes
+    manifest = json.loads(bundle["delivery_manifest.json"])
+    assert any(
+        "有 1 处链接、0 处脚注的位置是推定的，请核对" in str(note)
+        for note in manifest.get("renderer_notes") or []
+    )
 
 
 def test_docx_footnotes_fixture_plain_translation_preserves_all_footnote_references(data_env):
@@ -269,8 +278,9 @@ def test_docx_hyperlink_and_footnote_in_same_paragraph_both_preserved(data_env):
     hyperlinks = out_doc.findall(f".//{TAG_HYPERLINK}")
     assert len(hyperlinks) == 2
     assert any(h.get(f"{{{R_NS}}}id") and "".join(h.itertext()) == "Spec Guide" for h in hyperlinks)
-    assert any(h.get(f"{{{W_NS}}}anchor") == "sec_notes" and "".join(h.itertext()) == "[1]"
-               for h in hyperlinks)
+    int_link = next(h for h in hyperlinks if h.get(f"{{{W_NS}}}anchor") == "sec_notes")
+    assert "".join(int_link.itertext()) == "↗"
+    assert int_link.get(f"{{{W_NS}}}tooltip") == "Notes Section"
     reopened = Document(io.BytesIO(out_bytes))
     assert "Notes Section" not in reopened.paragraphs[1].text
     assert [el.get(f"{{{W_NS}}}id") for el in out_doc.findall(f".//{TAG_FOOTNOTE_REF}")] == ["1"]
@@ -282,6 +292,13 @@ def test_docx_hyperlink_and_footnote_in_same_paragraph_both_preserved(data_env):
     assert any(item["kind"] == "hyperlink" and item["anchor"] == "sec_notes"
                and item["placement"] == "appended_at_end" for item in inferred)
     assert any(item["kind"] == "footnoteReference" and item["id"] == "1" for item in inferred)
+
+    manifest = json.loads(bundle["delivery_manifest.json"])
+    # Spec Guide matched in-place (not counted); only sec_notes (1 link) + 1 footnote counted
+    assert any(
+        "有 1 处链接、1 处脚注的位置是推定的，请核对" in str(note)
+        for note in manifest.get("renderer_notes") or []
+    )
 
 
 def test_tagged_target_still_uses_strict_tag_qa():
@@ -347,7 +364,10 @@ def test_original_docx_failure_does_not_abort_other_delivery_formats(data_env):
     skipped_reason = (manifest.get("skipped_assets") or {}).get("original_format.docx", "")
     assert "原格式 DOCX 回写失败" in skipped_reason
     assert "未用重建文档代替" in skipped_reason
-    assert any("原格式 DOCX 回写失败" in str(note) for note in manifest.get("renderer_notes") or [])
+    assert "TagQAError" in skipped_reason  # technical class name stays in manifest report
+    ui_notes = [str(note) for note in manifest.get("renderer_notes") or []]
+    assert any("原格式 DOCX 没有生成" in note for note in ui_notes)
+    assert all("TagQAError" not in note for note in ui_notes)
 
 
 def _whole_paragraph_toc_links_docx() -> bytes:
@@ -449,8 +469,8 @@ def test_whole_paragraph_link_wraps_translated_text_without_appending_source(dat
     ]
 
 
-def test_unmatched_inline_links_use_numbered_markers_without_source_text(data_env):
-    """Unmatched inline links append minimal clickable markers [1], [2] without leaking English text."""
+def test_unmatched_inline_links_use_arrow_markers_and_tooltips_without_source_text(data_env):
+    """Unmatched inline links append clickable '↗' markers with w:tooltip and zero source text leak."""
     source = _inline_external_links_docx()
     translations = {
         "Read the guide before you start.": "开始前请先阅读指南。",
@@ -464,9 +484,9 @@ def test_unmatched_inline_links_use_numbered_markers_without_source_text(data_en
     assert verify_roundtrip_docx(source, out_bytes, report=report)["passed"]
 
     reopened = Document(io.BytesIO(out_bytes))
-    assert reopened.paragraphs[0].text == "开始前请先阅读指南。[1]"
+    assert reopened.paragraphs[0].text == "开始前请先阅读指南。↗"
     assert "the guide" not in reopened.paragraphs[0].text
-    assert reopened.paragraphs[1].text == "今天请检查两份文档。[1][2]"
+    assert reopened.paragraphs[1].text == "今天请检查两份文档。↗↗"
     assert "first doc" not in reopened.paragraphs[1].text
     assert "second doc" not in reopened.paragraphs[1].text
 
@@ -474,9 +494,224 @@ def test_unmatched_inline_links_use_numbered_markers_without_source_text(data_en
         assert src_zf.read("word/_rels/document.xml.rels") == out_zf.read("word/_rels/document.xml.rels")
         out_doc = ET.fromstring(out_zf.read("word/document.xml"))
     links = out_doc.findall(f".//{TAG_HYPERLINK}")
-    assert ["".join(h.itertext()) for h in links] == ["[1]", "[1]", "[2]"]
+    assert ["".join(h.itertext()) for h in links] == ["↗", "↗", "↗"]
+    assert [h.get(f"{{{W_NS}}}tooltip") for h in links] == ["the guide", "first doc", "second doc"]
     assert all(h.get(f"{{{R_NS}}}id") for h in links)
 
     inferred = report.get("inferred_placements") or []
     assert len(inferred) == 3
     assert all(item["inferred"] is True and item["placement"] == "appended_at_end" for item in inferred)
+    manifest = json.loads(bundle["delivery_manifest.json"])
+    assert any(
+        "有 3 处链接、0 处脚注的位置是推定的，请核对" in str(note)
+        for note in manifest.get("renderer_notes") or []
+    )
+
+
+def test_toc_row_preserves_tab_page_number_and_existing_tooltip(data_env):
+    """TOC link keeps w:tab and page number; existing w:tooltip on a link is preserved."""
+    doc = Document()
+    # TOC line with link + w:tab + page number inside hyperlink, plus existing tooltip
+    p_toc = doc.add_paragraph()
+    hl_toc = OxmlElement("w:hyperlink")
+    hl_toc.set(qn("w:anchor"), "sec_intro")
+    hl_toc.set(qn("w:tooltip"), "Jump to Intro")
+    r_title = OxmlElement("w:r")
+    t_title = OxmlElement("w:t")
+    t_title.text = "Introduction"
+    r_title.append(t_title)
+    r_tab = OxmlElement("w:r")
+    r_tab.append(OxmlElement("w:tab"))
+    r_page = OxmlElement("w:r")
+    t_page = OxmlElement("w:t")
+    t_page.text = "12"
+    r_page.append(t_page)
+    hl_toc.append(r_title)
+    hl_toc.append(r_tab)
+    hl_toc.append(r_page)
+    p_toc._p.append(hl_toc)
+
+    # Inline link with existing tooltip whose text is translated
+    p_body = doc.add_paragraph("See ")
+    rid = p_body.part.relate_to("https://example.com/custom", RT.HYPERLINK, is_external=True)
+    hl_body = OxmlElement("w:hyperlink")
+    hl_body.set(qn("r:id"), rid)
+    hl_body.set(qn("w:tooltip"), "Custom Author Tip")
+    r_b = OxmlElement("w:r")
+    t_b = OxmlElement("w:t")
+    t_b.text = "handbook"
+    r_b.append(t_b)
+    hl_body.append(r_b)
+    p_body._p.append(hl_body)
+    p_body.add_run(" now.")
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    source = buf.getvalue()
+
+    translations = {
+        "Introduction 12": "引言 12",
+        "See handbook now.": "现在请查看手册。",
+    }
+    _state, bundle = _run_plain_pipeline(
+        "ag14-toc-tab", "toc_tab.docx", source, lambda u: translations[u],
+    )
+    out_bytes = bundle["original_format.docx"]
+    with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
+        out_doc = ET.fromstring(zf.read("word/document.xml"))
+    links = out_doc.findall(f".//{TAG_HYPERLINK}")
+    assert len(links) == 2
+    # TOC link kept <w:tab/>, page number 12, translated title, and original tooltip
+    assert links[0].get(f"{{{W_NS}}}tooltip") == "Jump to Intro"
+    assert links[0].find(f".//{{{W_NS}}}tab") is not None
+    assert "".join(links[0].itertext()) == "引言12"
+    # Inline link kept existing tooltip instead of overwriting with "handbook"
+    assert "".join(links[1].itertext()) == "↗"
+    assert links[1].get(f"{{{W_NS}}}tooltip") == "Custom Author Tip"
+
+
+def test_angle_brackets_like_generics_and_comparisons_export_without_tag_qa_error(data_env):
+    """Plain text containing List<String> or a < b && c > d is escaped, not treated as markup."""
+    doc = Document()
+    doc.add_paragraph("Use List<String> and check a < b && c > d.")
+    buf = io.BytesIO()
+    doc.save(buf)
+    source = buf.getvalue()
+
+    _state, bundle = _run_plain_pipeline(
+        "ag14-angles", "angles.docx", source,
+        lambda _u: "使用 List<String> 并检查 a < b && c > d。",
+    )
+    assert "original_format.docx" in bundle
+    reopened = Document(io.BytesIO(bundle["original_format.docx"]))
+    assert reopened.paragraphs[0].text == "使用 List<String> 并检查 a < b && c > d。"
+
+    # Broken allowed tag still raises TagQAError
+    raw, _w, rep = core.extract_document_paragraphs_with_report("angles.docx", source)
+    bad_state = core.new_job_state("angles.docx")
+    bad_state["source_paras"] = raw
+    units, _ = core._apply_source_segmentation(bad_state, raw, mode="sentence")
+    bad_state.update(
+        paras=units, extraction_report=rep, target_lang="简体中文",
+        p1_done=True, p2_done=True,
+        pairs=[{"source": units[0], "target": "这是<b>未闭合标签", "reviewed": True}],
+    )
+    with pytest.raises(TagQAError, match="未闭合或嵌套错误"):
+        build_roundtrip_docx(bad_state, source)
+
+
+def test_inplace_matching_requires_word_boundaries_and_rejects_single_chars(data_env):
+    """Latin/digit links require word boundaries; single-character links always go to '↗'."""
+    doc = Document()
+    # "API" inside "RAPID" must NOT match; single-char "a" must NOT match
+    p1 = doc.add_paragraph("Use ")
+    r1 = p1.part.relate_to("https://example.com/api", RT.HYPERLINK, is_external=True)
+    hl1 = OxmlElement("w:hyperlink")
+    hl1.set(qn("r:id"), r1)
+    run1 = OxmlElement("w:r")
+    t1 = OxmlElement("w:t")
+    t1.text = "API"
+    run1.append(t1)
+    hl1.append(run1)
+    p1._p.append(hl1)
+    p1.add_run(" and ")
+    r2 = p1.part.relate_to("https://example.com/a", RT.HYPERLINK, is_external=True)
+    hl2 = OxmlElement("w:hyperlink")
+    hl2.set(qn("r:id"), r2)
+    run2 = OxmlElement("w:r")
+    t2 = OxmlElement("w:t")
+    t2.text = "a"
+    run2.append(t2)
+    hl2.append(run2)
+    p1._p.append(hl2)
+    p1.add_run(" end.")
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    source = buf.getvalue()
+
+    _state, bundle = _run_plain_pipeline(
+        "ag14-boundaries", "bounds.docx", source,
+        lambda _u: "使用 RAPID 与 alpha 结束。",
+    )
+    out_bytes = bundle["original_format.docx"]
+    reopened = Document(io.BytesIO(out_bytes))
+    assert reopened.paragraphs[0].text == "使用 RAPID 与 alpha 结束。↗↗"
+    with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
+        out_doc = ET.fromstring(zf.read("word/document.xml"))
+    links = out_doc.findall(f".//{TAG_HYPERLINK}")
+    assert [(h.get(f"{{{W_NS}}}tooltip"), "".join(h.itertext())) for h in links] == [
+        ("API", "↗"),
+        ("a", "↗"),
+    ]
+
+
+def test_delivery_ui_displays_plain_chinese_warning_and_non_done_status_on_original_docx_skip(data_env):
+    """Qt delivery page shows non-done attention tone and plain-Chinese failure reason without class name."""
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication, QLabel
+    from folith.qt import delivery_model, delivery_panel, i18n, style
+
+    app = QApplication.instance() or QApplication([])
+    style.apply_theme(app, "light")
+    i18n.set_language("zh-CN")
+
+    source = (FIXTURES / "docx-hyperlinks.docx").read_bytes()
+    raw, _w, rep = core.extract_document_paragraphs_with_report("docx-hyperlinks.docx", source)
+    state = core.new_job_state("docx-hyperlinks.docx")
+    state["source_paras"] = raw
+    units, _ = core._apply_source_segmentation(state, raw, mode="sentence")
+    state.update(
+        paras=units, extraction_report=rep, target_lang="简体中文",
+        p1_done=True, p2_done=True,
+        pairs=[
+            {"source": u, "target": "<b>丢了链接</b>" if "Example Documentation" in u else f"译：{u}",
+             "reviewed": True}
+            for u in units
+        ],
+        delivery_config={
+            "deliver_plain_docx": True,
+            "deliver_original_docx": True,
+            "deliver_bilingual_docx": False,
+            "deliver_terms_xlsx": False,
+            "deliver_evidence": False,
+        },
+    )
+    core.save_job_state("ag14-ui-skip", state)
+    core.save_source("ag14-ui-skip", source)
+    bundle = core.build_delivery_assets("ag14-ui-skip", state)
+    manifest = json.loads(bundle["delivery_manifest.json"])
+
+    latest = {
+        "snapshot_version": 1,
+        "created_at": "2026-12-25T12:00:00Z",
+        "assets": [{"name": "translation.docx", "size": len(bundle["translation.docx"])}],
+        "skipped_assets": manifest["skipped_assets"],
+        "renderer_notes": manifest["renderer_notes"],
+        "approval": {"note": "测试交付"},
+    }
+    model = delivery_model.build_model(latest, source_name="docx-hyperlinks.docx", integrity=True)
+    assert "original_format.docx" in model.skipped
+
+    panel = delivery_panel.DeliveryWorkspace()
+    try:
+        panel.resize(1100, 720)
+        panel.show()
+        panel.set_model(model)
+        panel.set_gate(frozen=True, diverged=False, status="", tone="done", detail="",
+                       deliver_label="", can_deliver=False, show_fix=False,
+                       fix_label="", show_risk=False, note_enabled=False)
+        app.processEvents()
+
+        # Must NOT show as green "done" when an output was skipped
+        assert panel.status_label.property("tone") != "done"
+        assert getattr(panel.status_label, "_tone", "") != "done"
+        notice_text = "\n".join(
+            lbl.text() for lbl in panel.original_layout_notice.findChildren(QLabel)
+        )
+        assert "原格式 DOCX 没有生成" in notice_text
+        assert "TagQAError" not in notice_text
+        assert not panel.original_layout_notice.isHidden()
+    finally:
+        panel.close()
+        panel.deleteLater()

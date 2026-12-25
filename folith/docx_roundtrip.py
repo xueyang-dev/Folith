@@ -497,11 +497,14 @@ def _parse_paragraph_to_tagged_unit(p: LET._Element) -> Tuple[str, str, List[Dic
         elif child.tag == TAG_HYPERLINK:
             link_id = child.get(f"{{{R_NS}}}id")
             anchor = child.get(f"{{{W_NS}}}anchor")
+            tooltip = child.get(f"{{{W_NS}}}tooltip") or ""
             link_plain: List[str] = []
             link_tagged: List[str] = []
 
             for r in child.findall(TAG_R):
                 r_text = "".join(t.text or "" for t in r.findall(TAG_T))
+                if r.find(TAG_TAB) is not None:
+                    r_text += "\t"
                 if r_text:
                     fmt = _extract_run_formatting(r)
                     link_plain.append(r_text)
@@ -511,12 +514,23 @@ def _parse_paragraph_to_tagged_unit(p: LET._Element) -> Tuple[str, str, List[Dic
             if combined_link_text:
                 plain_chunks.append(combined_link_text)
                 inner = "".join(link_tagged)
+                tip_attr = f' tooltip="{_escape_xml_attr(tooltip)}"' if tooltip else ""
                 if link_id:
-                    tagged_chunks.append(f'<link id="{link_id}">{inner}</link>')
-                    tags_meta.append({"type": "hyperlink", "id": link_id, "text": combined_link_text})
+                    tagged_chunks.append(f'<link id="{link_id}"{tip_attr}>{inner}</link>')
+                    meta_entry: Dict[str, Any] = {
+                        "type": "hyperlink", "id": link_id, "text": combined_link_text,
+                    }
+                    if tooltip:
+                        meta_entry["tooltip"] = tooltip
+                    tags_meta.append(meta_entry)
                 elif anchor:
-                    tagged_chunks.append(f'<link anchor="{anchor}">{inner}</link>')
-                    tags_meta.append({"type": "hyperlink", "anchor": anchor, "text": combined_link_text})
+                    tagged_chunks.append(f'<link anchor="{anchor}"{tip_attr}>{inner}</link>')
+                    meta_entry = {
+                        "type": "hyperlink", "anchor": anchor, "text": combined_link_text,
+                    }
+                    if tooltip:
+                        meta_entry["tooltip"] = tooltip
+                    tags_meta.append(meta_entry)
                 else:
                     tagged_chunks.append(inner)
 
@@ -872,10 +886,21 @@ def _render_tagged_target_to_runs(p: LET._Element, target_text: str,
         if not has_rpr:
             r.remove(rPr)
 
-        t = LET.SubElement(r, TAG_T)
-        t.text = text
-        if text.startswith(" ") or text.endswith(" ") or "\t" in text:
-            t.set(TAG_XML_SPACE, "preserve")
+        if "\t" in text:
+            segments = text.split("\t")
+            for seg_i, seg in enumerate(segments):
+                if seg:
+                    t = LET.SubElement(r, TAG_T)
+                    t.text = seg
+                    if seg.startswith(" ") or seg.endswith(" "):
+                        t.set(TAG_XML_SPACE, "preserve")
+                if seg_i < len(segments) - 1:
+                    LET.SubElement(r, TAG_TAB)
+        else:
+            t = LET.SubElement(r, TAG_T)
+            t.text = text
+            if text.startswith(" ") or text.endswith(" "):
+                t.set(TAG_XML_SPACE, "preserve")
 
     def _process_node(node: ET.Element, current_formats: Set[str], current_parent: LET._Element):
         # Text before children
@@ -893,10 +918,13 @@ def _render_tagged_target_to_runs(p: LET._Element, target_text: str,
                 link_elem = LET.SubElement(current_parent, TAG_HYPERLINK)
                 lid = child.get("id")
                 anchor = child.get("anchor")
+                tooltip = child.get("tooltip")
                 if lid:
                     link_elem.set(f"{{{R_NS}}}id", lid)
                 if anchor:
                     link_elem.set(f"{{{W_NS}}}anchor", anchor)
+                if tooltip:
+                    link_elem.set(f"{{{W_NS}}}tooltip", tooltip)
                 child_parent = link_elem
             elif child.tag == "field":
                 instr = child.get("instr") or "PAGE"
@@ -958,7 +986,13 @@ def _body_paragraph_ordinals(source_bytes: bytes) -> Tuple[List[str], Dict[int, 
     return paragraphs, by_body_index
 
 
-_XML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9_-]*(?:\s[^<>]*)?/?>")
+# Only tag names allowed by validate_target_tags count as explicit markup;
+# ordinary text like ``List<String>`` or ``a < b && c > d`` is escaped as text.
+_ALLOWED_MARKUP_TAG_RE = re.compile(
+    r"</?(?:b|i|u|s|sup|sub|link|field|ref)(?=[\s/>]|$)"
+)
+_TOC_TAB_PAGE_RE = re.compile(r"^(.*?)\t(\S+)\s*$")
+_TOC_TAIL_TAB_RE = re.compile(r"^\t(\S*)\s*$")
 
 
 def _escape_xml_text(text: str) -> str:
@@ -974,6 +1008,43 @@ def _escape_xml_attr(value: str) -> str:
     return _escape_xml_text(value).replace('"', "&quot;")
 
 
+def _link_open_tag(lid: str, anchor: str, tooltip: str = "") -> str:
+    tip_attr = f' tooltip="{_escape_xml_attr(tooltip)}"' if tooltip else ""
+    if lid:
+        return f'<link id="{_escape_xml_attr(lid)}"{tip_attr}>'
+    return f'<link anchor="{_escape_xml_attr(anchor)}"{tip_attr}>'
+
+
+def _find_in_place_link_span(seg: str, orig_text: str) -> Optional[Tuple[int, int]]:
+    """Find ``orig_text`` in ``seg`` with word boundaries for Latin/digit edges.
+
+    Single-character link labels never match in-place (they go to the end marker).
+    """
+    cleaned = orig_text.strip()
+    if len(cleaned) <= 1:
+        return None
+    pattern = re.escape(orig_text)
+    if orig_text[0].isascii() and orig_text[0].isalnum():
+        pattern = r"(?<![A-Za-z0-9])" + pattern
+    if orig_text[-1].isascii() and orig_text[-1].isalnum():
+        pattern = pattern + r"(?![A-Za-z0-9])"
+    flags = re.IGNORECASE if orig_text.isascii() else 0
+    match = re.search(pattern, seg, flags)
+    return (match.start(), match.end()) if match else None
+
+
+def _preserve_toc_tab_and_page(target: str, page_num: str) -> Tuple[str, str]:
+    """Split translated TOC text into (title_body, page_num) without losing tab/page."""
+    if "\t" in target:
+        head, tail = target.rsplit("\t", 1)
+        return head.rstrip(), (tail.strip() or page_num)
+    stripped = target.strip()
+    if page_num:
+        body = re.sub(rf"[ \t]+{re.escape(page_num)}\s*$", "", stripped)
+        return body, page_num
+    return stripped, ""
+
+
 def _reattach_plain_target_markers(
     unit: DocxUnit,
     target: str,
@@ -982,10 +1053,12 @@ def _reattach_plain_target_markers(
     """Re-attach source hyperlinks and footnote references onto a plain-text target.
 
     Ordinary translation pairs come from plain-text extraction and carry no XML
-    tags.  If ``target`` already contains explicit markup tags, return it as-is
-    so strict ``validate_target_tags`` remains enforced.
+    tags.  Only targets containing one of ``validate_target_tags``'s allowed tag
+    names are treated as explicit markup and passed through untouched so strict
+    ``validate_target_tags`` remains enforced; ordinary angle brackets such as
+    ``List<String>`` or ``a < b && c > d`` are escaped as plain text.
     """
-    if not target or _XML_TAG_RE.search(target):
+    if not target or _ALLOWED_MARKUP_TAG_RE.search(target):
         return target
 
     source_links = [
@@ -996,72 +1069,107 @@ def _reattach_plain_target_markers(
         m for m in unit.protected_markers
         if m.get("type") == "footnoteReference" and m.get("id")
     ]
+    source_fields = [
+        m for m in unit.protected_markers
+        if m.get("type") == "fldSimple" and m.get("instr")
+    ]
     if not source_links and not source_refs:
         return _escape_xml_text(target)
 
-    # Whole-paragraph hyperlink (e.g. TOC entry): wrap the entire translation
-    # without appending any untranslated source text.
+    def _append_refs(rendered_text: str) -> str:
+        for marker in source_refs:
+            fn_id = str(marker.get("id") or "")
+            rendered_text += f'<ref type="footnote" id="{_escape_xml_attr(fn_id)}"/>'
+            inferred_placements.append({
+                "instance_id": unit.instance_id,
+                "kind": "footnoteReference",
+                "id": fn_id,
+                "placement": "appended_at_end",
+                "inferred": True,
+            })
+        return rendered_text
+
+    # Whole-paragraph hyperlink (including TOC rows with tab + page number):
+    # wrap the entire translated text without appending any source text.
     if len(source_links) == 1:
         only_link = source_links[0]
-        only_orig = str(only_link.get("text") or "").strip()
-        if only_orig and unit.source_plain.strip() == only_orig:
-            lid = str(only_link.get("id") or "")
-            anchor = str(only_link.get("anchor") or "")
-            open_tag = (
-                f'<link id="{_escape_xml_attr(lid)}">'
-                if lid else f'<link anchor="{_escape_xml_attr(anchor)}">'
-            )
-            rendered = f"{open_tag}{_escape_xml_text(target)}</link>"
+        only_orig = str(only_link.get("text") or "")
+        only_stripped = only_orig.strip()
+        src_plain = unit.source_plain
+        lid = str(only_link.get("id") or "")
+        anchor = str(only_link.get("anchor") or "")
+        orig_tooltip = str(only_link.get("tooltip") or "")
+        open_tag = _link_open_tag(lid, anchor, orig_tooltip)
+
+        # Case A/B: entire paragraph is inside the single hyperlink (with optional \tpage)
+        if only_stripped and src_plain.strip() == only_stripped:
+            toc_inner = _TOC_TAB_PAGE_RE.match(only_orig)
+            if toc_inner:
+                body_text, page_num = _preserve_toc_tab_and_page(target, toc_inner.group(2))
+                inner_xml = f"{_escape_xml_text(body_text)}\t{_escape_xml_text(page_num)}"
+            else:
+                inner_xml = _escape_xml_text(target)
+            rendered = f"{open_tag}{inner_xml}</link>"
             inferred_placements.append({
                 "instance_id": unit.instance_id,
                 "kind": "hyperlink",
                 "id": lid,
                 "anchor": anchor,
-                "text": only_orig,
+                "text": only_stripped,
                 "placement": "whole_paragraph",
-                "inferred": True,
+                "inferred": False,
             })
-            for marker in source_refs:
-                fn_id = str(marker.get("id") or "")
-                rendered += f'<ref type="footnote" id="{_escape_xml_attr(fn_id)}"/>'
+            return _append_refs(rendered)
+
+        # Case C: TOC paragraph where the link holds the title and only "\t<page>" follows
+        if only_stripped and src_plain.startswith(only_orig):
+            tail_match = _TOC_TAIL_TAB_RE.match(src_plain[len(only_orig):])
+            if tail_match:
+                page_num = tail_match.group(1)
+                body_text, kept_page = _preserve_toc_tab_and_page(target, page_num)
+                tail_xml = f"\t{_escape_xml_text(kept_page)}" if kept_page else "\t"
+                if source_fields and not kept_page:
+                    tail_xml += "".join(
+                        f'<field instr="{_escape_xml_attr(str(f.get("instr") or "").strip())}"/>'
+                        for f in source_fields
+                    )
+                rendered = f"{open_tag}{_escape_xml_text(body_text)}</link>{tail_xml}"
                 inferred_placements.append({
                     "instance_id": unit.instance_id,
-                    "kind": "footnoteReference",
-                    "id": fn_id,
-                    "placement": "appended_at_end",
-                    "inferred": True,
+                    "kind": "hyperlink",
+                    "id": lid,
+                    "anchor": anchor,
+                    "text": only_stripped,
+                    "placement": "whole_paragraph",
+                    "inferred": False,
                 })
-            return rendered
+                return _append_refs(rendered)
 
     # Pieces: (is_markup, text)
     pieces: List[Tuple[bool, str]] = [(False, target)]
-    appended_link_count = 0
 
     for item in source_links:
         lid = str(item.get("id") or "")
         anchor = str(item.get("anchor") or "")
         orig_text = str(item.get("text") or "")
-        if lid:
-            open_tag = f'<link id="{_escape_xml_attr(lid)}">'
-        else:
-            open_tag = f'<link anchor="{_escape_xml_attr(anchor)}">'
+        orig_tooltip = str(item.get("tooltip") or "")
 
         matched = False
         if orig_text:
             for idx, (is_markup, seg) in enumerate(pieces):
                 if is_markup:
                     continue
-                pos = seg.find(orig_text)
-                if pos < 0 and orig_text.isascii():
-                    pos = seg.lower().find(orig_text.lower())
-                if pos >= 0:
-                    matched_span = seg[pos:pos + len(orig_text)]
+                span = _find_in_place_link_span(seg, orig_text)
+                if span is not None:
+                    pos, end = span
+                    matched_span = seg[pos:end]
+                    open_tag = _link_open_tag(lid, anchor, orig_tooltip)
                     replacement: List[Tuple[bool, str]] = []
                     if pos > 0:
                         replacement.append((False, seg[:pos]))
                     replacement.append((True, f"{open_tag}{_escape_xml_text(matched_span)}</link>"))
-                    if pos + len(orig_text) < len(seg):
-                        replacement.append((False, seg[pos + len(orig_text):]))
+                    if end < len(seg):
+                        replacement.append((False, seg[end:]))
                     pieces[idx:idx + 1] = replacement
                     matched = True
                     break
@@ -1074,21 +1182,23 @@ def _reattach_plain_target_markers(
                 "anchor": anchor,
                 "text": orig_text,
                 "placement": "matched_text",
-                "inferred": True,
+                "inferred": False,
             })
         else:
-            # Never append untranslated source text into the body; use a minimal
-            # sequentially numbered clickable marker at the end of the paragraph.
-            appended_link_count += 1
-            marker_label = f"[{appended_link_count}]"
-            pieces.append((True, f"{open_tag}{marker_label}</link>"))
+            # Never append untranslated source text into the body; place a clickable
+            # "↗" marker at paragraph end with original link text in w:tooltip
+            # (preserving any pre-existing source tooltip).
+            tooltip = orig_tooltip or orig_text
+            open_tag = _link_open_tag(lid, anchor, tooltip)
+            pieces.append((True, f"{open_tag}↗</link>"))
             inferred_placements.append({
                 "instance_id": unit.instance_id,
                 "kind": "hyperlink",
                 "id": lid,
                 "anchor": anchor,
                 "text": orig_text,
-                "marker": marker_label,
+                "tooltip": tooltip,
+                "marker": "↗",
                 "placement": "appended_at_end",
                 "inferred": True,
             })
@@ -1097,19 +1207,67 @@ def _reattach_plain_target_markers(
         seg if is_markup else _escape_xml_text(seg)
         for is_markup, seg in pieces
     )
+    return _append_refs(rendered)
 
-    for marker in source_refs:
-        fn_id = str(marker.get("id") or "")
-        rendered += f'<ref type="footnote" id="{_escape_xml_attr(fn_id)}"/>'
-        inferred_placements.append({
-            "instance_id": unit.instance_id,
-            "kind": "footnoteReference",
-            "id": fn_id,
-            "placement": "appended_at_end",
-            "inferred": True,
-        })
 
-    return rendered
+def inferred_placement_note(report: Dict[str, Any]) -> str:
+    """Plain-Chinese delivery note for links/footnotes whose position was inferred."""
+    placements = report.get("inferred_placements") or []
+    inferred_links = sum(
+        1 for item in placements
+        if item.get("kind") == "hyperlink" and item.get("placement") == "appended_at_end"
+    )
+    inferred_footnotes = sum(
+        1 for item in placements if item.get("kind") == "footnoteReference"
+    )
+    if not inferred_links and not inferred_footnotes:
+        return ""
+    return (
+        f"原格式 DOCX：有 {inferred_links} 处链接、{inferred_footnotes} 处脚注的位置是推定的，请核对"
+        "（详见 original_format_report.json 的 inferred_placements）。"
+    )
+
+
+def failure_ui_note(exc: Exception) -> str:
+    """Plain-Chinese UI failure notice without exposing Python exception class names."""
+    if isinstance(exc, TrackChangesPendingError):
+        return "原格式 DOCX 没有生成：源文档包含未接受的修订，请先在 Word 中接受修订后再导出（未用重建文档代替）。"
+    if isinstance(exc, TagQAError):
+        return "原格式 DOCX 没有生成：译文中的格式标签不完整或与原文不匹配，请检查标记后重试（未用重建文档代替）。"
+    if isinstance(exc, InvalidAnchorError):
+        return "原格式 DOCX 没有生成：译文段落结构与原文档无法一一对应，无法按原格式写回（未用重建文档代替）。"
+    if isinstance(exc, (zipfile.BadZipFile, ValueError)):
+        return "原格式 DOCX 没有生成：原始 DOCX 文件损坏或无法读取，请重新导入源文件（未用重建文档代替）。"
+    return "原格式 DOCX 没有生成：回写过程出现异常，请查看技术附件中的交付清单了解详情（未用重建文档代替）。"
+
+
+def append_delivery_assets(
+    bundle: Dict[str, bytes],
+    skipped_assets: Dict[str, str],
+    renderer_notes: List[Any],
+    state: Dict[str, Any],
+    source: bytes,
+    notes_fn,
+) -> None:
+    """Attach original_format.docx or skip cleanly without aborting other formats."""
+    import json
+
+    try:
+        docx_bytes, docx_report = build_roundtrip_docx(state, source)
+    except Exception as exc:  # noqa: BLE001 - never abort other delivery formats
+        skipped_assets["original_format.docx"] = (
+            f"原格式 DOCX 回写失败，未用重建文档代替：{type(exc).__name__}: {exc}"
+        )
+        renderer_notes.append(failure_ui_note(exc))
+        return
+    bundle["original_format.docx"] = docx_bytes.getvalue()
+    bundle["original_format_report.json"] = (
+        json.dumps(docx_report, ensure_ascii=False, indent=2) + "\n"
+    ).encode("utf-8")
+    renderer_notes.extend(notes_fn(docx_report))
+    inferred_note = inferred_placement_note(docx_report)
+    if inferred_note:
+        renderer_notes.append(inferred_note)
 
 
 def _assign_targets_by_identity(state: Dict[str, Any], source_bytes: bytes,
