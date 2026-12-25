@@ -958,6 +958,7 @@
   "启动中": "Startet",
   "启动时在后台向 GitHub 查询一次新版本；关闭后仍可在「关于」里手动检查。隐私模式下不会联网。": "Fragt beim Start einmal im Hintergrund GitHub ab. Ausgeschaltet entfällt die automatische Prüfung; die manuelle Prüfung unter „Über“ bleibt. Der Datenschutzmodus geht nie online.",
   "启动时检查更新": "Beim Start nach Updates suchen",
+  "告警统计：{v0} 条（阻断 {v1} · 建议 {v2} · 参考 {v3}）": "Warnungen: {v0} (blockierend {v1} · Vorschläge {v2} · Hinweise {v3})",
   "和术语库不一致": "Weicht vom Glossar ab",
   "和翻译一样": "Wie bei der Übersetzung",
   "和项目「{v0}」术语库里的译名不一致，已放进待确认，没有覆盖": "Weicht von der Übersetzung im Glossar von „{v0}“ ab; zur Bestätigung abgelegt, nichts überschrieben",

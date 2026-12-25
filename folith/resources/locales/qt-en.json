@@ -956,6 +956,7 @@
   "启动中": "Starting",
   "启动时在后台向 GitHub 查询一次新版本；关闭后仍可在「关于」里手动检查。隐私模式下不会联网。": "Checks GitHub once in the background at launch. Turn it off to stop the automatic check; manual checks in About still work. Privacy Mode never goes online.",
   "启动时检查更新": "Check for updates on launch",
+  "告警统计：{v0} 条（阻断 {v1} · 建议 {v2} · 参考 {v3}）": "Warnings: {v0} (blocking {v1} · suggested {v2} · info {v3})",
   "和术语库不一致": "Differs from glossary",
   "和翻译一样": "Same as translation",
   "和项目「{v0}」术语库里的译名不一致，已放进待确认，没有覆盖": "Differs from the translation in the glossary of “{v0}”; put in the to-confirm list, nothing overwritten",

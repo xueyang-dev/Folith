@@ -218,9 +218,10 @@ def _sidebar(panel) -> QFrame:
     foot.setSpacing(theme_module.SPACE["xxs"])
     panel.headline = _status_line("reviewHeadline")
     panel.detail = _status_line("reviewCoverage")
+    panel.findings_summary = _status_line("reviewFindingsSummary")
     panel.risk_hint = _status_line("reviewCoverage")
     panel.risk_hint.setVisible(False)
-    for label in (panel.headline, panel.detail, panel.risk_hint):
+    for label in (panel.headline, panel.detail, panel.findings_summary, panel.risk_hint):
         foot.addWidget(label)
     return area
 
