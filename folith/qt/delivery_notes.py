@@ -79,6 +79,14 @@ def _render_record(record: Dict[str, Any]) -> str:
         return i18n.tr(
             "原格式 DOCX：{v0}未处理"
             "（详见 original_format_report.json 的 rejected）。", v0=label)
+    if code == _notes.EPUB_INFERRED_LINKS:
+        count = int(params.get("count") or 0)
+        if count <= 0:
+            return ""
+        return i18n.tr(
+            "EPUB：有 {v0} 处正文链接的位置是推定的，已放在段末，请核对。",
+            v0=count,
+        )
     if code == _notes.MARKDOWN_EXPORT_FALLBACK:
         parts: List[str] = []
         dropped_styles = int(params.get("dropped_styles") or 0)

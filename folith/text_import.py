@@ -425,6 +425,7 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             )
             inline_frame = {
                 "href": str(node.get("href")).strip(),
+                "title": str(node.get("title") or "").strip(),
                 "text": [],
                 "anchor_ids": anchor_ids,
                 "epub_types": element_epub_types(node) if element_epub_types else set(),

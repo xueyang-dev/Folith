@@ -320,23 +320,121 @@ def test_epub_identity_reimport_keeps_code_block_out_of_translatable_paragraphs(
     assert [b["kind"] for b in re_rep.get("verbatim_blocks") or []] == ["code"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "folith/epub.py:749-765 (_paragraph_href) and 2063-2077 only preserve "
-        "whole-paragraph TOC links and footnote noterefs; inline external and "
-        "internal <a href=...> links inside prose paragraphs are dropped."
-    ),
-)
 def test_epub_identity_preserves_inline_hyperlinks():
     source = _synthetic_epub()
     state = _identity_state("book.epub", source)
-    out_bytes, _report = build_translation_epub(state, source)
+    out_bytes, report = build_translation_epub(state, source)
     with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
         ch1 = ET.fromstring(zf.read("EPUB/chapter-0001.xhtml"))
     hrefs = {str(a.get("href") or "") for a in ch1.iter(f"{XHTML}a")}
     assert "https://example.com/guide" in hrefs
     assert any(h.startswith("chapter-0002.xhtml#") for h in hrefs)
+    assert report["inline_link_in_place_count"] == 2
+    assert report["inline_link_inferred_count"] == 0
+    assert report["unmapped_link_count"] == 0
+
+
+def test_epub_translated_inline_hyperlinks_use_end_arrow_without_leaking_source_text():
+    import re
+    from epub_export_test import synthetic_epub
+    from folith import delivery_notes
+    from folith.qt import delivery_notes as qt_delivery_notes
+    from folith.qt import i18n
+
+    source = _synthetic_epub()
+    state = _identity_state("book.epub", source)
+    # Translate the body paragraph containing external + cross-chapter + footnote links
+    # into Chinese so neither "the guide" nor "Chapter Two" appears verbatim.
+    for pair in state["pairs"]:
+        if "Visit the guide" in pair["source"]:
+            pair["target"] = "请访问指南并查看第二章。"
+        elif pair["source"] == "Chapter Two":
+            pair["target"] = "第二章"
+
+    out_bytes, report = build_translation_epub(state, source)
+    with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
+        ch1 = ET.fromstring(zf.read("EPUB/chapter-0001.xhtml"))
+        ch2 = ET.fromstring(zf.read("EPUB/chapter-0002.xhtml"))
+    body_p = next(p for p in ch1.iter(f"{XHTML}p") if "请访问指南并查看第二章。" in "".join(p.itertext()))
+    full_text = "".join(body_p.itertext())
+    assert "the guide" not in full_text
+    assert "Chapter Two" not in full_text
+
+    appended_links = [
+        a for a in body_p.iter(f"{XHTML}a")
+        if "inline-link-appended" in str(a.get("class") or "").split()
+    ]
+    assert len(appended_links) == 2
+    assert [a.text for a in appended_links] == ["↗", "↗"]
+    assert appended_links[0].get("href") == "https://example.com/guide"
+    assert appended_links[0].get("title") == "the guide"
+    assert str(appended_links[1].get("href") or "").startswith("chapter-0002.xhtml#unit-")
+    assert appended_links[1].get("title") == "Chapter Two"
+    target_id = str(appended_links[1].get("href")).split("#", 1)[1]
+    assert any(el.get("id") == target_id for el in ch2.iter())
+
+    assert report["inline_link_count"] == 2
+    assert report["inline_link_in_place_count"] == 0
+    assert report["inline_link_inferred_count"] == 2
+    assert len(report["inline_links_inferred"]) == 2
+    assert report["inline_links_inferred"][0]["placement"] == "paragraph_end_inferred"
+
+    # Whole-paragraph external link wraps the whole translated paragraph without ↗,
+    # while single-char / non-word-boundary Latin matches fall back to ↗.
+    edge_source = synthetic_epub(
+        [{
+            "href": "ch1.xhtml",
+            "body": (
+                '<p><a href="https://example.com/home">Homepage</a></p>'
+                '<p>See <a href="https://example.com/a">a</a> and '
+                '<a href="https://example.com/g">guide</a> here.</p>'
+            ),
+        }],
+        title="Link Edge Cases",
+    )
+    edge_state = _identity_state("edge.epub", edge_source)
+    edge_state["pairs"][0]["target"] = "主页"
+    edge_state["pairs"][1]["target"] = "See alpha and guidelines here."
+    edge_bytes, edge_rep = build_translation_epub(edge_state, edge_source)
+    with zipfile.ZipFile(io.BytesIO(edge_bytes)) as zf:
+        ech1 = ET.fromstring(zf.read("EPUB/chapter-0001.xhtml"))
+    paras = list(ech1.iter(f"{XHTML}p"))
+    p0_links = list(paras[0].iter(f"{XHTML}a"))
+    assert len(p0_links) == 1
+    assert p0_links[0].get("href") == "https://example.com/home"
+    assert "".join(p0_links[0].itertext()) == "主页"
+    assert "Homepage" not in "".join(paras[0].itertext())
+    p1_appended = [
+        a for a in paras[1].iter(f"{XHTML}a")
+        if "inline-link-appended" in str(a.get("class") or "").split()
+    ]
+    assert [a.get("href") for a in p1_appended] == [
+        "https://example.com/a",
+        "https://example.com/g",
+    ]
+    assert edge_rep["inline_link_inferred_count"] == 2
+
+    # Structured delivery note localized across all 7 languages (including i18n.tr_dynamic).
+    note = delivery_notes.note(delivery_notes.EPUB_INFERRED_LINKS, count=2)
+    prev_lang = i18n.language()
+    try:
+        i18n.set_language("zh-CN")
+        assert qt_delivery_notes.render_notes([note]) == [
+            "EPUB：有 2 处正文链接的位置是推定的，已放在段末，请核对。"
+        ]
+        cjk_re = re.compile(r"[\u4e00-\u9fff]")
+        for loc in ("en", "es", "ru", "ar", "fr", "de"):
+            i18n.set_language(loc)
+            rendered = qt_delivery_notes.render_notes([note])
+            assert len(rendered) == 1
+            assert not cjk_re.search(rendered[0]), f"CJK leaked in {loc}: {rendered[0]!r}"
+            assert "2" in rendered[0]
+            dyn = i18n.tr_dynamic(
+                "EPUB：有 {v0} 处正文链接的位置是推定的，已放在段末，请核对。"
+            )
+            assert not cjk_re.search(dyn), f"tr_dynamic CJK leaked in {loc}: {dyn!r}"
+    finally:
+        i18n.set_language(prev_lang)
 
 
 def test_epub_identity_preserves_image_alt_and_image_code_order():

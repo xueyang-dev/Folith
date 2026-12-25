@@ -41,6 +41,7 @@
   "DOCX 转 PDF 页面预检": "DOCX-to-PDF page pre-check",
   "EPUB 电子书": "EPUB e-book",
   "EPUB 电子书（translation.epub）": "EPUB book (translation.epub)",
+  "EPUB：有 {v0} 处正文链接的位置是推定的，已放在段末，请核对。": "EPUB: {v0} inline body link(s) had inferred placement and were placed at paragraph end; please verify.",
   "Folith {v0} 有哪些新变化": "What's new in Folith {v0}",
   "Folith — 术语与翻译记忆": "Folith — Terms and translation memory",
   "Folith 已在运行": "Folith is already running",

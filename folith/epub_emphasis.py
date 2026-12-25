@@ -497,6 +497,41 @@ def valid_pair_spans(pair: dict, target_text: str) -> tuple[list[dict], str | No
     return [], None
 
 
+def _find_inline_link_span(
+    text: str,
+    link_text: str,
+    occupied: list[tuple[int, int]],
+) -> tuple[int, int] | None:
+    """Return the unique non-overlapping match of *link_text* in *text*, or None.
+
+    Enforces ASCII alphanumeric word boundaries (treating adjacent occupied
+    footnote/link spans as valid boundaries) and refuses single-character
+    matches so prose characters are never mis-linked.
+    """
+    needle = str(link_text or "").strip()
+    if len(needle) <= 1:
+        return None
+    need_left = needle[0].isascii() and needle[0].isalnum()
+    need_right = needle[-1].isascii() and needle[-1].isalnum()
+    occupied_starts = {os_ for os_, _oe in occupied}
+    occupied_ends = {oe_ for _os, oe_ in occupied}
+    matches: list[tuple[int, int]] = []
+    for m in re.finditer(re.escape(needle), text):
+        s, e = m.span()
+        if any(not (e <= os_ or s >= oe_) for os_, oe_ in occupied):
+            continue
+        if need_left and s > 0 and s not in occupied_ends:
+            prev_ch = text[s - 1]
+            if prev_ch.isascii() and prev_ch.isalnum():
+                continue
+        if need_right and e < len(text) and e not in occupied_starts:
+            next_ch = text[e]
+            if next_ch.isascii() and next_ch.isalnum():
+                continue
+        matches.append((s, e))
+    return matches[0] if len(matches) == 1 else None
+
+
 def render_inline_markup(
     shown: str,
     *,
@@ -505,8 +540,10 @@ def render_inline_markup(
     backlinks: Sequence[dict],
     markup_fn,
     stats_out: dict | None = None,
+    inline_links: Sequence[dict] = (),
+    inline_link_stats: dict | None = None,
 ) -> str:
-    """Render *shown* with both inline emphasis tags and footnote links as valid XHTML."""
+    """Render *shown* with inline emphasis, inline hyperlinks, and footnote links as valid XHTML."""
     from .epub_footnotes import _BACKLINK_GLYPHS, _BARE_ALNUM_RE, _find_backlink_span, _find_noteref_span
     from html import escape
 
@@ -564,6 +601,39 @@ def render_inline_markup(
             prepends.append(tag + " ")
         else:
             appends.append(" " + tag)
+
+    inline_in_place = 0
+    inline_inferred = 0
+    for il in inline_links or ():
+        href_raw = str(il.get("href") or "").strip()
+        if not href_raw:
+            continue
+        href = escape(href_raw, quote=True)
+        link_text = str(il.get("text") or "").strip()
+        raw_title = str(il.get("title") or "").strip()
+        span = _find_inline_link_span(shown, link_text, occupied)
+        if span is not None:
+            title_attr = f' title="{escape(raw_title, quote=True)}"' if raw_title else ""
+            tag = f'<a href="{href}"{title_attr}>{markup_fn(shown[span[0]:span[1]])}</a>'
+            occupied.append(span)
+            replacements.append((span[0], span[1], tag))
+            inline_in_place += 1
+        else:
+            tooltip = raw_title or link_text
+            title_attr = f' title="{escape(tooltip, quote=True)}"' if tooltip else ""
+            tag = f'<a class="inline-link-appended" href="{href}"{title_attr}>↗</a>'
+            appends.append(tag)
+            inline_inferred += 1
+            if inline_link_stats is not None:
+                details = inline_link_stats.setdefault("inferred_details", [])
+                details.append({
+                    "href": href_raw,
+                    "original_text": link_text,
+                    "placement": "paragraph_end_inferred",
+                })
+    if inline_link_stats is not None:
+        inline_link_stats["in_place"] = int(inline_link_stats.get("in_place") or 0) + inline_in_place
+        inline_link_stats["inferred"] = int(inline_link_stats.get("inferred") or 0) + inline_inferred
 
     replacements.sort(key=lambda item: item[0])
 

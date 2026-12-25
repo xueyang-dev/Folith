@@ -11732,7 +11732,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             if config["deliver_epub"] or config["deliver_bilingual_epub"]:
                 from folith.engine.document_export import append_epub_delivery_assets
                 append_epub_delivery_assets(
-                    bundle, skipped_assets, config, state, source, job_id=job_id)
+                    bundle, skipped_assets, config, state, source, job_id=job_id, renderer_notes=renderer_notes)
             if config["deliver_markdown"]:
                 _markdown_export.append_delivery_assets(bundle, skipped_assets, config, state, source, renderer_notes)
             if config["enable_annotate"]:

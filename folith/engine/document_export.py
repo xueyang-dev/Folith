@@ -857,9 +857,11 @@ def append_epub_delivery_assets(
     source: bytes | None,
     *,
     job_id: str = "",
+    renderer_notes: list | None = None,
 ) -> None:
     """Append requested plain and/or experimental bilingual EPUB outputs to a delivery bundle."""
     import json
+    from folith import delivery_notes as _delivery_notes
     from folith.epub import (
         EpubExportError,
         build_bilingual_epub,
@@ -870,6 +872,7 @@ def append_epub_delivery_assets(
         ("deliver_epub", "translation.epub", "epub_export_report.json", build_translation_epub),
         ("deliver_bilingual_epub", "bilingual.epub", "bilingual_epub_export_report.json", build_bilingual_epub),
     )
+    reported_inferred = False
     for flag, epub_name, report_name, builder in targets:
         if not config.get(flag):
             continue
@@ -885,3 +888,10 @@ def append_epub_delivery_assets(
             bundle[report_name] = (
                 json.dumps(epub_report, ensure_ascii=False, indent=2) + "\n"
             ).encode("utf-8")
+            inferred = int(epub_report.get("inline_link_inferred_count") or 0)
+            if renderer_notes is not None and inferred > 0 and not reported_inferred:
+                renderer_notes.append(_delivery_notes.note(
+                    _delivery_notes.EPUB_INFERRED_LINKS,
+                    count=inferred,
+                ))
+                reported_inferred = True

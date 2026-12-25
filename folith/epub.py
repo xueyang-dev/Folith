@@ -776,6 +776,18 @@ def _paragraph_hrefs(owners: set) -> set:
     return hrefs
 
 
+_SAFE_EXTERNAL_SCHEMES = frozenset({"http", "https", "mailto"})
+
+
+def _is_safe_external_href(href: str) -> bool:
+    """Return True for safe external link schemes (http, https, mailto)."""
+    try:
+        parts = urlsplit(str(href or "").strip())
+    except ValueError:
+        return False
+    return parts.scheme.lower() in _SAFE_EXTERNAL_SCHEMES
+
+
 def _epub_link_destination(path: str, href: str, documents: dict) -> int | None:
     try:
         parts = urlsplit(href)
@@ -1048,10 +1060,50 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
             explicit_footnote_refs, paragraph_links, hidden_paragraphs,
         )
     )
-    if handled_footnote_hrefs and unmapped_links:
+    inline_links_by_ref: dict[int, list[dict]] = {}
+    handled_inline_hrefs: dict[int, set[str]] = {}
+    for raw in raw_inline_links:
+        if raw.get("hidden"):
+            continue
+        ref = int(raw["paragraph"])
+        if ref in hidden_paragraphs:
+            continue
+        href = str(raw.get("href") or "").strip()
+        if not href:
+            continue
+        if href in (handled_footnote_hrefs.get(ref) or ()):
+            continue
+        if ref in paragraph_links and ref not in noterefs_by_ref and ref not in backlinks_by_ref:
+            continue
+        if _is_safe_external_href(href):
+            inline_links_by_ref.setdefault(ref, []).append({
+                "kind": "external",
+                "href": href,
+                "text": str(raw.get("text") or "").strip(),
+                "title": str(raw.get("title") or "").strip(),
+                "raw_href": href,
+            })
+            handled_inline_hrefs.setdefault(ref, set()).add(href)
+            continue
+        destination = _epub_link_destination(raw["path"], href, documents)
+        if destination is not None and destination not in hidden_paragraphs:
+            inline_links_by_ref.setdefault(ref, []).append({
+                "kind": "internal",
+                "target_ref": destination,
+                "text": str(raw.get("text") or "").strip(),
+                "title": str(raw.get("title") or "").strip(),
+                "raw_href": href,
+            })
+            handled_inline_hrefs.setdefault(ref, set()).add(href)
+
+    handled_all_hrefs: dict[int, set[str]] = {}
+    for mapping in (handled_footnote_hrefs, handled_inline_hrefs):
+        for p_ref, href_set in mapping.items():
+            handled_all_hrefs.setdefault(p_ref, set()).update(href_set)
+    if handled_all_hrefs and unmapped_links:
         filtered_unmapped: list[dict] = []
         for item in unmapped_links:
-            handled = handled_footnote_hrefs.get(item.get("paragraph"))
+            handled = handled_all_hrefs.get(item.get("paragraph"))
             if not handled:
                 filtered_unmapped.append(item)
                 continue
@@ -1085,18 +1137,22 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
                 entry["backlinks"] = backlinks_by_ref[index]
             if index in source_inline_styles:
                 entry["source_inline_styles"] = source_inline_styles[index]
+            if index in inline_links_by_ref:
+                entry["inline_links"] = inline_links_by_ref[index]
             if index in paragraph_links and index not in noterefs_by_ref and index not in backlinks_by_ref:
                 path, href = paragraph_links[index]
                 destination = _epub_link_destination(path, href, documents)
-                if destination is None:
+                if destination is not None:
+                    entry["href_ref"] = destination
+                elif _is_safe_external_href(href):
+                    entry["external_href"] = href
+                else:
                     parts = urlsplit(href)
                     unmapped_links.append({
                         "paragraph": index, "hrefs": [href],
                         "reason": "external" if parts.scheme or parts.netloc
                         else "missing_anchor",
                     })
-                else:
-                    entry["href_ref"] = destination
             nodes.append(entry)
     stats["heading_count"] = len(heading_levels)
     stats["document_count"] = len(document_starts)
@@ -1750,7 +1806,7 @@ _BASE_EPUB_CSS = (
     '.cover img { max-height: 95vh; object-fit: contain; } '
     'aside.footnote { font-size: 0.92em; margin: 0.7em 0; padding-inline-start: 0.8em; '
     'border-inline-start: 2px solid #ccc; } '
-    '.noteref, .footnote-backlink { text-decoration: none; }'
+    '.noteref, .footnote-backlink, .inline-link-appended { text-decoration: none; }'
 )
 
 _BILINGUAL_EPUB_CSS = (
@@ -1905,6 +1961,8 @@ def _build_epub(
     from .epub_emphasis import render_inline_markup
 
     node_by_ref = {node["ref"]: node for node in nodes if node["kind"] == "text"}
+    group_external_links: dict[int, str] = {}
+    group_inline_links: dict[int, list[dict]] = {}
     footnote_groups: set[int] = set()
     group_noterefs: dict[int, list[dict]] = {}
     group_backlinks: dict[int, list[dict]] = {}
@@ -1913,8 +1971,44 @@ def _build_epub(
         if index not in emitting:
             continue
         visible = [ref for ref in group["refs"] if ref not in hidden_refs]
+        ext_hrefs = {
+            node_by_ref.get(ref, {}).get("external_href")
+            for ref in visible
+            if node_by_ref.get(ref, {}).get("external_href")
+        }
+        if len(ext_hrefs) == 1 and len(visible) == sum(
+            1 for ref in visible if node_by_ref.get(ref, {}).get("external_href")
+        ):
+            group_external_links[index] = next(iter(ext_hrefs))
         if any(node_by_ref.get(ref, {}).get("is_footnote") for ref in visible):
             footnote_groups.add(index)
+        for ref in visible:
+            node = node_by_ref.get(ref) or {}
+            for il in node.get("inline_links") or ():
+                if il["kind"] == "external":
+                    group_inline_links.setdefault(index, []).append({
+                        "href": il["href"],
+                        "text": il.get("text") or "",
+                        "title": il.get("title") or "",
+                        "kind": "external",
+                    })
+                else:
+                    dest_ref = il["target_ref"]
+                    if dest_ref in hidden_refs:
+                        continue
+                    dests = [c for c in groups_by_ref.get(dest_ref, []) if c in emitting]
+                    if dests:
+                        group_inline_links.setdefault(index, []).append({
+                            "href": f"epub-unit:{dests[0]}",
+                            "text": il.get("text") or "",
+                            "title": il.get("title") or "",
+                            "kind": "internal",
+                        })
+                    else:
+                        unmapped_target_links.append({
+                            "paragraph": ref, "href_ref": dest_ref,
+                            "reason": "inline_link_target_not_exported",
+                        })
         for ref in visible:
             node = node_by_ref.get(ref) or {}
             for nr in node.get("noterefs") or ():
@@ -1973,6 +2067,7 @@ def _build_epub(
     emphasis_fallback_count = 0
     emphasis_fallbacks: list[dict] = []
     footnote_render_stats: dict = {"appended_noterefs": 0}
+    inline_link_render_stats: dict = {"in_place": 0, "inferred": 0, "inferred_details": []}
     mixed_unsplittable = 0
     emitted = {index for index, group in enumerate(groups) if hidden_refs.issuperset(group["refs"])}
     chinese_target = str(language).lower().startswith("zh")
@@ -2086,9 +2181,10 @@ def _build_epub(
                     })
                 nr_list = group_noterefs.get(index) or []
                 bl_list = group_backlinks.get(index) or []
+                il_list = group_inline_links.get(index) or []
                 for nr in nr_list:
                     anchor_locations[nr["anchor_id"]] = f"{chapter_file}#{nr['anchor_id']}"
-                if nr_list or bl_list or group_emphasis:
+                if nr_list or bl_list or group_emphasis or il_list:
                     markup = render_inline_markup(
                         shown,
                         emphasis_spans=group_emphasis,
@@ -2096,13 +2192,19 @@ def _build_epub(
                         backlinks=bl_list,
                         markup_fn=_markup,
                         stats_out=footnote_render_stats,
+                        inline_links=il_list,
+                        inline_link_stats=inline_link_render_stats,
                     )
-                    if index in group_links and not nr_list and not bl_list:
+                    if index in group_links and not nr_list and not bl_list and not il_list:
                         markup = f'<a href="epub-unit:{group_links[index]}">{markup}</a>'
+                    elif index in group_external_links and not nr_list and not bl_list and not il_list:
+                        markup = f'<a href="{escape(group_external_links[index], quote=True)}">{markup}</a>'
                 else:
                     markup = _markup(shown)
                     if index in group_links:
                         markup = f'<a href="epub-unit:{group_links[index]}">{markup}</a>'
+                    elif index in group_external_links:
+                        markup = f'<a href="{escape(group_external_links[index], quote=True)}">{markup}</a>'
                 is_footnote_unit = (index in footnote_groups) and not heading
                 if bilingual:
                     source_text = _visible_group_source(groups[index], hidden_refs)
@@ -2193,6 +2295,12 @@ def _build_epub(
         return body
 
     chapters = [(label, _resolve_epub_hrefs(body)) for label, body in chapters]
+    for detail in inline_link_render_stats.get("inferred_details") or ():
+        raw_h = str(detail.get("href") or "")
+        if raw_h.startswith("epub-unit:"):
+            uid = int(raw_h.split(":", 1)[1])
+            if uid in unit_locations:
+                detail["href"] = unit_locations[uid]
     warnings = list(dict.fromkeys(warnings))
     if caption_count:
         warnings.append(f"{caption_count} 条 PDF 图注保留原文；图片内部文字保持原样。")
@@ -2214,6 +2322,11 @@ def _build_epub(
     if appended_noterefs:
         warnings.append(
             f"{appended_noterefs} 处脚注标号无法在译文原位唯一确认，已安全追加至对应段尾（正文数字未改动）。")
+    inline_link_in_place = int(inline_link_render_stats.get("in_place") or 0)
+    inline_link_inferred = int(inline_link_render_stats.get("inferred") or 0)
+    if inline_link_inferred:
+        warnings.append(
+            f"有 {inline_link_inferred} 处正文链接的位置是推定的，已放在段末「↗」，请核对（详见导出报告的 inline_links_inferred）。")
     if bilingual:
         warnings.append("双语对照 EPUB 为实验性导出（原文段在上、译文段在下交替排版），尚未经实机阅读器验收。")
     body_image_count = sum(node["kind"] == "image" for node in nodes)
@@ -2233,6 +2346,10 @@ def _build_epub(
               "footnote_ref_count": sum(len(items) for items in group_noterefs.values()),
               "footnote_ref_appended_count": appended_noterefs,
               "footnote_backlink_count": sum(len(items) for items in group_backlinks.values()),
+              "inline_link_count": inline_link_in_place + inline_link_inferred,
+              "inline_link_in_place_count": inline_link_in_place,
+              "inline_link_inferred_count": inline_link_inferred,
+              "inline_links_inferred": list(inline_link_render_stats.get("inferred_details") or [])[:20],
               "inline_emphasis_source_count": emphasis_source_count,
               "inline_emphasis_preserved_count": emphasis_preserved_count,
               "inline_emphasis_fallback_count": emphasis_fallback_count,
