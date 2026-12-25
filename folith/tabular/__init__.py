@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import List
 
-from . import csv_tsv, json_kv, po_file, rpy_file, xlsx
+from . import csv_tsv, json_kv, po_file, rpy_file, xlsx, yaml_kv
 from .common import (
     EditConflictError,
     EditSpec,
@@ -22,11 +22,11 @@ from .common import (
     encode_strict,
 )
 
-SUPPORTED_TABULAR_FORMATS = ("csv", "tsv", "json", "po", "rpy", "xlsx")
+SUPPORTED_TABULAR_FORMATS = ("csv", "tsv", "json", "po", "rpy", "xlsx", "yaml", "yml")
 
 
 def read(fmt: str, data: bytes) -> List[Entry]:
-    """Dispatch ``read(data)`` by format code (``csv``, ``tsv``, ``json``, ``po``, ``rpy``, ``xlsx``)."""
+    """Dispatch ``read(data)`` by format code."""
     kind = str(fmt or "").strip().lower().lstrip(".")
     if kind == "csv":
         return csv_tsv.read_csv(data)
@@ -40,6 +40,8 @@ def read(fmt: str, data: bytes) -> List[Entry]:
         return rpy_file.read(data)
     if kind == "xlsx":
         return xlsx.read(data)
+    if kind in ("yaml", "yml"):
+        return yaml_kv.read(data)
     raise TabularError(f"Unsupported tabular format: {fmt!r}")
 
 
@@ -58,6 +60,8 @@ def write(fmt: str, data: bytes, edits: EditSpec) -> bytes:
         return rpy_file.write(data, edits)
     if kind == "xlsx":
         return xlsx.write(data, edits)
+    if kind in ("yaml", "yml"):
+        return yaml_kv.write(data, edits)
     raise TabularError(f"Unsupported tabular format: {fmt!r}")
 
 
@@ -78,4 +82,5 @@ __all__ = [
     "rpy_file",
     "write",
     "xlsx",
+    "yaml_kv",
 ]
