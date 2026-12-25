@@ -70,6 +70,14 @@ def is_tabular_state(state: Any) -> bool:
     return False
 
 
+def is_tabular_locked_pair(pair: Any) -> bool:
+    """Return True ONLY for tabular locked rows (never XLIFF/SDLXLIFF readonly rows)."""
+    return (
+        isinstance(pair, Mapping)
+        and str(pair.get("target_provenance") or "") == "tabular_locked"
+    )
+
+
 def extract_tabular_source(
     filename: str,
     file_bytes: bytes,
@@ -78,10 +86,11 @@ def extract_tabular_source(
     retranslate_existing: bool = False,
 ) -> Tuple[List[str], List[Dict[str, Any]], Dict[str, Any]]:
     """Extract raw verbatim units from a tabular/KV file without splitting or cleaning."""
+    normalized_mapping = _normalize_mapping_for_open(mapping)
     opened = document.open_document(
         filename,
         file_bytes,
-        mapping=mapping,
+        mapping=normalized_mapping,
         retranslate_existing=retranslate_existing,
     )
     if opened.get("needs_mapping"):
@@ -181,6 +190,10 @@ def apply_extraction_to_state(
     existing = state.get("tabular") if isinstance(state.get("tabular"), Mapping) else None
     tab = build_tabular_state(extraction_report, existing_tabular=existing)
     state["tabular"] = tab
+    # Keep unit_ids and mapping only in state["tabular"] to avoid duplicating them in state.json
+    if isinstance(state.get("extraction_report"), dict):
+        state["extraction_report"].pop("tabular_unit_ids", None)
+        state["extraction_report"].pop("tabular_mapping", None)
     if save_cb is not None:
         save_cb()
     if extraction_report.get("tabular_needs_mapping"):
@@ -203,13 +216,6 @@ def tabular_atomic_segmentation(paragraphs: Sequence[Any]) -> Tuple[List[str], D
             "start": idx,
             "end": idx + 1,
             "separators": [],
-            "gate": {
-                "status": "passed",
-                "reason": "tabular_atomic",
-                "characters_exact": True,
-                "whitespace_exact": True,
-                "separators_recorded": True,
-            },
         }
         for idx in range(len(segments))
     ]
@@ -584,6 +590,7 @@ __all__ = [
     "check_tabular_alignment",
     "extract_tabular_source",
     "is_tabular_filename",
+    "is_tabular_locked_pair",
     "is_tabular_state",
     "recompute_units",
     "tabular_atomic_segmentation",

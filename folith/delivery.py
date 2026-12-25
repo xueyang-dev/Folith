@@ -268,7 +268,8 @@ def is_missing_translation_finding(state: Dict[str, Any], finding: Dict[str, Any
     if index is None or not 0 <= index < len(pairs):
         return False
     pair = pairs[index]
-    if isinstance(pair, dict) and pair.get("readonly"):
+    from folith.tabular.pipeline import is_tabular_locked_pair  # noqa: PLC0415
+    if is_tabular_locked_pair(pair):
         return False
     return isinstance(pair, dict) and not str(pair.get("target") or "").strip()
 
@@ -293,7 +294,8 @@ def is_untranslated_target_blocker(state: Dict[str, Any], blocker: Any) -> bool:
     if index is None or not 0 <= index < len(pairs):
         return False
     pair = pairs[index]
-    return (isinstance(pair, dict) and not pair.get("excluded") and not pair.get("readonly")
+    from folith.tabular.pipeline import is_tabular_locked_pair  # noqa: PLC0415
+    return (isinstance(pair, dict) and not pair.get("excluded") and not is_tabular_locked_pair(pair)
             and str(pair.get("source") or "").strip()
             and not str(pair.get("target") or "").strip())
 
@@ -362,8 +364,9 @@ def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     # the old delivery-notice path).  One projection source, so every surface
     # (delivery gate, CLI blocking_count, review queue) sees the same blocker.
     if translation_finished:
+        from folith.tabular.pipeline import is_tabular_locked_pair  # noqa: PLC0415
         for index, pair in enumerate(state.get("pairs") or []):
-            if not isinstance(pair, dict) or pair.get("excluded") or pair.get("readonly"):
+            if not isinstance(pair, dict) or pair.get("excluded") or is_tabular_locked_pair(pair):
                 continue
             if not str(pair.get("source") or "").strip():
                 continue

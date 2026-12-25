@@ -385,9 +385,10 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
         and isinstance(item.get("segment_index"), int)
         and not isinstance(item.get("segment_index"), bool)
     }
+    from folith.tabular.pipeline import is_tabular_locked_pair  # noqa: PLC0415
     expected = [index for index in range(len(state.get("pairs") or []))
                 if index not in blocked_source_indexes
-                and not state["pairs"][index].get("readonly")
+                and not is_tabular_locked_pair(state["pairs"][index])
                 and state["pairs"][index].get("target_provenance") != "imported_existing"
                 and str(state["pairs"][index].get("target") or "").strip()]
     base = {

@@ -252,8 +252,17 @@ class TabularBatchRuntime:
             retried = retry_fn()
             if isinstance(retried, list) and len(retried) == len(sources):
                 final_targets = retried
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            from folith import usage_caps as _usage_caps  # noqa: PLC0415
+            from folith import workflow_errors as _workflow_errors  # noqa: PLC0415
+
+            if (
+                isinstance(exc, _workflow_errors.WorkflowStopped)
+                or _usage_caps.is_cap_stop(exc)
+                or "任务已请求取消" in str(exc)
+            ):
+                raise
+            _workflow_errors.raise_if_fatal(exc)
 
         still_bad = detect_batch_misalignment(sources, final_targets, self.fmt)
         findings = [
