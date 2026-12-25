@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import nullcontext
+from datetime import datetime, timezone
 
 import core
 from folith import concept_cards as cc
@@ -180,3 +182,103 @@ def adopt(job_id, key, *, target_lang=None, source_lang=None):
                 job_id, state, key,
                 target_lang=target_lang, source_lang=source_lang)
     raise ValueError("任务所属项目刚发生变化，请重新打开后再沿用。")
+
+
+_EDITABLE_FIELDS = (
+    "preferred_target", "keep_variants", "note",
+    "contextual_variants", "rejected_alternatives", "related_terms",
+    "scope_note", "evidence_anchors",
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _snapshot(value):
+    """把调用方手里的条目快照归一成与项目记录可比较的形式。"""
+    if not isinstance(value, Mapping):
+        return None
+    item = dict(value)
+    item.setdefault("status", "confirmed")
+    normalized = project_precedents.normalize_precedents([item])
+    return normalized[0] if normalized else None
+
+
+def _find_precedent(entries, expected):
+    snapshot = _snapshot(expected)
+    if snapshot is None:
+        raise ValueError("这条判断的内容不完整，请重新打开。")
+    key = precedent_key(snapshot)
+    matches = [entry for entry in entries if precedent_key(entry) == key]
+    if not matches:
+        raise ValueError("这条判断已经不在了，请重新打开。")
+    if snapshot not in matches:
+        raise ValueError("这条判断已经被别处改动或删除，请重新打开后再试。")
+    return matches[0] if len(matches) == 1 else next(
+        entry for entry in matches if entry == snapshot)
+
+
+def _edited_entry(current, changes):
+    merged = dict(current)
+    for field in _EDITABLE_FIELDS:
+        if field in changes:
+            merged[field] = changes[field]
+    merged["status"] = "confirmed"
+    merged[project_precedents.EDITED_FLAG] = True
+    merged[project_precedents.EDITED_AT] = _now_iso()
+    normalized = project_precedents.normalize_precedents([merged])
+    if not normalized:
+        raise ValueError("这条判断的内容不完整，没有保存。")
+    return normalized[0]
+
+
+def edit_precedent(project_id, expected, changes):
+    """编辑项目里的一条翻译判断。
+
+    ``expected`` 是调用方看到的条目快照，必填；在 ``project_mutation_lock`` 内
+    重新读取项目后与当前记录比对，不一致或条目已不存在时拒绝且不写。来源任务
+    与书名保留，并记下项目里改过的标记和时间；词形 ``member_keys`` 不可编辑。
+    返回保存后的项目记录。
+    """
+    if not isinstance(changes, Mapping):
+        raise TypeError("changes 必须是字段字典")
+    with project_mutation_lock(project_id):
+        project = projects.require_project(project_id)
+        entries = project_precedents.normalize_precedents(
+            project.get(project_precedents.KEY))
+        current = _find_precedent(entries, expected)
+        if "member_keys" in changes:
+            candidate = _snapshot({**current,
+                                   "member_keys": changes["member_keys"]})
+            if candidate is None or candidate["member_keys"] != current["member_keys"]:
+                raise ValueError("判断的词形不能编辑。")
+        index = entries.index(current)
+        entries[index] = _edited_entry(current, changes)
+        project[project_precedents.KEY] = entries
+        return projects.save_project(project)
+
+
+def delete_precedent(project_id, expected):
+    """删除项目里的一条翻译判断，并留下最小删除记录。
+
+    ``expected`` 是调用方看到的条目快照，必填；在 ``project_mutation_lock`` 内
+    重新读取项目后与当前记录比对，不一致或条目已不存在时拒绝且不写。返回保存
+    后的项目记录。
+    """
+    with project_mutation_lock(project_id):
+        project = projects.require_project(project_id)
+        entries = project_precedents.normalize_precedents(
+            project.get(project_precedents.KEY))
+        current = _find_precedent(entries, expected)
+        remaining = [entry for entry in entries if entry != current]
+        record = project_precedents.deletion_record(current, _now_iso())
+        deletions = project_precedents.normalize_deletions(
+            project.get(project_precedents.DELETIONS_KEY))
+        deletions = [
+            item for item in deletions
+            if any(item[name] != record[name] for name in record if name != "deleted_at")]
+        deletions.append(record)
+        project[project_precedents.KEY] = remaining
+        project[project_precedents.DELETIONS_KEY] = deletions
+        return projects.save_project(project)
