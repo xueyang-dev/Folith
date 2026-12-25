@@ -587,8 +587,27 @@ def epub_spine_entries(book, package_path: str, manifest: dict, spine, encrypted
         yield item, path, content
 
 
+def _extract_txt_paragraphs(text: str) -> list[str]:
+    """Split plain text on blank lines while preserving first-line indentation."""
+    paragraphs: list[str] = []
+    for part in re.split(r"\n[ \t]*\n+", text):
+        lines = [line.rstrip() for line in part.split("\n")]
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if not lines:
+            continue
+        block = "\n".join(lines)
+        if len(lines) == 1 and not block.startswith(("  ", "\t")):
+            block = block.lstrip()
+        paragraphs.append(block)
+    return paragraphs
+
+
 def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False,
-                        translate_pre_quotes: bool = True):
+                        translate_pre_quotes: bool = True,
+                        preserve_txt_indent: bool = True):
     """Return paragraphs, omitted-content records and factual import metadata.
 
     ``per_chapter=True``（结构解析用）额外把 EPUB 每个阅读顺序章节的段落原样
@@ -677,7 +696,11 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
             facts["verbatim_blocks"] = verbatim_blocks
     else:
         text = decode_text(data)
-        paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
+        if preserve_txt_indent:
+            paragraphs = _extract_txt_paragraphs(text)
+            facts["txt_preserve_indent"] = True
+        else:
+            paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
     labels = {"code": "代码块", "image": "图片", "media": "音视频", "non_body": "非正文阅读项"}
     unsupported = [{"kind": kind, "label": labels[kind], "count": count,
                     "detail": "未纳入文本翻译；保留在源文件中。", "sample": ""}

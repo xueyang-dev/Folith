@@ -1891,7 +1891,12 @@ def _build_epub(
         elif filename.lower().endswith((".txt", ".md", ".markdown")):
             from .text_import import extract_text_source
             from . import verbatim_blocks as _verbatim
-            paragraphs, omitted, facts = extract_text_source(filename, source)
+            preserve_txt_indent = bool(
+                (state.get("extraction_report") or {}).get("txt_preserve_indent")
+            )
+            paragraphs, omitted, facts = extract_text_source(
+                filename, source, preserve_txt_indent=preserve_txt_indent,
+            )
             paragraphs = [_text(text) for text in paragraphs]
             nodes = _verbatim.text_nodes(len(paragraphs), facts)
             media, cover = {}, None

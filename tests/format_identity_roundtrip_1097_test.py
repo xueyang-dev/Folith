@@ -548,19 +548,39 @@ def test_txt_identity_preserves_paragraphs_url_and_footnote_text_across_exports(
     assert "[1] Plain text footnote explanation." in re_raw
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "folith/text_import.py:668 calls part.strip() on each blank-line-delimited "
-        "TXT block, stripping the first line's leading indentation from indented "
-        "code blocks ('    def hello():' -> 'def hello():') while leaving later "
-        "lines indented."
-    ),
-)
 def test_txt_identity_preserves_indented_code_block_leading_spaces():
     source = _SYNTHETIC_TXT.encode("utf-8")
     state = _identity_state("notes.txt", source, mode="paragraph")
+    assert state["extraction_report"].get("txt_preserve_indent") is True
     docx_stream = core.translations_to_word(state["pairs"], target_lang="English")
     reopened_docx = Document(docx_stream)
     docx_texts = [p.text for p in reopened_docx.paragraphs]
     assert "    def hello():\n        return 42" in docx_texts
+
+    # Sentence mode also preserves indented multi-line TXT code blocks verbatim.
+    sent_state = _identity_state("notes.txt", source, mode="sentence")
+    assert "    def hello():\n        return 42" in sent_state["paras"]
+
+    # Legacy TXT task (extraction_report without txt_preserve_indent) keeps exact
+    # legacy segmentation and re-parsing without shifting paragraphs.
+    from folith.text_import import extract_text_source
+
+    legacy_paras, _u, legacy_facts = extract_text_source(
+        "notes.txt", source, preserve_txt_indent=False,
+    )
+    assert "txt_preserve_indent" not in legacy_facts
+    assert "def hello():\n        return 42" in legacy_paras
+    legacy_state = core.new_job_state("notes.txt")
+    legacy_state["extraction_report"] = {"version": 1, "format": "txt"}
+    legacy_state["source_paras"] = legacy_paras
+    legacy_units, _ = core._apply_source_segmentation(legacy_state, legacy_paras, mode="paragraph")
+    assert legacy_units == legacy_paras
+    legacy_state.update(
+        paras=legacy_units,
+        target_lang="English",
+        p1_done=True,
+        p2_done=True,
+        pairs=[{"source": u, "target": u, "reviewed": True} for u in legacy_units],
+    )
+    legacy_epub, _rep = build_translation_epub(legacy_state, source)
+    assert legacy_epub

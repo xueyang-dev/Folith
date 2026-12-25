@@ -153,6 +153,8 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
             int(idx) for idx in facts["pre_quote_paragraphs"]
             if isinstance(idx, int) and not isinstance(idx, bool)
         ]
+    if (facts or {}).get("txt_preserve_indent"):
+        report["txt_preserve_indent"] = True
     return report
 
 
@@ -325,6 +327,20 @@ def _source_segmentation_mode(state=None, explicit=None):
         configured,
         default="sentence",
     )
+
+
+def normalise_source_paragraph(item, *, state=None) -> str:
+    """Normalise one source paragraph, preserving TXT leading indentation on new tasks."""
+    text = str(item or "")
+    if isinstance(state, dict):
+        report = state.get("extraction_report")
+        has_report = isinstance(report, dict) and bool(report)
+        preserve = bool(has_report and report.get("txt_preserve_indent")) or (
+            not has_report and str(state.get("filename") or "").lower().endswith(".txt")
+        )
+        if preserve:
+            return _segmentation._paragraph_text(text)
+    return text.strip()
 
 
 def segment_source_paragraphs(paragraphs, *, state=None, mode=None,

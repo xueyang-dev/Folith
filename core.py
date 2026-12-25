@@ -1226,6 +1226,7 @@ from folith.engine.source_quality import (  # noqa: F401  (re-export: core keeps
     confirm_source_quality_segment,
     extract_document_paragraphs,
     extraction_failure_detail,
+    normalise_source_paragraph,
     friendly_extraction_reason,
     segment_source_paragraphs,
 )
@@ -2474,7 +2475,9 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
 
 def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None, cleanup_meta=None):
     """Persist paragraph structure and replace only the translation units."""
-    source_paragraphs = [str(item or "").strip() for item in cleaned_paragraphs]
+    source_paragraphs = [
+        normalise_source_paragraph(item, state=state) for item in cleaned_paragraphs
+    ]
     segments, metadata = segment_source_paragraphs(
         source_paragraphs, state=state, mode=mode)
     previous_segmentation = state.get("segmentation") or {}
