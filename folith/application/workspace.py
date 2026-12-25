@@ -5351,13 +5351,18 @@ def promote_task_memory(job_id: str) -> str:
         raise AdapterError(f"找不到任务 {job_id}")
     if core.is_system_project(owner):
         raise AdapterError("这个任务在「未分类」里；请先把它归入一个项目，再提升到项目记忆。")
+    report = {}
     try:
-        project = core.promote_job_to_project(job_id, actor="用户")
+        project = core.promote_job_to_project(job_id, actor="用户", report=report)
     except ValueError as exc:
         raise AdapterError(str(exc)) from exc
     if project is None:
         raise AdapterError(f"找不到任务 {job_id}")
-    return f"已提升到项目「{project.get('name') or '未命名项目'}」"
+    message = f"已提升到项目「{project.get('name') or '未命名项目'}」"
+    skipped = int(report.get("judgments_skipped") or 0)
+    if skipped:
+        message += f"；{skipped} 条在项目里改过或删掉，没有更新"
+    return message
 
 
 
