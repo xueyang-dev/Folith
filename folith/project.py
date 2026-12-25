@@ -630,6 +630,7 @@ def merge_confirmed_knowledge(
     glossary: Iterable[Any] | None = None,
     style_rules: Iterable[Any] | None = None,
     human_decisions: Iterable[Any] | None = None,
+    concept_decisions: Any = None,
     source_job_id: str = "",
     source_job_name: str = "",
     actor: str = "",
@@ -700,6 +701,15 @@ def merge_confirmed_knowledge(
         decision_keys.add(_key(record))
         added["human_decisions"] += 1
     project["human_decisions"] = decisions
+
+    if concept_decisions and not is_system_project(project):
+        judgments, changed = _precedents.merge(
+            project.get(_precedents.KEY), _precedents.from_decisions(
+                concept_decisions, job_id=str(source_job_id or ""),
+                title=str(source_job_name or "")))
+        if changed:  # 没有新判断时不建空列表：空列表表示用户清空过
+            project[_precedents.KEY] = judgments
+            added["judgments"] = changed
 
     if any(added.values()):
         project["promotion_log"] = list(project["promotion_log"]) + [{
