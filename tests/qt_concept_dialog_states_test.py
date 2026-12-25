@@ -15,6 +15,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QScrollArea, QWidget
 
 import core
+from folith import concept_cards as cc
 from folith.application import concept_dialog_data as data
 from folith.engine import concept_workflow as workflow
 from folith.entity_registry import EntityRegistry
@@ -1087,7 +1088,7 @@ def test_open_and_save_compute_only_one_card_detail(tmp_path, monkeypatch):
     assert sum(1 for detail in saved['details'] if detail) == 1
     assert calls[-1] == view['cards'][1]['card_id']
     detail = data.card_detail(job, view['cards'][1]['card_id'],
-                              view['cards'][1], view['state_revision'])
+                              view['cards'][1])
     assert len(calls) == 3
     assert len(builds) == 1
     assert detail['card_id'] == view['cards'][1]['card_id']
@@ -1312,7 +1313,7 @@ def test_flipping_cards_does_not_rebuild_cards(app, tmp_path, monkeypatch):
     def handler(card_id, token):
         requests.append(card_id)
         card = dialog._card_for_id(card_id)
-        detail = data.card_detail(job, card_id, card, dialog._state_revision)
+        detail = data.card_detail(job, card_id, card)
         dialog.receive_card_detail(detail, card_id, token)
 
     dialog.detailRequested.connect(handler)
@@ -1340,7 +1341,6 @@ def test_detail_rejects_changed_card_or_task_and_asks_to_reopen(app, tmp_path, m
     job = _multi_card_job(tmp_path, monkeypatch)
     view = data.dialog_view(job)
     card = copy.deepcopy(view['cards'][1])
-    revision = view['state_revision']
     dialog = ConceptDecisionDialog(view)
     dialog.show()
     app.processEvents()
@@ -1349,8 +1349,7 @@ def test_detail_rejects_changed_card_or_task_and_asks_to_reopen(app, tmp_path, m
     def failing_handler(card_id, token):
         try:
             detail = data.card_detail(
-                job, card_id, dialog._card_for_id(card_id),
-                dialog._state_revision)
+                job, card_id, dialog._card_for_id(card_id))
         except ValueError as exc:
             dialog.receive_card_detail(
                 {'card_id': card_id, 'error': str(exc)}, card_id, token)
@@ -1358,9 +1357,9 @@ def test_detail_rejects_changed_card_or_task_and_asks_to_reopen(app, tmp_path, m
             dialog.receive_card_detail(detail, card_id, token)
 
     dialog.detailRequested.connect(failing_handler)
-    state = core.load_job_state(job)
-    state['pairs'][0]['target'] = '甲改了。'
-    core.save_job_state(job, state)
+    core.mutate_job_state(job, lambda state: cc.record_concept_decision(
+        state.setdefault('concept_decisions', {}), card=copy.deepcopy(card),
+        preferred_target='丙'))
     dialog.next_button.click()
     app.processEvents()
     app.processEvents()
@@ -1372,7 +1371,7 @@ def test_detail_rejects_changed_card_or_task_and_asks_to_reopen(app, tmp_path, m
               and label.isVisibleTo(dialog)]
     assert errors and '重新打开' in errors[0].text()
     with pytest.raises(ValueError, match='重新打开'):
-        data.card_detail(job, card['card_id'], card, revision)
+        data.card_detail(job, card['card_id'], card)
     fresh = data.dialog_view(job)
     stale_card = copy.deepcopy(fresh['cards'][1])
     stale_card['decision'] = {
@@ -1380,10 +1379,23 @@ def test_detail_rejects_changed_card_or_task_and_asks_to_reopen(app, tmp_path, m
         'exceptions': [], 'note': '', 'status': 'confirmed',
     }
     with pytest.raises(ValueError, match='重新打开'):
-        data.card_detail(job, stale_card['card_id'], stale_card,
-                         fresh['state_revision'])
+        data.card_detail(job, stale_card['card_id'], stale_card)
     detail = data.card_detail(job, fresh['cards'][1]['card_id'],
-                              fresh['cards'][1], fresh['state_revision'])
+                              fresh['cards'][1])
     assert detail['card_id'] == fresh['cards'][1]['card_id']
     dialog._allow_close = True
     dialog.close()
+
+
+def test_detail_still_loads_after_an_unrelated_save(tmp_path, monkeypatch):
+    """Analysis usage records and a running translation also save the task."""
+    job = _multi_card_job(tmp_path, monkeypatch)
+    view = data.dialog_view(job)
+    card = view['cards'][1]
+
+    def translate(state):
+        state['pairs'][2]['target'] = '丙又说了。'
+
+    core.mutate_job_state(job, translate)
+    detail = data.card_detail(job, card['card_id'], card)
+    assert '丙又说了。' in [row['target'] for row in detail['examples']]

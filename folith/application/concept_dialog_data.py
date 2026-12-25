@@ -230,7 +230,6 @@ def _view_from_cards(job_id: Any, state: Mapping[str, Any],
         "cards": cards,
         "details": details,
         "detail_card_id": chosen_id,
-        "state_revision": int(state.get("snapshot_revision") or 0),
         "running": _running(job_id),
         "delivered": _delivered(job_id, state),
     }
@@ -255,23 +254,15 @@ def _card_unchanged(state: Mapping[str, Any], card: Mapping[str, Any],
         raise ValueError("概念或译文已变化，请重新打开概念决策。")
 
 
-def card_detail(job_id: Any, card_id: Any, card: Mapping[str, Any] | None = None,
-                state_revision: Any = None) -> Dict[str, Any]:
+def card_detail(job_id: Any, card_id: Any, card: Mapping[str, Any] | None = None) -> Dict[str, Any]:
     """Compute one card's detail from the dialog's card (no card rebuild).
 
-    Cheap staleness checks: the view's ``snapshot_revision`` must still match
-    the task state, and the card id/decision must still match the current
-    decision for its member keys.  A mismatch asks the dialog to reopen.
+    Segments are read from the current task state, so an unrelated save (the
+    usage record of an analysis, a running translation) does not matter.  Only
+    a card whose own decision changed asks the user to reopen the dialog.
     """
     state = _state(job_id)
     wanted = _text(card_id)
-    if state_revision is not None:
-        try:
-            expected_revision = int(state_revision)
-        except (TypeError, ValueError):
-            expected_revision = -1
-        if expected_revision != int(state.get("snapshot_revision") or 0):
-            raise ValueError("概念或译文已变化，请重新打开概念决策。")
     if card is None:
         cards = cc.build_concept_cards(
             state.get("entity_registry") or [], state.get("pairs") or [],

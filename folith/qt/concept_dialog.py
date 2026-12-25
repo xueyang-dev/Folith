@@ -547,7 +547,6 @@ class ConceptDecisionDialog(QDialog):
         self._snapshot = None
         self._cards = []
         self._details = []
-        self._state_revision = None
         self._detail_cache: dict[str, dict] = {}
         self._detail_pending: set[str] = set()
         self._detail_tokens: dict[str, int] = {}
@@ -940,7 +939,6 @@ class ConceptDecisionDialog(QDialog):
         wanted = self.card().get("card_id")
         cards = list(view.get("cards") or [])
         self._cards = cards
-        self._state_revision = view.get("state_revision")
         details = view.get("details")
         new_ids = [str(card.get("card_id") or "") for card in cards]
         cache = {card_id: detail for card_id, detail in self._detail_cache.items()
@@ -1994,7 +1992,6 @@ def open_concept_workflow(window):
                     {"card_id": card_id, "error": error}, card_id, token)
 
             window.runner.submit(_backend.card_detail, job_id, card_id, card,
-                                 current._state_revision,
                                  on_done=success, on_error=failed,
                                  label="concept-detail")
 
