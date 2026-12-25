@@ -4225,7 +4225,7 @@ def load_tm(project_id=None):
     `project_id=None` 表示默认项目（即历史的全局记忆）。
     """
     p = tm_path(project_id)
-    # Shared reader: Windows lets a concurrent ReplaceFileW swap the destination.
+    # Shared reader: Windows lets a concurrent save replace the destination.
     try:
         raw = _storage_json.loads(
             _atomic_file.read_shared_bytes(p), utf8_only=True)
@@ -11678,18 +11678,10 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                     skipped_assets["original_format.docx"] = (
                         "original-format DOCX requires a DOCX source")
                 else:
-                    from folith.docx_roundtrip import build_roundtrip_docx
-                    try:
-                        docx_bytes, docx_report = build_roundtrip_docx(state, source)
-                    except Exception as exc:
-                        raise RuntimeError(
-                            "原格式 DOCX 回写失败，未用重建文档代替："
-                            f"{type(exc).__name__}: {exc}") from exc
-                    bundle["original_format.docx"] = _bytes(docx_bytes)
-                    bundle["original_format_report.json"] = (
-                        json.dumps(docx_report, ensure_ascii=False, indent=2) + "\n"
-                    ).encode("utf-8")
-                    renderer_notes.extend(_original_format_docx_notes(docx_report))
+                    from folith.docx_roundtrip import append_delivery_assets as _append_original_docx
+                    _append_original_docx(
+                        bundle, skipped_assets, renderer_notes, state, source,
+                        _original_format_docx_notes)
             if config["deliver_bilingual_docx"]:
                 bundle["bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, source_lang=state.get("source_lang"),

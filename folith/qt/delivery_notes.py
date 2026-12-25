@@ -12,6 +12,13 @@ _DOCX_KIND_KEYS = {
     "comment": "批注",
     "formula": "公式",
 }
+_DOCX_FAILED_KEYS = {
+    "track_changes": "原格式 DOCX 没有生成：源文档里有未接受的修订。请先在 Word 中接受修订，再重新导入。",
+    "tags": "原格式 DOCX 没有生成：译文里的格式标记不完整，或与原文对不上。请检查标记后重试。",
+    "structure": "原格式 DOCX 没有生成：译文段落与原文档对应不上，无法写回。",
+    "source": "原格式 DOCX 没有生成：原始 DOCX 文件损坏或无法读取。请重新导入源文件。",
+    "other": "原格式 DOCX 没有生成：写回时出错。原因见交付清单 delivery_manifest.json。",
+}
 _LEGACY_KIND = {
     "文本框": "textbox",
     "批注": "comment",
@@ -79,6 +86,14 @@ def _render_record(record: Dict[str, Any]) -> str:
         return i18n.tr(
             "原格式 DOCX：{v0}未处理"
             "（详见 original_format_report.json 的 rejected）。", v0=label)
+    if code == _notes.ORIGINAL_FORMAT_DOCX_INFERRED:
+        return i18n.tr(
+            "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对"
+            "（详见 original_format_report.json 的 inferred_placements）。",
+            v0=int(params.get("links") or 0), v1=int(params.get("footnotes") or 0))
+    if code == _notes.ORIGINAL_FORMAT_DOCX_FAILED:
+        reason = str(params.get("reason") or "")
+        return i18n.tr(_DOCX_FAILED_KEYS.get(reason, _DOCX_FAILED_KEYS["other"]))
     # New unknown codes are not shown: the default producer only emits known
     # codes.  Legacy plain text is handled separately below.
     return ""

@@ -553,7 +553,8 @@ class DeliveryWorkspace(QWidget):
                        else i18n.tr('未通过校验')))
             return
         if model.frozen and not self._gate:
-            self.status_label.set_status(delivered, "done",
+            tone = "attention" if model.skipped else "done"
+            self.status_label.set_status(delivered, tone,
                                          facts=(moment_text(model.created_at), i18n.tr_dynamic(model.note)))
             return
         segments = i18n.tr("{v0} 段", v0=f"{self._book.segments:,}") if self._book.segments else ""

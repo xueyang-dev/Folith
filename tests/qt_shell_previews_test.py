@@ -430,25 +430,93 @@ def test_notifications_use_bottom_centre_toast_without_bottom_bar(window, app):
     assert not main.toast.isVisible()
 
 
-def test_cards_do_not_read_the_source_document(window, app, monkeypatch):
-    """封面用书名排出来：列任务库时不再为每个任务去开一次原文。"""
+def _wait_for_art(app, cover, seconds=5.0):
+    from folith.qt import source_covers
+
+    deadline = time.time() + seconds
+    while not cover.has_art() and time.time() < deadline:
+        cover.grab()
+        source_covers.loader().wait(1000)
+        app.processEvents()
+    return cover.has_art()
+
+
+def test_library_cards_show_the_books_own_cover(window, app):
+    """EPUB 用书里的封面，PDF 用第一页，没有封面的书仍是书名封面。"""
     import fitz
 
     main, adapter, config, tmp = (window["window"], window["adapter"],
                                   window["config"], window["tmp"])
     document = fitz.open()
     page = document.new_page()
+    page.draw_rect(page.rect, color=(0, 0, 1), fill=(0, 0, 1))
     page.insert_text((72, 90), "First page", fontsize=20)
-    source = tmp / "paper.pdf"
-    source.write_bytes(document.tobytes())
-    job_id = adapter.import_documents([source], config)[0].job_id
-    from folith.qt import thumbnails
-
-    monkeypatch.setattr(thumbnails.PreviewLoader, "request",
-                        lambda *_a, **_k: pytest.fail("任务库不应读取原文"))
+    files = {"paper.pdf": document.tobytes(), "book.epub": _epub(cover=True),
+             "plain.epub": _epub(cover=False)}
+    for name, data in files.items():
+        (tmp / name).write_bytes(data)
+    jobs = {name: adapter.import_documents([tmp / name], config)[0].job_id for name in files}
     main.home.set_view_mode("cards")
     main.refresh_home()
-    for _ in range(5):
-        app.processEvents()
-    card = main.home._cards[job_id]
-    assert card.paper.title() == "paper"
+    app.processEvents()
+    covers = {name: main.home._cards[job_id].paper for name, job_id in jobs.items()}
+
+    def middle(cover):
+        cover._motion.finish("art")
+        return cover.grab().toImage().pixelColor(cover.width() // 2, cover.height() // 2)
+
+    assert _wait_for_art(app, covers["paper.pdf"]) and middle(covers["paper.pdf"]).blue() > 200
+    assert _wait_for_art(app, covers["book.epub"]) and middle(covers["book.epub"]).name() == "#c03030"
+    covers["plain.epub"].grab()
+    from folith.qt import source_covers
+    assert source_covers.loader().wait(5000)
+    app.processEvents()
+    covers["plain.epub"].grab()
+    assert not covers["plain.epub"].has_art() and covers["plain.epub"].title() == "plain"
+    # 原书封面上不写格式和方向，指上去仍然看得到。
+    assert "EPUB" in main.home._cards[jobs["book.epub"]].toolTip()
+
+
+def test_a_cover_never_shows_another_books_art(app, tmp_path, monkeypatch):
+    from folith.qt import adapter, library_cover, source_covers
+
+    first, second = tmp_path / "a.bin", tmp_path / "b.bin"
+    first.write_bytes(_epub(cover=True))
+    second.write_bytes(b"not a zip")
+    monkeypatch.setattr(adapter, "source_path", lambda job: {"a": first, "b": second}.get(job))
+    monkeypatch.setattr(source_covers, "_LOADER", None)
+    cover = library_cover.BookCover()
+    cover.resize(150, 202)
+    cover.set_book("a", "A", "EPUB", "")
+    assert _wait_for_art(app, cover)
+    cover.set_book("b", "B", "EPUB", "")
+    assert not cover.has_art()
+    cover.grab()
+    source_covers.loader().wait(5000)
+    app.processEvents()
+    cover.grab()
+    assert not cover.has_art()
+    cover.set_book("missing", "C", "PDF", "")       # 原文不在了：安静地用书名封面
+    cover.grab()
+    assert not cover.has_art()
+    cover.set_book("a", "A", "EPUB", "")            # 同一本书回来：直接用缓存
+    cover.grab()
+    assert cover.has_art()
+
+
+@pytest.mark.parametrize("size", [(60, 90), (90, 60), (40, 200), (2, 2)])
+def test_unusual_cover_shapes_stay_inside_the_book(app, size):
+    from PySide6.QtGui import QColor, QImage
+
+    from folith.qt import library_cover
+
+    art = QImage(*size, QImage.Format.Format_RGB32)
+    art.fill(QColor("#c03030"))
+    cover = library_cover.BookCover()
+    cover.resize(150, 202)
+    cover.set_book("job", "Title", "EPUB", "")
+    cover._asked = True
+    cover._set_art(art)
+    shown = cover.grab().toImage()
+    ratio = shown.devicePixelRatio()
+    assert shown.pixelColor(int(75 * ratio), int(101 * ratio)).name() == "#c03030"

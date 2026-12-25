@@ -182,8 +182,8 @@ class TaskCard(QWidget):
         self.status = status
         #: 这个任务下一步该做什么：与工作台、命令行同一份判断。
         self.setProperty("nextTarget", next_step_for_row(row)["target"])
-        self.paper.set_book(row.job_id, title, library_text.book_format(row),
-                            pair or library_text.language_pair(row))
+        fmt, pair = library_text.book_format(row), pair or library_text.language_pair(row)
+        self.paper.set_book(row.job_id, title, fmt, pair)
         self.title.set_text(title)
         self.status_label.set_text(status.text)
         self.status_label.token = status.token
@@ -206,6 +206,8 @@ class TaskCard(QWidget):
         updated = library_text.stamp_text(row.updated_at)
         facts = [part for part in (
             " · ".join(part for part in (status.text, segments) if part), status.detail, attention,
+            # 原书封面上不写字，格式和语言方向放在这里。
+            " · ".join(part for part in (fmt, pair) if part),
             i18n.tr("更新于 {v0}", v0=updated) if updated else "") if part]
         from html import escape
 

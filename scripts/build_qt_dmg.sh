@@ -78,20 +78,23 @@ ln -s /Applications "$STAGE/Applications"
 # A short, honest note inside the image: the candidate is unsigned and the
 # system must be told to allow this specific app once.
 cat > "$STAGE/请先阅读.txt" <<'TXT'
-Folith 桌面端（Qt）— 受邀 Private Beta 候选
+Folith 桌面端（macOS）
+
+系统要求：macOS 15.8.2 或更高，Apple 芯片（M 系列）；不支持 Intel Mac。
 
 安装：
   1. 把 Folith.app 拖到右侧的「应用程序」文件夹。
-  2. 首次打开：在「应用程序」里右键点 Folith → 「打开」→ 再点「打开」。
-     （未签名候选，macOS 会要求你为这一个应用明确放行一次；不要全局关闭
-       Gatekeeper。）
-  3. 首次启动后在「设置」里填写模型连接，点「测试连接」确认可用。
+  2. 首次打开：安装包未签名、未公证，第一次会被系统拦下。
+     请先打开一次 Folith 并关掉提示，再到「系统设置 › 隐私与安全性 › 仍要打开」
+     （滚动到「安全性」，部分版本要先点「打开」），输入登录密码放行。
+     该按钮约保留一小时。不要全局关闭 Gatekeeper。
+  3. 首次启动后在「设置」里添加模型连接，点「测试并保存」确认可用。
 
 数据位置：~/Library/Application Support/Folith/data
 日志位置：~/Library/Logs/Folith
 卸载：把 Folith.app 拖到废纸篓即可；用户数据不会被删除。
 
-已知限制：未签名、未公证；未在 macOS 13/14 上验收（本候选要求 macOS 15 或更高）。
+已知限制：未签名、未公证；最低要求 macOS 15.8.2，不支持 Intel Mac。
 TXT
 
 echo "[2/5] creating $NAME"
