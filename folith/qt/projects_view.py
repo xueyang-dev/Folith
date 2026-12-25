@@ -258,6 +258,7 @@ class ProjectsView(QWidget):
         self._overview: dict = {}
         self._detail: dict = {}
         self._selected = ""                 # 项目 id；"unsorted" = 未分类
+        self._pending_project = ""          # 从任务准备页跳转时等概览到达后要停靠的项目
         self._tab = "overview"
         self._basis = "all"
         self._fill_token = 0
@@ -335,15 +336,27 @@ class ProjectsView(QWidget):
         self._overview = data or {}
         total = int(self._overview.get("pending_total") or 0)
         self.pendingChanged.emit(total)
-        if not self._selected or not self._exists(self._selected):
-            active = [p for p in self._overview.get("projects") or [] if not p.get("archived")]
-            if active:
-                self._selected = max(active, key=lambda p: (p.get("pending", 0), p["name"]))["project_id"]
-            elif self._overview.get("unsorted"):
-                self._selected = "unsorted"
-            else:
-                self._selected = ""
-            self._tab = "terms" if self._selected == "unsorted" else "overview"
+        pending = self._pending_project
+        loaded = bool(self._overview.get("projects") or self._overview.get("unsorted"))
+        if pending:
+            exists = (pending == "unsorted" and bool(self._overview.get("unsorted"))) or any(
+                p.get("project_id") == pending for p in self._overview.get("projects") or [])
+            if exists:
+                self._selected = pending
+                self._tab = "terms"
+                self._pending_project = ""
+            elif loaded:
+                self._pending_project = ""
+        if not (self._pending_project and not loaded):
+            if not self._selected or not self._exists(self._selected):
+                active = [p for p in self._overview.get("projects") or [] if not p.get("archived")]
+                if active:
+                    self._selected = max(active, key=lambda p: (p.get("pending", 0), p["name"]))["project_id"]
+                elif self._overview.get("unsorted"):
+                    self._selected = "unsorted"
+                else:
+                    self._selected = ""
+                self._tab = "terms" if self._selected == "unsorted" else "overview"
         self._fill_nav()
         self._detail_cache.clear()          # 列表刷新 = 有东西变了（确认、移动……）：重新读
         self._request_detail(use_cache=False)
@@ -440,6 +453,7 @@ class ProjectsView(QWidget):
     def select(self, key: str) -> None:
         if key == self._selected:
             return
+        self._pending_project = ""
         if not self._confirm_leave_project():
             self._restore_project_row()
             return
@@ -458,6 +472,25 @@ class ProjectsView(QWidget):
         elif self._nav_group.checkedButton() is not None:
             self._fill_nav()
         self._request_detail()
+
+    def open_project_terms(self, key: str) -> None:
+        """Select a project and land on its terms tab (used from the prep page)."""
+        key = str(key or "").strip()
+        if not key:
+            return
+        if not self._exists(key):
+            # The projects overview may still be loading; remember the target
+            # and request its detail immediately, then apply_overview keeps it.
+            self._pending_project = key
+            self._selected = key
+            self._tab = "terms"
+            self._request_detail()
+            return
+        if key != self._selected:
+            self.select(key)
+        self._tab = "terms"
+        self.tab_bar.set_value("terms")
+        self._show_tab()
 
     def selected_key(self) -> str:
         return self._selected

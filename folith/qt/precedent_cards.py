@@ -163,6 +163,7 @@ class PrecedentCard(QWidget):
         super().__init__(parent)
         self.match = dict(match or {})
         self.key = str(self.match.get("key") or "")
+        self.project_key_provider = None
         self.entry = dict(self.match.get("precedent") or {})
         self.term_conflicts = list(self.match.get("term_conflicts") or [])
         self.segments = list(self.match.get("segments") or [])
@@ -201,7 +202,7 @@ class PrecedentCard(QWidget):
         self.mode_label = _ui_label(mode_text, "meta", wrap=False, parent=self)
         self.mode_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         header.addWidget(self.mode_label, 0, Qt.AlignmentFlag.AlignTop)
-        count_text = i18n.tr('本书 {v0} 段', v0=len(self.segments))
+        count_text = i18n.tr_n('本书 {v0} 段', len(self.segments), v0=len(self.segments))
         self.count_label = _ui_label(count_text, "meta", wrap=False, parent=self)
         self.count_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.count_label.setAlignment(Qt.AlignmentFlag.AlignRight
@@ -244,6 +245,7 @@ class PrecedentCard(QWidget):
         style_module.set_button(self.decide_button, "plain", small=True)
         self.decide_button.setAccessibleName(i18n.tr('另作决定'))
         self.decide_button.clicked.connect(lambda: self.decideRequested.emit(self.key))
+        self.decide_button.setVisible(bool(self.match.get("task_has_cards")))
         footer.addWidget(self.decide_button, 0, Qt.AlignmentFlag.AlignVCenter)
         content.addLayout(footer)
 
@@ -288,7 +290,7 @@ class PrecedentCard(QWidget):
                         if str(cue).strip()]
                 parts = []
                 if cues:
-                    parts.append(i18n.tr('见到 {v0}', v0="、".join(cues)))
+                    parts.append(i18n.tr('见到 {v0}', v0=i18n.list_separator().join(cues)))
                 rationale = str(variant.get("rationale") or "").strip()
                 if rationale:
                     parts.append(rationale)
@@ -317,7 +319,7 @@ class PrecedentCard(QWidget):
             if not rejected and not reason:
                 continue
             text = rejected if not reason else (
-                f"{rejected}　{reason}" if rejected else reason)
+                f"{rejected}{i18n.pair_separator()}{reason}" if rejected else reason)
             self._add_detail(self._literal_label(i18n.tr('不用')),
                              _content_label(text, "body", parent=self))
         note = str(entry.get("note") or "").strip() or str(entry.get("scope_note") or "").strip()
@@ -329,22 +331,42 @@ class PrecedentCard(QWidget):
         window = self.window()
         if window is None:
             return
+        from .concept_dialog import open_concept_workflow
         try:
-            from .concept_dialog import open_concept_workflow
             open_concept_workflow(window)
-        except Exception:  # noqa: BLE001 - missing dialog should not break setup
-            return
+        except Exception as exc:  # noqa: BLE001 - report, never silently swallow
+            reporter = getattr(window, "_failure", None)
+            if callable(reporter):
+                reporter(i18n.tr('译名判断'), str(exc))
+                return
+            raise
 
     def _on_term_edit(self, _key: str) -> None:
         window = self.window()
         if window is None:
             return
+        provider = self.project_key_provider
+        project_key = provider() if callable(provider) else "unsorted"
         manage = getattr(window, "manage_projects", None)
         if callable(manage):
-            try:
-                manage()
-            except Exception:  # noqa: BLE001 - navigation failure stays on setup
-                return
+            manage()
+        projects_view = getattr(window, "projects", None)
+        if projects_view is None or not project_key:
+            return
+        opener = getattr(projects_view, "open_project_terms", None)
+        if callable(opener):
+            opener(project_key)
+            return
+        select = getattr(projects_view, "select", None)
+        if callable(select):
+            select(project_key)
+        tab_bar = getattr(projects_view, "tab_bar", None)
+        setter = getattr(tab_bar, "set_value", None) if tab_bar is not None else None
+        if callable(setter):
+            setter("terms")
+        changed = getattr(projects_view, "_tab_changed", None)
+        if callable(changed):
+            changed("terms")
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().paintEvent(event)
@@ -718,6 +740,7 @@ class PrecedentCardsPanel(QWidget):
             key = str(match.get("key") or "")
             card = PrecedentCard(match, checked=key in self._selected_keys,
                                  parent=holder)
+            card.project_key_provider = self._selected_project_key
             card.toggled.connect(self._card_toggled)
             card.termEditRequested.connect(self._term_edit_requested)
             grid.addWidget(card, index // cols, index % cols)
@@ -776,6 +799,19 @@ class PrecedentCardsPanel(QWidget):
             card.clear_error()
         self._sync_footer()
         self.selectionChanged.emit(self.selected_count())
+
+    def _selected_project_key(self) -> str:
+        panel = self._setup_panel
+        view = self._view if isinstance(self._view, dict) else {}
+        picker = getattr(panel, "project_box", None) if panel is not None else None
+        if picker is not None and getattr(picker, "count", lambda: 0)() > 0:
+            raw = picker.currentData()
+        else:
+            raw = view.get("project_id")
+        resolved = _projects_engine.resolved_project_id({"project_id": raw})
+        if not resolved or _projects_engine.is_system_project_id(resolved):
+            return "unsorted"
+        return resolved
 
     def _term_edit_requested(self, key: str) -> None:
         self.termEditRequested.emit(key)

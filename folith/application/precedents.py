@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import nullcontext
 from datetime import datetime, timezone
+import hashlib
+import threading
 
 import core
 from folith import concept_cards as cc
@@ -88,8 +90,100 @@ def _locked_elsewhere(entry, terms):
     return found
 
 
+# Per-process cache of extracted source paragraphs keyed by source file signature.
+# Language/project switches only re-run matching, never re-extraction.
+_SOURCE_TEXT_CACHE: dict[tuple, tuple[str, ...]] = {}
+_SOURCE_TEXT_CACHE_LOCK = threading.Lock()
+_SOURCE_TEXT_CACHE_LIMIT = 16
+
+
+def _clear_source_text_cache() -> None:
+    with _SOURCE_TEXT_CACHE_LOCK:
+        _SOURCE_TEXT_CACHE.clear()
+
+
+def _source_signature(job_id: str, filename: str):
+    try:
+        path = core.job_dir(job_id) / "source.bin"
+        info = path.stat()
+        return (job_id, filename, info.st_size, info.st_mtime_ns, info.st_ino), None
+    except OSError:
+        pass
+    data = core.load_source(job_id)
+    if not data:
+        return None, None
+    return (job_id, filename, len(data), hashlib.sha1(data).digest()), data
+
+
+def _extract_source_paragraphs(job_id: str, state) -> list[str]:
+    filename = str(state.get("filename") or "")
+    signature, data = _source_signature(job_id, filename)
+    if signature is None:
+        return []
+    with _SOURCE_TEXT_CACHE_LOCK:
+        cached = _SOURCE_TEXT_CACHE.get(signature)
+    if cached is not None:
+        return list(cached)
+    if data is None:
+        data = core.load_source(job_id)
+    if not data:
+        return []
+    try:
+        result = core.extract_document_paragraphs_with_report(
+            filename, data, ocr_mode="off")
+        paragraphs = result[0] if isinstance(result, tuple) and result else []
+        texts = tuple(str(paragraph or "") for paragraph in (paragraphs or []))
+    except Exception:  # noqa: BLE001 - unreadable/scanned source simply lists nothing
+        texts = ()
+    with _SOURCE_TEXT_CACHE_LOCK:
+        if len(_SOURCE_TEXT_CACHE) >= _SOURCE_TEXT_CACHE_LIMIT:
+            _SOURCE_TEXT_CACHE.pop(next(iter(_SOURCE_TEXT_CACHE)))
+        _SOURCE_TEXT_CACHE[signature] = texts
+    return list(texts)
+
+
+def _task_texts(job_id, state, *, allow_extract=True) -> list[tuple[int, str]]:
+    pairs = state.get("pairs") or []
+    if pairs:
+        return [(i, str(pair.get("source") or ""))
+                for i, pair in enumerate(pairs)
+                if isinstance(pair, dict) and not is_excluded(pair)]
+    source_paras = state.get("source_paras") or []
+    if source_paras:
+        texts = []
+        for i, item in enumerate(source_paras):
+            if isinstance(item, Mapping):
+                if is_excluded(item):
+                    continue
+                text = str(item.get("source") or item.get("text") or "")
+            else:
+                text = str(item or "")
+            texts.append((i, text))
+        return texts
+    if not allow_extract:
+        return []
+    return [(i, text)
+            for i, text in enumerate(_extract_source_paragraphs(job_id, state))]
+
+
+def _task_has_concept_cards(state) -> bool:
+    decisions = cc.normalize_concept_decisions(state.get("concept_decisions"))
+    if decisions.get("disabled"):
+        return False
+    if decisions.get("cards"):
+        return True
+    if not state.get("entity_registry"):
+        return False
+    try:
+        return bool(cc.build_concept_cards(
+            state.get("entity_registry") or [], state.get("pairs") or [],
+            state.get("concept_decisions")))
+    except Exception:  # noqa: BLE001 - a malformed registry must not break prep
+        return False
+
+
 def _matches(job_id, state, *, target_lang=None, source_lang=None,
-             project_id=None):
+             project_id=None, allow_extract=True):
     owner_state = (state if project_id is None
                    else {**state, "project_id": project_id})
     owner = projects.project_for_job(job_id, owner_state)
@@ -100,10 +194,9 @@ def _matches(job_id, state, *, target_lang=None, source_lang=None,
         return []
     # 任务还没有术语表时，开跑会注入项目术语，按那一份查冲突。
     terms = projects._task_terms(state) or project_core.injection_for(owner)["glossary"]
-    texts = [(i, str(pair.get("source") or ""))
-             for i, pair in enumerate(state.get("pairs") or [])
-             if isinstance(pair, dict) and not is_excluded(pair)]
+    texts = _task_texts(job_id, state, allow_extract=allow_extract)
     decisions = state.get("concept_decisions")
+    task_has_cards = _task_has_concept_cards(state)
     found = []
     for entry in owner.get(project_precedents.KEY) or []:
         if entry["source_job_id"] == job_id \
@@ -116,7 +209,8 @@ def _matches(job_id, state, *, target_lang=None, source_lang=None,
                 if any(terminology.term_matches(key, text) for key in entry["member_keys"])]
         if hits:
             found.append({"key": precedent_key(entry), "precedent": entry, "segments": hits,
-                          "term_conflicts": _locked_elsewhere(entry, terms)})
+                          "term_conflicts": _locked_elsewhere(entry, terms),
+                          "task_has_cards": task_has_cards})
     return found
 
 
@@ -165,23 +259,43 @@ def _save_decisions(state, job_id, decisions, registry) -> None:
     core.save_job_state(job_id, state)
 
 
+def _adopt_candidate(job_id, state, key, *, target_lang=None, source_lang=None,
+                     project_id=None):
+    """Adoption-time validation without reading or matching task text."""
+    owner_state = (state if project_id is None
+                   else {**state, "project_id": project_id})
+    owner = projects.project_for_job(job_id, owner_state)
+    eff_source, eff_target = _task_direction(
+        state, target_lang=target_lang, source_lang=source_lang)
+    if owner is None or not projects._injection_allowed(
+            owner, eff_target, eff_source):
+        return None
+    entry = next((item for item in owner.get(project_precedents.KEY) or []
+                  if precedent_key(item) == key), None)
+    if entry is None or entry["source_job_id"] == job_id:
+        return None
+    if not _same_direction(entry, state,
+                           target_lang=target_lang, source_lang=source_lang):
+        return None
+    if cc.decision_for_keys(state.get("concept_decisions"), entry["member_keys"]):
+        return None
+    terms = projects._task_terms(state) or project_core.injection_for(owner)["glossary"]
+    return entry, _locked_elsewhere(entry, terms)
+
+
 def _adopt_locked(job_id, state, key, *, target_lang=None, source_lang=None,
                   project_id=None):
-    match = next(
-        (m for m in _matches(job_id, state,
-                             target_lang=target_lang, source_lang=source_lang,
-                             project_id=project_id)
-         if m["key"] == key),
-        None,
-    )
-    if match is None:
+    candidate = _adopt_candidate(
+        job_id, state, key, target_lang=target_lang, source_lang=source_lang,
+        project_id=project_id)
+    if candidate is None:
         raise AdoptError("这条判断已经不适用，请重新打开。", key=key, code="missing")
-    if match["term_conflicts"]:
-        source, target = match["term_conflicts"][0]
-        raise AdoptError(_term_conflict_message(match["precedent"], source, target),
+    entry, conflicts = candidate
+    if conflicts:
+        source, target = conflicts[0]
+        raise AdoptError(_term_conflict_message(entry, source, target),
                          key=key, code="term_conflict",
                          params={"source": source, "target": target})
-    entry = match["precedent"]
     decisions = cc.normalize_concept_decisions(state.get("concept_decisions"))
     registry = EntityRegistry(state.get("entity_registry") or [])
     _record_match(decisions, registry, entry)
@@ -248,22 +362,23 @@ def adopt_many(job_id, keys, *, target_lang=None, source_lang=None,
                 state if project_id is None else {**state, "project_id": project_id})
             if current_owner != owner_id:
                 continue
-            matches = {m["key"]: m for m in _matches(
-                job_id, state, target_lang=target_lang, source_lang=source_lang,
-                project_id=project_id)}
             chosen = []
             for key in wanted:
-                match = matches.get(key)
-                if match is None:
+                candidate = _adopt_candidate(
+                    job_id, state, key, target_lang=target_lang,
+                    source_lang=source_lang, project_id=project_id)
+                if candidate is None:
                     raise AdoptError("这条判断已经不适用，请重新打开。",
                                      key=key, code="missing")
-                if match["term_conflicts"]:
-                    source, target = match["term_conflicts"][0]
+                entry, conflicts = candidate
+                if conflicts:
+                    source, target = conflicts[0]
                     raise AdoptError(
-                        _term_conflict_message(match["precedent"], source, target),
+                        _term_conflict_message(entry, source, target),
                         key=key, code="term_conflict",
                         params={"source": source, "target": target})
-                chosen.append((key, match))
+                chosen.append((key, {"precedent": entry,
+                                     "term_conflicts": conflicts}))
             claimed: dict[str, set[str]] = {}
             for key, match in chosen:
                 forms = {str(form).casefold()

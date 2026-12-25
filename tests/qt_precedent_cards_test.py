@@ -203,6 +203,7 @@ def test_cards_show_fields_hide_without_matches_and_keep_four_visible(env, app):
         assert "《海港来信》" in card.source_label.fullText()
         assert "12 月 3 日" in card.source_label.fullText()
         assert card.decide_button.text() == "另作决定"
+        assert card.decide_button.isHidden() is True
         assert card.decide_button.focusPolicy() == card.decide_button.focusPolicy().StrongFocus
         assert card.checkbox.accessibleName()
     finally:
@@ -733,17 +734,202 @@ def test_short_card_content_stays_top_aligned_beside_tall_card(env, app):
         app.processEvents()
         short_card = next(c for c in cards.card_widgets if c.word_label == "quay")
         tall_card = next(c for c in cards.card_widgets if c.word_label == "post")
-        assert short_card.height() == tall_card.height()
+        assert _wait(app, lambda: short_card.height() > 60
+                     and short_card.height() == tall_card.height())
         assert short_card.content_layout.count() > 0
         assert short_card.content_layout.itemAt(
             short_card.content_layout.count() - 1).spacerItem() is not None
-        footer_y = short_card.decide_button.mapTo(short_card, QPoint(0, 0)).y()
-        assert footer_y < short_card.height() - 20
+        footer_y = short_card.source_label.mapTo(short_card, QPoint(0, 0)).y()
         gap = short_card.height() - (
-            short_card.decide_button.mapTo(short_card, QPoint(0, 0)).y()
-            + short_card.decide_button.height())
+            footer_y + short_card.source_label.height())
         assert gap > 20
     finally:
         panel.close()
         panel.deleteLater()
         app.processEvents()
+
+
+def _add_task_concept_card(env, job_id, word="harbour"):
+    state = env["core"].load_job_state(job_id)
+    state["concept_decisions"] = {"cards": {"c-other": {
+        "member_keys": [word], "preferred_target": "港口",
+        "keep_variants": False, "decided_at": "2026-12-25T00:00:00", "note": ""}}}
+    env["core"].save_job_state(job_id, state)
+
+
+def test_decide_button_only_shows_for_tasks_with_concept_cards_and_errors_surface(
+        env, app, monkeypatch):
+    from folith.qt import concept_dialog
+
+    _pid, job_id = _task(env, [_entry("post", target="邮件")])
+    panel, _config = _panel(app, env, job_id)
+    try:
+        cards = _wait_cards(app, panel, 1)
+        card = cards.card_widgets[0]
+        assert card.decide_button.isHidden() is True
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+
+    _add_task_concept_card(env, job_id, "harbour")
+    panel, _config = _panel(app, env, job_id)
+    try:
+        cards = _wait_cards(app, panel, 1)
+        card = cards.card_widgets[0]
+        assert card.decide_button.isHidden() is False
+        assert card.decide_button.text() == "另作决定"
+
+        def boom(_window):
+            raise RuntimeError("boom from concept dialog")
+
+        monkeypatch.setattr(concept_dialog, "open_concept_workflow", boom)
+        failures = []
+        fake = SimpleNamespace(_current_job_id=job_id,
+                               _failure=lambda *args: failures.append(args))
+        monkeypatch.setattr(card, "window", lambda: fake)
+        card._on_decide(card.key)
+        assert failures and "boom from concept dialog" in str(failures[0])
+        monkeypatch.setattr(card, "window", lambda: SimpleNamespace(
+            _current_job_id=job_id))
+        with pytest.raises(RuntimeError, match="boom from concept dialog"):
+            card._on_decide(card.key)
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_term_edit_opens_selected_project_terms_tab(env, app, monkeypatch):
+    pid_a, job_id = _task(env, [_entry("post", target="邮件")], name="甲")
+    created = env["core"].create_project("乙", source_lang="English",
+                                         target_lang="简体中文")
+    pid_b = created["project_id"]
+    record = env["core"].load_project(pid_b)
+    record[precedents_mod.KEY] = [_entry("post", target="邮局", job_id="old-b")]
+    env["core"].save_project(record)
+    projects.set_project_term(pid_b, "post", "港务所")
+    panel, _config = _panel(app, env, job_id)
+    try:
+        _wait_cards(app, panel, 1)
+        index_b = panel.project_box.findData(pid_b)
+        assert index_b >= 0
+        panel.project_box.setCurrentIndex(index_b)
+        cards = _wait_cards(app, panel, 1)
+        conflict = cards.card_widgets[0]
+        assert conflict.conflict_box is not None
+
+        calls = []
+        fake = SimpleNamespace(
+            manage_projects=lambda: calls.append("manage"),
+            projects=SimpleNamespace(
+                open_project_terms=lambda key: calls.append(("terms", key))))
+        monkeypatch.setattr(conflict, "window", lambda: fake)
+        conflict.conflict_box.action_button.click()
+        app.processEvents()
+        assert calls == ["manage", ("terms", pid_b)]
+
+        # Fallback path for a project view without the helper method.
+        fallback_calls = []
+        fallback = SimpleNamespace(
+            manage_projects=lambda: fallback_calls.append("manage"),
+            projects=SimpleNamespace(
+                select=lambda key: fallback_calls.append(("select", key)),
+                tab_bar=SimpleNamespace(
+                    set_value=lambda key: fallback_calls.append(("tab", key))),
+                _tab_changed=lambda key: fallback_calls.append(("changed", key))))
+        monkeypatch.setattr(conflict, "window", lambda: fallback)
+        conflict._on_term_edit(conflict.key)
+        assert fallback_calls == [
+            "manage", ("select", pid_b), ("tab", "terms"), ("changed", "terms")]
+        _ = pid_a
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_projects_view_open_project_terms_waits_for_overview():
+    from folith.qt.projects_view import ProjectsView
+
+    view = ProjectsView()
+    try:
+        view.open_project_terms("p1")
+        assert view._pending_project == "p1"
+        assert view._selected == "p1"
+        assert view._tab == "terms"
+        overview = {
+            "pending_total": 0,
+            "projects": [{
+                "project_id": "p1", "name": "甲", "pending": 0,
+                "job_count": 1, "archived": False,
+                "direction_label": "英 → 中",
+            }],
+            "unsorted": None,
+        }
+        view.apply_overview(overview)
+        assert view._pending_project == ""
+        assert view._selected == "p1"
+        assert view._tab == "terms"
+        view.apply_detail({
+            "project": {"name": "甲", "updated_at": ""},
+            "tasks": [], "term_counts": {"all": 0}, "terms": [],
+            "tm": [], "precedents": [], "log": [],
+        })
+        assert view.tab_bar.value() == "terms"
+    finally:
+        view.close()
+        view.deleteLater()
+
+
+@pytest.mark.parametrize("language", ["en", "ar"])
+def test_cue_and_rejected_separators_and_labels_follow_interface_language(
+        env, app, language):
+    from folith.qt import i18n
+
+    entry = _entry(
+        "post", split=True, note="三种意思中文没有同一个词",
+        variants=[_variant("邮件", ("morning", "letters"), "信件", "送来的信")],
+        rejected=[{"target": "哨所", "reason": "太像军事用语"}])
+    _pid, job_id = _task(env, [entry],
+                         pairs=[{"source": "The post arrived in the morning.", "target": ""}])
+    previous = i18n.language()
+    i18n.set_language(language)
+    panel, _config = _panel(app, env, job_id)
+    try:
+        cards = _wait_cards(app, panel, 1)
+        card = cards.card_widgets[0]
+        texts = _texts(card)
+        joined = "\n".join(texts)
+        assert "、" not in joined
+        assert "　" not in joined
+        if language == "en":
+            assert any("morning, letters" in item for item in texts)
+            assert any("哨所 — 太像军事用语" in item for item in texts)
+            assert "Split" in texts and "Translation" not in texts
+            assert "Don't use" in texts and "Rationale" in texts
+        else:
+            assert any("morning، letters" in item for item in texts)
+            assert any("哨所، 太像军事用语" in item for item in texts)
+            assert "تقسيم" in texts
+            assert "لا تستخدم" in texts and "السبب" in texts
+        assert card.mode_label.text() == i18n.tr("分译")
+    finally:
+        i18n.set_language(previous)
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_c4_five_core_labels_are_translated_in_all_seven_locales():
+    from folith.qt import i18n
+
+    keys = ("译名", "不用", "理由", "分译", "统一")
+    for code, _label in i18n.available_languages():
+        catalog = json.loads(i18n.catalog_path("qt", code).read_text(encoding="utf-8"))
+        for key in keys:
+            value = str(catalog.get(key) or "").strip()
+            assert value, (code, key)
+            if code != "zh-CN":
+                assert value != key, (code, key)
+                assert not any("\u4e00" <= ch <= "\u9fff" for ch in value), (code, key, value)
