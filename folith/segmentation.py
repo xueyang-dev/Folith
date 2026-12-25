@@ -684,6 +684,7 @@ def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
 def segment_paragraphs(
     paragraphs: Sequence[Any], *, mode: Any = DEFAULT_MODE,
     source_lang: Any = None,
+    preserve_line_indexes: Any = None,
 ) -> Tuple[List[str], Dict[str, Any]]:
     """Build ordered CAT units from cleaned source paragraphs.
 
@@ -702,9 +703,14 @@ def segment_paragraphs(
     else:
         segments = []
         ranges = []
+        preserve_set = set(preserve_line_indexes or ())
         for paragraph_index, paragraph in enumerate(values):
             start = len(segments)
-            structured = structured_line_text(paragraph)
+            structured = (
+                _trim_edge_blank_lines(normalise_line_breaks(paragraph))
+                if paragraph_index in preserve_set and "\n" in paragraph
+                else structured_line_text(paragraph)
+            )
             if structured is not None:
                 # Verse / address block: the line breaks are the structure the
                 # translator and the DOCX writer must reproduce.  Keeping the

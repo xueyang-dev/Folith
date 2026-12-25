@@ -16,8 +16,23 @@ from __future__ import annotations
 KINDS = ("code", "quote")
 LABELS = {"code": "代码块", "quote": "引文"}
 
-RULE = ("代码块与文学引文不参与翻译，按原文原样写入译文；缩进与换行逐字符保留，"
-        "因此它们不会成为翻译单元、也不占用审校配额。被源样式隐藏的块不会重现。")
+RULE = ("代码块不参与翻译，按原文原样写入译文并保留缩进与换行；"
+        "文学引文进入翻译并保留分行。被源样式隐藏的块不会重现。")
+
+_CARRYING_ASSETS = frozenset({
+    "translation.docx", "bilingual.docx", "stage2_bilingual.docx",
+    "translation.pdf", "translation.epub", "bilingual.epub",
+})
+_NON_CARRYING_REASONS = {
+    "memory.tmx": "TMX 仅导出已对齐的翻译句段，不包含原样保留的代码块。",
+    "bilingual.jsonl": "JSONL 仅导出翻译句段记录，不包含原样保留的代码块。",
+    "terms.xlsx": "术语表仅包含词条，不包含正文代码块。",
+    "terms.tbx": "TBX 术语库仅包含词条，不包含正文代码块。",
+    "original_layout.docx": "原版式写回 DOCX 仅替换原文档可写回段落，无法插入重建代码块。",
+    "original_layout.pdf": "原版式回填 PDF 仅覆盖原页面文本层，无法插入重建代码块。",
+    "translated.xlf": "XLIFF 仅写回原文件的翻译单元，不包含额外重建代码块。",
+    "translated.xliff": "XLIFF 仅写回原文件的翻译单元，不包含额外重建代码块。",
+}
 
 
 def _report(source) -> dict:
@@ -53,14 +68,48 @@ def blocks(source) -> list[dict]:
     return normalized
 
 
-def summary(source) -> dict:
+def format_disposition(
+    generated_assets=None,
+    skipped_assets=None,
+) -> dict:
+    """Classify which delivery formats carry verbatim blocks and which cannot (#875)."""
+    included: list[str] = []
+    omitted: list[dict] = []
+    seen_omitted: set[str] = set()
+    for name in generated_assets or ():
+        asset = str(name or "").strip()
+        if not asset:
+            continue
+        if asset in _CARRYING_ASSETS:
+            included.append(asset)
+        elif asset in _NON_CARRYING_REASONS and asset not in seen_omitted:
+            seen_omitted.add(asset)
+            omitted.append({"asset": asset, "reason": _NON_CARRYING_REASONS[asset]})
+    for name, reason in (skipped_assets or {}).items():
+        asset = str(name or "").strip()
+        if not asset or asset in seen_omitted:
+            continue
+        if asset in _CARRYING_ASSETS or asset in _NON_CARRYING_REASONS:
+            seen_omitted.add(asset)
+            detail = str(reason or "格式未生成").strip()
+            omitted.append({
+                "asset": asset,
+                "reason": f"该格式未生成（{detail}），未包含原样保留的代码块。",
+            })
+    return {
+        "included_assets": sorted(dict.fromkeys(included)),
+        "omitted_in_formats": omitted,
+    }
+
+
+def summary(source, *, generated_assets=None, skipped_assets=None) -> dict:
     """The delivery-manifest description of what was kept verbatim."""
     records = blocks(source)
     preserved = [item for item in records if not item["hidden"]]
     hidden = [item for item in records if item["hidden"]]
     counts = {kind: sum(1 for item in preserved if item["kind"] == kind)
               for kind in KINDS}
-    return {
+    result = {
         "count": len(preserved),
         "hidden_count": len(hidden),
         "kinds": {kind: count for kind, count in counts.items() if count},
@@ -71,6 +120,11 @@ def summary(source) -> dict:
                      "hidden": item["hidden"]}
                     for item in records],
     }
+    if generated_assets is not None or skipped_assets is not None:
+        disp = format_disposition(generated_assets, skipped_assets)
+        result["format_disposition"] = disp
+        result["omitted_in_formats"] = disp["omitted_in_formats"]
+    return result
 
 
 def _segment_index(state: dict, at: int, total: int) -> int:
@@ -187,3 +241,140 @@ def text_nodes(paragraph_count: int, source) -> list[dict]:
         if index < paragraph_count:
             nodes.append({"kind": "text", "ref": index, "role": "body"})
     return nodes
+
+
+def _extract_deliverable_text(asset_name: str, payload: bytes) -> str:
+    import io
+    import zipfile
+    from xml.etree import ElementTree as ET
+
+    if asset_name.endswith(".docx"):
+        from docx import Document
+
+        doc = Document(io.BytesIO(payload))
+        parts = [p.text for p in doc.paragraphs]
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    parts.append(cell.text)
+        return "\n".join(parts)
+    if asset_name.endswith(".epub"):
+        parts = []
+        with zipfile.ZipFile(io.BytesIO(payload)) as book:
+            for name in sorted(book.namelist()):
+                if name.endswith(".xhtml") and "chapter-" in name:
+                    root = ET.fromstring(book.read(name))
+                    parts.append("".join(root.itertext()))
+        return "\n".join(parts)
+    if asset_name.endswith(".pdf"):
+        import fitz
+
+        with fitz.open(stream=payload, filetype="pdf") as pdf:
+            return "\n".join(page.get_text() for page in pdf)
+    return ""
+
+
+def _block_present(block_text: str, delivered_text: str, *, strict: bool) -> bool:
+    if block_text in delivered_text:
+        return True
+    if strict:
+        return False
+    lines = [line.strip() for line in block_text.splitlines() if line.strip()]
+    if not lines:
+        return True
+    cursor = 0
+    for line in lines:
+        pos = delivered_text.find(line, cursor)
+        if pos < 0:
+            return False
+        cursor = pos + len(line)
+    return True
+
+
+def verify_delivery_blocks(
+    filename: str,
+    source_bytes: bytes,
+    bundle: dict[str, bytes],
+    *,
+    state: dict | None = None,
+    skipped_assets: dict[str, str] | None = None,
+) -> dict:
+    """Verify delivered artifacts against original source blocks to catch whole-block omissions (#875)."""
+    from .text_import import extract_text_source
+
+    lower = str(filename or "").lower()
+    if not lower.endswith((".md", ".markdown", ".epub")) or not source_bytes:
+        return {
+            "ok": True,
+            "status": "not_applicable",
+            "checked_assets": [],
+            "expected_verbatim_count": 0,
+            "expected_quote_count": 0,
+            "omission_count": 0,
+            "omissions": [],
+            "omitted_in_formats": [],
+        }
+
+    _paras, _unsupported, facts = extract_text_source(filename, source_bytes)
+    expected_verbatim = [b for b in blocks(facts) if not b.get("hidden")]
+    expected_quotes = list(facts.get("pre_quote_paragraphs") or [])
+    disp = format_disposition(list(bundle.keys()), skipped_assets)
+    checked_assets: list[str] = []
+    omissions: list[dict] = []
+
+    quote_targets: list[tuple[int, str]] = []
+    if state and expected_quotes:
+        pairs = list(state.get("pairs") or [])
+        for q_idx in expected_quotes:
+            matched_targets = [
+                str(p.get("target") or "").strip()
+                for p in pairs
+                if q_idx in (p.get("epub_source_paragraphs") or ())
+                and str(p.get("target") or "").strip()
+            ]
+            if not matched_targets and 0 <= q_idx < len(pairs):
+                t = str(pairs[q_idx].get("target") or "").strip()
+                if t:
+                    matched_targets = [t]
+            if matched_targets:
+                quote_targets.append((q_idx, "\n".join(matched_targets)))
+
+    for asset_name in sorted(bundle):
+        if asset_name not in _CARRYING_ASSETS:
+            continue
+        payload = bundle.get(asset_name)
+        if not payload:
+            continue
+        checked_assets.append(asset_name)
+        delivered_text = _extract_deliverable_text(asset_name, payload)
+        strict_code = not asset_name.endswith(".pdf")
+        for idx, block in enumerate(expected_verbatim):
+            if not _block_present(block["text"], delivered_text, strict=strict_code):
+                omissions.append({
+                    "asset": asset_name,
+                    "block_index": idx,
+                    "kind": block["kind"],
+                    "at": block["at"],
+                    "reason": "verbatim_block_omitted",
+                    "excerpt": block["text"][:120],
+                })
+        for q_idx, q_target in quote_targets:
+            if not _block_present(q_target, delivered_text, strict=False):
+                omissions.append({
+                    "asset": asset_name,
+                    "paragraph_index": q_idx,
+                    "kind": "quote",
+                    "reason": "literary_quote_omitted",
+                    "excerpt": q_target[:120],
+                })
+
+    return {
+        "ok": not omissions,
+        "status": "passed" if not omissions else "failed",
+        "checked_assets": checked_assets,
+        "expected_verbatim_count": len(expected_verbatim),
+        "expected_quote_count": len(expected_quotes),
+        "omission_count": len(omissions),
+        "omissions": omissions,
+        "omitted_in_formats": disp["omitted_in_formats"],
+    }

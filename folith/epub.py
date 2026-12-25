@@ -199,14 +199,25 @@ def bind_source_references(state: dict) -> bool:
     # every saved edit; when the pairs cannot be bound (they do not match the
     # initial segmentation) the answer is the same until one of the inputs
     # changes, so a refusal is remembered for exactly these inputs.
+    preserve_line_indexes: set[int] = set()
+    raw_quotes = {
+        int(idx) for idx in (state.get("extraction_report") or {}).get("pre_quote_paragraphs") or []
+        if isinstance(idx, int) and not isinstance(idx, bool)
+    }
+    if raw_quotes:
+        for cleaned_idx, refs in enumerate(origins):
+            if any(ref in raw_quotes for ref in refs):
+                preserve_line_indexes.add(cleaned_idx)
     key = (tuple(cleaned), tuple(tuple(refs) for refs in origins),
            meta.get("mode") or "paragraph", state.get("source_lang"),
+           tuple(sorted(preserve_line_indexes)),
            tuple(pair.get("source") for pair in pairs))
     if key in _UNBINDABLE:
         return False
     units, rebuilt = segmentation.segment_paragraphs(
         cleaned, mode=meta.get("mode") or "paragraph",
-        source_lang=state.get("source_lang"))
+        source_lang=state.get("source_lang"),
+        preserve_line_indexes=preserve_line_indexes or None)
     # Partial translation batches can also be bound while they still occupy
     # the initial prefix. Never accept matching length alone.
     if len(pairs) > len(units) or any(

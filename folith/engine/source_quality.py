@@ -148,6 +148,11 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
             for k, v in facts["inline_styles"].items()
             if isinstance(v, list) and v
         }
+    if (facts or {}).get("pre_quote_paragraphs"):
+        report["pre_quote_paragraphs"] = [
+            int(idx) for idx in facts["pre_quote_paragraphs"]
+            if isinstance(idx, int) and not isinstance(idx, bool)
+        ]
     return report
 
 
@@ -253,9 +258,22 @@ def cleanup_constraints(extraction_report, count):
     from folith import verbatim_blocks as _verbatim
     verbatim_breaks = [block["at"] - 1 for block in _verbatim.blocks(report)
                        if 1 <= block["at"] <= count]
+    quote_frozen = [int(i) for i in report.get("pre_quote_paragraphs") or []
+                    if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < count]
+    quote_breaks: list[int] = []
+    for idx in quote_frozen:
+        if idx > 0:
+            quote_breaks.append(idx - 1)
+        if idx < count - 1:
+            quote_breaks.append(idx)
     if report.get("semantic_source") != "mixed":
-        return ({"hard_breaks_after": sorted(set(verbatim_breaks))}
-                if verbatim_breaks else {})
+        result: dict = {}
+        if quote_frozen:
+            result["frozen_indices"] = sorted(set(quote_frozen))
+        all_breaks = sorted(set([*verbatim_breaks, *quote_breaks]))
+        if all_breaks:
+            result["hard_breaks_after"] = all_breaks
+        return result
     document = report.get("document_ir") or {}
     blocks = {b.get("block_id"): b for b in document.get("blocks") or []}
     pages = {p.get("page_id"): p.get("page_index") for p in document.get("pages") or []}
@@ -318,10 +336,25 @@ def segment_source_paragraphs(paragraphs, *, state=None, mode=None,
     """
     resolved_mode = _source_segmentation_mode(state, mode)
     language = source_lang
-    if language is None and isinstance(state, dict):
-        language = state.get("source_lang")
+    preserve_indexes: set[int] = set()
+    if isinstance(state, dict):
+        if language is None:
+            language = state.get("source_lang")
+        raw_quotes = {
+            int(idx) for idx in (state.get("extraction_report") or {}).get("pre_quote_paragraphs") or []
+            if isinstance(idx, int) and not isinstance(idx, bool)
+        }
+        if raw_quotes:
+            origins = (state.get("source_cleanup") or {}).get("output_input_indices")
+            if isinstance(origins, list) and origins:
+                for cleaned_idx, refs in enumerate(origins):
+                    if any(r in raw_quotes for r in (refs or ())):
+                        preserve_indexes.add(cleaned_idx)
+            else:
+                preserve_indexes = raw_quotes
     return _segmentation.segment_paragraphs(
-        paragraphs, mode=resolved_mode, source_lang=language)
+        paragraphs, mode=resolved_mode, source_lang=language,
+        preserve_line_indexes=preserve_indexes or None)
 
 
 #: Last few audits keyed by the exact source text.  The audit is a pure

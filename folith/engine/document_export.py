@@ -526,7 +526,7 @@ def translations_to_pdf(pairs, target_lang=None):
         if (pair or {}).get("verbatim") else
         f'<p class="entry" dir="{text_direction(pair.get("target"), target_lang)}" '
         'style="text-align: start">'
-        f'{html_escape(str(pair.get("target") or ""))}</p>'
+        f'{html_escape(str(pair.get("target") or "")).replace(chr(10), "<br/>")}</p>'
         for pair in pairs or [])
     html = f'<article><h1>{_labels(target_lang)["translation"]}</h1>{paragraphs}</article>'
     css = (

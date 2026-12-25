@@ -11784,7 +11784,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             translator_config=state.get("translator_config"),
             reviewer_config=state.get("reviewer_config"),
             skipped_assets=skipped_assets, renderer_notes=renderer_notes,
-            original_layout=original_layout)
+            original_layout=original_layout, bundle=bundle, source_bin=source)
         bundle["delivery_manifest.json"] = (
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         return bundle
@@ -11833,7 +11833,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
         snapshot_state, job_id, target_lang, provider, model,
         generated_assets=sorted(bundle), source_filename=filename,
         translator_config=state.get("translator_config"),
-        reviewer_config=state.get("reviewer_config"))
+        reviewer_config=state.get("reviewer_config"), bundle=bundle, source_bin=source)
     bundle["delivery_manifest.json"] = (
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     return bundle

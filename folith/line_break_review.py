@@ -14,8 +14,11 @@ from . import segmentation as _seg
 
 
 def preserve_lines(state: Any) -> bool:
-    """Whether the task uses the explicit TXT line-preserving mode."""
-    return str((state or {}).get("segmentation", {}).get("mode") or "") == "lines"
+    """Whether the task preserves explicit line breaks (TXT lines mode or EPUB <pre> quotes)."""
+    if str((state or {}).get("segmentation", {}).get("mode") or "") == "lines":
+        return True
+    report = (state or {}).get("extraction_report") or {}
+    return bool(isinstance(report, dict) and report.get("pre_quote_paragraphs"))
 
 
 def is_mismatch(source: Any, target: Any) -> bool:

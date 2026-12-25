@@ -166,7 +166,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      verbatim: list | None = None,
                      inline_links: list | None = None,
                      footnote_paragraphs: set | None = None,
-                     inline_styles: list[list[dict]] | None = None):
+                     inline_styles: list[list[dict]] | None = None,
+                     pre_quotes: set[int] | None = None):
     """返回 ``(段落, 未纳入内容)``；传入 ``headings`` 列表时，把每个标题块
     ``{"index": 标题段落在结果里的下标, "level": 1–6}`` 追加进去（结构解析用）。
     传入 ``anchors`` 字典时，把元素 id/name 映射到其段落在结果里的下标。
@@ -314,24 +315,38 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     def walk(node):
         tag = _tag_name(node)
         if tag == "pre":
-            # A fenced example or a literary epigraph: kept out of the
-            # translation units and carried verbatim by the deliverables.
+            # Code blocks stay out of translation and are carried verbatim.
+            # Visible literary <pre> quotes enter translation with line breaks intact (#875).
             flush()
-            if verbatim is None:
-                # Callers that do not collect verbatim blocks (structure
-                # helpers) still get the historical "code was skipped" count.
-                omitted["code"] = omitted.get("code", 0) + 1
-            else:
-                text = _pre_text(node)
+            text = _pre_text(node)
+            kind = _pre_kind(node)
+            is_hidden = False
+            if hidden is not None:
+                try:
+                    is_hidden = bool(hidden(node))
+                except Exception:  # noqa: BLE001 - a broken rule never drops text
+                    is_hidden = False
+            if kind == "quote" and not is_hidden:
                 if text.strip():
-                    record = {"kind": _pre_kind(node), "text": text,
-                              "at": len(paragraphs)}
-                    if hidden is not None:
-                        try:
-                            record["hidden"] = bool(hidden(node))
-                        except Exception:  # noqa: BLE001 - a broken rule never drops text
-                            record["hidden"] = False
-                    verbatim.append(record)
+                    para_idx = len(paragraphs)
+                    paragraphs.append(text)
+                    if text_owners is not None:
+                        text_owners.append({node})
+                    if link_starts is not None:
+                        link_starts.append(False)
+                    if inline_styles is not None:
+                        inline_styles.append([])
+                    if pre_quotes is not None:
+                        pre_quotes.add(para_idx)
+                return
+            if verbatim is None:
+                if not is_hidden:
+                    omitted["code"] = omitted.get("code", 0) + 1
+            elif text.strip():
+                record = {"kind": kind, "text": text, "at": len(paragraphs)}
+                if hidden is not None:
+                    record["hidden"] = is_hidden
+                verbatim.append(record)
             return
         block = tag in blocks
         if block:
@@ -567,6 +582,7 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
             source_links: list[dict] = []
             verbatim_blocks: list[dict] = []
             inline_styles_map: dict[str, list[dict]] = {}
+            pre_quote_paragraphs: list[int] = []
             # Hidden blocks are excluded from every delivery format, not only
             # from the EPUB rebuild (CX-47).  The same CSS resolver the EPUB
             # exporter uses is applied here so the extraction report can say a
@@ -584,17 +600,21 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
                 chapter_links: list[dict] = []
                 chapter_verbatim: list[dict] = []
                 chapter_inline_styles: list[list[dict]] = []
+                chapter_pre_quotes: set[int] = set()
                 stylesheets = list(_epub_stylesheets(
                     book, path, content, encrypted, css_cache))
                 hidden = _epub_hidden_resolver(path, stylesheets, display_cache)
                 chapter, missing = _html_paragraphs(
                     content, links=chapter_links, verbatim=chapter_verbatim,
-                    hidden=hidden, inline_styles=chapter_inline_styles)
+                    hidden=hidden, inline_styles=chapter_inline_styles,
+                    pre_quotes=chapter_pre_quotes)
                 offset = len(paragraphs)
                 paragraphs.extend(chapter)
                 for local_idx, spans in enumerate(chapter_inline_styles):
                     if spans:
                         inline_styles_map[str(offset + local_idx)] = spans
+                for local_q in sorted(chapter_pre_quotes):
+                    pre_quote_paragraphs.append(offset + local_q)
                 for block in chapter_verbatim:
                     record = {"kind": block["kind"], "text": block["text"],
                               "at": offset + int(block["at"])}
@@ -619,6 +639,8 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
                 facts["verbatim_blocks"] = verbatim_blocks
             if inline_styles_map:
                 facts["inline_styles"] = inline_styles_map
+            if pre_quote_paragraphs:
+                facts["pre_quote_paragraphs"] = pre_quote_paragraphs
     elif lower.endswith((".md", ".markdown")):
         markup = MarkdownIt("commonmark").enable("table").render(decode_text(data))
         verbatim_blocks: list[dict] = []
