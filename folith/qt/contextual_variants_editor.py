@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QPlainTextEdit, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
+from shiboken6 import isValid as _is_valid
 
 from . import i18n, icons, style as style_module
 from .flow_layout import FlowRow
@@ -46,7 +47,7 @@ class AutoTextEdit(QPlainTextEdit):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setTabChangesFocus(True)
         self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        self.document().setDocumentMargin(2)
+        self.document().setDocumentMargin(5)
         self._min_height = 20
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
@@ -72,22 +73,22 @@ class AutoTextEdit(QPlainTextEdit):
                   else Qt.LayoutDirection.LeftToRight)
         if self.layoutDirection() != wanted:
             self.setLayoutDirection(wanted)
-            option = self.document().defaultTextOption()
-            option.setAlignment(Qt.AlignmentFlag.AlignRight
-                                if wanted == Qt.LayoutDirection.RightToLeft
-                                else Qt.AlignmentFlag.AlignLeft)
+        option = self.document().defaultTextOption()
+        if (option.textDirection() != wanted
+                or option.alignment() != Qt.AlignmentFlag.AlignLeft):
+            option.setTextDirection(wanted)
+            option.setAlignment(Qt.AlignmentFlag.AlignLeft)
             self.document().setDefaultTextOption(option)
-            self._fit_height()
+        self._fit_height()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
         self._fit_height()
 
     def set_editing_appearance(self, editing: bool) -> None:
-        """Use equal padding and vertical centring while the row is edited."""
-        editing = bool(editing)
-        self._min_height = 26 if editing else 20
-        self.document().setDocumentMargin(5 if editing else 2)
+        """Keep the same text padding in editing and non-editing rows."""
+        self._min_height = 20
+        self.document().setDocumentMargin(5)
         self._fit_height()
 
     def _fit_height(self, *_args) -> None:
@@ -276,6 +277,8 @@ class _FocusFrame(QFrame):
         return super().eventFilter(watched, event)
 
     def _refresh_focus(self) -> None:
+        if not _is_valid(self):
+            return
         focus = QApplication.focusWidget()
         self._focused = bool(focus is not None
                              and (focus is self or self.isAncestorOf(focus)))
@@ -298,6 +301,8 @@ class _FocusFrame(QFrame):
         super().leaveEvent(event)
 
     def _recheck_hover(self) -> None:
+        if not _is_valid(self):
+            return
         hovered = self._under_mouse()
         if hovered != self._hovered:
             self._hovered = hovered
@@ -469,9 +474,12 @@ def _column_header() -> QFrame:
     row.setContentsMargins(10, 0, 10, 2)
     row.setSpacing(12)
 
-    def add(text: str, *, width: int = 0, stretch: int = 0) -> QLabel:
+    def add(text: str, *, width: int = 0, stretch: int = 0,
+            pad: int = 14) -> QLabel:
         label = QLabel(i18n.tr(text), frame)
         label.setObjectName("conceptColumnLabel")
+        if pad:
+            label.setContentsMargins(pad, 0, 0, 0)
         if width:
             label.setFixedWidth(width)
         if stretch:
@@ -484,7 +492,7 @@ def _column_header() -> QFrame:
     add("线索：原文里出现这些词时用它", stretch=125)
     add("含义", width=132)
     add("理由", stretch=115)
-    count = add("现在用", width=52)
+    count = add("现在用", width=52, pad=0)
     count.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
     spacer = QWidget()
     spacer.setFixedWidth(26)
@@ -515,7 +523,7 @@ class VariantRow(_FocusFrame):
             frame = QFrame(self)
             frame.setObjectName("conceptCell")
             layout = QHBoxLayout(frame)
-            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setContentsMargins(8, 0, 8, 0)
             layout.setSpacing(4)
             return frame, layout
 
@@ -556,20 +564,27 @@ class VariantRow(_FocusFrame):
         self.count_label.setAlignment(Qt.AlignmentFlag.AlignRight
                                       | Qt.AlignmentFlag.AlignVCenter)
 
-        self.remove_button = QToolButton(self)
+        self._remove_holder = QWidget(self)
+        self._remove_holder.setObjectName("transparent")
+        self._remove_holder.setFixedWidth(26)
+        remove_layout = QHBoxLayout(self._remove_holder)
+        remove_layout.setContentsMargins(0, 0, 0, 0)
+        remove_layout.setSpacing(0)
+        self.remove_button = QToolButton(self._remove_holder)
         self.remove_button.setObjectName("conceptDelete")
         self.remove_button.setIcon(icons.icon("trash", 14, "text-secondary"))
         self.remove_button.setIconSize(QSize(14, 14))
         self.remove_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.remove_button.clicked.connect(lambda _checked=False: self.removeRequested.emit(self))
         self.remove_button.setFixedWidth(26)
+        remove_layout.addWidget(self.remove_button)
 
         row.addWidget(self.target_cell)
         row.addWidget(self.cues_cell, 125)
         row.addWidget(self.sense_cell)
         row.addWidget(self.rationale_cell, 115)
         row.addWidget(self.count_label)
-        row.addWidget(self.remove_button)
+        row.addWidget(self._remove_holder)
         self._cell_layouts = (
             self._target_layout, self._cues_layout,
             self._sense_layout, self._rationale_layout,
@@ -604,12 +619,6 @@ class VariantRow(_FocusFrame):
         QTimer.singleShot(0, self._place_badge)
 
     def _on_active_changed(self, active: bool) -> None:
-        field_margins = (8, 0, 8, 0) if active else (0, 3, 0, 3)
-        for layout in (self._target_layout, self._sense_layout,
-                       self._rationale_layout):
-            layout.setContentsMargins(*field_margins)
-        self._cues_layout.setContentsMargins(
-            *((8, 0, 8, 0) if active else (0, 3, 0, 3)))
         for field in (self.target, self.sense, self.rationale):
             field.set_editing_appearance(active)
         self.cues.set_editing(active)
@@ -619,6 +628,8 @@ class VariantRow(_FocusFrame):
         QTimer.singleShot(0, self._place_badge)
 
     def _place_badge(self) -> None:
+        if not _is_valid(self):
+            return
         if self.badge.isHidden():
             return
         cell = self.target_cell

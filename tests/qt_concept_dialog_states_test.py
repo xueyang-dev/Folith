@@ -639,6 +639,9 @@ def test_inactive_rows_hide_editing_controls_but_keyboard_and_hover_reveal_them(
     dialog = ConceptDecisionDialog(_short_post_view())
     dialog.show()
     app.processEvents()
+    dialog.analyze_button.setFocus()
+    app.processEvents()
+    app.processEvents()
     rows = dialog.split_editor.rows
 
     def cue_labels(row):
@@ -685,6 +688,7 @@ def test_inactive_rows_hide_editing_controls_but_keyboard_and_hover_reveal_them(
         assert all(button.isVisibleTo(row) for button in cue_removes(row))
     dialog.analyze_button.setFocus()
     app.processEvents()
+    app.processEvents()
     assert rows[0].property('active') != 'true'
     assert not rows[0].remove_button.isVisibleTo(rows[0])
 
@@ -695,6 +699,7 @@ def test_inactive_rows_hide_editing_controls_but_keyboard_and_hover_reveal_them(
     assert rows[1].cues.input.isVisibleTo(rows[1])
     assert not rows[0].cues.input.isVisibleTo(rows[0])
     QApplication.sendEvent(rows[1], QEvent(QEvent.Type.Leave))
+    app.processEvents()
     app.processEvents()
     assert rows[1].property('active') != 'true'
     assert not rows[1].cues.input.isVisibleTo(rows[1])
@@ -893,5 +898,124 @@ def test_long_wrapped_target_shows_full_second_line_inactive_and_active(app):
     app.processEvents()
     assert row.property('active') == 'true'
     assert_complete('active')
+    dialog._allow_close = True
+    dialog.close()
+
+
+def _field_text_left_in(dialog, field):
+    from PySide6.QtCore import QPoint
+    cursor = field.textCursor()
+    cursor.setPosition(0)
+    rect = field.cursorRect(cursor)
+    origin = field.viewport().mapTo(dialog, QPoint(0, 0))
+    if field.layoutDirection() == Qt.LayoutDirection.RightToLeft:
+        cursor.movePosition(cursor.MoveOperation.End)
+        rect = field.cursorRect(cursor)
+    return origin.x() + rect.x()
+
+
+def _header_text_left_in(dialog, text):
+    from PySide6.QtCore import QPoint
+    header = next(label for label in dialog.findChildren(QLabel)
+                  if label.objectName() == 'conceptColumnLabel'
+                  and label.text() == text)
+    return header.mapTo(dialog, QPoint(header.contentsRect().left(), 0)).x()
+
+
+def test_arabic_target_aligns_left_with_header_while_examples_stay_rtl(app):
+    dialog = ConceptDecisionDialog(_synthetic_long_rtl_view())
+    dialog.resize(1080, 760)
+    dialog.show()
+    app.processEvents()
+    app.processEvents()
+    row = dialog.split_editor.rows[1]
+    target = row.target
+    assert target.toPlainText() == 'بريد'
+    assert target.layoutDirection() == Qt.LayoutDirection.RightToLeft
+    option = target.document().defaultTextOption()
+    assert option.textDirection() == Qt.LayoutDirection.RightToLeft
+    assert option.alignment() == Qt.AlignmentFlag.AlignLeft
+    header_left = _header_text_left_in(dialog, '译名')
+    assert abs(_field_text_left_in(dialog, target) - header_left) <= 2.0
+    row.target.setFocus()
+    app.processEvents()
+    app.processEvents()
+    assert abs(_field_text_left_in(dialog, target) - header_left) <= 2.0
+    target_labels = [label for label in dialog.findChildren(QLabel)
+                     if label.objectName() == 'conceptExampleTarget']
+    arabic = [label for label in target_labels if 'بريد' in label.text()
+              or 'المكتب' in label.text()]
+    assert arabic
+    assert all('dir="rtl"' in label.text() and 'align="right"' in label.text()
+               for label in arabic)
+    dialog._allow_close = True
+    dialog.close()
+
+
+def _unified_short_view():
+    view = _short_post_view()
+    card = view['cards'][0]
+    card['decision'] = {
+        'preferred_target': '邮件', 'keep_variants': False,
+        'exceptions': [], 'note': '', 'status': 'confirmed',
+    }
+    detail = view['details'][0]
+    detail['kind'] = 'unified'
+    detail['contextual'] = False
+    detail['unified'] = True
+    return view
+
+
+def test_initial_focus_goes_to_first_target_or_analyze_not_overflow(app):
+    dialog = ConceptDecisionDialog(_short_post_view())
+    dialog.show()
+    app.processEvents()
+    app.processEvents()
+    assert QApplication.focusWidget() is dialog.split_editor.rows[0].target
+    assert QApplication.focusWidget() is not dialog.more_button
+    dialog._allow_close = True
+    dialog.close()
+
+    unified = ConceptDecisionDialog(_unified_short_view())
+    unified.show()
+    app.processEvents()
+    app.processEvents()
+    assert QApplication.focusWidget() is unified.analyze_button
+    assert QApplication.focusWidget() is not unified.more_button
+    unified._allow_close = True
+    unified.close()
+
+
+def test_sense_and_rationale_text_align_with_headers_in_both_states(app):
+    dialog = ConceptDecisionDialog(_short_post_view())
+    dialog.show()
+    app.processEvents()
+    app.processEvents()
+    headers = {
+        '含义': _header_text_left_in(dialog, '含义'),
+        '理由': _header_text_left_in(dialog, '理由'),
+    }
+    row = dialog.split_editor.rows[0]
+    for label, field in (('含义', row.sense), ('理由', row.rationale)):
+        left = _field_text_left_in(dialog, field)
+        assert abs(left - headers[label]) <= 2.0, (label, left, headers[label])
+    before = {label: _field_text_left_in(dialog, field)
+              for label, field in (('含义', row.sense), ('理由', row.rationale))}
+    before_height = row.height()
+    row.set_active(True)
+    app.processEvents()
+    app.processEvents()
+    assert row.height() == before_height
+    for label, field in (('含义', row.sense), ('理由', row.rationale)):
+        left = _field_text_left_in(dialog, field)
+        assert abs(left - headers[label]) <= 2.0, (label, left, headers[label])
+        assert abs(left - before[label]) <= 1.0
+    row.set_active(False)
+    app.processEvents()
+    app.processEvents()
+    for label, field in (('含义', row.sense), ('理由', row.rationale)):
+        left = _field_text_left_in(dialog, field)
+        assert abs(left - headers[label]) <= 2.0, (label, left, headers[label])
+        assert abs(left - before[label]) <= 1.0
     dialog._allow_close = True
     dialog.close()

@@ -11,7 +11,7 @@ import html
 import re
 import weakref
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
@@ -1339,6 +1339,26 @@ class ConceptDecisionDialog(QDialog):
         if not isinstance(self._snapshot, dict):
             return ""
         return str((self._snapshot.get("card") or {}).get("card_id") or "")
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        self._focus_initial()
+        QTimer.singleShot(0, self._focus_initial)
+
+    def _focus_initial(self) -> None:
+        if not Shiboken.isValid(self):
+            return
+        if not self.isVisible():
+            return
+        if self.card() and self.stack.currentWidget() is self.main_page:
+            if self._mode == "split" and self.split_editor.rows:
+                target = self.split_editor.rows[0].target
+            else:
+                target = self.analyze_button
+        else:
+            target = self.close_button
+        if target is not None and target.isVisible() and target.isEnabled():
+            target.setFocus(Qt.FocusReason.OtherFocusReason)
 
     # --------------------------------------------------------------- actions
     def _editor_changed(self) -> None:
