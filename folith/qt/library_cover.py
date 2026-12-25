@@ -1,7 +1,7 @@
-"""任务库的封面：书名用衬线体排在有书脊的柔和底色上。
+"""任务库的封面：有原书封面就用原书封面，没有就把书名用衬线体排在有书脊的柔和底色上。
 
-不读源文件、不出缩略图：几十本书一屏时每本都立刻有样子，也不会因为缩略图后到而闪一下。
-颜色由任务号算出来，同一任务每次打开都一样，不需要多存一个字段。
+书名封面立刻就有，原书封面由 :mod:`folith.qt.source_covers` 在后台读，读到后淡入换上。
+底色由任务号算出来，同一任务每次打开都一样，不需要多存一个字段。
 """
 from __future__ import annotations
 
@@ -11,10 +11,11 @@ import zlib
 from functools import lru_cache
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath,
-                           QPixmap, QRegion, QTextLayout, QTextOption)
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath,
+                           QPixmap, QRegion, QTextLayout, QTextOption, QTransform)
 from PySide6.QtWidgets import QWidget
 
+from . import motion, source_covers
 from . import style as style_module
 from . import theme as theme_module
 
@@ -27,6 +28,8 @@ RADIUS_EDGE, RADIUS_SPINE = 6.0, 3.0
 SMALL_WIDTH = 120
 #: 封面页脚（格式、语言方向）比书名淡一点。
 FOOT_ALPHA = 0.78
+#: 原书封面的高宽比在这个范围里就铺满（裁掉一点边），之外的整张放进来，两边留底色。
+FILL_ASPECTS = (1.12, 1.75)
 
 
 def palette_index(job_id: str) -> int:
@@ -211,6 +214,14 @@ class BookCover(QWidget):
         self._lift = 0.0
         self._picture: QPixmap | None = None
         self._picture_key: tuple = ()
+        # 原书封面：画到这本书时才去要，读到之前先显示书名封面。
+        self._job_id = ""
+        self._asked = False
+        self._art: QImage | None = None
+        self._drawn: QPixmap | None = None          # 淡入时垫在下面的书名封面
+        self._art_shown = 1.0
+        self._motion = motion.Motion(self)
+        source_covers.loader().ready.connect(self._art_ready)
 
     # ---- 内容 ----
     def set_book(self, job_id: str, title: str, fmt: str = "", pair: str = "") -> None:
@@ -218,6 +229,36 @@ class BookCover(QWidget):
         if content != (self._palette, self._title, self._format, self._pair):
             self._palette, self._title, self._format, self._pair = content
             self.update()
+        if job_id != self._job_id:
+            self._job_id = str(job_id or "")
+            self._set_art(None)
+        self._asked = False         # 原文可能换过：下次画的时候再核对一次
+
+    def has_art(self) -> bool:
+        """现在显示的是原书封面吗。"""
+        return self._art is not None
+
+    def _set_art(self, image: QImage | None, *, fade: bool = False) -> None:
+        if image is self._art:
+            return
+        self._drawn = self._picture if fade and image is not None else None
+        self._art, self._picture = image, None
+        if self._drawn is not None:
+            self._motion.animate("art", 0.0, 1.0, self._show_art, kind="local")
+        else:
+            self._motion.stop("art")
+            self._art_shown = 1.0
+        self.update()
+
+    def _show_art(self, value: float) -> None:
+        self._art_shown = max(0.0, min(1.0, float(value)))
+        if self._art_shown >= 1.0:
+            self._drawn = None
+        self.update()
+
+    def _art_ready(self, job_id: str) -> None:
+        if job_id == self._job_id and self._asked:
+            self._set_art(source_covers.request(self._job_id, self._format), fade=self.isVisible())
 
     def title(self) -> str:
         return self._title
@@ -305,6 +346,8 @@ class BookCover(QWidget):
         right = self.spine_on_right()
         outline = cover_path(rect, right)
         painter.fillPath(outline, colour(tokens[f"cover-{self._palette}-bg"]))
+        if self._art is not None:
+            self._paint_art(painter, rect, outline)
         ink = colour(tokens[f"cover-{self._palette}-ink"])
         # 书脊：离边 6px 的一道压痕。
         inset = 5.0 if self._small() else 6.0
@@ -313,6 +356,8 @@ class BookCover(QWidget):
         # 边缘一圈极淡的线：浅色封面在白底上、深色封面在黑底上都有边。
         painter.strokePath(cover_path(rect.adjusted(0.5, 0.5, -0.5, -0.5), right),
                            colour(tokens["cover-edge"]))
+        if self._art is not None:
+            return
 
         area = self._title_rect()
         size, lines = self.title_lines()
@@ -348,9 +393,35 @@ class BookCover(QWidget):
             painter.drawText(band, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute
                                        | Qt.AlignmentFlag.AlignVCenter), self._format)
 
+    def _paint_art(self, painter: QPainter, rect: QRectF, outline: QPainterPath) -> None:
+        art = self._art
+        width, height = art.width(), art.height()
+        fill = FILL_ASPECTS[0] <= height / width <= FILL_ASPECTS[1]
+        scale = (max if fill else min)(rect.width() / width, rect.height() / height)
+        target = QRectF(0, 0, width * scale, height * scale)
+        target.moveCenter(rect.center())
+        # 用图当画刷填轮廓：圆角是平滑的（裁剪路径不做抗锯齿）。
+        brush = QBrush(art)
+        brush.setTransform(QTransform.fromTranslate(target.x(), target.y()).scale(scale, scale))
+        shape = outline
+        if not fill:
+            inner = QPainterPath()
+            inner.addRect(target)
+            shape = outline.intersected(inner)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.fillPath(shape, brush)
+
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         if self._ghost:
             return
+        if not self._asked:
+            self._asked = True
+            found = source_covers.request(self._job_id, self._format)
+            if found is not None or not source_covers.loader().pending(self._job_id):
+                self._set_art(found)
         painter = QPainter(self)
+        if self._drawn is not None:
+            painter.drawPixmap(0, 0, self._drawn)
+            painter.setOpacity(self._art_shown)
         painter.drawPixmap(0, 0, self._render())
         painter.end()
