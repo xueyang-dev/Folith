@@ -35,9 +35,9 @@ from folith.subprocess_bounds import run_bounded as _run_bounded
 # translates `EngineConfig` into it and adapts desktop-specific values back out.
 from folith.application import (
     MAX_SOURCE_BYTES,
-    SOURCE_SUFFIXES,
-    is_supported_source,
-    source_suffix_problem as _source_suffix_problem,
+    GUI_SOURCE_SUFFIXES as SOURCE_SUFFIXES,
+    is_supported_gui_source as is_supported_source,
+    gui_source_suffix_problem as _source_suffix_problem,
 )
 from folith.application import commands as _commands
 from folith.application import read_models as _read_models

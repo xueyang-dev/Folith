@@ -146,6 +146,8 @@ def build_parser() -> argparse.ArgumentParser:
                                help="覆盖视觉/OCR 角色的已保存连接（名称或 ID）")
             child.add_argument("--pages", default=None,
                                help="仅 PDF：只导入指定页码范围（含首尾，例如 69-163）")
+            child.add_argument("--mapping", default=None,
+                               help="仅表格文件（CSV/TSV/XLSX）：指定列映射 JSON 文件路径")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
             child.add_argument("--reuse-existing", action="store_true",
                                help="显式复用同内容任务已有结果（配置不同也不重译、不调用模型）")
@@ -203,7 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--format", action="append", default=None,
                                help="按格式导出（可重复或逗号分隔）：docx / bilingual-docx / "
                                     "pdf / original-pdf / original-docx / epub / "
-                                    "bilingual-epub / terms-xlsx / evidence / tbx / tmx / "
+                                    "bilingual-epub / markdown / original-tabular / "
+                                    "terms-xlsx / evidence / tbx / tmx / "
                                     "jsonl / annotated-docx / review-report / report / "
                                     "cases / academic-workspace")
             child.add_argument("--output", required=True, help="输出目录")
@@ -538,6 +541,12 @@ def _emit_error(
             f"error[{code}]: {message}\n"
             f"hint: {payload['error']['hint']}\n"
             f"next: {payload['error']['next_command']}\n")
+        if isinstance(details, Mapping) and details.get("suggested_mapping") is not None:
+            sys.stderr.write(
+                "suggested_mapping: "
+                + json.dumps(details["suggested_mapping"], ensure_ascii=False)
+                + "\n"
+            )
         sys.stderr.flush()
     return int(code_exit)
 
@@ -1383,8 +1392,15 @@ def _render_run(result: Dict[str, Any]) -> str:
             f"估算（非实际用量）：段数：{segment_text}；"
             f"预计调用次数：{calls_text}；预计输入 token：{tokens_text}")
         lines.extend(_render_resolution_lines(plan.get("resolution"), planned=True))
+        tab_map = result.get("tabular_mapping") or plan.get("tabular_mapping")
+        if isinstance(tab_map, Mapping):
+            lines.append("表格列映射：" + json.dumps(tab_map, ensure_ascii=False))
         return "\n".join(lines)
-    return _render_status(result)
+    rendered = _render_status(result)
+    tab_map = result.get("tabular_mapping")
+    if isinstance(tab_map, Mapping):
+        rendered += "\n表格列映射：" + json.dumps(tab_map, ensure_ascii=False)
+    return rendered
 
 
 def _render_export(result: Dict[str, Any]) -> str:
@@ -1938,6 +1954,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         auxiliary_connection=getattr(ns, "auxiliary_connection", None),
                         vision_connection=getattr(ns, "vision_connection", None),
                         pages=getattr(ns, "pages", None),
+                        mapping=getattr(ns, "mapping", None),
                         reuse_existing=bool(getattr(ns, "reuse_existing", False)),
                         new_task=bool(getattr(ns, "new_task", False)),
                         max_calls=getattr(ns, "max_calls", None),
@@ -1957,6 +1974,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         vision_connection=getattr(ns, "vision_connection", None),
                         dry_run=bool(getattr(ns, "dry_run", False)),
                         pages=getattr(ns, "pages", None),
+                        mapping=getattr(ns, "mapping", None),
                         reuse_existing=bool(getattr(ns, "reuse_existing", False)),
                         new_task=bool(getattr(ns, "new_task", False)),
                         max_calls=getattr(ns, "max_calls", None),

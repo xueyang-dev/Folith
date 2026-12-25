@@ -3202,6 +3202,12 @@
               ],
               "type": "object"
             },
+            "tabular_mapping": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "translated": {
               "type": "boolean"
             },
@@ -4116,6 +4122,12 @@
               ],
               "type": "object"
             },
+            "tabular_mapping": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "translated": {
               "type": "boolean"
             },
@@ -4753,6 +4765,12 @@
             "type": "string"
           },
           {
+            "description": "仅表格文件（CSV/TSV/XLSX）：指定列映射 JSON 文件路径",
+            "name": "--mapping",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "只输出计划，不调模型、不写任务",
             "name": "--dry-run",
             "required": false,
@@ -5267,6 +5285,12 @@
                 "style": {
                   "type": "string"
                 },
+                "tabular_mapping": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
                 "target_lang": {
                   "type": "string"
                 }
@@ -5420,6 +5444,12 @@
             },
             "status_label": {
               "type": "string"
+            },
+            "tabular_mapping": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "usage": {
               "properties": {
@@ -6185,6 +6215,12 @@
                 "style": {
                   "type": "string"
                 },
+                "tabular_mapping": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
                 "target_lang": {
                   "type": "string"
                 }
@@ -6338,6 +6374,12 @@
             },
             "status_label": {
               "type": "string"
+            },
+            "tabular_mapping": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "usage": {
               "properties": {
@@ -6601,7 +6643,7 @@
             "type": "integer"
           },
           {
-            "description": "按格式导出：docx / bilingual-docx / pdf / original-pdf / original-docx / epub / bilingual-epub / terms-xlsx / evidence / tbx / tmx / jsonl / annotated-docx / review-report / report / cases / academic-workspace（可重复或逗号分隔）",
+            "description": "按格式导出：docx / bilingual-docx / pdf / original-pdf / original-docx / epub / bilingual-epub / markdown / original-tabular / terms-xlsx / evidence / tbx / tmx / jsonl / annotated-docx / review-report / report / cases / academic-workspace（可重复或逗号分隔）",
             "name": "--format",
             "required": false,
             "type": "string"
@@ -6838,6 +6880,12 @@
             "source_total_pages": {
               "type": [
                 "integer",
+                "null"
+              ]
+            },
+            "tabular_mapping": {
+              "type": [
+                "object",
                 "null"
               ]
             },
@@ -8870,6 +8918,12 @@
                 "attention_tone"
               ],
               "type": "object"
+            },
+            "tabular_mapping": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "translated": {
               "type": "boolean"
@@ -13531,6 +13585,12 @@
                 "style": {
                   "type": "string"
                 },
+                "tabular_mapping": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
                 "target_lang": {
                   "type": "string"
                 }
@@ -13684,6 +13744,12 @@
             },
             "status_label": {
               "type": "string"
+            },
+            "tabular_mapping": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "usage": {
               "properties": {
@@ -14564,6 +14630,12 @@
                 "attention_tone"
               ],
               "type": "object"
+            },
+            "tabular_mapping": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "translated": {
               "type": "boolean"
@@ -18885,76 +18957,91 @@
     "working_exportable": true
   },
   "formats": {
+    "schema_version": 1,
     "command": "formats",
+    "data_dir": null,
     "formats": [
       {
-        "assets": [
-          "translation.docx"
-        ],
-        "can_read": true,
-        "can_write": true,
-        "does_not_preserve": [
-          "toc",
-          "footnote",
-          "link",
-          "table",
-          "emphasis"
-        ],
-        "export_format": "docx",
+        "id": "docx",
         "extensions": [
           ".docx"
         ],
-        "fidelity_checked": true,
-        "id": "docx",
-        "partially_preserves": [],
-        "preserves": [
-          "heading",
-          "image",
-          "code_block",
-          "line_break"
+        "can_read": true,
+        "can_write": true,
+        "export_format": "docx",
+        "assets": [
+          "translation.docx"
         ],
         "reports": [
           "docx_export_report.json"
         ],
-        "source_required": null
-      },
-      {
-        "assets": [
-          "original_format.docx"
-        ],
-        "can_read": true,
-        "can_write": true,
-        "does_not_preserve": [],
-        "export_format": "original-docx",
-        "extensions": [
-          ".docx"
-        ],
+        "source_required": null,
         "fidelity_checked": true,
-        "id": "original-docx",
-        "partially_preserves": [
-          "emphasis"
-        ],
         "preserves": [
           "heading",
+          "image",
+          "code_block",
+          "line_break"
+        ],
+        "partially_preserves": [],
+        "does_not_preserve": [
           "toc",
           "footnote",
           "link",
-          "image",
-          "code_block",
           "table",
-          "line_break"
+          "emphasis"
+        ]
+      },
+      {
+        "id": "original-docx",
+        "extensions": [
+          ".docx"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": "original-docx",
+        "assets": [
+          "original_format.docx"
         ],
         "reports": [
           "original_format_report.json"
         ],
-        "source_required": "docx"
+        "source_required": "docx",
+        "fidelity_checked": true,
+        "preserves": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "line_break"
+        ],
+        "partially_preserves": [
+          "emphasis"
+        ],
+        "does_not_preserve": []
       },
       {
+        "id": "bilingual-docx",
+        "extensions": [
+          ".docx"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "export_format": "bilingual-docx",
         "assets": [
           "bilingual.docx"
         ],
-        "can_read": false,
-        "can_write": true,
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [
+          "code_block",
+          "line_break"
+        ],
+        "partially_preserves": [],
         "does_not_preserve": [
           "heading",
           "toc",
@@ -18963,27 +19050,27 @@
           "image",
           "table",
           "emphasis"
-        ],
-        "export_format": "bilingual-docx",
+        ]
+      },
+      {
+        "id": "annotated-docx",
         "extensions": [
           ".docx"
         ],
-        "fidelity_checked": false,
-        "id": "bilingual-docx",
-        "partially_preserves": [],
-        "preserves": [
-          "code_block",
-          "line_break"
-        ],
-        "reports": [],
-        "source_required": null
-      },
-      {
+        "can_read": false,
+        "can_write": true,
+        "export_format": "annotated-docx",
         "assets": [
           "annotated_bilingual.docx"
         ],
-        "can_read": false,
-        "can_write": true,
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [
+          "code_block",
+          "line_break"
+        ],
+        "partially_preserves": [],
         "does_not_preserve": [
           "heading",
           "toc",
@@ -18992,68 +19079,24 @@
           "image",
           "table",
           "emphasis"
-        ],
-        "export_format": "annotated-docx",
-        "extensions": [
-          ".docx"
-        ],
-        "fidelity_checked": false,
-        "id": "annotated-docx",
-        "partially_preserves": [],
-        "preserves": [
-          "code_block",
-          "line_break"
-        ],
-        "reports": [],
-        "source_required": null
+        ]
       },
       {
-        "assets": [
-          "translation.epub"
-        ],
-        "can_read": true,
-        "can_write": true,
-        "does_not_preserve": [
-          "table"
-        ],
-        "export_format": "epub",
+        "id": "epub",
         "extensions": [
           ".epub"
         ],
-        "fidelity_checked": true,
-        "id": "epub",
-        "partially_preserves": [],
-        "preserves": [
-          "heading",
-          "toc",
-          "footnote",
-          "link",
-          "image",
-          "code_block",
-          "emphasis",
-          "line_break"
+        "can_read": true,
+        "can_write": true,
+        "export_format": "epub",
+        "assets": [
+          "translation.epub"
         ],
         "reports": [
           "epub_export_report.json"
         ],
-        "source_required": null
-      },
-      {
-        "assets": [
-          "bilingual.epub"
-        ],
-        "can_read": false,
-        "can_write": true,
-        "does_not_preserve": [
-          "table"
-        ],
-        "export_format": "bilingual-epub",
-        "extensions": [
-          ".epub"
-        ],
-        "fidelity_checked": false,
-        "id": "bilingual-epub",
-        "partially_preserves": [],
+        "source_required": null,
+        "fidelity_checked": true,
         "preserves": [
           "heading",
           "toc",
@@ -19063,77 +19106,121 @@
           "code_block",
           "emphasis",
           "line_break"
+        ],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "table"
+        ]
+      },
+      {
+        "id": "bilingual-epub",
+        "extensions": [
+          ".epub"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "export_format": "bilingual-epub",
+        "assets": [
+          "bilingual.epub"
         ],
         "reports": [
           "bilingual_epub_export_report.json"
         ],
-        "source_required": null
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "emphasis",
+          "line_break"
+        ],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "table"
+        ]
       },
       {
-        "assets": [
-          "translation.md"
-        ],
-        "can_read": true,
-        "can_write": true,
-        "does_not_preserve": [
-          "toc"
-        ],
-        "export_format": "markdown",
+        "id": "markdown",
         "extensions": [
           ".md",
           ".markdown"
         ],
-        "fidelity_checked": true,
-        "id": "markdown",
-        "partially_preserves": [],
-        "preserves": [
-          "heading",
-          "footnote",
-          "link",
-          "image",
-          "code_block",
-          "table",
-          "emphasis",
-          "line_break"
+        "can_read": true,
+        "can_write": true,
+        "export_format": "markdown",
+        "assets": [
+          "translation.md"
         ],
         "reports": [
           "markdown_export_report.json"
         ],
-        "source_required": "markdown"
+        "source_required": "markdown",
+        "fidelity_checked": true,
+        "preserves": [
+          "heading",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "toc"
+        ]
       },
       {
-        "assets": [],
-        "can_read": true,
-        "can_write": false,
-        "does_not_preserve": [
-          "heading",
-          "toc",
-          "image",
-          "table",
-          "emphasis"
-        ],
-        "export_format": null,
+        "id": "txt",
         "extensions": [
           ".txt"
         ],
+        "can_read": true,
+        "can_write": false,
+        "export_format": null,
+        "assets": [],
+        "reports": [],
+        "source_required": null,
         "fidelity_checked": true,
-        "id": "txt",
-        "partially_preserves": [],
         "preserves": [
           "footnote",
           "link",
           "code_block",
           "line_break"
         ],
-        "reports": [],
-        "source_required": null
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "image",
+          "table",
+          "emphasis"
+        ]
       },
       {
-        "assets": [
-          "translation.pdf"
+        "id": "pdf",
+        "extensions": [
+          ".pdf"
         ],
         "can_read": true,
         "can_write": true,
+        "export_format": "pdf",
+        "assets": [
+          "translation.pdf"
+        ],
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": true,
+        "preserves": [
+          "code_block",
+          "line_break"
+        ],
+        "partially_preserves": [],
         "does_not_preserve": [
           "heading",
           "toc",
@@ -19142,27 +19229,28 @@
           "image",
           "table",
           "emphasis"
-        ],
-        "export_format": "pdf",
+        ]
+      },
+      {
+        "id": "original-pdf",
         "extensions": [
           ".pdf"
         ],
-        "fidelity_checked": true,
-        "id": "pdf",
-        "partially_preserves": [],
-        "preserves": [
-          "code_block",
-          "line_break"
-        ],
-        "reports": [],
-        "source_required": null
-      },
-      {
+        "can_read": true,
+        "can_write": true,
+        "export_format": "original-pdf",
         "assets": [
           "original_layout.pdf"
         ],
-        "can_read": true,
-        "can_write": true,
+        "reports": [
+          "original_layout_report.json"
+        ],
+        "source_required": "pdf",
+        "fidelity_checked": true,
+        "preserves": [
+          "image"
+        ],
+        "partially_preserves": [],
         "does_not_preserve": [
           "heading",
           "toc",
@@ -19172,86 +19260,28 @@
           "table",
           "emphasis",
           "line_break"
-        ],
-        "export_format": "original-pdf",
-        "extensions": [
-          ".pdf"
-        ],
-        "fidelity_checked": true,
-        "id": "original-pdf",
-        "partially_preserves": [],
-        "preserves": [
-          "image"
-        ],
-        "reports": [
-          "original_layout_report.json"
-        ],
-        "source_required": "pdf"
+        ]
       },
       {
-        "assets": [],
-        "can_read": true,
-        "can_write": true,
-        "does_not_preserve": [
-          "heading",
-          "toc",
-          "footnote",
-          "link",
-          "image",
-          "code_block",
-          "table"
-        ],
-        "export_format": null,
+        "id": "xliff",
         "extensions": [
           ".xlf",
           ".xliff",
           ".sdlxliff",
           ".mqxliff"
         ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": null,
+        "assets": [],
+        "reports": [],
+        "source_required": null,
         "fidelity_checked": false,
-        "id": "xliff",
-        "partially_preserves": [],
         "preserves": [
           "emphasis",
           "line_break"
         ],
-        "reports": [],
-        "source_required": null
-      },
-      {
-        "assets": [
-          "memory.tmx"
-        ],
-        "can_read": true,
-        "can_write": true,
-        "does_not_preserve": [
-          "heading",
-          "toc",
-          "footnote",
-          "link",
-          "image",
-          "code_block",
-          "table",
-          "emphasis",
-          "line_break"
-        ],
-        "export_format": "tmx",
-        "extensions": [
-          ".tmx"
-        ],
-        "fidelity_checked": false,
-        "id": "tmx",
         "partially_preserves": [],
-        "preserves": [],
-        "reports": [],
-        "source_required": null
-      },
-      {
-        "assets": [
-          "terms.tbx"
-        ],
-        "can_read": true,
-        "can_write": true,
         "does_not_preserve": [
           "heading",
           "toc",
@@ -19259,27 +19289,91 @@
           "link",
           "image",
           "code_block",
-          "table",
-          "emphasis",
-          "line_break"
-        ],
-        "export_format": "tbx",
+          "table"
+        ]
+      },
+      {
+        "id": "csv",
         "extensions": [
-          ".tbx"
-        ],
-        "fidelity_checked": false,
-        "id": "tbx",
-        "partially_preserves": [],
-        "preserves": [],
-        "reports": [],
-        "source_required": null
-      },
-      {
-        "assets": [
-          "terms.xlsx"
+          ".csv"
         ],
         "can_read": true,
         "can_write": true,
+        "export_format": "original-tabular",
+        "assets": [
+          "translation.csv"
+        ],
+        "reports": [
+          "tabular_export_report.json"
+        ],
+        "source_required": "tabular",
+        "fidelity_checked": false,
+        "preserves": [
+          "table",
+          "line_break"
+        ],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "emphasis"
+        ]
+      },
+      {
+        "id": "tsv",
+        "extensions": [
+          ".tsv"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": "original-tabular",
+        "assets": [
+          "translation.tsv"
+        ],
+        "reports": [
+          "tabular_export_report.json"
+        ],
+        "source_required": "tabular",
+        "fidelity_checked": false,
+        "preserves": [
+          "table",
+          "line_break"
+        ],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "emphasis"
+        ]
+      },
+      {
+        "id": "json",
+        "extensions": [
+          ".json"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": "original-tabular",
+        "assets": [
+          "translation.json"
+        ],
+        "reports": [
+          "tabular_export_report.json"
+        ],
+        "source_required": "tabular",
+        "fidelity_checked": false,
+        "preserves": [
+          "line_break"
+        ],
+        "partially_preserves": [],
         "does_not_preserve": [
           "heading",
           "toc",
@@ -19288,26 +19382,234 @@
           "image",
           "code_block",
           "table",
-          "emphasis",
+          "emphasis"
+        ]
+      },
+      {
+        "id": "po",
+        "extensions": [
+          ".po"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": "original-tabular",
+        "assets": [
+          "translation.po"
+        ],
+        "reports": [
+          "tabular_export_report.json"
+        ],
+        "source_required": "tabular",
+        "fidelity_checked": false,
+        "preserves": [
           "line_break"
         ],
-        "export_format": "terms-xlsx",
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis"
+        ]
+      },
+      {
+        "id": "rpy",
+        "extensions": [
+          ".rpy"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": "original-tabular",
+        "assets": [
+          "translation.rpy"
+        ],
+        "reports": [
+          "tabular_export_report.json"
+        ],
+        "source_required": "tabular",
+        "fidelity_checked": false,
+        "preserves": [
+          "line_break"
+        ],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis"
+        ]
+      },
+      {
+        "id": "yaml",
+        "extensions": [
+          ".yaml",
+          ".yml"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": "original-tabular",
+        "assets": [
+          "translation.yaml"
+        ],
+        "reports": [
+          "tabular_export_report.json"
+        ],
+        "source_required": "tabular",
+        "fidelity_checked": false,
+        "preserves": [
+          "line_break"
+        ],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis"
+        ]
+      },
+      {
+        "id": "xlsx",
         "extensions": [
           ".xlsx"
         ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": "original-tabular",
+        "assets": [
+          "translation.xlsx"
+        ],
+        "reports": [
+          "tabular_export_report.json"
+        ],
+        "source_required": "tabular",
         "fidelity_checked": false,
-        "id": "terms-xlsx",
+        "preserves": [
+          "table",
+          "line_break"
+        ],
         "partially_preserves": [],
-        "preserves": [],
-        "reports": [],
-        "source_required": null
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "emphasis"
+        ]
       },
       {
+        "id": "tmx",
+        "extensions": [
+          ".tmx"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": "tmx",
+        "assets": [
+          "memory.tmx"
+        ],
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ]
+      },
+      {
+        "id": "tbx",
+        "extensions": [
+          ".tbx"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": "tbx",
+        "assets": [
+          "terms.tbx"
+        ],
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ]
+      },
+      {
+        "id": "terms-xlsx",
+        "extensions": [
+          ".xlsx"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "export_format": "terms-xlsx",
+        "assets": [
+          "terms.xlsx"
+        ],
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ]
+      },
+      {
+        "id": "jsonl",
+        "extensions": [
+          ".jsonl"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "export_format": "jsonl",
         "assets": [
           "bilingual.jsonl"
         ],
-        "can_read": false,
-        "can_write": true,
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [],
+        "partially_preserves": [],
         "does_not_preserve": [
           "heading",
           "toc",
@@ -19318,24 +19620,24 @@
           "table",
           "emphasis",
           "line_break"
-        ],
-        "export_format": "jsonl",
+        ]
+      },
+      {
+        "id": "evidence",
         "extensions": [
           ".jsonl"
         ],
-        "fidelity_checked": false,
-        "id": "jsonl",
-        "partially_preserves": [],
-        "preserves": [],
-        "reports": [],
-        "source_required": null
-      },
-      {
+        "can_read": false,
+        "can_write": true,
+        "export_format": "evidence",
         "assets": [
           "segment_evidence.jsonl"
         ],
-        "can_read": false,
-        "can_write": true,
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [],
+        "partially_preserves": [],
         "does_not_preserve": [
           "heading",
           "toc",
@@ -19346,53 +19648,24 @@
           "table",
           "emphasis",
           "line_break"
-        ],
-        "export_format": "evidence",
-        "extensions": [
-          ".jsonl"
-        ],
-        "fidelity_checked": false,
-        "id": "evidence",
-        "partially_preserves": [],
-        "preserves": [],
-        "reports": [],
-        "source_required": null
+        ]
       },
       {
-        "assets": [
-          "review_report.md"
-        ],
-        "can_read": false,
-        "can_write": true,
-        "does_not_preserve": [
-          "heading",
-          "toc",
-          "footnote",
-          "link",
-          "image",
-          "code_block",
-          "table",
-          "emphasis",
-          "line_break"
-        ],
-        "export_format": "review-report",
+        "id": "review-report",
         "extensions": [
           ".md"
         ],
-        "fidelity_checked": false,
-        "id": "review-report",
-        "partially_preserves": [],
-        "preserves": [],
-        "reports": [],
-        "source_required": null
-      },
-      {
-        "assets": [
-          "report.md",
-          "report.docx"
-        ],
         "can_read": false,
         "can_write": true,
+        "export_format": "review-report",
+        "assets": [
+          "review_report.md"
+        ],
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [],
+        "partially_preserves": [],
         "does_not_preserve": [
           "heading",
           "toc",
@@ -19403,25 +19676,26 @@
           "table",
           "emphasis",
           "line_break"
-        ],
-        "export_format": "report",
+        ]
+      },
+      {
+        "id": "report",
         "extensions": [
           ".md",
           ".docx"
         ],
-        "fidelity_checked": false,
-        "id": "report",
-        "partially_preserves": [],
-        "preserves": [],
-        "reports": [],
-        "source_required": null
-      },
-      {
-        "assets": [
-          "selected_cases.json"
-        ],
         "can_read": false,
         "can_write": true,
+        "export_format": "report",
+        "assets": [
+          "report.md",
+          "report.docx"
+        ],
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [],
+        "partially_preserves": [],
         "does_not_preserve": [
           "heading",
           "toc",
@@ -19432,24 +19706,24 @@
           "table",
           "emphasis",
           "line_break"
-        ],
-        "export_format": "cases",
+        ]
+      },
+      {
+        "id": "cases",
         "extensions": [
           ".json"
         ],
-        "fidelity_checked": false,
-        "id": "cases",
-        "partially_preserves": [],
-        "preserves": [],
-        "reports": [],
-        "source_required": null
-      },
-      {
-        "assets": [
-          "academic_workspace.zip"
-        ],
         "can_read": false,
         "can_write": true,
+        "export_format": "cases",
+        "assets": [
+          "selected_cases.json"
+        ],
+        "reports": [],
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [],
+        "partially_preserves": [],
         "does_not_preserve": [
           "heading",
           "toc",
@@ -19460,20 +19734,36 @@
           "table",
           "emphasis",
           "line_break"
-        ],
-        "export_format": "academic-workspace",
+        ]
+      },
+      {
+        "id": "academic-workspace",
         "extensions": [
           ".zip"
         ],
-        "fidelity_checked": false,
-        "id": "academic-workspace",
-        "partially_preserves": [],
-        "preserves": [],
+        "can_read": false,
+        "can_write": true,
+        "export_format": "academic-workspace",
+        "assets": [
+          "academic_workspace.zip"
+        ],
         "reports": [],
-        "source_required": null
+        "source_required": null,
+        "fidelity_checked": false,
+        "preserves": [],
+        "partially_preserves": [],
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ]
       }
-    ],
-    "schema_version": 1,
-    "data_dir": null
+    ]
   }
 }

@@ -908,6 +908,99 @@ def _conflict_error(resolution: Mapping[str, Any], resolved: Path) -> CliCommand
                  details=details, extra=extra)
 
 
+def _prepare_tabular_mapping(
+    path: Path,
+    data: bytes,
+    mapping_path: Optional[str],
+    data_dir: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Validate/resolve tabular mapping before any model call; stop with exit 3 if undecided."""
+    from folith.command_line import shell_token  # noqa: PLC0415
+    from folith.tabular import common as tab_common, document as tab_doc, pipeline as tab_pipe  # noqa: PLC0415
+
+    if not tab_pipe.is_tabular_filename(path.name):
+        if mapping_path is not None and str(mapping_path).strip():
+            raise _fail(
+                "invalid_arguments",
+                f"--mapping 仅适用于表格/键值文件，不适用于 {path.name}。",
+                hint="去掉 --mapping 后重试。",
+                next_command=schema_command("run", data_dir),
+                exit_code=2,
+            )
+        return None
+
+    explicit_mapping: Optional[Dict[str, Any]] = None
+    if mapping_path is not None and str(mapping_path).strip():
+        mp = Path(str(mapping_path).strip()).expanduser().resolve()
+        try:
+            raw_json = json.loads(mp.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise _fail(
+                "invalid_arguments",
+                f"无法读取列映射文件 {mp}：{type(exc).__name__}",
+                hint="请提供合法的 UTF-8 JSON 列映射文件。",
+                next_command=schema_command("run", data_dir),
+                exit_code=2,
+            ) from exc
+        if not isinstance(raw_json, dict):
+            raise _fail(
+                "invalid_arguments",
+                "列映射文件顶层必须是 JSON 对象。",
+                hint="请检查 --mapping 文件格式。",
+                next_command=schema_command("run", data_dir),
+                exit_code=2,
+            )
+        explicit_mapping = tab_pipe._normalize_mapping_for_open(raw_json)
+
+    try:
+        opened = tab_doc.open_document(path.name, data, mapping=explicit_mapping)
+    except (tab_common.EditConflictError, tab_common.ParseError) as exc:
+        raise _fail(
+            "invalid_arguments",
+            f"表格文件或列映射无效：{exc}",
+            hint="请检查列索引、角色名与表头设置后重试。",
+            next_command=schema_command("run", data_dir),
+            exit_code=2,
+        ) from exc
+
+    if opened.get("needs_mapping"):
+        suggested = opened.get("suggested_mapping") or {}
+        next_cmd = f"folith run {shell_token(str(path))} --mapping mapping.json --json"
+        raise _fail(
+            "needs_human",
+            f"表格文件 {path.name} 存在未定列，尚未调用任何模型；请先确认列映射。",
+            hint="请将确认后的列映射保存为 JSON 文件，再用 --mapping <文件> 指定后重新运行。",
+            next_command=next_cmd,
+            exit_code=3,
+            details={"format": opened.get("format"), "suggested_mapping": suggested},
+            extra={"format": opened.get("format"), "suggested_mapping": suggested},
+        )
+    return opened
+
+
+def _record_tabular_mapping(core: Any, job_id: str, tab_opened: Mapping[str, Any]) -> None:
+    """Persist confirmed tabular mapping and enable original-tabular delivery before start."""
+    with core.job_state_mutation_lock(job_id):
+        state = core.load_job_state(job_id)
+        if not isinstance(state, dict):
+            return
+        existing = state.get("tabular") if isinstance(state.get("tabular"), dict) else {}
+        if not existing.get("mapping_confirmed"):
+            state["tabular"] = {
+                "version": 1,
+                "format": str(tab_opened.get("format") or ""),
+                "source_sha256": str(tab_opened.get("source_sha256") or ""),
+                "mapping": dict(tab_opened.get("mapping") or {}),
+                "retranslate_existing": bool(existing.get("retranslate_existing", False)),
+                "unit_ids": list(existing.get("unit_ids") or []),
+                "mapping_confirmed": True,
+            }
+        dc = dict(state.get("delivery_config") or core.default_delivery_config())
+        dc["deliver_original_tabular"] = True
+        state["delivery_config"] = dc
+        core.save_job_state(job_id, state)
+
+
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, source_lang: Optional[str] = None,
@@ -916,6 +1009,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             vision_connection: Optional[str] = None,
             style: Optional[str] = None, dry_run: bool = False,
             pages: Optional[str] = None,
+            mapping: Optional[str] = None,
             reuse_existing: bool = False, new_task: bool = False,
             max_calls: Any = None, max_tokens: Any = None, max_usd: Any = None,
             on_started: Optional[Callable[[str, bool], None]] = None,
@@ -929,6 +1023,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     proj = _run_project_id(core, project_id)
     path, data = _read_source(source, resolved)
     data, page_scope = _select_pdf_pages(path, data, pages, resolved)
+    tab_opened = _prepare_tabular_mapping(path, data, mapping, resolved)
     page_range = str(page_scope["page_range"]) if page_scope else None
     from folith import privacy_mode, role_resolution  # noqa: PLC0415
     targets = _resolve_role_targets(
@@ -974,14 +1069,19 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                     next_command=status_command(job_id, resolved))
     if dry_run:
         figures = _plan_figures(path, data, contract)
-        return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
-                                         online, bool(reason), privacy_on, conflict,
-                                         figures=figures,
-                                         egress=role_report,
-                                         source_lang=effective_source, style=style_id,
-                                         page_range=page_range, page_scope=page_scope,
-                                         resolution=resolution),
-                           resolution.get("action") in {"reuse", "continue"})
+        plan_obj = _plan(path, contract, conn, preset, str(proj or "") or None,
+                         online, bool(reason), privacy_on, conflict,
+                         figures=figures,
+                         egress=role_report,
+                         source_lang=effective_source, style=style_id,
+                         page_range=page_range, page_scope=page_scope,
+                         resolution=resolution)
+        if tab_opened is not None:
+            plan_obj["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+        dry_res = _dry_result(job_id, plan_obj, resolution.get("action") in {"reuse", "continue"})
+        if tab_opened is not None:
+            dry_res["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+        return dry_res
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）后重试；先用 doctor 查看状态。",
@@ -1005,21 +1105,29 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         restore_missing_source(job_id, data)
     if page_scope:
         _record_page_range(core, job_id, page_scope)
+    if tab_opened is not None:
+        _record_tabular_mapping(core, job_id, tab_opened)
     _apply_usage_caps(job_id, max_calls, max_tokens, resolved)
     if reused and summary is not None and _complete(job_id, resolved):
         if on_started is not None:
             on_started(job_id, True)
-        return _job_result(job_id, job_status_view(job_id, resolved), reused=True,
-                           resolution=resolution)
+        res_done = _job_result(job_id, job_status_view(job_id, resolved), reused=True,
+                               resolution=resolution)
+        if tab_opened is not None:
+            res_done["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+        return res_done
     try:
         start_job(job_id, sources, filename=path.name, file_bytes=file_bytes,
                   project_id=proj, target_lang=target)
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=status_command(job_id, resolved)) from exc
-    return _wait(job_id, resolved, on_started, reused,
-                 on_progress=on_progress, connection=connection,
-                 resolution=resolution)
+    final_res = _wait(job_id, resolved, on_started, reused,
+                      on_progress=on_progress, connection=connection,
+                      resolution=resolution)
+    if tab_opened is not None:
+        final_res["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+    return final_res
 
 
 def restore_missing_source(job_id: str, data: bytes) -> bool:

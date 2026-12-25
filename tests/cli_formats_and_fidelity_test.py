@@ -121,19 +121,31 @@ def test_formats_command_schema_and_lock_with_cli_export_formats():
     _assert_matches_schema(payload, COMMANDS["formats"]["result_schema"], path="$.formats")
     assert payload["command"] == "formats"
 
-    # Single capability table stays 1-to-1 with cli_export_formats.FORMAT_SPECS
-    by_export = {
-        row["export_format"]: row
-        for row in FORMAT_CAPABILITIES
+    # Capability table stays locked to cli_export_formats.FORMAT_SPECS:
+    # (1) every writable capability row points to a real export token in FORMAT_SPECS
+    # (2) every export token in FORMAT_SPECS has at least one capability row pointing to it
+    writable_rows = [
+        row for row in FORMAT_CAPABILITIES
         if row.get("export_format") is not None
-    }
-    assert set(by_export.keys()) == set(FORMAT_SPECS.keys())
-    for token, spec in FORMAT_SPECS.items():
-        cap = by_export[token]
+    ]
+    export_tokens_in_caps: dict[str, list[dict]] = {}
+    for cap in writable_rows:
+        token = cap["export_format"]
+        assert token in FORMAT_SPECS, f"Unknown export_format {token!r} in FORMAT_CAPABILITIES"
         assert cap["can_write"] is True
-        assert tuple(cap["assets"]) == tuple(spec["assets"])
+        spec = FORMAT_SPECS[token]
+        if spec["assets"]:
+            assert tuple(cap["assets"]) == tuple(spec["assets"])
+        else:
+            # Shared original-format tokens (e.g. original-tabular) map to per-format extensions
+            assert len(cap["assets"]) == 1
         assert tuple(cap["reports"]) == tuple(spec["reports"])
         assert cap["source_required"] == spec.get("source")
+        export_tokens_in_caps.setdefault(token, []).append(cap)
+
+    assert set(export_tokens_in_caps.keys()) == set(FORMAT_SPECS.keys())
+    tabular_ids = {row["id"] for row in export_tokens_in_caps["original-tabular"]}
+    assert tabular_ids == {"csv", "tsv", "json", "po", "rpy", "yaml", "xlsx"}
 
     # Output rows match FORMAT_CAPABILITIES in exact order
     assert [row["id"] for row in payload["formats"]] == [row["id"] for row in FORMAT_CAPABILITIES]

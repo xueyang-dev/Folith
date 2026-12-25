@@ -59,6 +59,12 @@ FORMAT_SPECS: Dict[str, Dict[str, Any]] = {
         "reports": ("markdown_export_report.json",),
         "source": "markdown",
     },
+    "original-tabular": {
+        "key": "deliver_original_tabular",
+        "assets": (),
+        "reports": ("tabular_export_report.json",),
+        "source": "tabular",
+    },
     "terms-xlsx": {
         "key": "deliver_terms_xlsx",
         "assets": ("terms.xlsx",),
@@ -128,6 +134,14 @@ _ALIASES: Dict[str, str] = {
     "md": "markdown",
     "original-markdown": "markdown",
     "translation-md": "markdown",
+    "tabular": "original-tabular",
+    "original-csv": "original-tabular",
+    "original-tsv": "original-tabular",
+    "original-json": "original-tabular",
+    "original-po": "original-tabular",
+    "original-rpy": "original-tabular",
+    "original-yaml": "original-tabular",
+    "original-xlsx": "original-tabular",
     "bilingual_epub_docx": "bilingual-docx",
     "terms_xlsx": "terms-xlsx",
     "xlsx": "terms-xlsx",
@@ -220,6 +234,9 @@ def _source_kind(state: Mapping[str, Any], job_id: str) -> tuple[str, bytes | No
         return "docx", source
     if ext in {".md", ".markdown"}:
         return "markdown", source
+    from folith.tabular.pipeline import is_tabular_filename  # noqa: PLC0415
+    if is_tabular_filename(filename):
+        return "tabular", source
     return ext.lstrip(".") or "unknown", source
 
 
@@ -235,7 +252,12 @@ def _check_source_compatibility(spec: Mapping[str, Any], token: str,
             str(state.get("filename") or ""),
             _core().load_source(job_id)) or kind == "docx"
     if not ok:
-        label = {"pdf": "PDF", "docx": "DOCX", "markdown": "Markdown"}.get(required, required.upper())
+        label = {
+            "pdf": "PDF",
+            "docx": "DOCX",
+            "markdown": "Markdown",
+            "tabular": "表格/键值（CSV/TSV/JSON/PO/RPY/YAML/XLSX）",
+        }.get(required, required.upper())
         raise _fail(
             "invalid_arguments",
             f"格式 {token} 不适用于当前来源（仅支持 {label} 源文件）。",
@@ -303,6 +325,13 @@ def resolve_formats(formats: Sequence[str]) -> List[str]:
     return tokens
 
 
+def _spec_assets(token: str, spec: Mapping[str, Any], state: Mapping[str, Any]) -> tuple[str, ...]:
+    if token == "original-tabular":
+        from folith.tabular.export import tabular_asset_name  # noqa: PLC0415
+        return (tabular_asset_name(str((state or {}).get("filename") or "")),)
+    return tuple(spec.get("assets") or ())
+
+
 def format_selection(state: Mapping[str, Any], job_id: str,
                      formats: Sequence[str]) -> Dict[str, Any]:
     """Resolve a working-draft format selection without touching task state."""
@@ -321,7 +350,7 @@ def format_selection(state: Mapping[str, Any], job_id: str,
                 next_command="folith schema export --json",
             )
         config[key] = True
-        names.extend(spec["assets"])
+        names.extend(_spec_assets(token, spec, state))
         names.extend(spec["reports"])
     names.append(MANIFEST_NAME)
     return {
@@ -344,10 +373,11 @@ def snapshot_format_selection(state: Mapping[str, Any], job_id: str, version: in
     for token in tokens:
         spec = FORMAT_SPECS[token]
         _check_source_compatibility(spec, token, state, job_id)
-        for name in spec["assets"]:
+        spec_assets = _spec_assets(token, spec, state)
+        for name in spec_assets:
             if name not in available:
                 missing.append(name)
-        allowed.extend(spec["assets"])
+        allowed.extend(spec_assets)
         allowed.extend(spec["reports"])
     if missing:
         raise _fail(

@@ -417,6 +417,7 @@ STATUS_RESULT_SCHEMA = {
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+        "tabular_mapping": {"type": ["object", "null"]},
     },
 }
 
@@ -459,6 +460,7 @@ SHOW_RESULT_SCHEMA = {
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+        "tabular_mapping": {"type": ["object", "null"]},
     },
 }
 
@@ -602,6 +604,7 @@ _PLAN_SCHEMA = {
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+        "tabular_mapping": {"type": ["object", "null"]},
     },
 }
 
@@ -612,6 +615,7 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
              "last_model_error": _STR_NULL,
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA,
              "resolution": _RESOLUTION_SCHEMA,
+             "tabular_mapping": {"type": ["object", "null"]},
              "worker_alive": _BOOL, "detached": _BOOL, "pid": _INT_NULL}
     for name in ("missing_review_segments", "review_hint", "page_range",
                  "source_total_pages", "omitted_page_ranges",
@@ -659,6 +663,7 @@ EXPORT_RESULT_SCHEMA = {
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+        "tabular_mapping": {"type": ["object", "null"]},
     },
 }
 
@@ -1872,6 +1877,8 @@ COMMANDS.update({
              "description": "覆盖视觉/OCR 角色的已保存连接（名称或 ID；--ocr-connection 为别名）"},
             {"name": "--pages", "type": "string", "required": False,
              "description": "仅 PDF：只导入指定页码范围（含首尾，如 69-163）"},
+            {"name": "--mapping", "type": "string", "required": False,
+             "description": "仅表格文件（CSV/TSV/XLSX）：指定列映射 JSON 文件路径"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
             {"name": "--reuse-existing", "type": "boolean", "required": False,
              "description": "显式复用同内容任务已有结果（配置不同也不重译、不调用模型；披露实际来源与差异）"},
@@ -1908,7 +1915,7 @@ COMMANDS.update({
             {"name": "--working", "type": "boolean", "required": False, "description": "导出当前工作稿（未冻结）"},
             {"name": "--snapshot", "type": "integer", "required": False, "description": "导出一个已冻结快照版本"},
             {"name": "--format", "type": "string", "required": False,
-             "description": "按格式导出：docx / bilingual-docx / pdf / original-pdf / original-docx / epub / bilingual-epub / terms-xlsx / evidence / tbx / tmx / jsonl / annotated-docx / review-report / report / cases / academic-workspace（可重复或逗号分隔）"},
+             "description": "按格式导出：docx / bilingual-docx / pdf / original-pdf / original-docx / epub / bilingual-epub / markdown / original-tabular / terms-xlsx / evidence / tbx / tmx / jsonl / annotated-docx / review-report / report / cases / academic-workspace（可重复或逗号分隔）"},
             {"name": "--output", "type": "string", "required": True, "description": "输出目录（绝对路径返回）"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只列计划文件，不写入"},
             *_COMMON_ARGS,

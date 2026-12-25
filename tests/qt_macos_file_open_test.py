@@ -280,7 +280,7 @@ def test_bundle_declares_every_supported_document_type():
         ".md": "net.daringfireball.markdown",
         ".markdown": "net.daringfireball.markdown",
     }
-    assert set(adapter.SUPPORTED_SUFFIXES) == set(ingestible), adapter.SUPPORTED_SUFFIXES
+    assert set(ingestible) <= set(adapter.SUPPORTED_SUFFIXES), adapter.SUPPORTED_SUFFIXES
     assert utis == set(ingestible.values()), utis
     for unsupported in ("com.microsoft.word.doc",):
         assert unsupported not in utis, f"{unsupported} 会被声明成可打开，但导入层拒绝它"

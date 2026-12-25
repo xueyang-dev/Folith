@@ -374,6 +374,7 @@ def detached_run_job(
     style: Optional[str] = None,
     dry_run: bool = False,
     pages: Optional[str] = None,
+    mapping: Optional[str] = None,
     reuse_existing: bool = False,
     new_task: bool = False,
     max_calls: Any = None,
@@ -392,6 +393,7 @@ def detached_run_job(
             auxiliary_connection=auxiliary_connection,
             vision_connection=vision_connection,
             source_lang=source_lang, style=style, dry_run=True, pages=pages,
+            mapping=mapping,
             reuse_existing=reuse_existing, new_task=new_task,
             max_calls=max_calls, max_tokens=max_tokens, max_usd=max_usd,
             on_started=on_started)
@@ -404,6 +406,8 @@ def detached_run_job(
     proj = _run_project_id(core, project_id)
     path, data = _read_source(source, resolved)
     data, page_scope = _select_pdf_pages(path, data, pages, resolved)
+    from folith.application.cli_run import _prepare_tabular_mapping, _record_tabular_mapping  # noqa: PLC0415
+    tab_opened = _prepare_tabular_mapping(path, data, mapping, resolved)
     from folith import role_resolution  # noqa: PLC0415
     targets = _resolve_role_targets(
         connection=connection, reviewer_connection=reviewer_connection,
@@ -463,6 +467,8 @@ def detached_run_job(
                         next_command=status_command(job_id, resolved))
     if page_scope:
         _record_page_range(core, job_id, page_scope)
+    if tab_opened is not None:
+        _record_tabular_mapping(core, job_id, tab_opened)
     _apply_usage_caps(job_id, max_calls, max_tokens, resolved)
     if reused and summary is not None and _complete(job_id, resolved):
         if on_started is not None:
@@ -482,6 +488,8 @@ def detached_run_job(
     result = _job_result(job_id, payload, reused=reused, resolution=resolution)
     result.update({"detached": True, "pid": int(proc.pid),
                    "worker_alive": worker_alive(job_id)})
+    if tab_opened is not None:
+        result["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
     return result
 
 

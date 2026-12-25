@@ -294,6 +294,47 @@ class TabularBatchRuntime:
         if isinstance(review_context, dict) and in_batch:
             review_context["_in_batch_pairs"] = in_batch
         findings.extend(self.misalignment_findings(bi))
+        findings.extend(self.tabular_qa_findings(offset, batch_pairs))
+
+    def tabular_qa_findings(
+        self,
+        offset: int,
+        batch_pairs: Sequence[Optional[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        """Run per-batch placeholder (blocking) and max_length (actionable) checks."""
+        from . import export as _tab_export
+        from . import mapping as col_mapping
+
+        out: List[Dict[str, Any]] = []
+        for local_idx, pair in enumerate(batch_pairs):
+            if not isinstance(pair, dict) or pair.get("readonly") or pair.get("excluded"):
+                continue
+            tgt = str(pair.get("target") or "")
+            if not tgt.strip():
+                continue
+            unit = self.unit_at(offset + local_idx)
+            if unit is None:
+                continue
+            cmp_res = protect.compare(unit.source, tgt, self.fmt)
+            if not cmp_res["ok"]:
+                out.append(
+                    _tab_export._broken_placeholder_finding(
+                        local_idx, unit.unit_id, unit.source, tgt, cmp_res
+                    )
+                )
+            if unit.max_length is not None:
+                len_issues = col_mapping.length_issues(
+                    [{"entry_id": unit.unit_id, "target": tgt}],
+                    {unit.unit_id: unit.max_length},
+                    fmt=self.fmt,
+                )
+                if len_issues:
+                    out.append(
+                        _tab_export._over_length_finding(
+                            local_idx, unit.unit_id, unit.source, tgt, len_issues[0]
+                        )
+                    )
+        return out
 
     def misalignment_findings(self, bi: int) -> List[Dict[str, Any]]:
         with self._lock:
@@ -393,8 +434,15 @@ def finalize_batch(
 def misalignment_findings(
     rt: Optional[TabularBatchRuntime],
     bi: int,
+    offset: Optional[int] = None,
+    batch_pairs: Optional[Sequence[Optional[Dict[str, Any]]]] = None,
 ) -> List[Dict[str, Any]]:
-    return rt.misalignment_findings(bi) if rt is not None else []
+    if rt is None:
+        return []
+    out = rt.misalignment_findings(bi)
+    if offset is not None and batch_pairs is not None:
+        out.extend(rt.tabular_qa_findings(offset, batch_pairs))
+    return out
 
 
 __all__ = [

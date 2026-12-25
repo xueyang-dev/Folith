@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import List
 
-from . import batching, csv_tsv, document, json_kv, mapping, pipeline, po_file, protect, rpy_file, xlsx, yaml_kv
+from . import batching, csv_tsv, document, export, json_kv, mapping, pipeline, po_file, protect, rpy_file, xlsx, yaml_kv
 from .common import (
     EditConflictError,
     EditSpec,
@@ -78,6 +78,7 @@ __all__ = [
     "decode_strict",
     "document",
     "encode_strict",
+    "export",
     "json_kv",
     "mapping",
     "pipeline",

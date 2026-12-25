@@ -174,6 +174,7 @@ DELIVERY_CONFIG_DEFAULTS = {
     "deliver_epub": False,
     "deliver_bilingual_epub": False,
     "deliver_markdown": False,
+    "deliver_original_tabular": False,
     "deliver_terms_xlsx": True,
     "deliver_tbx": False,
     "deliver_tmx": False,
@@ -7744,7 +7745,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             ]
             findings.extend(_project_style.check_state_batch(
                 batch_sources, [p["target"] for p in batch_pairs], state))
-            findings.extend(_tab_batch.misalignment_findings(_tab_rt, bi))
+            findings.extend(_tab_batch.misalignment_findings(_tab_rt, bi, offset, batch_pairs))
 
         # 批内冲突检测（跨段同术语多译法）——在 TM 入库前执行
         with _critical_path.phase("commit_conflict_detection") as _cf_sink:
@@ -11739,6 +11740,9 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                     bundle, skipped_assets, config, state, source, job_id=job_id, renderer_notes=renderer_notes)
             if config["deliver_markdown"]:
                 _markdown_export.append_delivery_assets(bundle, skipped_assets, config, state, source, renderer_notes)
+            if config["deliver_original_tabular"]:
+                from folith.tabular import export as _tabular_export
+                _tabular_export.append_delivery_assets(bundle, skipped_assets, config, state, source, renderer_notes)
             if config["enable_annotate"]:
                 bundle["annotated_bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, annotations=state.get("annotations"),

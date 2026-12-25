@@ -189,7 +189,7 @@ DELIVERY_OUTPUT_KEYS: Tuple[str, ...] = (
     "enable_annotate", "enable_report", "deliver_plain_docx",
     "deliver_bilingual_docx", "deliver_pdf", "deliver_original_pdf",
     "deliver_original_docx", "deliver_epub", "deliver_bilingual_epub",
-    "deliver_markdown", "deliver_terms_xlsx",
+    "deliver_markdown", "deliver_original_tabular", "deliver_terms_xlsx",
     "deliver_tbx", "deliver_tmx", "deliver_jsonl", "deliver_evidence",
     "deliver_cases", "deliver_academic_workspace", "deliver_review_report",
 )
@@ -229,6 +229,7 @@ def expected_delivery_asset_names(
         ("deliver_epub", "translation.epub"),
         ("deliver_bilingual_epub", "bilingual.epub"),
         ("deliver_markdown", "translation.md"),
+        ("deliver_original_tabular", "translation.tabular"),
         ("deliver_terms_xlsx", "terms.xlsx"),
         ("deliver_evidence", "segment_evidence.jsonl"),
     )
@@ -236,6 +237,14 @@ def expected_delivery_asset_names(
         if key == "deliver_original_docx" and not include_original_docx:
             continue
         if key == "deliver_markdown" and not include_markdown:
+            continue
+        if key == "deliver_original_tabular":
+            from folith.tabular.export import tabular_asset_name  # noqa: PLC0415
+            from folith.tabular.pipeline import is_tabular_filename  # noqa: PLC0415
+            if not is_tabular_filename(source_filename):
+                continue
+            if configured.get(key):
+                names.append(tabular_asset_name(source_filename))
             continue
         if configured.get(key):
             names.append(asset_name)

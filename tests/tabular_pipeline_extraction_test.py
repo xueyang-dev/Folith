@@ -16,9 +16,13 @@ from folith.tabular import pipeline as tab_pipe
 
 
 def test_tabular_extraction_preserves_verbatim_cells_and_recomputes_metadata():
-    # Tabular extensions must NOT be added to SOURCE_SUFFIXES yet in this stage.
+    # All 7 tabular formats are in SOURCE_SUFFIXES; CSV/TSV/XLSX stay deferred from GUI.
     for ext in tab_pipe.TABULAR_EXTENSIONS:
-        assert ext not in job_config.SOURCE_SUFFIXES
+        assert ext in job_config.SOURCE_SUFFIXES
+    for ext in (".csv", ".tsv", ".xlsx"):
+        assert ext not in job_config.GUI_SOURCE_SUFFIXES
+    for ext in (".json", ".po", ".rpy", ".yaml", ".yml"):
+        assert ext in job_config.GUI_SOURCE_SUFFIXES
 
     csv_raw = (
         "ID,Source,Target,Comment,Context,Max Length\r\n"

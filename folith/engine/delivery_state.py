@@ -343,6 +343,13 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
     report["source_quality_gate"] = source_quality_gate
     report["source_quality_findings"] = source_quality_findings
     report["blocking_findings"] = list(report.get("blocking_findings") or [])
+    if isinstance(state.get("tabular"), dict):
+        from folith.tabular import export as _tabular_export
+        tab_findings = _tabular_export.check_tabular_pairs(state, pairs=pairs)
+        report["qa_findings"] = list(report.get("qa_findings") or []) + tab_findings
+        report["blocking_findings"].extend(
+            f for f in tab_findings if f.get("severity") == "blocking"
+        )
     report["blocking_findings"].extend(
         finding for finding in source_quality_findings if finding.get("severity") == "blocking")
     existing_keys = {_gate_problem_key(finding) for finding in report["blocking_findings"]}

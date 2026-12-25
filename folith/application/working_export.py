@@ -242,6 +242,15 @@ def _plan_entries(job_id: str, state: Mapping[str, Any]) -> list[Dict[str, str]]
                 else:
                     add("translation.md", "impossible",
                         "original-format Markdown requires a .md source")
+            if config.get("deliver_original_tabular"):
+                from folith.tabular.export import tabular_asset_name  # noqa: PLC0415
+                from folith.tabular.pipeline import is_tabular_filename  # noqa: PLC0415
+                if is_tabular_filename(filename) and source:
+                    add(tabular_asset_name(filename), "definite")
+                    add("tabular_export_report.json", "definite")
+                else:
+                    add("translation.tabular", "impossible",
+                        "original-tabular export requires a tabular/KV source")
             if config.get("enable_annotate"):
                 add("annotated_bilingual.docx", "definite")
             for flag, name in (
