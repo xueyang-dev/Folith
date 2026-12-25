@@ -716,6 +716,8 @@ _RANDOM_POOL = [
     ("café", [], "place", ["咖啡馆", "咖啡店"]),
     ("Straße", ["straße"], "place", ["街道", "大街"]),
     ("İstanbul", ["istanbul"], "place", ["伊斯坦布尔", "伊斯坦堡"]),
+    ("Yıldız", ["Yildiz"], "place", ["耶尔德兹", "伊尔迪兹"]),
+    ("Topkapı Palace", ["Topkapi Palace"], "place", ["托普卡帕宫", "老皇宫"]),
 ]
 
 
@@ -725,7 +727,8 @@ def _random_concept_inputs(seed):
     chosen = rng.sample(_RANDOM_POOL, 12)
     names = {item[0] for item in chosen}
     for required in ("Kafka", "city", "Franz Kafka", "术语", "Москва",
-                     "القاهرة", "Poetry", "Straße"):
+                     "القاهرة", "Poetry", "Straße",
+                     "Yıldız", "Topkapı Palace"):
         if required not in names:
             chosen.append(by_name[required])
     records = []
@@ -874,3 +877,34 @@ def test_prefilter_keeps_dotted_and_dotless_i(term, text):
     assert terminology.term_matches(term, text)
     specs = consistency._literal_source_specs((term,))
     assert consistency._literal_source_hit(specs, text)
+
+
+@pytest.mark.parametrize("term", ["Yıldız", "Topkapı Palace", "Işık", "İzmir"])
+def test_prefilter_folds_term_and_text_alike(term):
+    plain = term.replace("ı", "i").replace("İ", "I")
+    specs = consistency._literal_source_specs((term,))
+    for written in (term, term.upper(), plain, plain.lower()):
+        text = f"Then {written} came home."
+        if terminology.term_matches(term, text):
+            assert consistency._literal_source_hit(specs, text), text
+    assert terminology.term_matches(term, f"Then {term} came home.")
+
+
+def test_prefilter_covers_every_case_insensitive_letter_pair():
+    cased = [chr(i) for i in range(sys.maxunicode + 1)
+             if chr(i).isalpha()
+             and (chr(i).lower() != chr(i) or chr(i).upper() != chr(i))]
+    groups = {}
+    for ch in cased:
+        for key in {ch.casefold(), ch.lower(), ch.upper().lower()}:
+            groups.setdefault(key, set()).add(ch)
+    for extra in ("iIİı", "sSſ", "kK\\u212a"):
+        groups[extra] = set(extra)
+    missed = []
+    pairs = {(a, b) for group in groups.values() for a in group for b in group}
+    for a, b in pairs:
+        term, text = f"xq{a}zv", f"go xq{b}zv now"
+        if terminology.term_matches(term, text) and not consistency._literal_source_hit(
+                consistency._literal_source_specs((term,)), text):
+            missed.append((term, text))
+    assert not missed, missed[:10]

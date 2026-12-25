@@ -299,6 +299,11 @@ def _safe_replace_with_spans(text, variants_to_replace, replacement, protected_f
     return result, spans
 
 
+def _prefilter_fold(value):
+    """Fold terms and text alike; re.IGNORECASE matches İ and ı against "i"."""
+    return value.replace("İ", "i").replace("ı", "i").casefold()
+
+
 def _literal_source_specs(sources):
     """Cheap literal candidates for a source-term match (necessary condition only).
 
@@ -324,7 +329,7 @@ def _literal_source_specs(sources):
             specs.append(("any", term, ()))
             continue
         specs.append(("folded", term, tuple(dict.fromkeys(
-            form.casefold() for form in forms if form))))
+            _prefilter_fold(form) for form in forms if form))))
     return tuple(specs)
 
 
@@ -341,8 +346,7 @@ def _literal_source_hit(specs, source_text):
             return True
         else:
             if folded is None:
-                # re.IGNORECASE also matches İ and ı against "i"; casefold does not.
-                folded = source_text.replace("İ", "i").replace("ı", "i").casefold()
+                folded = _prefilter_fold(source_text)
             for form in forms:
                 if form in folded:
                     return True
