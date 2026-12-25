@@ -299,3 +299,157 @@ def test_inline_emphasis_coexists_with_footnote_links():
     assert report["inline_emphasis_preserved_count"] == 1
     assert report["footnote_ref_count"] == 1
     assert report["footnote_backlink_count"] == 1
+
+
+def _emphasis_state_for_epub(source: bytes, job_id: str) -> tuple[dict, list[str]]:
+    paras, _w, report = core.extract_document_paragraphs_with_report("book.epub", source)
+    state = {
+        "job_id": job_id,
+        "filename": "book.epub",
+        "source_lang": "English",
+        "target_lang": "简体中文",
+        "source_paras": list(paras),
+        "source_paragraphs": list(paras),
+        "paras": list(paras),
+        "extraction_report": report,
+        "segmentation": {"mode": "paragraph", "paragraph_ranges": [
+            {"paragraph_index": idx, "start": idx, "end": idx + 1, "separators": []}
+            for idx in range(len(paras))
+        ]},
+        "pairs": [],
+        "glossary": [],
+        "document_profile": {},
+    }
+    return state, paras
+
+
+def test_plain_sibling_segment_cleans_leaked_batch_markers_while_keeping_literal_brackets(monkeypatch):
+    """Returned AG-8: plain segment in an emphasized batch strips leaked ⟦/em1⟧, keeps literal ⟦⟧."""
+    source = synthetic_epub([
+        {"href": "ch1.xhtml", "body": (
+            "<p>She saw <em>alpha</em> first.</p>"
+            "<p>Plain beta line.</p>"
+            "<p>Literal ⟦keep⟧ bracket text.</p>"
+        )},
+    ], title="Leaked Marker")
+    state, _paras = _emphasis_state_for_epub(source, "job-ag8-leak")
+
+    def leaky_llm(provider, api_key, model, sys_prompt, user_prompt, **kwargs):
+        return json.dumps([
+            "她先看见了⟦em1⟧甲⟦/em1⟧。",
+            "乙⟦/em1⟧",
+            "字面⟦keep⟧括号文本。",
+        ], ensure_ascii=False)
+
+    monkeypatch.setattr(core, "call_llm", leaky_llm)
+    out = core.translate_stage(
+        state, "job-ag8-leak", [], "DeepSeek", "sk-test", "deepseek-chat",
+        "简体中文", "", enable_review=False, use_tm=False, batch_size=10,
+        use_translation_cache=False, knowledge_feedback=False,
+    )
+    assert out["pairs"][0]["target"] == "她先看见了甲。"
+    assert out["pairs"][1]["target"] == "乙"
+    assert out["pairs"][2]["target"] == "字面⟦keep⟧括号文本。"
+
+
+def test_one_by_one_fallback_cleans_markers_from_subsequent_context(monkeypatch):
+    """Returned AG-8: 1-by-1 fallback must not leak marked source or unstripped target into next context."""
+    source = synthetic_epub([
+        {"href": "ch1.xhtml", "body": (
+            "<p>She saw <em>alpha</em> first.</p>"
+            "<p>Then beta followed.</p>"
+        )},
+    ], title="Fallback Context")
+    state, _paras = _emphasis_state_for_epub(source, "job-ag8-fallback-ctx")
+    calls: list[str] = []
+
+    def fallback_llm(provider, api_key, model, sys_prompt, user_prompt, **kwargs):
+        calls.append(user_prompt)
+        if len(calls) <= 3:
+            # Force batch-level protocol failure across all 3 attempts to trigger 1-by-1 fallback
+            return "not-json"
+        if "alpha" in user_prompt and "beta" not in user_prompt.split("待翻译段落")[-1]:
+            return json.dumps(["她先看见了⟦em1⟧甲⟦/em1⟧。"], ensure_ascii=False)
+        # On segment 2, neither previous_source nor previous_target context may carry ⟦em1⟧
+        prefix = user_prompt.split("待翻译段落")[0]
+        assert "⟦em1⟧" not in prefix and "⟦/em1⟧" not in prefix, prefix
+        return json.dumps(["随后乙⟦/em1⟧跟了上来。"], ensure_ascii=False)
+
+    monkeypatch.setattr(core, "call_llm", fallback_llm)
+    out = core.translate_stage(
+        state, "job-ag8-fallback-ctx", [], "DeepSeek", "sk-test", "deepseek-chat",
+        "简体中文", "", enable_review=False, use_tm=False, batch_size=10,
+        use_translation_cache=False, knowledge_feedback=False,
+    )
+    assert out["pairs"][0]["target"] == "她先看见了甲。"
+    assert out["pairs"][1]["target"] == "随后乙跟了上来。"
+    assert all("⟦" not in p["target"] and "⟧" not in p["target"] for p in out["pairs"])
+
+
+def test_empty_segment_retry_cleans_leaked_markers(monkeypatch):
+    """Returned AG-8: empty-segment retry strips leaked markers on plain and emphasized segments."""
+    source = synthetic_epub([
+        {"href": "ch1.xhtml", "body": (
+            "<p>She saw <em>alpha</em> first.</p>"
+            "<p>Plain beta line.</p>"
+        )},
+    ], title="Retry Clean")
+    state, _paras = _emphasis_state_for_epub(source, "job-ag8-retry")
+    step = [0]
+
+    def retry_llm(provider, api_key, model, sys_prompt, user_prompt, **kwargs):
+        step[0] += 1
+        if step[0] == 1:
+            return json.dumps(["她先看见了⟦em1⟧甲⟦/em1⟧。", ""], ensure_ascii=False)
+        return json.dumps(["补译乙⟦/em1⟧"], ensure_ascii=False)
+
+    monkeypatch.setattr(core, "call_llm", retry_llm)
+    out = core.translate_stage(
+        state, "job-ag8-retry", [], "DeepSeek", "sk-test", "deepseek-chat",
+        "简体中文", "", enable_review=False, use_tm=False, batch_size=10,
+        use_translation_cache=False, knowledge_feedback=False,
+    )
+    assert out["pairs"][0]["target"] == "她先看见了甲。"
+    assert out["pairs"][1]["target"] == "补译乙"
+
+
+def test_review_rewrite_leaves_no_residual_markers(monkeypatch):
+    """Returned AG-8: review rewrite suggestions strip leaked markers and never corrupt export."""
+    source = synthetic_epub([
+        {"href": "ch1.xhtml", "body": (
+            "<p>She saw <em>alpha</em> first.</p>"
+            "<p>Plain beta line.</p>"
+        )},
+    ], title="Review Rewrite")
+    state, _paras = _emphasis_state_for_epub(source, "job-ag8-review")
+
+    def fake_llm(provider, api_key, model, sys_prompt, user_prompt, **kwargs):
+        if "专业翻译人员" not in sys_prompt:
+            return json.dumps([
+                {
+                    "segment_index": 2,
+                    "severity": "actionable",
+                    "reason": "措辞优化",
+                    "suggested_target": "复审改写⟦em1⟧乙⟦/em1⟧。",
+                }
+            ], ensure_ascii=False)
+        return json.dumps([
+            "她先看见了⟦em1⟧甲⟦/em1⟧。",
+            "普通乙行。",
+        ], ensure_ascii=False)
+
+    monkeypatch.setattr(core, "call_llm", fake_llm)
+    out = core.translate_stage(
+        state, "job-ag8-review", [], "DeepSeek", "sk-test", "deepseek-chat",
+        "简体中文", "", enable_review=True, use_tm=False, batch_size=10,
+        use_translation_cache=False, knowledge_feedback=False,
+    )
+    for pair in out["pairs"]:
+        assert "⟦" not in pair["target"] and "⟧" not in pair["target"], pair
+    for finding in out.get("findings") or []:
+        suggested = str(finding.get("suggested_target") or "")
+        assert "⟦" not in suggested and "⟧" not in suggested, finding
+    epub_bytes, _rep = build_translation_epub(out, source)
+    ch_xml = _unzip(epub_bytes)["EPUB/chapter-0001.xhtml"].decode("utf-8")
+    assert "⟦" not in ch_xml and "⟧" not in ch_xml
+

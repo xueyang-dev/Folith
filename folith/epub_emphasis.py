@@ -48,6 +48,36 @@ def strip_emphasis_markers(text: Any) -> str:
     return cleaned.replace(_MARKER_OPEN_CHAR, "").replace(_MARKER_CLOSE_CHAR, "")
 
 
+def extract_marker_ids(text: Any) -> list[str]:
+    """Return distinct injected emphasis marker ids (e.g. ``['em1', 'strong2']``) present in *text*."""
+    raw = str(text or "")
+    if _MARKER_OPEN_CHAR not in raw:
+        return []
+    return list(dict.fromkeys(f"{m.group(2)}{m.group(3)}" for m in _VALID_MARKER_RE.finditer(raw)))
+
+
+def strip_injected_markers(
+    text: Any,
+    marker_ids: Sequence[str] = (),
+    *,
+    source: Any = "",
+) -> str:
+    """Strip injected emphasis markers from *text*, leaving sources with literal ⟦ ⟧ untouched."""
+    raw = str(text or "")
+    if _MARKER_OPEN_CHAR not in raw:
+        return raw
+    src = str(source or "")
+    if _MARKER_OPEN_CHAR in src or _MARKER_CLOSE_CHAR in src:
+        return raw
+    cleaned = raw
+    if marker_ids:
+        pattern = re.compile(
+            r"⟦/?(?:" + "|".join(re.escape(str(mid)) for mid in marker_ids if mid) + r")⟧"
+        )
+        cleaned = pattern.sub("", cleaned)
+    return _VALID_MARKER_RE.sub("", cleaned)
+
+
 def normalize_styled_chunks(chunks: Sequence[tuple[str, tuple[tuple[int, str], ...]]]) -> tuple[str, list[dict]]:
     """Collapse whitespace identically to ``_html_paragraphs`` and emit clean emphasis spans.
 
@@ -408,11 +438,20 @@ def apply_batch_targets(
     generated_pair_fn,
 ) -> None:
     """Populate *batch_pairs* from model targets, extracting & stripping inline emphasis."""
+    batch_marker_ids = sorted({
+        item["id"]
+        for items in (expected_by_local or {}).values()
+        for item in (items or ())
+        if isinstance(item, dict) and item.get("id")
+    })
     for (i, src), raw_tgt in zip(to_translate, targets):
         cleaned_raw = clean_xml_fn(raw_tgt)
         expected = expected_by_local.get(i) or []
         if expected:
             plain_tgt, spans, fallback_reason = extract_target_emphasis(cleaned_raw, expected)
+        elif batch_marker_ids:
+            plain_tgt = strip_injected_markers(cleaned_raw, batch_marker_ids, source=src)
+            spans, fallback_reason = [], None
         else:
             plain_tgt, spans, fallback_reason = cleaned_raw, [], None
         pair = generated_pair_fn(src, plain_tgt, preserve_lines=preserve_lines)

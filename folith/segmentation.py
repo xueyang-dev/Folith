@@ -274,9 +274,13 @@ def source_line_text(value: Any, *, preserve_lines: bool = False) -> str:
 def target_line_text(source: Any, value: Any, *,
                      preserve_lines: bool = False) -> str:
     """Target cleanup matching :func:`source_line_text` (no prose hard breaks)."""
+    raw = str(value or "")
+    if "⟦" in raw and "⟦" not in str(source or "") and "⟧" not in str(source or ""):
+        from .epub_emphasis import strip_injected_markers
+        raw = strip_injected_markers(raw, source=source)
     if preserve_lines or structured_line_text(source) is not None:
-        return _trim_edge_blank_lines(normalise_line_breaks(value))
-    return normalise_line_breaks(value).replace("\n", " ")
+        return _trim_edge_blank_lines(normalise_line_breaks(raw))
+    return normalise_line_breaks(raw).replace("\n", " ")
 
 
 def line_structure_mismatch(source: Any, target: Any) -> bool:
