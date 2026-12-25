@@ -861,3 +861,16 @@ def test_occurrence_scan_skips_impossible_segments_before_morphology(monkeypatch
     rows = consistency.current_occurrences(record, pairs)
     assert [row["index"] for row in rows] == [0]
     assert calls == [("Kafka", "Kafka wrote Metamorphosis.")]
+
+
+@pytest.mark.parametrize("term,text", [
+    ("istanbul", "Back in İstanbul."),
+    ("Istanbul", "Back in ıstanbul."),
+    ("ice", "Thin ıce."),
+])
+def test_prefilter_keeps_dotted_and_dotless_i(term, text):
+    from folith import consistency, terminology
+
+    assert terminology.term_matches(term, text)
+    specs = consistency._literal_source_specs((term,))
+    assert consistency._literal_source_hit(specs, text)

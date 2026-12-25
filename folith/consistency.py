@@ -341,7 +341,8 @@ def _literal_source_hit(specs, source_text):
             return True
         else:
             if folded is None:
-                folded = source_text.casefold()
+                # re.IGNORECASE also matches İ and ı against "i"; casefold does not.
+                folded = source_text.replace("İ", "i").replace("ı", "i").casefold()
             for form in forms:
                 if form in folded:
                     return True
