@@ -186,6 +186,9 @@ def client(tmp_path, monkeypatch, qt_app):
     from qt_workers import drain_job_workers
 
     drain_job_workers(core)
+    # Reviews and other window tasks run on the window's own runner, not on a job
+    # worker; one still running would write its task into the next test's directory.
+    _pump(qt_app, 30, lambda: not main.runner.busy)
     if saved_language is None:
         settings.remove("appearance/language")
     else:
