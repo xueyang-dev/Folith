@@ -1047,36 +1047,49 @@ def _multi_card_job(tmp_path, monkeypatch):
 
 
 def test_open_and_save_compute_only_one_card_detail(tmp_path, monkeypatch):
+    from folith import concept_cards as cc
     from folith.application import workspace
 
     job = _multi_card_job(tmp_path, monkeypatch)
     original = data._card_detail
     calls = []
+    builds = []
+    original_build = cc.build_concept_cards
 
     def counting(state, card):
         calls.append(str(card.get('card_id') or ''))
         return original(state, card)
 
+    def counting_build(*args, **kwargs):
+        builds.append(1)
+        return original_build(*args, **kwargs)
+
     monkeypatch.setattr(data, '_card_detail', counting)
+    monkeypatch.setattr(cc, 'build_concept_cards', counting_build)
     view = data.dialog_view(job)
     assert len(view['cards']) >= 2
     assert len(calls) == 1
+    assert len(builds) == 1
     assert sum(1 for detail in view['details'] if detail) == 1
     assert view['detail_card_id'] == view['cards'][0]['card_id']
     dialog = ConceptDecisionDialog(view)
-    assert len(calls) == 1
+    assert len(calls) == 1 and len(builds) == 1
     dialog._allow_close = True
     dialog.close()
 
-    monkeypatch.setattr(workspace, 'save_concept_decision',
-                        lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        workspace, 'save_concept_decision',
+        lambda *args, **kwargs: {'cards': view['cards']})
     saved = data.save_decision(job, view['cards'][1], {})
     assert len(calls) == 2
+    assert len(builds) == 1
     assert saved['detail_card_id'] == view['cards'][1]['card_id']
     assert sum(1 for detail in saved['details'] if detail) == 1
     assert calls[-1] == view['cards'][1]['card_id']
-    detail = data.card_detail(job, view['cards'][1]['card_id'])
+    detail = data.card_detail(job, view['cards'][1]['card_id'],
+                              view['cards'][1], view['state_revision'])
     assert len(calls) == 3
+    assert len(builds) == 1
     assert detail['card_id'] == view['cards'][1]['card_id']
 
 
@@ -1277,3 +1290,100 @@ def test_analysis_focus_lands_on_first_target_or_returns_to_analyze(app, analysi
     assert QApplication.focusWidget() is not failed.more_button
     failed._allow_close = True
     failed.close()
+
+def test_flipping_cards_does_not_rebuild_cards(app, tmp_path, monkeypatch):
+    from folith import concept_cards as cc
+
+    job = _multi_card_job(tmp_path, monkeypatch)
+    builds = []
+    original_build = cc.build_concept_cards
+
+    def counting_build(*args, **kwargs):
+        builds.append(1)
+        return original_build(*args, **kwargs)
+
+    monkeypatch.setattr(cc, 'build_concept_cards', counting_build)
+    view = data.dialog_view(job)
+    assert len(view['cards']) >= 2
+    assert len(builds) == 1
+    dialog = ConceptDecisionDialog(view)
+    requests = []
+
+    def handler(card_id, token):
+        requests.append(card_id)
+        card = dialog._card_for_id(card_id)
+        detail = data.card_detail(job, card_id, card, dialog._state_revision)
+        dialog.receive_card_detail(detail, card_id, token)
+
+    dialog.detailRequested.connect(handler)
+    dialog.show()
+    app.processEvents()
+    app.processEvents()
+    next_card = view['cards'][1]['card_id']
+    first_card = view['cards'][0]['card_id']
+    for _ in range(4):
+        dialog.next_button.click()
+        app.processEvents()
+        app.processEvents()
+        assert dialog.detail().get('card_id') == next_card
+        dialog.prev_button.click()
+        app.processEvents()
+        app.processEvents()
+        assert dialog.detail().get('card_id') == first_card
+    assert len(builds) == 1
+    assert requests == [next_card]
+    dialog._allow_close = True
+    dialog.close()
+
+
+def test_detail_rejects_changed_card_or_task_and_asks_to_reopen(app, tmp_path, monkeypatch):
+    job = _multi_card_job(tmp_path, monkeypatch)
+    view = data.dialog_view(job)
+    card = copy.deepcopy(view['cards'][1])
+    revision = view['state_revision']
+    dialog = ConceptDecisionDialog(view)
+    dialog.show()
+    app.processEvents()
+    app.processEvents()
+
+    def failing_handler(card_id, token):
+        try:
+            detail = data.card_detail(
+                job, card_id, dialog._card_for_id(card_id),
+                dialog._state_revision)
+        except ValueError as exc:
+            dialog.receive_card_detail(
+                {'card_id': card_id, 'error': str(exc)}, card_id, token)
+        else:
+            dialog.receive_card_detail(detail, card_id, token)
+
+    dialog.detailRequested.connect(failing_handler)
+    state = core.load_job_state(job)
+    state['pairs'][0]['target'] = '甲改了。'
+    core.save_job_state(job, state)
+    dialog.next_button.click()
+    app.processEvents()
+    app.processEvents()
+    assert dialog._card_id() == card['card_id']
+    assert not dialog.detail()
+    assert '重新打开' in dialog.status.text()
+    errors = [label for label in dialog.findChildren(QLabel)
+              if label.objectName() == 'conceptLoadingHint'
+              and label.isVisibleTo(dialog)]
+    assert errors and '重新打开' in errors[0].text()
+    with pytest.raises(ValueError, match='重新打开'):
+        data.card_detail(job, card['card_id'], card, revision)
+    fresh = data.dialog_view(job)
+    stale_card = copy.deepcopy(fresh['cards'][1])
+    stale_card['decision'] = {
+        'preferred_target': '丙', 'keep_variants': False,
+        'exceptions': [], 'note': '', 'status': 'confirmed',
+    }
+    with pytest.raises(ValueError, match='重新打开'):
+        data.card_detail(job, stale_card['card_id'], stale_card,
+                         fresh['state_revision'])
+    detail = data.card_detail(job, fresh['cards'][1]['card_id'],
+                              fresh['cards'][1], fresh['state_revision'])
+    assert detail['card_id'] == fresh['cards'][1]['card_id']
+    dialog._allow_close = True
+    dialog.close()

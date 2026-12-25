@@ -547,6 +547,7 @@ class ConceptDecisionDialog(QDialog):
         self._snapshot = None
         self._cards = []
         self._details = []
+        self._state_revision = None
         self._detail_cache: dict[str, dict] = {}
         self._detail_pending: set[str] = set()
         self._detail_tokens: dict[str, int] = {}
@@ -866,6 +867,11 @@ class ConceptDecisionDialog(QDialog):
     def _card_id(self) -> str:
         return str(self.card().get("card_id") or "")
 
+    def _card_for_id(self, card_id: str) -> dict:
+        wanted = str(card_id or "")
+        return next((card for card in self._cards
+                     if str(card.get("card_id") or "") == wanted), {})
+
     @staticmethod
     def _kind_from_card(card: dict) -> str:
         decision = card.get("decision") or {}
@@ -934,6 +940,7 @@ class ConceptDecisionDialog(QDialog):
         wanted = self.card().get("card_id")
         cards = list(view.get("cards") or [])
         self._cards = cards
+        self._state_revision = view.get("state_revision")
         details = view.get("details")
         new_ids = [str(card.get("card_id") or "") for card in cards]
         cache = {card_id: detail for card_id, detail in self._detail_cache.items()
@@ -1030,6 +1037,8 @@ class ConceptDecisionDialog(QDialog):
         if not Shiboken.isValid(self):
             return
         card_id = str(card_id or "")
+        if card_id != self._card_id():
+            return
         if not card_id or card_id not in {
                 str(card.get("card_id") or "") for card in self._cards}:
             return
@@ -1967,6 +1976,9 @@ def open_concept_workflow(window):
             current = live()
             if current is None:
                 return
+            card = current._card_for_id(card_id)
+            if not card:
+                return
 
             def success(result):
                 target = live()
@@ -1981,7 +1993,8 @@ def open_concept_workflow(window):
                 target.receive_card_detail(
                     {"card_id": card_id, "error": error}, card_id, token)
 
-            window.runner.submit(_backend.card_detail, job_id, card_id,
+            window.runner.submit(_backend.card_detail, job_id, card_id, card,
+                                 current._state_revision,
                                  on_done=success, on_error=failed,
                                  label="concept-detail")
 

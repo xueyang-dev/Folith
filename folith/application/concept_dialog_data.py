@@ -216,12 +216,10 @@ def _detail_for_card(state: Mapping[str, Any], cards: Sequence[Mapping[str, Any]
     return _text(card.get("card_id")), _card_detail(state, card)
 
 
-def dialog_view(job_id: Any, detail_card_id: Any = None) -> Dict[str, Any]:
-    """Read the cards and only the requested card's per-segment detail."""
-    state = _state(job_id)
-    cards = cc.build_concept_cards(
-        state.get("entity_registry") or [], state.get("pairs") or [],
-        state.get("concept_decisions"))
+def _view_from_cards(job_id: Any, state: Mapping[str, Any],
+                     cards: Sequence[Mapping[str, Any]],
+                     detail_card_id: Any = None) -> Dict[str, Any]:
+    cards = list(cards or [])
     chosen_id, detail = _detail_for_card(state, cards, detail_card_id)
     details: List[Dict[str, Any] | None] = [None] * len(cards)
     if detail is not None:
@@ -232,22 +230,58 @@ def dialog_view(job_id: Any, detail_card_id: Any = None) -> Dict[str, Any]:
         "cards": cards,
         "details": details,
         "detail_card_id": chosen_id,
+        "state_revision": int(state.get("snapshot_revision") or 0),
         "running": _running(job_id),
         "delivered": _delivered(job_id, state),
     }
 
 
-def card_detail(job_id: Any, card_id: Any) -> Dict[str, Any]:
-    """Compute and return one card's per-segment detail in the background."""
+def dialog_view(job_id: Any, detail_card_id: Any = None) -> Dict[str, Any]:
+    """Read the cards and only the requested card's per-segment detail."""
     state = _state(job_id)
     cards = cc.build_concept_cards(
         state.get("entity_registry") or [], state.get("pairs") or [],
         state.get("concept_decisions"))
-    wanted = _text(card_id)
-    card = next((item for item in cards
-                 if _text(item.get("card_id")) == wanted), None)
-    if card is None:
+    return _view_from_cards(job_id, state, cards, detail_card_id)
+
+
+def _card_unchanged(state: Mapping[str, Any], card: Mapping[str, Any],
+                    wanted: str) -> None:
+    if _text(card.get("card_id")) != wanted:
         raise ValueError("概念或译文已变化，请重新打开概念决策。")
+    current_decision = cc.decision_for_keys(
+        state.get("concept_decisions") or {}, card.get("member_keys") or [])
+    if (current_decision or None) != (card.get("decision") or None):
+        raise ValueError("概念或译文已变化，请重新打开概念决策。")
+
+
+def card_detail(job_id: Any, card_id: Any, card: Mapping[str, Any] | None = None,
+                state_revision: Any = None) -> Dict[str, Any]:
+    """Compute one card's detail from the dialog's card (no card rebuild).
+
+    Cheap staleness checks: the view's ``snapshot_revision`` must still match
+    the task state, and the card id/decision must still match the current
+    decision for its member keys.  A mismatch asks the dialog to reopen.
+    """
+    state = _state(job_id)
+    wanted = _text(card_id)
+    if state_revision is not None:
+        try:
+            expected_revision = int(state_revision)
+        except (TypeError, ValueError):
+            expected_revision = -1
+        if expected_revision != int(state.get("snapshot_revision") or 0):
+            raise ValueError("概念或译文已变化，请重新打开概念决策。")
+    if card is None:
+        cards = cc.build_concept_cards(
+            state.get("entity_registry") or [], state.get("pairs") or [],
+            state.get("concept_decisions"))
+        card = next((item for item in cards
+                     if _text(item.get("card_id")) == wanted), None)
+        if card is None:
+            raise ValueError("概念或译文已变化，请重新打开概念决策。")
+    else:
+        _card_unchanged(state, card, wanted)
     return _card_detail(state, card)
 
 
@@ -258,8 +292,11 @@ def analyze_card(job_id: Any, card: Mapping[str, Any], config: Any = None) -> Di
 
 def save_decision(job_id: Any, card: Mapping[str, Any], fields: Mapping[str, Any]) -> Dict[str, Any]:
     from folith.application import workspace as _workspace
-    _workspace.save_concept_decision(job_id, dict(card), dict(fields))
-    return dialog_view(job_id, _text((card or {}).get("card_id")))
+    result = _workspace.save_concept_decision(job_id, dict(card), dict(fields))
+    cards = list((result or {}).get("cards") or [])
+    state = _state(job_id)
+    return _view_from_cards(job_id, state, cards,
+                            _text((card or {}).get("card_id")))
 
 
 def preview_revision(job_id: Any, card: Mapping[str, Any]) -> Dict[str, Any]:
@@ -271,13 +308,18 @@ def apply_revision(job_id: Any, preview: Mapping[str, Any], selected: List[int])
     from folith.application import workspace as _workspace
     result = _workspace.apply_concept_revision(job_id, dict(preview), list(selected))
     card_id = _text(((preview or {}).get("card") or {}).get("card_id"))
-    return {**result, "view": dialog_view(job_id, card_id)}
+    cards = list(((result or {}).get("view") or {}).get("cards") or [])
+    state = _state(job_id)
+    return {**result, "view": _view_from_cards(job_id, state, cards, card_id)}
 
 
 def split_concept(job_id: Any, card: Mapping[str, Any], form_a: str, form_b: str) -> Dict[str, Any]:
     from folith.application import workspace as _workspace
-    _workspace.split_concept(job_id, dict(card), form_a, form_b)
-    return dialog_view(job_id, _text((card or {}).get("card_id")))
+    result = _workspace.split_concept(job_id, dict(card), form_a, form_b)
+    cards = list((result or {}).get("cards") or [])
+    state = _state(job_id)
+    return _view_from_cards(job_id, state, cards,
+                            _text((card or {}).get("card_id")))
 
 
 def term_matches(form: str, source: str) -> bool:
