@@ -888,12 +888,13 @@ def export_project_memory(project_id):
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def import_project_memory(raw, *, name=None, description=""):
+def import_project_memory(raw, *, name=None, description="", dry_run=False):
     """导入项目记忆（只增不改），返回 (项目, 报告)。
 
     同名项目会被**并入**，而不是新建重复项目；`name` 可以显式改名。名称没命中
     时新建一个 UUID 项目（ID 现场生成，不再由名称派生）。
     翻译记忆由本层合并，因为 TM 存储不归项目文件所有。
+    `dry_run` 只返回会发生什么（翻译记忆只给传入条数），不写任何文件。
     """
     if isinstance(raw, (bytes, bytearray)):
         if len(raw) > _project.MAX_IMPORT_BYTES:
@@ -922,6 +923,11 @@ def import_project_memory(raw, *, name=None, description=""):
     project_id = ((existing or {}).get("project_id")
                   or _project.new_project_id())
     creating = existing is None
+    if dry_run:
+        project, report, _tm = _project.import_memory(
+            existing, payload, name=name, project_id=project_id,
+            description=description)
+        return project, report
     with project_mutation_lock(project_id):
         if not creating:
             existing = load_project(project_id)

@@ -955,12 +955,16 @@ def export_memory(project: Mapping[str, Any], *,
         "promotion_log": deepcopy(project["promotion_log"]),
         "translation_memory": tm,
     }
+    if project.get(_precedents.KEY):
+        payload[_precedents.KEY] = _precedents.portable(project[_precedents.KEY])
     payload["counts"] = {
         "glossary": len(payload["glossary"]),
         "style_rules": len(payload["style_rules"]),
         "human_decisions": len(payload["human_decisions"]),
         "translation_memory": len(tm),
     }
+    if _precedents.KEY in payload:
+        payload["counts"]["judgments"] = len(payload[_precedents.KEY])
     payload["content_sha256"] = _payload_digest(payload)
     return payload
 
@@ -1107,6 +1111,16 @@ def import_memory(existing: Mapping[str, Any] | None, payload: Mapping[str, Any]
         project["human_decisions"].append(record)
         decision_keys.add(_key(record))
         report["decisions_added"] += 1
+
+    if payload.get(_precedents.KEY):
+        judgments, added, skipped = _precedents.import_into(
+            project.get(_precedents.KEY), payload[_precedents.KEY])
+        if added:  # 没有可加的就不建空列表：空列表表示用户清空过
+            project[_precedents.KEY] = judgments
+        report["judgments_added"] = [
+            {"source": e["member_keys"][0], "target": e["preferred_target"],
+             "book": e["source_title"]} for e in added]
+        report["judgments_skipped"] = skipped
 
     # 导入历史版本：并入且按内容去重，保证版本号连续
     versions = list(project["glossary_versions"])
