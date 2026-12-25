@@ -999,7 +999,9 @@ def _patch_sheet_xml_set_cells(
     inner_end = m_sd.end("inner")
     remaining_existing = set(existing_updates.keys())
     remaining_empty = set(empty_cell_updates.keys())
-    pending_new_rows = set(inserts_by_row.keys())
+    sorted_insert_rows = sorted(inserts_by_row.keys())
+    ins_row_ptr = 0
+    n_insert_rows = len(sorted_insert_rows)
 
     # Scan rows inside <sheetData> and build surgical spans
     sd_spans: List[Tuple[int, int, str]] = []
@@ -1016,12 +1018,12 @@ def _patch_sheet_xml_set_cells(
             row_num = implicit_row + 1
         implicit_row = row_num
 
-        # Insert any new rows with row_num < current row_num right before this row
-        before_rows = sorted(r for r in pending_new_rows if r < row_num)
-        if before_rows:
+        # Insert any new rows with row_num < current row_num right before this row (O(N) pointer)
+        if ins_row_ptr < n_insert_rows and sorted_insert_rows[ins_row_ptr] < row_num:
             new_rows_xml: List[str] = []
-            for nr in before_rows:
-                pending_new_rows.remove(nr)
+            while ins_row_ptr < n_insert_rows and sorted_insert_rows[ins_row_ptr] < row_num:
+                nr = sorted_insert_rows[ins_row_ptr]
+                ins_row_ptr += 1
                 cells_xml = "".join(
                     _render_new_inline_cell(c_ref, val, style_idx, pfx=sd_pfx)
                     for _c_num, c_ref, val, style_idx in inserts_by_row[nr]
@@ -1033,7 +1035,8 @@ def _patch_sheet_xml_set_cells(
             continue
 
         # This row exists in <sheetData>, so any inserts for row_num go inside it
-        pending_new_rows.discard(row_num)
+        if ins_row_ptr < n_insert_rows and sorted_insert_rows[ins_row_ptr] == row_num:
+            ins_row_ptr += 1
         row_inserts = list(inserts_by_row.get(row_num, ()))
 
         # Self-closing empty <row r="5" .../>
@@ -1126,9 +1129,11 @@ def _patch_sheet_xml_set_cells(
         sd_spans.extend(row_spans)
 
     # Append any remaining new rows (greater than all existing rows) before </sheetData>
-    if pending_new_rows:
+    if ins_row_ptr < n_insert_rows:
         tail_rows: List[str] = []
-        for nr in sorted(pending_new_rows):
+        while ins_row_ptr < n_insert_rows:
+            nr = sorted_insert_rows[ins_row_ptr]
+            ins_row_ptr += 1
             cells_xml = "".join(
                 _render_new_inline_cell(c_ref, val, style_idx, pfx=sd_pfx)
                 for _c_num, c_ref, val, style_idx in inserts_by_row[nr]

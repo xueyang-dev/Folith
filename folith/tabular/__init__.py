@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import List
 
-from . import csv_tsv, json_kv, mapping, po_file, protect, rpy_file, xlsx, yaml_kv
+from . import csv_tsv, document, json_kv, mapping, po_file, protect, rpy_file, xlsx, yaml_kv
 from .common import (
     EditConflictError,
     EditSpec,
@@ -75,6 +75,7 @@ __all__ = [
     "UnsupportedEncodingError",
     "csv_tsv",
     "decode_strict",
+    "document",
     "encode_strict",
     "json_kv",
     "mapping",

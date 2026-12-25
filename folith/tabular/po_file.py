@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Tuple
 
-from .common import EditSpec, Entry, ParseError, apply_span_edits, decode_strict, detect_newline
+from .common import EditConflictError, EditSpec, Entry, ParseError, apply_span_edits, decode_strict, detect_newline, encode_strict, normalize_edits
 
 _PO_DIRECTIVE_RE = re.compile(
     r'^(?P<kw>msgctxt|msgid_plural|msgid|msgstr(?:\[(?P<pidx>\d+)\])?)[ \t]+(?P<rest>"(?:[^"\\]|\\.)*")[ \t]*$'
@@ -90,6 +90,7 @@ def _scan_po(text: str) -> List[Entry]:
 
     comments: List[str] = []
     flags: List[str] = []
+    fuzzy_flag_spans: List[Tuple[int, int, str]] = []
     msgctxt: Optional[str] = None
     msgid: Optional[str] = None
     msgid_plural: Optional[str] = None
@@ -124,11 +125,12 @@ def _scan_po(text: str) -> List[Entry]:
         active_multiline = False
 
     def _flush_message() -> None:
-        nonlocal msg_index, comments, flags, msgctxt, msgid, msgid_plural, msgstr_items
+        nonlocal msg_index, comments, flags, fuzzy_flag_spans, msgctxt, msgid, msgid_plural, msgstr_items
         _finish_directive()
         if msgid is None and not msgstr_items:
             comments = []
             flags = []
+            fuzzy_flag_spans = []
             msgctxt = None
             msgid_plural = None
             return
@@ -138,6 +140,7 @@ def _scan_po(text: str) -> List[Entry]:
         if msgid == "" and not msgctxt and msgid_plural is None:
             comments = []
             flags = []
+            fuzzy_flag_spans = []
             msgctxt = None
             msgid = None
             msgid_plural = None
@@ -167,6 +170,7 @@ def _scan_po(text: str) -> List[Entry]:
                 meta={
                     "fuzzy": is_fuzzy,
                     "flags": list(flags),
+                    "fuzzy_flag_spans": list(fuzzy_flag_spans),
                     "msgctxt": msgctxt or "",
                     "msgid_plural": msgid_plural,
                     "plural_index": pidx,
@@ -177,12 +181,13 @@ def _scan_po(text: str) -> List[Entry]:
         msg_index += 1
         comments = []
         flags = []
+        fuzzy_flag_spans = []
         msgctxt = None
         msgid = None
         msgid_plural = None
         msgstr_items = []
 
-    for idx, (l_start, l_end, content, _nl) in enumerate(lines):
+    for idx, (l_start, l_end, content, line_nl) in enumerate(lines):
         line_no = idx + 1
         stripped = content.strip()
         if not stripped:
@@ -193,7 +198,15 @@ def _scan_po(text: str) -> List[Entry]:
                 _flush_message()
             if stripped.startswith("#,"):
                 raw_flags = stripped[2:].strip()
-                flags.extend(tok.strip() for tok in raw_flags.split(",") if tok.strip())
+                parsed_flags = [tok.strip() for tok in raw_flags.split(",") if tok.strip()]
+                flags.extend(parsed_flags)
+                if "fuzzy" in parsed_flags:
+                    remaining = [f for f in parsed_flags if f != "fuzzy"]
+                    if remaining:
+                        repl_line = f"#, {', '.join(remaining)}{line_nl}"
+                    else:
+                        repl_line = ""
+                    fuzzy_flag_spans.append((l_start, l_end + len(line_nl), repl_line))
             elif stripped.startswith("#~"):
                 # Obsolete entry line: keep untouched without breaking parser.
                 continue
@@ -250,11 +263,53 @@ def read(data: bytes) -> List[Entry]:
     return _scan_po(text)
 
 
-def write(data: bytes, edits: EditSpec) -> bytes:
-    """Apply in-place msgstr edits to PO bytes without touching comments, fuzzy flags, or other lines."""
+def write(data: bytes, edits: EditSpec, *, clear_fuzzy: bool = False) -> bytes:
+    """Apply in-place msgstr edits to PO bytes.
+
+    When *clear_fuzzy* is ``True``, removes the ``fuzzy`` flag only from
+    messages whose ``msgstr`` was actually edited, leaving untouched messages
+    byte-for-byte identical.
+    """
     text, enc, bom = decode_strict(data)
     entries = _scan_po(text)
-    return apply_span_edits(data, text, enc, bom, entries, edits, _render_po_value)
+    if not clear_fuzzy:
+        return apply_span_edits(data, text, enc, bom, entries, edits, _render_po_value)
+
+    normalized = normalize_edits(edits)
+    if not normalized:
+        return bytes(data)
+
+    by_id = {e.entry_id: e for e in entries}
+    planned: List[Tuple[int, int, str]] = []
+    seen_fuzzy_spans: set[Tuple[int, int]] = set()
+    for eid, new_val in normalized:
+        entry = by_id.get(eid)
+        if entry is None:
+            raise EditConflictError(f"Unknown entry_id: {eid!r}")
+        planned.append((entry.start, entry.end, _render_po_value(entry, new_val)))
+        for f_start, f_end, f_repl in entry.meta.get("fuzzy_flag_spans") or ():
+            key = (int(f_start), int(f_end))
+            if key not in seen_fuzzy_spans:
+                seen_fuzzy_spans.add(key)
+                planned.append((int(f_start), int(f_end), str(f_repl)))
+
+    planned.sort(key=lambda item: (item[0], item[1]))
+    for idx in range(1, len(planned)):
+        prev_s, prev_e, _ = planned[idx - 1]
+        cur_s, cur_e, _ = planned[idx]
+        if cur_s < prev_e or (cur_s == prev_s and cur_e == prev_e):
+            raise EditConflictError(f"Overlapping PO edit spans: ({prev_s}, {prev_e}) and ({cur_s}, {cur_e})")
+
+    pieces: List[str] = []
+    cursor = 0
+    for start, end, repl in planned:
+        if start > cursor:
+            pieces.append(text[cursor:start])
+        pieces.append(repl)
+        cursor = end
+    if cursor < len(text):
+        pieces.append(text[cursor:])
+    return encode_strict("".join(pieces), enc, bom)
 
 
 __all__ = ["read", "write"]
