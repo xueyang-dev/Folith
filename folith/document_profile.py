@@ -13,6 +13,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import models
+from . import script_leak
 from .request_control import get_request_controller as _get_request_controller
 
 MIN_PARAS_FOR_WINDOWS = 3
@@ -792,6 +793,8 @@ def _parse_profile_json(text: str) -> Optional[Dict[str, Any]]:
 
 def _profile_system_prompt(target_lang: str = "") -> str:
     lang_hint = f"（目标语言：{target_lang}）" if target_lang else ""
+    topic_rule = "" if not target_lang or script_leak.is_chinese_target(target_lang) else (
+        "\n4. sections 的 topic 用原文语言书写，人名、地名照原文，不要译成中文。")
     return (
         "你是一位严谨的文本分析专家。请对用户提供的文档样本做【文档画像】"
         f"{lang_hint}，输出结构化 JSON，字段如下：\n"
@@ -813,6 +816,7 @@ def _profile_system_prompt(target_lang: str = "") -> str:
         "当样本顶部给出了【全书结构概览】与章节骨架时，sections 应覆盖全书主要区间"
         "（直到末段 N-1），不得只输出开篇几段；确实看不出分节时返回空数组 []。\n"
         "3. 严格输出合法 JSON 对象，不要包含任何解释文字。"
+        f"{topic_rule}"
     )
 
 

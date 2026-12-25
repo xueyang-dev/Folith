@@ -32,6 +32,8 @@ import time
 from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
+from folith import concept_cards
+
 CACHE_KEY = "delivery_validation_cache"
 CACHE_VERSION = 2
 CACHE_FILENAME = ".delivery-validation-cache.json"
@@ -156,6 +158,13 @@ def _rules_fingerprint() -> str:
         "|".join(parts).encode("utf-8"), digest_size=16).hexdigest()
 
 
+def _concept_signature(raw: Any) -> str:
+    # Normalized first: a state that was never loaded and one that carries the
+    # empty defaults must share a fingerprint.
+    decisions = concept_cards.normalize_concept_decisions(raw)
+    return _json_sig([decisions["disabled"], decisions["cards"]])
+
+
 def _context_signature(state: Dict[str, Any], pair_sigs: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     return {
         "version": CACHE_VERSION,
@@ -164,6 +173,8 @@ def _context_signature(state: Dict[str, Any], pair_sigs: Sequence[Sequence[Any]]
         "glossary": _glossary_signature(state),
         "source_links": _json_sig(_source_links(state)),
         "document_profile": _json_sig(state.get("document_profile")),
+        # keep_variants and segment exceptions change per-segment verdicts.
+        "concepts": _concept_signature(state.get("concept_decisions")),
         "pair_count": len(pair_sigs),
     }
 

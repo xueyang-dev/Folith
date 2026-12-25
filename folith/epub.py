@@ -25,6 +25,7 @@ from defusedxml import ElementTree as SafeElementTree
 from docx import Document
 from docx.oxml.ns import qn
 
+from .delivery_labels import labels as _labels, language_key
 from . import pdf_ingestion, segmentation, translation_target
 from .textual import text_direction, language_tag
 
@@ -1431,6 +1432,15 @@ def _front_matter_label(document_type: str, index: int) -> str:
     return label or f"正文 {index}"
 
 
+def _chapter_label(document_type: str, index: int, target_lang: Any) -> str:
+    if language_key(target_lang) == "zh":
+        return _front_matter_label(document_type, index)
+    kind = str(document_type or "").strip().lower()
+    if kind in _FRONT_MATTER_LABELS and kind != "bodymatter":
+        return kind.replace("-", " ").title()
+    return f'{_labels(target_lang)["body"]} {index}'
+
+
 def source_epub_title(source: bytes) -> str:
     """The source book's OPF ``dc:title`` (``""`` when the package has none).
 
@@ -1522,14 +1532,15 @@ def _visible_group_source(group: dict, hidden_refs: set) -> str:
     return _join_targets(group.get("sources") or [group.get("source") or ""])
 
 
-def _bilingual_book_title(title: str, language: str, direction: str) -> str:
+def _bilingual_book_title(title: str, language: str, direction: str,
+                          target_lang: Any = "") -> str:
     """Append a clear bilingual marker to the package title without doubling it."""
     if str(language).lower().startswith("zh"):
         suffix = "（双语对照）"
     elif direction == "rtl":
         suffix = " (ثنائي اللغة)"
     else:
-        suffix = " (Bilingual)"
+        suffix = _labels(target_lang)["bilingual"]
     return title if title.endswith(suffix) else f"{title}{suffix}"
 
 
@@ -1585,9 +1596,9 @@ def _build_epub(
     if explicit_title and explicit_title != stem:
         title = explicit_title
     elif filename.lower().endswith(".epub"):
-        title = source_epub_title(source) or explicit_title or stem or "译文"
+        title = source_epub_title(source) or explicit_title or stem or _labels(state.get("target_lang"))["translation"]
     else:
-        title = explicit_title or stem or "译文"
+        title = explicit_title or stem or _labels(state.get("target_lang"))["translation"]
     source_lang_raw = state.get("source_lang")
     source_language = _language(str(source_lang_raw or ""))
     target_lang_raw = state.get("target_lang")
@@ -1633,7 +1644,8 @@ def _build_epub(
     emitted = {index for index, group in enumerate(groups) if hidden_refs.issuperset(group["refs"])}
     chinese_target = str(language).lower().startswith("zh")
     chapters = []
-    current_title, current_parts, current_size = "正文", [], 0
+    words = _labels(target_lang_raw)
+    current_title, current_parts, current_size = words["body"], [], 0
     caption_count = sum(node["kind"] == "caption" for node in nodes)
     for node in nodes:
         if node.get("hidden"):
@@ -1651,7 +1663,7 @@ def _build_epub(
                         # Visible text was merged with a hidden item and the
                         # lines do not map back onto the refs: say so instead of
                         # showing hidden content or dropping the paragraph.
-                        mixed_note = "该段与目录中的隐藏项合并过，无法保真拆分，已省略（未重新显示隐藏内容）"
+                        mixed_note = words["merged_hidden"]
                         current_parts.append(
                             f'<p class="export-note">{_markup(mixed_note)}</p>')
                     else:
@@ -1663,7 +1675,7 @@ def _build_epub(
                                     f'<p class="bilingual-source" lang="{source_language}" '
                                     f'xml:lang="{source_language}" dir="{src_dir}">'
                                     f'{_markup(source_text)}</p>')
-                        current_parts.append('<p class="missing" aria-label="尚无译文"></p>')
+                        current_parts.append(f'<p class="missing" aria-label="{words["missing"]}"></p>')
                     continue
                 heading = node["role"] == "heading"
                 level = int(node.get("level") or 1)
@@ -1672,8 +1684,9 @@ def _build_epub(
                 if (starts_document and not current_parts and not heading):
                     # First document of a chapter that has no heading: name it by
                     # its epub:type instead of leaving the "正文" placeholder.
-                    current_title = _front_matter_label(
-                        node.get("document_type", ""), len(chapters) + 1)
+                    current_title = _chapter_label(
+                        node.get("document_type", ""), len(chapters) + 1,
+                        target_lang_raw)
                 if current_parts and (chapter_heading or starts_document or current_size > 100_000):
                     chapters.append((current_title, "".join(current_parts)))
                     current_parts, current_size = [], 0
@@ -1681,8 +1694,9 @@ def _build_epub(
                         current_title = _normalize_title_dashes(
                             target, chinese=chinese_target)
                     else:
-                        current_title = _front_matter_label(
-                            node.get("document_type", ""), len(chapters) + 1)
+                        current_title = _chapter_label(
+                            node.get("document_type", ""), len(chapters) + 1,
+                            target_lang_raw)
                 elif heading:
                     current_title = _normalize_title_dashes(
                         target, chinese=chinese_target)
@@ -1724,7 +1738,7 @@ def _build_epub(
                     current_parts.append(f'<{tag} id="unit-{index}">{markup}</{tag}>')
                 current_size += len(target)
         elif node["kind"] == "image":
-            alt = f"原文插图 {list(media).index(node['name']) + 1}"
+            alt = f"{words['image_alt']} {list(media).index(node['name']) + 1}"
             current_parts.append(f'<figure><img src="{node["name"]}" alt="{alt}"/></figure>')
         elif node["kind"] == "verbatim":
             # #875: a code fence or a <pre> epigraph is carried byte-for-byte;
@@ -1784,13 +1798,13 @@ def _build_epub(
     if bilingual:
         report["mode"] = "bilingual"
         report["source_language"] = source_language
-    book_title = _bilingual_book_title(title, language, direction) if bilingual else title
+    book_title = _bilingual_book_title(title, language, direction, target_lang_raw) if bilingual else title
     identifier = "urn:folith:" + (job_id or "translation") + (":bilingual" if bilingual else "")
     files, entries = {}, []
-    toc_heading = "جدول المحتويات" if direction == "rtl" else ("Table of Contents" if str(language).startswith("en") else "目录")
-    cover_label = "الغلاف" if direction == "rtl" else ("Cover" if str(language).startswith("en") else "封面")
+    toc_heading = "جدول المحتويات" if direction == "rtl" else _labels(target_lang_raw)["contents"]
+    cover_label = "الغلاف" if direction == "rtl" else _labels(target_lang_raw)["cover"]
     if cover:
-        files["cover.xhtml"] = _xhtml(book_title, f'<section epub:type="cover" class="cover"><img src="{cover}" alt="原书封面"/></section>', language, direction)
+        files["cover.xhtml"] = _xhtml(book_title, f'<section epub:type="cover" class="cover"><img src="{cover}" alt="{_labels(target_lang_raw)["cover_alt"]}"/></section>', language, direction)
         entries.append(("cover.xhtml", cover_label))
     for index, (chapter_title, body) in enumerate(chapters, 1):
         name = f"chapter-{index:04d}.xhtml"

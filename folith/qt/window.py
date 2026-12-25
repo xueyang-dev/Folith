@@ -964,7 +964,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
 
     def _notice(self, message: str, *, error: bool = False,
                 task: bool = True, job_id: str | None = None, detail: str = "") -> None:
-        self._last_notice = message
+        self._last_notice = message = i18n.tr_dynamic(message)
         target = (self._current_job_id if job_id is None else job_id) if task else ""
         if target:
             recorded = True

@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from copy import deepcopy
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
 from .. import critical_path as _critical_path, models, terminology
 from .evidence import fingerprint, review_input_fingerprint
 from .memory import project_memory_from_state
+
+_LOG = logging.getLogger(__name__)
 
 
 def _bounded(value: Any, char_limit: int) -> Any:
@@ -34,6 +37,47 @@ def _bounded(value: Any, char_limit: int) -> Any:
             used += size
         return result
     return value
+
+
+_REQUIRED_CONTEXT = ("target_language", "style_constraints")
+#: Book-wide material is large and least specific to the batch: it goes last.
+_BOOK_WIDE_CONTEXT = ("document_profile", "document_synopsis")
+
+
+def _bounded_context(value: Mapping[str, Any], char_limit: int) -> Any:
+    """Bound the reviewer context without losing what the request depends on.
+
+    A context that already fit keeps the historical output byte for byte. Once
+    keys would be lost, the required ones are placed first and the book-wide
+    ones last.
+    """
+    result = _bounded(value, char_limit)
+    if len(result) == len(value):
+        return result
+    kept: Dict[str, Any] = {}
+    used = 0
+    names = sorted(value, key=str)
+    order = [name for name in _REQUIRED_CONTEXT if name in value]
+    order += [name for name in names
+              if name not in _REQUIRED_CONTEXT and name not in _BOOK_WIDE_CONTEXT]
+    order += [name for name in _BOOK_WIDE_CONTEXT if name in value]
+    for name in order:
+        item = value[name]
+        room = max(0, char_limit - used - len(str(name)))
+        bounded = _bounded(item, room)
+        if isinstance(bounded, str):
+            # JSON quoting and escapes count against the limit too.
+            while bounded and len(json.dumps(bounded, ensure_ascii=False)) > room:
+                bounded = bounded[:len(bounded) - max(
+                    1, len(json.dumps(bounded, ensure_ascii=False)) - room)]
+        size = len(str(name)) + len(json.dumps(bounded, ensure_ascii=False, default=str))
+        if bounded != item and name in _REQUIRED_CONTEXT:
+            _LOG.warning("review context %s cut to %d characters", name, len(bounded))
+        if used + size > char_limit or (item and not bounded):
+            continue
+        kept[str(name)] = bounded
+        used += size
+    return {name: kept[name] for name in sorted(kept)}
 
 
 @_critical_path.timed("review_input_truth")
@@ -118,7 +162,7 @@ def build_review_packet(
         # ``review_input_packet_build`` bucket.
         _bounded_sink.traversed(
             len(context or {}) + len(evidence or []) + len(deterministic_checks or []))
-        bounded_context = _bounded(context or {}, max(0, context_char_limit))
+        bounded_context = _bounded_context(context or {}, max(0, context_char_limit))
         bounded_evidence = _bounded(evidence or [], max(0, evidence_char_limit))
         bounded_checks = _bounded(deterministic_checks or [], max(0, evidence_char_limit))
     with _critical_path.phase("review_input_memory_deepcopy") as _copy_sink:
