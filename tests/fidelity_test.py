@@ -20,6 +20,7 @@ from format_identity_roundtrip_1097_test import (
     _identity_state,
     _synthetic_docx,
     _synthetic_epub,
+    _synthetic_png,
 )
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -278,3 +279,345 @@ def test_locked_and_unsupported_row_classifications():
     assert lk["code_block"]["status"] == "locked"
     assert res_locked["ok"] is True
     _assert_clean_schema(res_locked)
+
+
+def _synthetic_docx_with_internal_bookmarks() -> bytes:
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    doc = Document()
+    doc.add_heading("Main Title", level=1)
+
+    h_alpha = doc.add_heading("Section Alpha", level=2)
+    bm1_start = OxmlElement("w:bookmarkStart")
+    bm1_start.set(qn("w:id"), "10")
+    bm1_start.set(qn("w:name"), "sec_alpha")
+    bm1_end = OxmlElement("w:bookmarkEnd")
+    bm1_end.set(qn("w:id"), "10")
+    h_alpha._p.insert(0, bm1_start)
+    h_alpha._p.append(bm1_end)
+
+    h_beta = doc.add_heading("Subsection Beta", level=3)
+    bm2_start = OxmlElement("w:bookmarkStart")
+    bm2_start.set(qn("w:id"), "11")
+    bm2_start.set(qn("w:name"), "sec_beta")
+    bm2_end = OxmlElement("w:bookmarkEnd")
+    bm2_end.set(qn("w:id"), "11")
+    h_beta._p.insert(0, bm2_start)
+    h_beta._p.append(bm2_end)
+
+    p_link = doc.add_paragraph("Jump to ")
+    hl = OxmlElement("w:hyperlink")
+    hl.set(qn("w:anchor"), "sec_alpha")
+    r = OxmlElement("w:r")
+    t = OxmlElement("w:t")
+    t.text = "Alpha"
+    r.append(t)
+    hl.append(r)
+    p_link._p.append(hl)
+    p_link.add_run(" now.")
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _synthetic_bmp(rgb=(51, 102, 204)) -> bytes:
+    from PIL import Image
+
+    im = Image.new("RGB", (24, 24), rgb)
+    buf = io.BytesIO()
+    im.save(buf, format="BMP")
+    return buf.getvalue()
+
+
+def test_swapped_external_link_target_same_count_is_caught_without_leaking_urls():
+    wrong_url = "https://other.example.org/wrong-destination"
+
+    # 1. DOCX: same link count (1 == 1), external target URL swapped
+    docx_src = _synthetic_docx(include_hyperlink=True, include_footnote=False)
+    docx_state = _identity_state("book.docx", docx_src)
+    docx_out, docx_rep = build_roundtrip_docx(docx_state, docx_src)
+    swapped_docx = _tamper_zip_entry(
+        docx_out.getvalue(),
+        "word/_rels/document.xml.rels",
+        lambda b: b.replace(b"https://example.com/guide", wrong_url.encode("utf-8")),
+    )
+    res_docx = inspect_delivery_fidelity(
+        docx_state, docx_src, swapped_docx,
+        source_filename="book.docx", exported_filename="original_format.docx",
+        exporter_report=docx_rep,
+    )
+    assert res_docx["ok"] is False
+    by_k = {r["kind"]: r for r in res_docx["rows"]}
+    assert by_k["link"]["source_count"] == 1
+    assert by_k["link"]["exported_count"] == 1
+    assert by_k["link"]["matched_count"] == 0
+    assert by_k["link"]["mismatched_count"] == 1
+    assert by_k["link"]["status"] == "pending"
+    _assert_clean_schema(res_docx, forbidden_snippets=("example.com", "wrong-destination", "https://"))
+
+    # 2. EPUB: same link count (2 == 2), external target URL swapped
+    epub_src = _synthetic_epub()
+    epub_state = _identity_state("book.epub", epub_src)
+    epub_out, epub_rep = build_translation_epub(epub_state, epub_src)
+    swapped_epub = _tamper_zip_entry(
+        epub_out,
+        "EPUB/chapter-0001.xhtml",
+        lambda b: b.replace(b"https://example.com/guide", wrong_url.encode("utf-8")),
+    )
+    res_epub = inspect_delivery_fidelity(
+        epub_state, epub_src, swapped_epub,
+        source_filename="book.epub", exported_filename="translation.epub",
+        exporter_report=epub_rep,
+    )
+    assert res_epub["ok"] is False
+    ep_k = {r["kind"]: r for r in res_epub["rows"]}
+    assert ep_k["link"]["source_count"] == 2
+    assert ep_k["link"]["exported_count"] == 2
+    assert ep_k["link"]["matched_count"] == 1
+    assert ep_k["link"]["mismatched_count"] == 1
+    assert ep_k["link"]["status"] == "pending"
+    _assert_clean_schema(res_epub, forbidden_snippets=("example.com", "wrong-destination", "https://"))
+
+    # 3. Markdown: same link count (1 == 1), external target URL swapped
+    md_src = _SYNTHETIC_MARKDOWN.encode("utf-8")
+    md_state = _identity_state("doc.md", md_src, mode="paragraph")
+    md_out, md_rep = build_translation_markdown(md_state, md_src)
+    swapped_md = md_out.decode("utf-8").replace("https://example.com/guide", wrong_url).encode("utf-8")
+    res_md = inspect_delivery_fidelity(
+        md_state, md_src, swapped_md,
+        source_filename="doc.md", exported_filename="translation.md",
+        exporter_report=md_rep,
+    )
+    assert res_md["ok"] is False
+    md_k = {r["kind"]: r for r in res_md["rows"]}
+    assert md_k["link"]["source_count"] == 1
+    assert md_k["link"]["exported_count"] == 1
+    assert md_k["link"]["matched_count"] == 0
+    assert md_k["link"]["mismatched_count"] == 1
+    assert md_k["link"]["status"] == "pending"
+    _assert_clean_schema(res_md, forbidden_snippets=("example.com", "wrong-destination", "https://"))
+
+    # 4. TXT (exported to DOCX): same link count (1 == 1), URL swapped
+    txt_src = _SYNTHETIC_TXT.encode("utf-8")
+    txt_state = _identity_state("notes.txt", txt_src, mode="paragraph")
+    txt_docx = core.translations_to_word(txt_state["pairs"], target_lang="English").getvalue()
+    swapped_txt_docx = _tamper_zip_entry(
+        txt_docx,
+        "word/document.xml",
+        lambda b: b.replace(b"https://example.com/guide", wrong_url.encode("utf-8")),
+    )
+    res_txt = inspect_delivery_fidelity(
+        txt_state, txt_src, swapped_txt_docx,
+        source_filename="notes.txt", exported_filename="translation.docx",
+    )
+    assert res_txt["ok"] is False
+    txt_k = {r["kind"]: r for r in res_txt["rows"]}
+    assert txt_k["link"]["source_count"] == 1
+    assert txt_k["link"]["exported_count"] == 1
+    assert txt_k["link"]["matched_count"] == 0
+    assert txt_k["link"]["mismatched_count"] == 1
+    assert txt_k["link"]["status"] == "pending"
+    _assert_clean_schema(res_txt, forbidden_snippets=("example.com", "wrong-destination", "https://"))
+
+
+def test_swapped_internal_link_target_paragraph_same_count_is_caught():
+    # 1. EPUB cross-chapter internal link: ch2.xhtml#c2 (unit-5) swapped to unit-6 (still in ch2)
+    epub_src = _synthetic_epub()
+    epub_state = _identity_state("book.epub", epub_src)
+    epub_out, epub_rep = build_translation_epub(epub_state, epub_src)
+    swapped_cross = _tamper_zip_entry(
+        epub_out,
+        "EPUB/chapter-0001.xhtml",
+        lambda b: b.replace(b"chapter-0002.xhtml#unit-5", b"chapter-0002.xhtml#unit-6"),
+    )
+    res_cross = inspect_delivery_fidelity(
+        epub_state, epub_src, swapped_cross,
+        source_filename="book.epub", exported_filename="translation.epub",
+        exporter_report=epub_rep,
+    )
+    assert res_cross["ok"] is False
+    ck = {r["kind"]: r for r in res_cross["rows"]}
+    assert ck["link"]["source_count"] == 2
+    assert ck["link"]["exported_count"] == 2
+    assert ck["link"]["matched_count"] == 1
+    assert ck["link"]["mismatched_count"] == 1
+    assert ck["link"]["status"] == "pending"
+    _assert_clean_schema(res_cross, forbidden_snippets=("chapter-0002", "unit-5", "unit-6", "ch2.xhtml"))
+
+    # 2. EPUB intra-chapter internal link: #sec-alpha (unit-1) swapped to #unit-2
+    from epub_export_test import synthetic_epub
+
+    intra_src = synthetic_epub(
+        [
+            {
+                "href": "ch1.xhtml",
+                "body": (
+                    "<h1>Chapter One</h1>"
+                    '<h2 id="sec-alpha">Section Alpha</h2>'
+                    '<h3 id="sec-beta">Subsection Beta</h3>'
+                    '<p>See <a href="#sec-alpha">Alpha</a> for details.</p>'
+                ),
+            }
+        ],
+        title="Intra Book",
+    )
+    intra_state = _identity_state("intra.epub", intra_src)
+    intra_out, intra_rep = build_translation_epub(intra_state, intra_src)
+    ok_intra = inspect_delivery_fidelity(
+        intra_state, intra_src, intra_out,
+        source_filename="intra.epub", exported_filename="translation.epub",
+        exporter_report=intra_rep,
+    )
+    assert ok_intra["ok"] is True
+    assert {r["kind"]: r for r in ok_intra["rows"]}["link"]["matched_count"] == 1
+
+    swapped_intra = _tamper_zip_entry(
+        intra_out,
+        "EPUB/chapter-0001.xhtml",
+        lambda b: b.replace(b"#unit-1", b"#unit-2"),
+    )
+    bad_intra = inspect_delivery_fidelity(
+        intra_state, intra_src, swapped_intra,
+        source_filename="intra.epub", exported_filename="translation.epub",
+        exporter_report=intra_rep,
+    )
+    assert bad_intra["ok"] is False
+    ik = {r["kind"]: r for r in bad_intra["rows"]}
+    assert ik["link"]["source_count"] == 1
+    assert ik["link"]["exported_count"] == 1
+    assert ik["link"]["matched_count"] == 0
+    assert ik["link"]["mismatched_count"] == 1
+    assert ik["link"]["status"] == "pending"
+    _assert_clean_schema(bad_intra, forbidden_snippets=("sec-alpha", "unit-1", "unit-2"))
+
+    # 3. DOCX internal bookmark link: sec_alpha (para 1) swapped to sec_beta (para 2)
+    docx_src = _synthetic_docx_with_internal_bookmarks()
+    docx_state = _identity_state("bookmarks.docx", docx_src)
+    docx_out, docx_rep = build_roundtrip_docx(docx_state, docx_src)
+    ok_docx = inspect_delivery_fidelity(
+        docx_state, docx_src, docx_out.getvalue(),
+        source_filename="bookmarks.docx", exported_filename="original_format.docx",
+        exporter_report=docx_rep,
+    )
+    assert ok_docx["ok"] is True
+    assert {r["kind"]: r for r in ok_docx["rows"]}["link"]["matched_count"] == 1
+
+    swapped_docx = _tamper_zip_entry(
+        docx_out.getvalue(),
+        "word/document.xml",
+        lambda b: b.replace(b'w:anchor="sec_alpha"', b'w:anchor="sec_beta"'),
+    )
+    bad_docx = inspect_delivery_fidelity(
+        docx_state, docx_src, swapped_docx,
+        source_filename="bookmarks.docx", exported_filename="original_format.docx",
+        exporter_report=docx_rep,
+    )
+    assert bad_docx["ok"] is False
+    dk = {r["kind"]: r for r in bad_docx["rows"]}
+    assert dk["link"]["source_count"] == 1
+    assert dk["link"]["exported_count"] == 1
+    assert dk["link"]["matched_count"] == 0
+    assert dk["link"]["mismatched_count"] == 1
+    assert dk["link"]["status"] == "pending"
+    _assert_clean_schema(bad_docx, forbidden_snippets=("sec_alpha", "sec_beta"))
+
+
+def test_swapped_image_content_same_count_is_caught_and_transcoding_is_preserved():
+    different_png = _synthetic_png(rgb=(0.85, 0.15, 0.15))
+
+    # 1. DOCX: same image count (1 == 1), media bytes swapped to a different image
+    docx_src = _synthetic_docx(include_hyperlink=False, include_footnote=False)
+    docx_state = _identity_state("img.docx", docx_src)
+    docx_out, docx_rep = build_roundtrip_docx(docx_state, docx_src)
+    with zipfile.ZipFile(io.BytesIO(docx_out.getvalue()), "r") as zf:
+        media_entry = next(n for n in zf.namelist() if n.startswith("word/media/"))
+    swapped_docx = _tamper_zip_entry(docx_out.getvalue(), media_entry, lambda _b: different_png)
+    res_docx = inspect_delivery_fidelity(
+        docx_state, docx_src, swapped_docx,
+        source_filename="img.docx", exported_filename="original_format.docx",
+        exporter_report=docx_rep,
+    )
+    assert res_docx["ok"] is False
+    dk = {r["kind"]: r for r in res_docx["rows"]}
+    assert dk["image"]["source_count"] == 1
+    assert dk["image"]["exported_count"] == 1
+    assert dk["image"]["matched_count"] == 0
+    assert dk["image"]["mismatched_count"] == 1
+    assert dk["image"]["status"] == "pending"
+    _assert_clean_schema(res_docx, forbidden_snippets=("word/media", "image1.png"))
+
+    # 2. EPUB: same image count (1 == 1), image bytes swapped to a different image
+    epub_src = _synthetic_epub()
+    epub_state = _identity_state("img.epub", epub_src)
+    epub_out, epub_rep = build_translation_epub(epub_state, epub_src)
+    with zipfile.ZipFile(io.BytesIO(epub_out), "r") as zf:
+        epub_img_entry = next(n for n in zf.namelist() if n.startswith("EPUB/images/"))
+    swapped_epub = _tamper_zip_entry(epub_out, epub_img_entry, lambda _b: different_png)
+    res_epub = inspect_delivery_fidelity(
+        epub_state, epub_src, swapped_epub,
+        source_filename="img.epub", exported_filename="translation.epub",
+        exporter_report=epub_rep,
+    )
+    assert res_epub["ok"] is False
+    ek = {r["kind"]: r for r in res_epub["rows"]}
+    assert ek["image"]["source_count"] == 1
+    assert ek["image"]["exported_count"] == 1
+    assert ek["image"]["matched_count"] == 0
+    assert ek["image"]["mismatched_count"] == 1
+    assert ek["image"]["status"] == "pending"
+
+    # 3. Markdown: same image count (1 == 1), image URL swapped
+    md_src = _SYNTHETIC_MARKDOWN.encode("utf-8")
+    md_state = _identity_state("doc.md", md_src, mode="paragraph")
+    md_out, md_rep = build_translation_markdown(md_state, md_src)
+    swapped_md = md_out.decode("utf-8").replace(
+        "https://example.com/fig.png", "https://example.com/other.png"
+    ).encode("utf-8")
+    res_md = inspect_delivery_fidelity(
+        md_state, md_src, swapped_md,
+        source_filename="doc.md", exported_filename="translation.md",
+        exporter_report=md_rep,
+    )
+    assert res_md["ok"] is False
+    mk = {r["kind"]: r for r in res_md["rows"]}
+    assert mk["image"]["source_count"] == 1
+    assert mk["image"]["exported_count"] == 1
+    assert mk["image"]["matched_count"] == 0
+    assert mk["image"]["mismatched_count"] == 1
+    assert mk["image"]["status"] == "pending"
+    _assert_clean_schema(res_md, forbidden_snippets=("fig.png", "other.png"))
+
+    # 4. Intentional transcoding: BMP in DOCX transcoded to PNG by EPUB exporter still counts as preserved
+    from docx.shared import Inches
+
+    bmp_bytes = _synthetic_bmp((51, 102, 204))
+    doc = Document()
+    doc.add_heading("Bitmap Chapter", level=1)
+    doc.add_paragraph("Body paragraph before image.")
+    doc.add_paragraph().add_run().add_picture(io.BytesIO(bmp_bytes), width=Inches(0.3))
+    bmp_buf = io.BytesIO()
+    doc.save(bmp_buf)
+    bmp_docx = bmp_buf.getvalue()
+    bmp_state = _identity_state("bmp.docx", bmp_docx)
+    transcoded_epub, trans_rep = build_translation_epub(bmp_state, bmp_docx)
+    # Confirm exporter really transcoded BMP -> PNG (raw bytes differ)
+    with zipfile.ZipFile(io.BytesIO(transcoded_epub), "r") as zf:
+        exported_imgs = [zf.read(n) for n in zf.namelist() if n.startswith("EPUB/images/")]
+    assert len(exported_imgs) == 1
+    assert exported_imgs[0].startswith(b"\x89PNG\r\n\x1a\n")
+    assert exported_imgs[0] != bmp_bytes
+
+    res_trans = inspect_delivery_fidelity(
+        bmp_state, bmp_docx, transcoded_epub,
+        source_filename="bmp.docx", exported_filename="translation.epub",
+        exporter_report=trans_rep,
+    )
+    tk = {r["kind"]: r for r in res_trans["rows"]}
+    assert tk["image"]["source_count"] == 1
+    assert tk["image"]["exported_count"] == 1
+    assert tk["image"]["matched_count"] == 1
+    assert tk["image"]["mismatched_count"] == 0
+    assert tk["image"]["status"] == "preserved"
+    assert res_trans["ok"] is True

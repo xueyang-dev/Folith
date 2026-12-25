@@ -1354,6 +1354,8 @@ FIDELITY_ROW_SCHEMA = {
         "exported_count": _INT,
         "delta": _INT,
         "status": _STR,
+        "matched_count": _INT,
+        "mismatched_count": _INT,
         "reported_count": _INT,
         "report_mismatch": _BOOL,
     },

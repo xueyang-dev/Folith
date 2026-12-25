@@ -104,6 +104,19 @@ def test_formats_command_schema_and_lock_with_cli_export_formats():
     # Output rows match FORMAT_CAPABILITIES in exact order
     assert [row["id"] for row in payload["formats"]] == [row["id"] for row in FORMAT_CAPABILITIES]
 
+    # original-docx does not claim full emphasis preservation (untagged translated emphasis drops)
+    by_id = {row["id"]: row for row in payload["formats"]}
+    assert "emphasis" not in by_id["original-docx"]["preserves"]
+    assert "emphasis" in by_id["original-docx"]["partially_preserves"]
+    from folith.fidelity import STRUCTURE_KINDS
+
+    for row in payload["formats"]:
+        p = set(row["preserves"])
+        pp = set(row["partially_preserves"])
+        d = set(row["does_not_preserve"])
+        assert not (p & pp) and not (p & d) and not (pp & d), row["id"]
+        assert (p | pp | d) == set(STRUCTURE_KINDS), row["id"]
+
 
 def test_validate_without_fidelity_is_unchanged_and_with_fidelity_is_read_only(tmp_path):
     data_dir = tmp_path / "data"

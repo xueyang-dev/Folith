@@ -22,6 +22,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": True,
         "preserves": ("heading", "image", "code_block", "line_break"),
+        "partially_preserves": (),
         "does_not_preserve": ("toc", "footnote", "link", "table", "emphasis"),
     },
     {
@@ -36,8 +37,9 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "fidelity_checked": True,
         "preserves": (
             "heading", "toc", "footnote", "link", "image",
-            "code_block", "table", "emphasis", "line_break",
+            "code_block", "table", "line_break",
         ),
+        "partially_preserves": ("emphasis",),
         "does_not_preserve": (),
     },
     {
@@ -51,6 +53,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": ("code_block", "line_break"),
+        "partially_preserves": (),
         "does_not_preserve": ("heading", "toc", "footnote", "link", "image", "table", "emphasis"),
     },
     {
@@ -64,6 +67,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": ("code_block", "line_break"),
+        "partially_preserves": (),
         "does_not_preserve": ("heading", "toc", "footnote", "link", "image", "table", "emphasis"),
     },
     {
@@ -80,6 +84,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "emphasis", "line_break",
         ),
+        "partially_preserves": (),
         "does_not_preserve": ("table",),
     },
     {
@@ -96,6 +101,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "emphasis", "line_break",
         ),
+        "partially_preserves": (),
         "does_not_preserve": ("table",),
     },
     {
@@ -112,6 +118,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
             "heading", "footnote", "link", "image",
             "code_block", "table", "emphasis", "line_break",
         ),
+        "partially_preserves": (),
         "does_not_preserve": ("toc",),
     },
     {
@@ -125,6 +132,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": True,
         "preserves": ("footnote", "link", "code_block", "line_break"),
+        "partially_preserves": (),
         "does_not_preserve": ("heading", "toc", "image", "table", "emphasis"),
     },
     {
@@ -138,6 +146,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": ("code_block", "line_break"),
+        "partially_preserves": (),
         "does_not_preserve": ("heading", "toc", "footnote", "link", "image", "table", "emphasis"),
     },
     {
@@ -151,6 +160,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": "pdf",
         "fidelity_checked": False,
         "preserves": ("image",),
+        "partially_preserves": (),
         "does_not_preserve": ("heading", "toc", "footnote", "link", "code_block", "table", "emphasis", "line_break"),
     },
     {
@@ -164,6 +174,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": ("emphasis", "line_break"),
+        "partially_preserves": (),
         "does_not_preserve": ("heading", "toc", "footnote", "link", "image", "code_block", "table"),
     },
     {
@@ -177,6 +188,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": (),
+        "partially_preserves": (),
         "does_not_preserve": (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "table", "emphasis", "line_break",
@@ -193,6 +205,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": (),
+        "partially_preserves": (),
         "does_not_preserve": (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "table", "emphasis", "line_break",
@@ -209,6 +222,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": (),
+        "partially_preserves": (),
         "does_not_preserve": (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "table", "emphasis", "line_break",
@@ -225,6 +239,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": (),
+        "partially_preserves": (),
         "does_not_preserve": (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "table", "emphasis", "line_break",
@@ -241,6 +256,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": (),
+        "partially_preserves": (),
         "does_not_preserve": (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "table", "emphasis", "line_break",
@@ -257,6 +273,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": (),
+        "partially_preserves": (),
         "does_not_preserve": (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "table", "emphasis", "line_break",
@@ -273,6 +290,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": (),
+        "partially_preserves": (),
         "does_not_preserve": (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "table", "emphasis", "line_break",
@@ -289,6 +307,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": (),
+        "partially_preserves": (),
         "does_not_preserve": (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "table", "emphasis", "line_break",
@@ -305,6 +324,7 @@ FORMAT_CAPABILITIES: Tuple[Dict[str, Any], ...] = (
         "source_required": None,
         "fidelity_checked": False,
         "preserves": (),
+        "partially_preserves": (),
         "does_not_preserve": (
             "heading", "toc", "footnote", "link", "image",
             "code_block", "table", "emphasis", "line_break",
@@ -327,6 +347,7 @@ def format_capability_rows() -> List[Dict[str, Any]]:
             "source_required": row["source_required"],
             "fidelity_checked": bool(row["fidelity_checked"]),
             "preserves": list(row["preserves"]),
+            "partially_preserves": list(row.get("partially_preserves") or ()),
             "does_not_preserve": list(row["does_not_preserve"]),
         }
         for row in FORMAT_CAPABILITIES

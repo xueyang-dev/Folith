@@ -10,12 +10,16 @@ sentences, no absolute paths, and no document body text.
 """
 from __future__ import annotations
 
+import base64
+import collections
+import dataclasses
+import hashlib
 import io
 import posixpath
 import re
 import zipfile
-from typing import Any, Dict, List, Mapping, Tuple
-from urllib.parse import unquote, urlsplit
+from typing import Any, Counter, Dict, List, Mapping, Tuple
+from urllib.parse import unquote, unquote_to_bytes, urlsplit
 
 from lxml import etree as LET
 from markdown_it import MarkdownIt
@@ -46,7 +50,8 @@ _R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _V_NS = "urn:schemas-microsoft-com:vml"
 _XHTML_NS = "http://www.w3.org/1999/xhtml"
-_EPUB_NS = "http://www.idpf.org/2007/ops"
+_EPUB_TYPE_ATTR = "{http://www.idpf.org/2007/ops}type"
+_UNIT_ID_RE = re.compile(r"^unit-(\d+)$")
 
 _MONO_FONT_HINTS = (
     "courier",
@@ -74,6 +79,207 @@ _SAFE_EXTERNAL_SCHEMES = frozenset({"http", "https", "mailto"})
 
 def _empty_counts() -> Dict[str, int]:
     return {kind: 0 for kind in STRUCTURE_KINDS}
+
+
+@dataclasses.dataclass
+class _ImageFingerprint:
+    kind: str  # "bytes" or "url"
+    key: str  # raw_sha256 for "bytes", normalized URL/path for "url"
+    raw_bytes: bytes | None = None
+
+
+@dataclasses.dataclass
+class _ArtifactDetails:
+    external_links: Counter[str] = dataclasses.field(default_factory=collections.Counter)
+    internal_links: Counter[Tuple[Any, ...]] = dataclasses.field(default_factory=collections.Counter)
+    images: List[_ImageFingerprint] = dataclasses.field(default_factory=list)
+
+
+def _normalize_external_url(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    parts = urlsplit(text)
+    scheme = parts.scheme.lower()
+    if scheme == "mailto":
+        return f"mailto:{parts.path.strip().lower()}"
+    host = (parts.hostname or "").lower()
+    port = parts.port
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    netloc = host if port is None else f"{host}:{port}"
+    if parts.username:
+        auth = parts.username if not parts.password else f"{parts.username}:{parts.password}"
+        netloc = f"{auth}@{netloc}"
+    out = f"{scheme}://{netloc}{parts.path}"
+    if parts.query:
+        out += f"?{parts.query}"
+    if parts.fragment:
+        out += f"#{parts.fragment}"
+    return out
+
+
+def _decode_data_uri(uri: str) -> bytes | None:
+    try:
+        header, payload = uri.split(",", 1)
+    except ValueError:
+        return None
+    try:
+        if ";base64" in header.lower():
+            return base64.b64decode(payload, validate=False)
+        return unquote_to_bytes(payload)
+    except Exception:
+        return None
+
+
+def _bytes_image_fp(data: bytes) -> _ImageFingerprint:
+    return _ImageFingerprint(
+        kind="bytes",
+        key=hashlib.sha256(data).hexdigest(),
+        raw_bytes=data,
+    )
+
+
+def _url_image_fp(src: str) -> _ImageFingerprint:
+    cleaned = str(src or "").strip()
+    parts = urlsplit(cleaned)
+    if parts.scheme.lower() in _SAFE_EXTERNAL_SCHEMES:
+        return _ImageFingerprint(kind="url", key=_normalize_external_url(cleaned))
+    return _ImageFingerprint(kind="url", key=cleaned)
+
+
+def _image_pixel_digest(data: bytes | None) -> str | None:
+    """Canonical RGB pixel SHA-256 so intentional format transcoding matches."""
+    if not data:
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as im:
+            rgb = im.convert("RGB")
+            h = hashlib.sha256()
+            h.update(f"{rgb.width}x{rgb.height}:".encode("ascii"))
+            h.update(rgb.tobytes())
+            return h.hexdigest()
+    except Exception:
+        pass
+    try:
+        import fitz
+
+        pixmap = None
+        try:
+            pixmap = fitz.Pixmap(data)
+        except Exception:
+            head = data[:512].lower()
+            ftype = "svg" if b"<svg" in head else None
+            with fitz.open(stream=data, filetype=ftype) as doc:
+                if len(doc) > 0:
+                    pixmap = doc[0].get_pixmap(alpha=False)
+        if pixmap is None:
+            return None
+        if pixmap.alpha:
+            pixmap = fitz.Pixmap(pixmap, 0)
+        if pixmap.colorspace and pixmap.colorspace.n != 3:
+            pixmap = fitz.Pixmap(fitz.csRGB, pixmap)
+        h = hashlib.sha256()
+        h.update(f"{pixmap.width}x{pixmap.height}:".encode("ascii"))
+        h.update(pixmap.samples)
+        return h.hexdigest()
+    except Exception:
+        return None
+
+
+def _match_links(src: _ArtifactDetails, exp: _ArtifactDetails) -> int:
+    ext_matched = sum((src.external_links & exp.external_links).values())
+    int_matched = sum((src.internal_links & exp.internal_links).values())
+    return ext_matched + int_matched
+
+
+def _match_images(src_imgs: List[_ImageFingerprint], exp_imgs: List[_ImageFingerprint]) -> int:
+    # 1. URL-referenced images (e.g. Markdown external/relative image refs)
+    src_urls = collections.Counter(fp.key for fp in src_imgs if fp.kind == "url")
+    exp_urls = collections.Counter(fp.key for fp in exp_imgs if fp.kind == "url")
+    matched = sum((src_urls & exp_urls).values())
+
+    # 2. Embedded binary images: fast exact raw SHA-256 match first
+    src_bin = [fp for fp in src_imgs if fp.kind == "bytes"]
+    exp_bin = [fp for fp in exp_imgs if fp.kind == "bytes"]
+    if not src_bin or not exp_bin:
+        return matched
+
+    exp_by_raw: Dict[str, List[_ImageFingerprint]] = collections.defaultdict(list)
+    for fp in exp_bin:
+        exp_by_raw[fp.key].append(fp)
+
+    rem_src: List[_ImageFingerprint] = []
+    for fp in src_bin:
+        bucket = exp_by_raw.get(fp.key)
+        if bucket:
+            bucket.pop()
+            matched += 1
+        else:
+            rem_src.append(fp)
+
+    rem_exp = [fp for bucket in exp_by_raw.values() for fp in bucket]
+    if not rem_src or not rem_exp:
+        return matched
+
+    # 3. Transcoding fallback: compare canonical RGB pixel digests for unmatched images
+    src_pix = collections.Counter(
+        d for fp in rem_src if (d := _image_pixel_digest(fp.raw_bytes)) is not None
+    )
+    exp_pix = collections.Counter(
+        d for fp in rem_exp if (d := _image_pixel_digest(fp.raw_bytes)) is not None
+    )
+    matched += sum((src_pix & exp_pix).values())
+    return matched
+
+
+def _build_unit_to_raw_ref_map(state: Mapping[str, Any] | None) -> Dict[int, int]:
+    """Map exported unit index -> source raw paragraph ordinal (read-only)."""
+    if not isinstance(state, Mapping):
+        return {}
+    mapping: Dict[int, int] = {}
+    pairs = state.get("pairs") or []
+    for idx, pair in enumerate(pairs):
+        if isinstance(pair, Mapping):
+            refs = pair.get("epub_source_paragraphs")
+            if isinstance(refs, (list, tuple)) and refs:
+                first = refs[0]
+                if isinstance(first, int) and not isinstance(first, bool):
+                    mapping[idx] = first
+    if mapping:
+        return mapping
+    cleanup = state.get("source_cleanup") or {}
+    origins = cleanup.get("output_input_indices") if isinstance(cleanup, Mapping) else None
+    seg = state.get("segmentation") or {}
+    ranges = seg.get("paragraph_ranges") if isinstance(seg, Mapping) else None
+    if isinstance(ranges, list):
+        for row in ranges:
+            if not isinstance(row, Mapping):
+                continue
+            p_idx = row.get("paragraph_index")
+            start = row.get("start")
+            end = row.get("end")
+            if not (
+                isinstance(p_idx, int) and not isinstance(p_idx, bool)
+                and isinstance(start, int) and not isinstance(start, bool)
+                and isinstance(end, int) and not isinstance(end, bool)
+            ):
+                continue
+            raw_ref = p_idx
+            if isinstance(origins, list) and 0 <= p_idx < len(origins):
+                orig_refs = origins[p_idx]
+                if (
+                    isinstance(orig_refs, (list, tuple))
+                    and orig_refs
+                    and isinstance(orig_refs[0], int)
+                    and not isinstance(orig_refs[0], bool)
+                ):
+                    raw_ref = orig_refs[0]
+            for u_idx in range(max(0, start), max(0, end)):
+                mapping[u_idx] = raw_ref
+    return mapping
 
 
 def detect_format(filename: str = "", data: bytes | None = None) -> str:
@@ -142,8 +348,9 @@ def _docx_is_indented_code_text(text: str) -> bool:
     return len(lines) >= 2 and all(line.startswith(("  ", "\t")) for line in lines)
 
 
-def _count_docx(data: bytes) -> Tuple[Dict[str, int], str]:
+def _count_docx(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]:
     counts = _empty_counts()
+    details = _ArtifactDetails()
     text_parts: List[str] = []
     with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
         names = set(zf.namelist())
@@ -173,10 +380,32 @@ def _count_docx(data: bytes) -> Tuple[Dict[str, int], str]:
 
         body = doc.find(f"{{{_W_NS}}}body")
         if body is None:
-            return counts, ""
+            return counts, "", details
 
         # Tables
         counts["table"] = len(body.findall(f".//{{{_W_NS}}}tbl"))
+
+        # Map bookmark names -> body paragraph ordinal (0-based)
+        bookmark_to_para: Dict[str, int] = {}
+        pending_bookmarks: List[str] = []
+        para_ordinal = 0
+        for child in body:
+            if child.tag == f"{{{_W_NS}}}bookmarkStart":
+                bname = str(child.get(f"{{{_W_NS}}}name") or "").strip()
+                if bname:
+                    pending_bookmarks.append(bname)
+                continue
+            for p in (child,) if child.tag == f"{{{_W_NS}}}p" else child.iter(f"{{{_W_NS}}}p"):
+                for bname in pending_bookmarks:
+                    bookmark_to_para.setdefault(bname, para_ordinal)
+                pending_bookmarks.clear()
+                for bm in p.iter(f"{{{_W_NS}}}bookmarkStart"):
+                    bname = str(bm.get(f"{{{_W_NS}}}name") or "").strip()
+                    if bname:
+                        bookmark_to_para.setdefault(bname, para_ordinal)
+                para_ordinal += 1
+        for bname in pending_bookmarks:
+            bookmark_to_para.setdefault(bname, para_ordinal)
 
         # Paragraphs
         for p in body.iter(f"{{{_W_NS}}}p"):
@@ -218,9 +447,28 @@ def _count_docx(data: bytes) -> Tuple[Dict[str, int], str]:
         # Links (valid rel id or internal bookmark anchor)
         for hl in body.iter(f"{{{_W_NS}}}hyperlink"):
             rid = str(hl.get(f"{{{_R_NS}}}id") or "")
-            anchor = str(hl.get(f"{{{_W_NS}}}anchor") or "")
-            if (rid and rid in rel_targets) or anchor:
+            anchor = str(hl.get(f"{{{_W_NS}}}anchor") or "").strip()
+            if rid and rid in rel_targets:
+                target, mode = rel_targets[rid]
+                target = target.strip()
+                parts = urlsplit(target)
                 counts["link"] += 1
+                if mode.lower() == "external" or parts.scheme.lower() in _SAFE_EXTERNAL_SCHEMES:
+                    details.external_links[_normalize_external_url(target)] += 1
+                elif target.startswith("#"):
+                    frag = unquote(target[1:])
+                    if frag in bookmark_to_para:
+                        details.internal_links[("para", bookmark_to_para[frag])] += 1
+                    else:
+                        details.internal_links[("anchor", frag)] += 1
+                else:
+                    details.internal_links[("rel", target)] += 1
+            elif anchor:
+                counts["link"] += 1
+                if anchor in bookmark_to_para:
+                    details.internal_links[("para", bookmark_to_para[anchor])] += 1
+                else:
+                    details.internal_links[("anchor", anchor)] += 1
 
         # Footnotes: count body footnoteReference whose definition exists in footnotes.xml
         for fn_ref in body.iter(f"{{{_W_NS}}}footnoteReference"):
@@ -237,14 +485,33 @@ def _count_docx(data: bytes) -> Tuple[Dict[str, int], str]:
                 target, mode = rel_targets[rid]
                 if mode.lower() == "external":
                     counts["image"] += 1
+                    details.images.append(_url_image_fp(target))
                 else:
                     media_path = posixpath.normpath(posixpath.join("word", target.lstrip("/")))
-                    if media_path in names or target.lstrip("/") in names:
-                        counts["image"] += 1
+                    actual = media_path if media_path in names else (target.lstrip("/") if target.lstrip("/") in names else "")
+                    if actual:
+                        img_bytes = zf.read(actual)
+                        if img_bytes:
+                            counts["image"] += 1
+                            details.images.append(_bytes_image_fp(img_bytes))
         for vimg in body.iter(f"{{{_V_NS}}}imagedata"):
             rid = str(vimg.get(f"{{{_R_NS}}}id") or "")
             if rid and rid in rel_targets:
-                counts["image"] += 1
+                target, mode = rel_targets[rid]
+                if mode.lower() == "external":
+                    counts["image"] += 1
+                    details.images.append(_url_image_fp(target))
+                else:
+                    media_path = posixpath.normpath(posixpath.join("word", target.lstrip("/")))
+                    actual = media_path if media_path in names else (target.lstrip("/") if target.lstrip("/") in names else "")
+                    if actual:
+                        img_bytes = zf.read(actual)
+                        if img_bytes:
+                            counts["image"] += 1
+                            details.images.append(_bytes_image_fp(img_bytes))
+                    else:
+                        counts["image"] += 1
+                        details.images.append(_url_image_fp(target))
 
         # Emphasis runs
         for r in body.iter(f"{{{_W_NS}}}r"):
@@ -260,7 +527,7 @@ def _count_docx(data: bytes) -> Tuple[Dict[str, int], str]:
                     if val not in {"0", "false", "off"}:
                         counts["emphasis"] += 1
 
-    return counts, "\n".join(text_parts)
+    return counts, "\n".join(text_parts), details
 
 
 # ---------------------------------------------------------------------------
@@ -277,26 +544,84 @@ def _tag_local(el: LET._Element) -> str:
 def _epub_types(el: LET._Element) -> set[str]:
     vals: set[str] = set()
     for k, v in el.attrib.items():
-        if k == f"{{{_EPUB_NS}}}type" or k.lower().endswith("type"):
+        if k == _EPUB_TYPE_ATTR or k.lower().endswith("type"):
             vals.update(tok.lower() for tok in str(v or "").split())
     return vals
 
 
-def _count_epub(data: bytes) -> Tuple[Dict[str, int], str]:
-    from folith.text_import import _pre_kind, epub_item_path, epub_spine_entries, open_epub
+def _unwrap_epub_svg_image(
+    book: zipfile.ZipFile,
+    svg_path: str,
+    svg_bytes: bytes,
+    zip_names: set[str],
+) -> bytes:
+    """If an SVG wraps a single in-package bitmap <image>, return that bitmap's bytes."""
+    if b"<svg" not in svg_bytes[:512].lower():
+        return svg_bytes
+    try:
+        root = _xml_parse(svg_bytes)
+    except Exception:
+        return svg_bytes
+    for node in root.iter():
+        if _tag_local(node) != "image":
+            continue
+        href = ""
+        for k, v in node.attrib.items():
+            if k.lower().endswith("href"):
+                href = str(v or "").strip()
+                break
+        if not href:
+            continue
+        if href.lower().startswith("data:"):
+            raw = _decode_data_uri(href)
+            if raw:
+                return raw
+            continue
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(svg_path), unquote(href.split("#")[0])))
+        if target in zip_names:
+            raw = book.read(target)
+            if raw and b"<svg" not in raw[:512].lower():
+                return raw
+    return svg_bytes
+
+
+def _count_epub(
+    data: bytes,
+    *,
+    unit_to_raw_ref: Mapping[int, int] | None = None,
+    is_exported: bool = False,
+) -> Tuple[Dict[str, int], str, _ArtifactDetails]:
+    from folith.text_import import _html_paragraphs, _pre_kind, decode_text, epub_item_path, epub_spine_entries, open_epub
 
     counts = _empty_counts()
+    details = _ArtifactDetails()
     text_parts: List[str] = []
+    u_map = unit_to_raw_ref or {}
 
     with open_epub(data) as (book, package_path, package, manifest, spine, encrypted):
         zip_names = set(book.namelist())
         spine_docs: List[Tuple[str, LET._Element]] = []
         ids_by_path: Dict[str, set[str]] = {}
+        anchor_to_para: Dict[Tuple[str, str], int] = {}
+        doc_para_start: Dict[str, int | None] = {}
+        first_unit_id_by_path: Dict[str, int] = {}
+        para_offset = 0
 
         for _item, path, content in epub_spine_entries(book, package_path, manifest, spine, encrypted):
             if content is None:
                 continue
             raw_bytes = content.encode("utf-8") if isinstance(content, str) else content
+            text_content = content if isinstance(content, str) else decode_text(content)
+            anchors: Dict[str, int] = {}
+            try:
+                chapter_paras, _ = _html_paragraphs(text_content, anchors=anchors)
+            except Exception:
+                chapter_paras = []
+            doc_para_start[path] = para_offset if chapter_paras else None
+            for aid, local_idx in anchors.items():
+                anchor_to_para[(path, aid)] = para_offset + local_idx
+            para_offset += len(chapter_paras)
+
             try:
                 root = _xml_parse(raw_bytes)
             except Exception:
@@ -308,6 +633,10 @@ def _count_epub(data: bytes) -> Tuple[Dict[str, int], str]:
                 eid = str(el.get("id") or el.get("name") or "").strip()
                 if eid:
                     doc_ids.add(eid)
+                    if path not in first_unit_id_by_path:
+                        m_unit = _UNIT_ID_RE.match(eid)
+                        if m_unit:
+                            first_unit_id_by_path[path] = int(m_unit.group(1))
             ids_by_path[path] = doc_ids
 
         # TOC presence (nav.xhtml or toc.ncx)
@@ -366,11 +695,18 @@ def _count_epub(data: bytes) -> Tuple[Dict[str, int], str]:
                 elif local == "img":
                     src = str(el.get("src") or "").strip()
                     if src.lower().startswith("data:"):
-                        counts["image"] += 1
+                        raw = _decode_data_uri(src)
+                        if raw:
+                            counts["image"] += 1
+                            details.images.append(_bytes_image_fp(raw))
                     elif src:
                         target = posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(src.split("#")[0])))
-                        if target in zip_names and len(book.read(target)) > 0:
-                            counts["image"] += 1
+                        if target in zip_names:
+                            img_bytes = book.read(target)
+                            if len(img_bytes) > 0:
+                                img_bytes = _unwrap_epub_svg_image(book, target, img_bytes, zip_names)
+                                counts["image"] += 1
+                                details.images.append(_bytes_image_fp(img_bytes))
                 elif local == "aside":
                     classes = {c.lower() for c in str(el.get("class") or "").split()}
                     et = _epub_types(el)
@@ -391,6 +727,7 @@ def _count_epub(data: bytes) -> Tuple[Dict[str, int], str]:
                     if parts.scheme.lower() in _SAFE_EXTERNAL_SCHEMES:
                         if not is_noteref and not is_backlink:
                             counts["link"] += 1
+                            details.external_links[_normalize_external_url(href)] += 1
                     elif not parts.scheme and not parts.netloc and not href.startswith("//"):
                         target_path = (
                             posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(parts.path)))
@@ -403,24 +740,44 @@ def _count_epub(data: bytes) -> Tuple[Dict[str, int], str]:
                                 noteref_valid += 1
                             elif not is_backlink:
                                 counts["link"] += 1
+                                resolved_para: int | None = None
+                                if is_exported and frag:
+                                    m_unit = _UNIT_ID_RE.match(frag)
+                                    if m_unit:
+                                        u_idx = int(m_unit.group(1))
+                                        resolved_para = u_map.get(u_idx, u_idx)
+                                if resolved_para is None and is_exported and not frag and target_path in first_unit_id_by_path:
+                                    u_idx = first_unit_id_by_path[target_path]
+                                    resolved_para = u_map.get(u_idx, u_idx)
+                                if resolved_para is None and frag and (target_path, frag) in anchor_to_para:
+                                    p_idx = anchor_to_para[(target_path, frag)]
+                                    resolved_para = u_map.get(p_idx, p_idx) if is_exported else p_idx
+                                if resolved_para is None and not frag and doc_para_start.get(target_path) is not None:
+                                    p_idx = int(doc_para_start[target_path])  # type: ignore[arg-type]
+                                    resolved_para = u_map.get(p_idx, p_idx) if is_exported else p_idx
+                                if resolved_para is not None:
+                                    details.internal_links[("para", resolved_para)] += 1
+                                else:
+                                    details.internal_links[("unresolved", target_path, frag)] += 1
 
         if noteref_valid > 0 and footnote_asides > 0:
             counts["footnote"] = min(noteref_valid, footnote_asides)
         else:
             counts["footnote"] = noteref_valid or footnote_asides
 
-    return counts, "\n".join(text_parts)
+    return counts, "\n".join(text_parts), details
 
 
 # ---------------------------------------------------------------------------
 # Markdown independent counter
 # ---------------------------------------------------------------------------
 
-def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str]:
+def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]:
     from folith.text_import import decode_text
 
     text = decode_text(data)
     counts = _empty_counts()
+    details = _ArtifactDetails()
     tokens = _MD_PARSER.parse(text)
     plain_parts: List[str] = []
 
@@ -436,8 +793,26 @@ def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str]:
             for ch in getattr(tok, "children", None) or ():
                 if ch.type == "link_open":
                     counts["link"] += 1
+                    href = str(ch.attrGet("href") or "").strip()
+                    if href:
+                        parts = urlsplit(href)
+                        if parts.scheme.lower() in _SAFE_EXTERNAL_SCHEMES:
+                            details.external_links[_normalize_external_url(href)] += 1
+                        else:
+                            details.internal_links[("md", href)] += 1
+                    else:
+                        details.internal_links[("md", "")] += 1
                 elif ch.type == "image":
                     counts["image"] += 1
+                    src = str(ch.attrGet("src") or "").strip()
+                    if src.lower().startswith("data:"):
+                        raw = _decode_data_uri(src)
+                        if raw:
+                            details.images.append(_bytes_image_fp(raw))
+                        else:
+                            details.images.append(_url_image_fp(src))
+                    else:
+                        details.images.append(_url_image_fp(src))
                 elif ch.type in {"strong_open", "em_open", "s_open"}:
                     counts["emphasis"] += 1
                 elif ch.type == "html_inline":
@@ -451,18 +826,19 @@ def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str]:
     fn_refs = [lbl for lbl in _MD_FN_REF_RE.findall(text) if lbl in fn_defs]
     counts["footnote"] = len(fn_refs)
 
-    return counts, " ".join(plain_parts)
+    return counts, " ".join(plain_parts), details
 
 
 # ---------------------------------------------------------------------------
 # TXT independent counter
 # ---------------------------------------------------------------------------
 
-def _count_txt(data: bytes) -> Tuple[Dict[str, int], str]:
+def _count_txt(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]:
     from folith.text_import import _extract_txt_paragraphs, decode_text
 
     text = decode_text(data)
     counts = _empty_counts()
+    details = _ArtifactDetails()
     paras = _extract_txt_paragraphs(text)
     fn_defs: set[str] = set()
     body_paras: List[str] = []
@@ -472,7 +848,10 @@ def _count_txt(data: bytes) -> Tuple[Dict[str, int], str]:
             fn_defs.add(m.group(1))
         else:
             body_paras.append(p)
-        counts["link"] += len(_URL_RE.findall(p))
+        urls = _URL_RE.findall(p)
+        counts["link"] += len(urls)
+        for u in urls:
+            details.external_links[_normalize_external_url(u)] += 1
         lines = [line for line in p.split("\n") if line.strip()]
         if len(lines) >= 2 and all(line.startswith(("  ", "\t")) for line in lines):
             counts["code_block"] += 1
@@ -486,12 +865,13 @@ def _count_txt(data: bytes) -> Tuple[Dict[str, int], str]:
                     fn_refs += 1
         counts["footnote"] = fn_refs
 
-    return counts, "\n".join(paras)
+    return counts, "\n".join(paras), details
 
 
-def _count_txt_exported_in_docx(data: bytes) -> Tuple[Dict[str, int], str]:
+def _count_txt_exported_in_docx(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]:
     """Count TXT-level structures inside a rebuilt translation.docx."""
     counts = _empty_counts()
+    details = _ArtifactDetails()
     text_parts: List[str] = []
     fn_defs: set[str] = set()
     body_paras: List[str] = []
@@ -501,7 +881,7 @@ def _count_txt_exported_in_docx(data: bytes) -> Tuple[Dict[str, int], str]:
         doc = _xml_parse(zf.read("word/document.xml"))
         body = doc.find(f"{{{_W_NS}}}body")
         if body is None:
-            return counts, ""
+            return counts, "", details
         for p in body.iter(f"{{{_W_NS}}}p"):
             chunks: List[str] = []
             for sub in p.iter():
@@ -522,7 +902,10 @@ def _count_txt_exported_in_docx(data: bytes) -> Tuple[Dict[str, int], str]:
                 fn_defs.add(m.group(1))
             else:
                 body_paras.append(p_text)
-            counts["link"] += len(_URL_RE.findall(p_text))
+            urls = _URL_RE.findall(p_text)
+            counts["link"] += len(urls)
+            for u in urls:
+                details.external_links[_normalize_external_url(u)] += 1
             lines = [line for line in p_text.split("\n") if line.strip()]
             if len(lines) >= 2 and all(line.startswith(("  ", "\t")) for line in lines):
                 counts["code_block"] += 1
@@ -535,7 +918,7 @@ def _count_txt_exported_in_docx(data: bytes) -> Tuple[Dict[str, int], str]:
                 if m.group(1) in fn_defs:
                     fn_refs += 1
         counts["footnote"] = fn_refs
-    return counts, "\n".join(text_parts)
+    return counts, "\n".join(text_parts), details
 
 
 def _count_artifact(
@@ -543,13 +926,15 @@ def _count_artifact(
     data: bytes,
     *,
     source_format: str = "",
-) -> Tuple[Dict[str, int], str]:
+    unit_to_raw_ref: Mapping[int, int] | None = None,
+    is_exported: bool = False,
+) -> Tuple[Dict[str, int], str, _ArtifactDetails]:
     if fmt == "docx":
         if source_format == "txt":
             return _count_txt_exported_in_docx(data)
         return _count_docx(data)
     if fmt == "epub":
-        return _count_epub(data)
+        return _count_epub(data, unit_to_raw_ref=unit_to_raw_ref, is_exported=is_exported)
     if fmt == "markdown":
         return _count_markdown(data)
     if fmt == "txt":
@@ -773,8 +1158,10 @@ def inspect_delivery_fidelity(
     if exp_fmt == "unknown":
         exp_fmt = src_fmt
 
+    unit_to_raw_ref = _build_unit_to_raw_ref_map(state)
+
     try:
-        source_counts, _src_text = _count_artifact(src_fmt, source_bytes)
+        source_counts, _src_text, source_details = _count_artifact(src_fmt, source_bytes)
     except Exception:
         return {
             "status": "corrupt_source",
@@ -789,8 +1176,12 @@ def inspect_delivery_fidelity(
         }
 
     try:
-        exported_counts, exported_text = _count_artifact(
-            exp_fmt, exported_bytes, source_format=src_fmt
+        exported_counts, exported_text, exported_details = _count_artifact(
+            exp_fmt,
+            exported_bytes,
+            source_format=src_fmt,
+            unit_to_raw_ref=unit_to_raw_ref,
+            is_exported=True,
         )
     except Exception:
         return {
@@ -815,6 +1206,21 @@ def inspect_delivery_fidelity(
     )
     locked_kinds = _locked_kinds_from_state(state, exporter_report)
 
+    link_matched = min(
+        int(source_counts.get("link", 0)),
+        int(exported_counts.get("link", 0)),
+        _match_links(source_details, exported_details),
+    )
+    image_matched = min(
+        int(source_counts.get("image", 0)),
+        int(exported_counts.get("image", 0)),
+        _match_images(source_details.images, exported_details.images),
+    )
+    identity_matched: Dict[str, int] = {
+        "link": link_matched,
+        "image": image_matched,
+    }
+
     rows: List[Dict[str, Any]] = []
     discrepancies: List[Dict[str, Any]] = []
     summary: Dict[str, int] = {s: 0 for s in ROW_STATUSES}
@@ -823,9 +1229,14 @@ def inspect_delivery_fidelity(
         src_n = int(source_counts.get(kind, 0))
         exp_n = int(exported_counts.get(kind, 0))
         delta = exp_n - src_n
+        has_identity_check = kind in identity_matched
+        matched_n = identity_matched[kind] if has_identity_check else min(src_n, exp_n)
+        mismatched_n = max(0, min(src_n, exp_n) - matched_n) if has_identity_check else 0
 
         if src_n == 0:
             row_status = "preserved"
+        elif has_identity_check and matched_n < src_n:
+            row_status = "unsupported" if (exp_n < src_n and kind in unsupported_kinds) else "pending"
         elif exp_n < src_n:
             row_status = "unsupported" if kind in unsupported_kinds else "pending"
         elif kind in inferred_kinds:
@@ -843,6 +1254,9 @@ def inspect_delivery_fidelity(
             "delta": delta,
             "status": row_status,
         }
+        if has_identity_check:
+            row["matched_count"] = matched_n
+            row["mismatched_count"] = mismatched_n
         if kind in reported_counts:
             rep_n = int(reported_counts[kind])
             row["reported_count"] = rep_n

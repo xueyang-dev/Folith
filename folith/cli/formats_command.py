@@ -11,7 +11,7 @@ _FORMAT_ROW_SCHEMA = {
     "required": [
         "id", "extensions", "can_read", "can_write", "export_format",
         "assets", "reports", "source_required", "fidelity_checked",
-        "preserves", "does_not_preserve",
+        "preserves", "partially_preserves", "does_not_preserve",
     ],
     "properties": {
         "id": {"type": "string"},
@@ -24,6 +24,7 @@ _FORMAT_ROW_SCHEMA = {
         "source_required": {"type": ["string", "null"]},
         "fidelity_checked": {"type": "boolean"},
         "preserves": {"type": "array", "items": {"type": "string"}},
+        "partially_preserves": {"type": "array", "items": {"type": "string"}},
         "does_not_preserve": {"type": "array", "items": {"type": "string"}},
     },
 }
@@ -58,9 +59,10 @@ def render_formats(result: Dict[str, Any]) -> str:
             "W" if row.get("can_write") else "-",
         ])
         preserves = ",".join(row.get("preserves") or []) or "-"
+        partial = ",".join(row.get("partially_preserves") or []) or "-"
         drops = ",".join(row.get("does_not_preserve") or []) or "-"
         lines.append(
-            f"- {row['id']} [{rw}] 保留={preserves} 不保留={drops}"
+            f"- {row['id']} [{rw}] 保留={preserves} 部分保留={partial} 不保留={drops}"
         )
     return "\n".join(lines)
 
