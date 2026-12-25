@@ -118,3 +118,41 @@ def test_confirming_rule_refuses_when_existing_guide_already_exceeds_budget(task
     assert after["style_guide"] == guide
     assert after["style_rules"] == []
     assert ops.candidates_for_task("job-1")
+
+
+def test_confirming_rule_from_incompatible_direction_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    created = projects.create_project("ZhProj", source_lang="en", target_lang="zh")
+    pid = created["project_id"]
+    pairs = [{"target": f"Il dit « {x} ».", "human_edited": True,
+              "_translation_edit_restore": {"target": f'Il dit "{x}".'}}
+             for x in ("oui", "non", "merci")]
+    state_fr = {"project_id": pid, "filename": "fr.txt",
+                "source_lang": "en", "target_lang": "fr", "pairs": pairs}
+    monkeypatch.setattr(core, "load_job_state", lambda job_id: state_fr)
+
+    found = ops.candidates_for_task("job-fr")
+    assert found
+    path = project_core.project_path(tmp_path, pid)
+    before_bytes = path.read_bytes()
+    with pytest.raises(ValueError, match="语言方向"):
+        _confirm(found[0], "法语使用书名号 « »。")
+    assert path.read_bytes() == before_bytes
+    assert _project(pid)["style_rules"] == []
+
+
+def test_hitting_40_rule_limit_with_style_guide_reports_count_not_chars(task):
+    from folith import project_style_assets
+
+    project_style_assets.save(task, {"register": "正式"})
+    project = _project(task)
+    project["style_rules"] = [
+        {"rule_id": f"s-{i:02d}", "rule": f"r{i:02d}", "status": "confirmed"}
+        for i in range(project_core.DEFAULT_STYLE_RULE_LIMIT)
+    ]
+    projects.save_project(project)
+    found = ops.candidates_for_task("job-1")
+    with pytest.raises(ValueError, match="40 条") as exc_info:
+        _confirm(found[0], "称呼用你。")
+    assert "字符" not in str(exc_info.value)
+    assert len(_project(task)["style_rules"]) == project_core.DEFAULT_STYLE_RULE_LIMIT

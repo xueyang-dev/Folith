@@ -197,3 +197,47 @@ def test_judgments_stay_within_their_language_direction(world):
     saved.update(source_lang="", target_lang="")  # 旧记录没有语言
     projects.save_project(project)
     assert precedents.matches_for_task("book-fr")
+
+
+def test_unknown_target_lang_refuses_directed_judgment_but_setup_selection_allows_adopt(world):
+    states, book = world
+    project_id = states["book-2"]["project_id"]
+    project = projects.load_project(project_id)
+    project.update(source_lang="", target_lang="")
+    projects.save_project(project)
+
+    # Unstarted task whose state has no target_lang yet: must NOT adopt en->zh blindly.
+    book("book-unset", source_lang="en", target_lang="")
+    assert precedents.matches_for_task("book-unset") == []
+    book2_key = precedents.matches_for_task("book-2")[0]["key"]
+    with pytest.raises(ValueError):
+        precedents.adopt("book-unset", book2_key)
+    assert "concept_decisions" not in states["book-unset"]
+
+    # Setup page selected zh (not started yet, same direction) -> CAN list and adopt.
+    found = precedents.matches_for_task("book-unset", target_lang="zh")
+    assert len(found) == 1
+    precedents.adopt("book-unset", found[0]["key"], target_lang="zh")
+    assert "beacon -> 灯塔" in _prompt(states["book-unset"])
+
+    # Setup page selected fr (different direction) -> refused even if state had zh.
+    assert precedents.matches_for_task("book-2", target_lang="fr") == []
+    with pytest.raises(ValueError):
+        precedents.adopt("book-2", book2_key, target_lang="fr")
+
+
+def test_locked_preserve_term_allows_unified_judgment_equal_to_source(world):
+    states, book = world
+    book("book-keep", concept_decisions=_decisions(preferred_target="beacon"))
+    projects.promote_job_to_project("book-keep", state=states["book-keep"])
+    states["book-2"]["glossary"] = [
+        {"source": "beacon", "target": "", "status": "locked", "behavior": "preserve"}]
+    matches = precedents.matches_for_task("book-2")
+    same_as_source = next(m for m in matches
+                          if m["precedent"]["source_job_id"] == "book-keep")
+    translated = next(m for m in matches
+                      if m["precedent"]["source_job_id"] == "book-1")
+    assert same_as_source["term_conflicts"] == []
+    assert translated["term_conflicts"] == [("beacon", "保留原文")]
+    precedents.adopt("book-2", same_as_source["key"])
+    assert states["book-2"]["concept_decisions"]["cards"]

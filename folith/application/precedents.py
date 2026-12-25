@@ -20,12 +20,31 @@ def precedent_key(entry) -> str:
     return models.stable_id(entry["source_job_id"], *entry["member_keys"], prefix="pj")
 
 
-def _same_direction(entry, state) -> bool:
-    """双方都记了语言且不同就不算同一方向；旧记录没有语言的照旧。"""
-    mine = project_core.direction_key(entry.get("source_lang"), entry.get("target_lang"))
-    theirs = project_core.direction_key(
-        state.get("source_lang"), projects.state_target_lang(state))
-    return all(not a or not b or a == b for a, b in zip(mine, theirs))
+def _task_direction(state, *, target_lang=None, source_lang=None) -> tuple[str, str]:
+    """任务当前生效的语言方向：准备页显式选定的语言优先，否则读任务状态。"""
+    raw_src = (source_lang if str(source_lang or "").strip()
+               else state.get("source_lang"))
+    raw_tgt = (target_lang if str(target_lang or "").strip()
+               else projects.state_target_lang(state))
+    return str(raw_src or "").strip(), str(raw_tgt or "").strip()
+
+
+def _same_direction(entry, state, *, target_lang=None, source_lang=None) -> bool:
+    """判断与任务方向是否一致。
+
+    判断记了目标语言时，任务目标语言必须已知且相同（未知不得沿用，防止串语种）；
+    旧记录没有记语言的照旧兼容；源语言双方都已知时必须相同。
+    """
+    mine_src, mine_tgt = project_core.direction_key(
+        entry.get("source_lang"), entry.get("target_lang"))
+    raw_src, raw_tgt = _task_direction(
+        state, target_lang=target_lang, source_lang=source_lang)
+    theirs_src, theirs_tgt = project_core.direction_key(raw_src, raw_tgt)
+    if mine_tgt and (not theirs_tgt or mine_tgt != theirs_tgt):
+        return False
+    if mine_src and theirs_src and mine_src != theirs_src:
+        return False
+    return True
 
 
 def _locked_elsewhere(entry, terms):
@@ -37,9 +56,13 @@ def _locked_elsewhere(entry, terms):
     for term in models.normalize_glossary(terms):
         if term["status"] != "locked":
             continue
-        if not (members & {form.casefold() for form in terminology.source_forms(term)}):
+        forms = terminology.source_forms(term)
+        if not (members & {form.casefold() for form in forms}):
             continue
         if term["behavior"] == "preserve":
+            if (not entry["keep_variants"]
+                    and str(entry["preferred_target"]).strip() in forms):
+                continue
             found.append((term["source"], "保留原文"))
             continue
         target = str(term.get("preferred") or term.get("target") or "").strip()
@@ -50,10 +73,12 @@ def _locked_elsewhere(entry, terms):
     return found
 
 
-def _matches(job_id, state):
+def _matches(job_id, state, *, target_lang=None, source_lang=None):
     owner = projects.project_for_job(job_id, state)
+    eff_source, eff_target = _task_direction(
+        state, target_lang=target_lang, source_lang=source_lang)
     if owner is None or not projects._injection_allowed(
-            owner, projects.state_target_lang(state), state.get("source_lang")):
+            owner, eff_target, eff_source):
         return []
     # 任务还没有术语表时，开跑会注入项目术语，按那一份查冲突。
     terms = projects._task_terms(state) or project_core.injection_for(owner)["glossary"]
@@ -63,7 +88,10 @@ def _matches(job_id, state):
     decisions = state.get("concept_decisions")
     found = []
     for entry in owner.get(project_precedents.KEY) or []:
-        if entry["source_job_id"] == job_id or not _same_direction(entry, state) \
+        if entry["source_job_id"] == job_id \
+                or not _same_direction(entry, state,
+                                       target_lang=target_lang,
+                                       source_lang=source_lang) \
                 or cc.decision_for_keys(decisions, entry["member_keys"]):
             continue
         hits = [i for i, text in texts
@@ -81,18 +109,24 @@ def _load(job_id):
     return state
 
 
-def matches_for_task(job_id):
+def matches_for_task(job_id, *, target_lang=None, source_lang=None):
     """``[{key, precedent, segments, term_conflicts}]``；决定过的概念不列。纯读取。"""
-    return _matches(job_id, _load(job_id))
+    return _matches(job_id, _load(job_id),
+                    target_lang=target_lang, source_lang=source_lang)
 
 
 @_serialized_job_mutation
-def adopt(job_id, key):
+def adopt(job_id, key, *, target_lang=None, source_lang=None):
     """把一条判断写成本任务的概念决策。"""
     if core._job_execution_alive(job_id):
         raise ValueError("任务仍在执行，请等待后台处理结束")
     state = _load(job_id)
-    match = next((m for m in _matches(job_id, state) if m["key"] == key), None)
+    match = next(
+        (m for m in _matches(job_id, state,
+                             target_lang=target_lang, source_lang=source_lang)
+         if m["key"] == key),
+        None,
+    )
     if match is None:
         raise ValueError("这条判断已经不适用，请重新打开。")
     if match["term_conflicts"]:

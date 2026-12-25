@@ -73,25 +73,37 @@ def prompt_only_entries(cards: Dict[str, Any], segments: Sequence[str],
             decision.get("adopted_from") and decision.get("preferred_target"))
         if not (variants or adopted) or covered.intersection(keys):
             continue
+        matched_keys: List[str] = []
+        hit_indexes: Dict[int, tuple] = {}
         for key in keys:
-            hits = [(segment_ids[i], text) for i, text in enumerate(segments)
-                    if terminology.term_matches(key, text)]
-            if hits and adopted:
-                # 沿用来的统一译名：术语表里没有这个词，也要让本任务用上。
-                added.append({
-                    "id": f"concept:{card_id}", "source": key, "source_aliases": [],
-                    "target": adopted, "preferred": adopted, "forbidden": [], "note": "",
-                    "status": "locked", "behavior": "translate", "scope": "document"})
-                break
-            if hits:
-                added.append({
-                    "id": f"concept:{card_id}", "source": key, "source_aliases": [],
-                    "target": "", "preferred": "", "forbidden": [], "note": "",
-                    "status": "locked", "behavior": "translate", "scope": "document",
-                    "concept_card_id": card_id, "concept_keep_variants": True,
-                    "concept_contextual": decision["contextual_variants"],
-                    "concept_matches": matches(decision, hits)})
-                break
+            key_hits = [(i, segment_ids[i], text) for i, text in enumerate(segments)
+                        if terminology.term_matches(key, text)]
+            if not key_hits:
+                continue
+            if key not in matched_keys:
+                matched_keys.append(key)
+            for local_index, seg_id, text in key_hits:
+                hit_indexes.setdefault(local_index, (seg_id, text))
+        if not matched_keys:
+            continue
+        hits = [hit_indexes[i] for i in sorted(hit_indexes)]
+        source, aliases = matched_keys[0], matched_keys[1:]
+        if adopted:
+            # 沿用来的统一译名：术语表里没有这个词，也要让本任务用上。
+            added.append({
+                "id": f"concept:{card_id}", "source": source,
+                "source_aliases": aliases,
+                "target": adopted, "preferred": adopted, "forbidden": [], "note": "",
+                "status": "locked", "behavior": "translate", "scope": "document"})
+        else:
+            added.append({
+                "id": f"concept:{card_id}", "source": source,
+                "source_aliases": aliases,
+                "target": "", "preferred": "", "forbidden": [], "note": "",
+                "status": "locked", "behavior": "translate", "scope": "document",
+                "concept_card_id": card_id, "concept_keep_variants": True,
+                "concept_contextual": decision["contextual_variants"],
+                "concept_matches": matches(decision, hits)})
     return added
 
 

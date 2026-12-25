@@ -917,35 +917,48 @@ def import_project_memory(raw, *, name=None, description="", dry_run=False):
 
     payload = _project.validate_memory_payload(payload)
     source_name = str(name or (payload.get("project") or {}).get("name") or "").strip()
-    existing = find_project_by_name(source_name) if source_name else None
-    # The target id is known before the write, so the whole import (re-read the
-    # current record, merge, save) is one serialized transaction.  A brand-new
-    # project uses a freshly generated id and the create path instead.
-    project_id = ((existing or {}).get("project_id")
-                  or _project.new_project_id())
-    creating = existing is None
     if dry_run:
+        existing = find_project_by_name(source_name) if source_name else None
+        project_id = ((existing or {}).get("project_id")
+                      or _project.new_project_id())
         project, report, _tm = _project.import_memory(
             existing, payload, name=name, project_id=project_id,
             description=description)
         return project, report
-    with project_mutation_lock(project_id):
-        if not creating:
-            existing = load_project(project_id)
-            if existing is None:
-                raise ValueError("项目已被删除，本次导入未生效。")
-        project, report, imported_tm = _project.import_memory(
-            existing, payload, name=name, project_id=project_id,
-            description=description)
-        saved = (_create_project_record(project) if creating
-                 else save_project(project))
-        # 译对合并和冲突登记留在同一次项目锁里（顺序固定：项目锁 → 记忆写锁），
-        # 中途别处的改动要么排在前面被读到，要么排在后面，不会被旧记录盖掉。
-        if imported_tm:
-            saved = _import_translation_memory(
-                saved, imported_tm, report,
-                imported_from=str((payload.get("project") or {}).get("name") or ""))
-    return saved, report
+
+    # 锁顺序固定：创建锁（create.project.lock）→ 项目锁 → 记忆写锁，与 create_project 一致。
+    def _import_into(project_id, *, creating):
+        with project_mutation_lock(project_id):
+            current = None
+            if not creating:
+                current = load_project(project_id)
+                if current is None:
+                    raise ValueError("项目已被删除，本次导入未生效。")
+            project, report, imported_tm = _project.import_memory(
+                current, payload, name=name, project_id=project_id,
+                description=description)
+            saved = (_create_project_record(project) if creating
+                     else save_project(project))
+            # 译对合并和冲突登记留在同一次项目锁里（顺序固定：项目锁 → 记忆写锁），
+            # 中途别处的改动要么排在前面被读到，要么排在后面，不会被旧记录盖掉。
+            if imported_tm:
+                saved = _import_translation_memory(
+                    saved, imported_tm, report,
+                    imported_from=str((payload.get("project") or {}).get("name") or ""))
+        return saved, report
+
+    existing = find_project_by_name(source_name) if source_name else None
+    if existing is not None:
+        return _import_into(existing["project_id"], creating=False)
+
+    create_lock = _store_lock.project_lock_path(
+        _project.projects_root(_c.OUTPUT_DIR), "create")
+    with _store_lock.mutation_lock(create_lock, purpose="项目列表"):
+        existing = find_project_by_name(source_name) if source_name else None
+        if existing is None:
+            return _import_into(_project.new_project_id(), creating=True)
+        existing_id = existing["project_id"]
+    return _import_into(existing_id, creating=False)
 
 
 def _import_translation_memory(saved, imported_tm, report, *, imported_from):
