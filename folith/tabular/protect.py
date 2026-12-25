@@ -64,7 +64,7 @@ _HTML_OPEN_TAG_RE = re.compile(
     r"(?:"
     r"=[#A-Za-z0-9_.,%+\-]+"
     r"|"
-    r"(?:\s+[A-Za-z_:][\w:.-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?)*"
+    r"(?:\s+[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`/]+))*"
     r")"
     r"\s*(?P<self>/)?>"
 )
@@ -94,6 +94,7 @@ class Token:
     positional: bool = False
     tag_name: str = ""
     tag_role: str = ""  # "", "open", "close", "void"
+    icu_scope: Tuple[str, str] = ()  # (icu_canonical, branch_key) when inside an ICU branch
 
 
 def _normalize_format(fmt: str = "") -> str:
@@ -171,7 +172,12 @@ def _parse_icu_at(
     return None
 
 
-def _scan_tokens(text: str, fmt: str, base_offset: int = 0) -> List[Token]:
+def _scan_tokens(
+    text: str,
+    fmt: str,
+    base_offset: int = 0,
+    icu_scope: Tuple[str, str] = (),
+) -> List[Token]:
     norm_fmt = _normalize_format(fmt)
     is_renpy = norm_fmt in _RENPY_FORMATS
     tokens: List[Token] = []
@@ -226,7 +232,11 @@ def _scan_tokens(text: str, fmt: str, base_offset: int = 0) -> List[Token]:
             icu = _parse_icu_at(text, i)
             if icu is not None:
                 icu_end, var_name, icu_type, bkeys, body_spans = icu
-                canon = f"icu:{var_name}:{icu_type}:{','.join(sorted(bkeys))}"
+                if icu_type in ("plural", "selectordinal"):
+                    exact_keys = sorted(k for k in bkeys if k.startswith("="))
+                    canon = f"icu:{var_name}:{icu_type}:{','.join(exact_keys)}"
+                else:
+                    canon = f"icu:{var_name}:{icu_type}:{','.join(sorted(bkeys))}"
                 tokens.append(
                     Token(
                         kind="icu",
@@ -234,11 +244,18 @@ def _scan_tokens(text: str, fmt: str, base_offset: int = 0) -> List[Token]:
                         start=base_offset + i,
                         end=base_offset + icu_end,
                         canonical=canon,
+                        icu_scope=icu_scope,
                     )
                 )
                 # Recursively scan inner branch text for nested placeholders/tags
-                for bs, be in body_spans:
-                    tokens.extend(_scan_tokens(text[bs:be], norm_fmt, base_offset=base_offset + bs))
+                for bkey, (bs, be) in zip(bkeys, body_spans):
+                    branch_tokens = _scan_tokens(
+                        text[bs:be],
+                        norm_fmt,
+                        base_offset=base_offset + bs,
+                        icu_scope=(canon, bkey),
+                    )
+                    tokens.extend(branch_tokens)
                 i = icu_end
                 continue
 
@@ -453,6 +470,22 @@ def _scan_tokens(text: str, fmt: str, base_offset: int = 0) -> List[Token]:
             continue
 
         i += 1
+
+    if icu_scope:
+        tokens = [
+            Token(
+                kind=t.kind,
+                text=t.text,
+                start=t.start,
+                end=t.end,
+                canonical=t.canonical,
+                positional=t.positional,
+                tag_name=t.tag_name,
+                tag_role=t.tag_role,
+                icu_scope=t.icu_scope or icu_scope,
+            )
+            for t in tokens
+        ]
 
     return tokens
 
@@ -670,22 +703,13 @@ def _detect_malformed_syntax(
     return issues
 
 
-def compare(source: str, target: str, fmt: str = "") -> Dict[str, Any]:
-    """Compare placeholders and tags between *source* and *target*.
-
-    Returns a JSON-serializable dict with keys ``ok``, ``missing``, ``extra``,
-    and ``malformed``.  Every entry contains only ASCII ``code``, ``kind``,
-    ``token``, ``start``, and ``end`` (zero prose sentences).
-    """
-    src_text = str(source or "")
-    tgt_text = str(target or "")
-    src_tokens = extract(src_text, fmt)
-    tgt_tokens = extract(tgt_text, fmt)
-
-    missing: List[Dict[str, Any]] = []
-    extra: List[Dict[str, Any]] = []
-    malformed: List[Dict[str, Any]] = []
-
+def _compare_token_lists(
+    src_tokens: Sequence[Token],
+    tgt_tokens: Sequence[Token],
+    missing: List[Dict[str, Any]],
+    extra: List[Dict[str, Any]],
+    malformed: List[Dict[str, Any]],
+) -> None:
     # 1. Positional (unindexed) printf placeholders: order MUST be preserved
     src_pos = [t for t in src_tokens if t.positional]
     tgt_pos = [t for t in tgt_tokens if t.positional]
@@ -705,7 +729,6 @@ def compare(source: str, target: str, fmt: str = "") -> Dict[str, Any]:
                     })
                     break
     else:
-        # Multiset diff for positional placeholders
         rem_tgt = collections.Counter(t.canonical for t in tgt_pos)
         for tok in src_pos:
             if rem_tgt[tok.canonical] > 0:
@@ -762,6 +785,58 @@ def compare(source: str, target: str, fmt: str = "") -> Dict[str, Any]:
                 "start": tok.start,
                 "end": tok.end,
             })
+
+
+def compare(source: str, target: str, fmt: str = "") -> Dict[str, Any]:
+    """Compare placeholders and tags between *source* and *target*.
+
+    Returns a JSON-serializable dict with keys ``ok``, ``missing``, ``extra``,
+    and ``malformed``.  Every entry contains only ASCII ``code``, ``kind``,
+    ``token``, ``start``, and ``end`` (zero prose sentences).
+    """
+    src_text = str(source or "")
+    tgt_text = str(target or "")
+    src_tokens = extract(src_text, fmt)
+    tgt_tokens = extract(tgt_text, fmt)
+
+    missing: List[Dict[str, Any]] = []
+    extra: List[Dict[str, Any]] = []
+    malformed: List[Dict[str, Any]] = []
+
+    # 1. Compare top-level tokens (including ICU block headers themselves)
+    src_top = [t for t in src_tokens if not t.icu_scope]
+    tgt_top = [t for t in tgt_tokens if not t.icu_scope]
+    _compare_token_lists(src_top, tgt_top, missing, extra, malformed)
+
+    # 2. Compare inner tokens inside matched ICU branches (language-aware branch count)
+    src_icu_canons = {t.canonical for t in src_top if t.kind == "icu"}
+    tgt_icu_canons = {t.canonical for t in tgt_top if t.kind == "icu"}
+    shared_icus = src_icu_canons & tgt_icu_canons
+    if shared_icus:
+        src_by_icu: Dict[str, Dict[str, List[Token]]] = collections.defaultdict(lambda: collections.defaultdict(list))
+        tgt_by_icu: Dict[str, Dict[str, List[Token]]] = collections.defaultdict(lambda: collections.defaultdict(list))
+        for tok in src_tokens:
+            if tok.icu_scope and tok.icu_scope[0] in shared_icus:
+                src_by_icu[tok.icu_scope[0]][tok.icu_scope[1]].append(tok)
+        for tok in tgt_tokens:
+            if tok.icu_scope and tok.icu_scope[0] in shared_icus:
+                tgt_by_icu[tok.icu_scope[0]][tok.icu_scope[1]].append(tok)
+
+        # Also gather all declared branch keys per ICU in target so an empty branch missing a var is checked
+        tgt_branch_keys: Dict[str, set[str]] = collections.defaultdict(set)
+        for tok in tgt_top:
+            if tok.kind == "icu" and tok.canonical in shared_icus:
+                icu = _parse_icu_at(tgt_text, tok.start)
+                if icu is not None:
+                    tgt_branch_keys[tok.canonical].update(icu[3])
+
+        for icu_canon in sorted(shared_icus):
+            s_branches = src_by_icu.get(icu_canon, {})
+            t_branches = tgt_by_icu.get(icu_canon, {})
+            for bkey in sorted(tgt_branch_keys.get(icu_canon, set())):
+                ref_src = s_branches[bkey] if bkey in s_branches else s_branches.get("other", [])
+                cur_tgt = t_branches.get(bkey, [])
+                _compare_token_lists(ref_src, cur_tgt, missing, extra, malformed)
 
     # 3. Paired tag nesting & balance check in target
     malformed.extend(_check_tag_nesting(tgt_tokens))

@@ -273,3 +273,54 @@ def test_icu_nested_variable_and_strip_protected_helper():
     # Ensure compare output is pure JSON-serializable without Chinese explanations
     dumped = json.dumps(res_miss, ensure_ascii=False)
     assert not _CJK_RE.search(dumped)
+
+
+def test_icu_plural_branch_count_varies_by_language_and_select_stays_exact():
+    # 1. English plural (one + other) -> Chinese (other only): VALID!
+    src_en = "{count, plural, one {# file} other {# files}}"
+    tgt_zh = "{count, plural, other {# 个文件}}"
+    assert protect.compare(src_en, tgt_zh, "json")["ok"] is True
+
+    # 2. English plural with nested variable -> Chinese (other only) keeping {name}: VALID!
+    src_en_var = "{count, plural, one {Hello {name}, 1 file} other {Hello {name}, # files}}"
+    tgt_zh_var_ok = "{count, plural, other {你好 {name}，# 个文件}}"
+    tgt_zh_var_miss = "{count, plural, other {你好，# 个文件}}"
+    assert protect.compare(src_en_var, tgt_zh_var_ok, "json")["ok"] is True
+    assert protect.compare(src_en_var, tgt_zh_var_miss, "json")["ok"] is False
+
+    # 3. English plural -> Russian (one, few, many, other): VALID!
+    tgt_ru = "{count, plural, one {# файл} few {# файла} many {# файлов} other {# файлов}}"
+    assert protect.compare(src_en, tgt_ru, "json")["ok"] is True
+
+    # 4. Exact numeric branches (=0, =1) MUST be preserved even when 'one' is omitted in Chinese
+    src_exact = "{count, plural, =0 {No files} =1 {One file} one {# file} other {# files}}"
+    tgt_exact_ok = "{count, plural, =0 {没有文件} =1 {1 个文件} other {# 个文件}}"
+    tgt_exact_drop = "{count, plural, =0 {没有文件} other {# 个文件}}"
+    assert protect.compare(src_exact, tgt_exact_ok, "json")["ok"] is True
+    assert protect.compare(src_exact, tgt_exact_drop, "json")["ok"] is False
+
+    # 5. selectordinal also allows language-specific keyword sets while requiring 'other' and exact '=N'
+    src_ord = "{n, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}"
+    tgt_ord_zh = "{n, selectordinal, other {第 # 名}}"
+    assert protect.compare(src_ord, tgt_ord_zh, "json")["ok"] is True
+
+    # 6. Missing 'other' or illegal keyword name MUST fail
+    assert protect.compare(src_en, "{count, plural, one {# 个文件}}", "json")["ok"] is False
+    assert protect.compare(src_en, "{count, plural, bogus {# 个} other {# 个}}", "json")["ok"] is False
+
+    # 7. select branches MUST match completely
+    src_sel = "{gender, select, male {He} female {She} other {They}}"
+    tgt_sel_ok = "{gender, select, male {他} female {她} other {他们}}"
+    tgt_sel_drop = "{gender, select, male {他} other {他们}}"
+    assert protect.compare(src_sel, tgt_sel_ok, "json")["ok"] is True
+    assert protect.compare(src_sel, tgt_sel_drop, "json")["ok"] is False
+
+
+def test_comparison_without_spaces_is_not_treated_as_html_tag():
+    # Director review: a<b and c>d must NOT be treated as an HTML tag
+    assert protect.extract("if a<b and c>d then ok", "csv") == []
+    assert protect.compare("if a<b and c>d then ok", "如果 a<b 且 c>d 则通过", "csv")["ok"] is True
+
+    # Real tags (<color=#fff>, <br/>, <a href="x">) still recognized normally
+    tags = [t.text for t in protect.extract('<color=#fff>Hi</color><br/><a href="x">go</a>', "csv")]
+    assert tags == ["<color=#fff>", "</color>", "<br/>", '<a href="x">', "</a>"]
