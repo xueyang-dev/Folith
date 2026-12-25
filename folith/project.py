@@ -474,9 +474,13 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     # 键缺失与空列表含义不同（见 project_precedents），所以有才带上。
     if isinstance(raw.get(_precedents.KEY), list):
         project[_precedents.KEY] = _precedents.normalize_precedents(raw[_precedents.KEY])
+    if isinstance(raw.get(DISMISSED_STYLE_KEY), list):
+        project[DISMISSED_STYLE_KEY] = [str(k) for k in raw[DISMISSED_STYLE_KEY] if k]
     return project
 
 
+#: 忽略过的风格规则候选（#478）。旧版本保存会丢掉它，后果只是候选再次出现。
+DISMISSED_STYLE_KEY = "dismissed_style_candidates"
 CONFLICT_KINDS = ("glossary", "translation_memory")
 
 
