@@ -1766,6 +1766,26 @@ def _bilingual_book_title(title: str, language: str, direction: str,
     return title if title.endswith(suffix) else f"{title}{suffix}"
 
 
+def load_epub_source_for_state(state: dict, source: bytes, *, stats: dict | None = None):
+    """Parse an EPUB source with legacy ``<pre>`` quote compatibility for *state*."""
+    from . import verbatim_blocks as _verbatim
+
+    legacy_quotes = _verbatim.uses_legacy_verbatim_quotes(state)
+    result = _epub_source(source, stats=stats, translate_pre_quotes=not legacy_quotes)
+    raw_state_paras = state.get("source_paras") or []
+    if (not legacy_quotes and raw_state_paras
+            and not (state.get("extraction_report") or {}).get("pre_quote_paragraphs")
+            and [_normal(p) for p in raw_state_paras] != [_normal(p) for p in result[0]]):
+        alt_stats: dict = {}
+        alt = _epub_source(source, stats=alt_stats, translate_pre_quotes=False)
+        if [_normal(p) for p in raw_state_paras] == [_normal(p) for p in alt[0]]:
+            if stats is not None:
+                stats.clear()
+                stats.update(alt_stats)
+            return alt
+    return result
+
+
 def _build_epub(
     state: dict,
     source: bytes,
@@ -1790,20 +1810,8 @@ def _build_epub(
             else:
                 paragraphs, nodes, media, warnings, cover = _pdf_source(source)
         elif filename.lower().endswith(".epub"):
-            from . import verbatim_blocks as _verbatim
-            legacy_quotes = _verbatim.uses_legacy_verbatim_quotes(state)
-            paragraphs, nodes, media, warnings, cover = _epub_source(
-                source, stats=stats, translate_pre_quotes=not legacy_quotes)
-            raw_state_paras = state.get("source_paras") or []
-            if (not legacy_quotes and raw_state_paras
-                    and not (state.get("extraction_report") or {}).get("pre_quote_paragraphs")
-                    and [_normal(p) for p in raw_state_paras] != [_normal(p) for p in paragraphs]):
-                alt_stats: dict = {}
-                alt = _epub_source(source, stats=alt_stats, translate_pre_quotes=False)
-                if [_normal(p) for p in raw_state_paras] == [_normal(p) for p in alt[0]]:
-                    paragraphs, nodes, media, warnings, cover = alt
-                    stats.clear()
-                    stats.update(alt_stats)
+            paragraphs, nodes, media, warnings, cover = load_epub_source_for_state(
+                state, source, stats=stats)
         elif filename.lower().endswith((".txt", ".md", ".markdown")):
             from .text_import import extract_text_source
             from . import verbatim_blocks as _verbatim

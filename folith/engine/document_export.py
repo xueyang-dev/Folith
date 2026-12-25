@@ -353,8 +353,8 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
 
     """Rebuild translated DOCX in source order, retaining supported pictures."""
     from folith.epub import (
-        EpubExportError, ImageOnlySourceError, _docx_source, _epub_source, _pdf_source,
-        _join_targets, _translation_groups,
+        EpubExportError, ImageOnlySourceError, _docx_source, _pdf_source,
+        _join_targets, _translation_groups, load_epub_source_for_state,
     )
     from docx.shared import Emu
     from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -373,21 +373,8 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
         if filename.endswith(".docx"):
             paragraphs, nodes, media, warnings, cover = _docx_source(source)
         elif is_epub:
-            legacy_quotes = _verbatim.uses_legacy_verbatim_quotes(state)
-            paragraphs, nodes, media, warnings, cover = _epub_source(
-                source, stats=stats, translate_pre_quotes=not legacy_quotes)
-            raw_state_paras = state.get("source_paras") or []
-            if (not legacy_quotes and raw_state_paras
-                    and not (state.get("extraction_report") or {}).get("pre_quote_paragraphs")
-                    and [" ".join(str(p or "").split()) for p in raw_state_paras]
-                    != [" ".join(str(p or "").split()) for p in paragraphs]):
-                alt_stats: dict = {}
-                alt = _epub_source(source, stats=alt_stats, translate_pre_quotes=False)
-                if ([" ".join(str(p or "").split()) for p in raw_state_paras]
-                        == [" ".join(str(p or "").split()) for p in alt[0]]):
-                    paragraphs, nodes, media, warnings, cover = alt
-                    stats.clear()
-                    stats.update(alt_stats)
+            paragraphs, nodes, media, warnings, cover = load_epub_source_for_state(
+                state, source, stats=stats)
         else:
             paragraphs, nodes, media, warnings, cover = _pdf_source(source)
         body_reference_count = sum(node["kind"] == "image" for node in nodes)

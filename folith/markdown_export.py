@@ -36,11 +36,14 @@ from folith import text_import
 
 SUFFIXES = (".md", ".markdown")
 
-#: Characters that can start Markdown structure after a translated sentence.
-_ALWAYS_ESCAPE = frozenset("\\`*_{}[]<>|~")
-_LINE_START_ESCAPE = frozenset("#>+-=~")
 _ORDERED_START_RE = re.compile(r"^(\d+)([.)])(\s)")
-_TASK_MARKER_RE = re.compile(r"^(\[[ xX]\])\s*")
+_TASK_MARKER_RE = re.compile(r"^(\[[ xX]\])[ \t]*")
+_FOOTNOTE_DEF_RE = re.compile(r"^(\[\^[^\]\s]+\]:)([ \t]*)")
+_FOOTNOTE_REF_RE = re.compile(r"\[\^[^\]\s]+\]")
+_HTML_ENTITY_RE = re.compile(r"&(?:[A-Za-z][A-Za-z0-9]+|#\d+|#x[0-9A-Fa-f]+);")
+_ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+_LINE_START_ESCAPE = frozenset("#>+-=*|")
+_SENTENCE_PUNCT = ",.;:!?，。；：！？、"
 
 
 class MarkdownExportError(RuntimeError):
@@ -164,6 +167,10 @@ def _inline_text(token) -> str:
         kind = child.type
         if kind in {"text", "code_inline"}:
             parts.append(child.content)
+        elif kind in {"s_open", "s_close"}:
+            # text_import uses CommonMark without strikethrough, so raw
+            # extraction keeps literal ``~~`` markers.
+            parts.append(child.markup)
         elif kind in {"softbreak", "hardbreak"}:
             parts.append(" ")
     return _normalize("".join(parts))
@@ -180,7 +187,7 @@ def _html_block_paragraphs(content: str) -> list[str]:
 def _scan(source: str) -> _Scan:
     """Walk the Markdown tokens and collect every block extraction sees as text."""
     scan = _Scan(front_matter=_front_matter_span(source))
-    tokens = MarkdownIt("commonmark").enable("table").parse(source)
+    tokens = MarkdownIt("commonmark").enable("table").enable("strikethrough").parse(source)
     stack: list[str] = []
     row: dict | None = None
 
@@ -323,23 +330,73 @@ def _paragraph_targets(state: dict, raw_count: int):
     return targets, missing, merged
 
 
-def _escape_text(text: str, *, line_start: bool = False) -> str:
+def _escape_plain_segment(text: str, *, line_start: bool = False) -> str:
+    """Escape only characters that would alter Markdown syntax in context."""
     text = str(text or "").replace("\r", " ").replace("\n", " ")
     if line_start and text:
         match = _ORDERED_START_RE.match(text)
         if match:
             prefix = f"{match.group(1)}\\{match.group(2)}{match.group(3)}"
-            return prefix + _escape_text(text[match.end():], line_start=False)
+            return prefix + _escape_plain_segment(text[match.end():], line_start=False)
+    star_count = text.count("*")
+    under_count = text.count("_")
+    bracket_syntax = bool(re.search(r"!\[|\]\s*[\(\[:]", text))
     out: list[str] = []
+    length = len(text)
     for index, char in enumerate(text):
+        prev = text[index - 1] if index > 0 else ""
+        nxt = text[index + 1] if index + 1 < length else ""
         if char == "&":
-            out.append("&amp;")
-        elif char in _ALWAYS_ESCAPE:
+            out.append("&amp;" if _HTML_ENTITY_RE.match(text, index) else "&")
+        elif char == "\\":
+            out.append("\\\\" if (not nxt or nxt in _ASCII_PUNCT) else "\\")
+        elif char in {"`", "|"}:
             out.append("\\" + char)
+        elif char == "<":
+            out.append("\\<" if (nxt and (nxt.isalpha() or nxt in "/!?")) else "<")
+        elif char == ">":
+            out.append("\\>" if (line_start and index == 0) else ">")
+        elif char == "~":
+            if prev == "~" or nxt == "~":
+                out.append("\\~")
+            else:
+                out.append("~")
+        elif char == "*":
+            if (line_start and index == 0) or star_count >= 2:
+                out.append("\\*")
+            else:
+                out.append("*")
+        elif char == "_":
+            intraword = bool(prev and nxt and prev.isalnum() and nxt.isalnum())
+            if not intraword and under_count >= 2:
+                out.append("\\_")
+            else:
+                out.append("_")
+        elif char in {"[", "]"}:
+            out.append("\\" + char if bracket_syntax else char)
         elif char in _LINE_START_ESCAPE and index == 0 and line_start:
             out.append("\\" + char)
         else:
             out.append(char)
+    return "".join(out)
+
+
+def _escape_text(text: str, *, line_start: bool = False) -> str:
+    """Escape Markdown syntax while keeping valid ``[^label]`` footnote refs intact."""
+    raw = str(text or "").replace("\r", " ").replace("\n", " ")
+    if "[^" not in raw:
+        return _escape_plain_segment(raw, line_start=line_start)
+    out: list[str] = []
+    cursor = 0
+    for match in _FOOTNOTE_REF_RE.finditer(raw):
+        if match.start() > cursor:
+            out.append(_escape_plain_segment(
+                raw[cursor:match.start()], line_start=line_start and cursor == 0))
+        out.append(match.group(0))
+        cursor = match.end()
+    if cursor < len(raw):
+        out.append(_escape_plain_segment(
+            raw[cursor:], line_start=line_start and cursor == 0))
     return "".join(out)
 
 
@@ -351,7 +408,13 @@ def _destination(href: str, title: str = "") -> str:
     return escaped
 
 
-def _split_text(text: str, weights: list[int]) -> list[str]:
+def _split_text(
+    text: str,
+    weights: list[int],
+    *,
+    before_punct_flags: list[bool] | None = None,
+    prefer_sentence_end_flags: list[bool] | None = None,
+) -> list[str]:
     """Distribute one translation over the original text runs, proportionally.
 
     Every non-empty run gets at least one character when the translation is long
@@ -371,33 +434,67 @@ def _split_text(text: str, weights: list[int]) -> list[str]:
         cut = round(len(text) * allocated / total)
         remaining_slots = len(weights) - position - 1
         floor = previous + (1 if len(text) - previous > remaining_slots else 0)
-        ceiling = len(text) - remaining_slots
+        ceiling = max(floor, len(text) - remaining_slots)
         cut = max(floor, min(ceiling, cut))
-        cut = _snap_cut(text, max(previous, floor - 2), cut)
-        cut = max(previous, min(len(text), cut))
+        cut_before = bool(before_punct_flags[position]) if before_punct_flags else False
+        prefer_sent = bool(prefer_sentence_end_flags[position]) if prefer_sentence_end_flags else False
+        cut = _snap_cut(
+            text, floor, cut, high=ceiling,
+            cut_before_punct=cut_before, prefer_sentence_end=prefer_sent,
+        )
+        cut = max(floor, min(ceiling, cut))
         parts.append(text[previous:cut])
         previous = cut
     parts.append(text[previous:])
     return parts
 
 
-def _snap_cut(text: str, low: int, cut: int, window: int = 20) -> int:
+_TERMINAL_PUNCT = ".。!?！？"
+
+
+def _snap_cut(
+    text: str,
+    low: int,
+    cut: int,
+    window: int = 20,
+    *,
+    high: int | None = None,
+    cut_before_punct: bool = False,
+    prefer_sentence_end: bool = False,
+) -> int:
     """Keep a proportional cut on a word or punctuation boundary when possible."""
-    cut = max(low, min(len(text), cut))
-    if cut <= low or cut >= len(text) or text[cut - 1].isspace() or text[cut].isspace():
+    upper = len(text) if high is None else min(len(text), high)
+    cut = max(low, min(upper, cut))
+    if cut <= low or cut >= upper:
+        return cut
+    if prefer_sentence_end:
+        for distance in range(0, window + 1):
+            for candidate in (cut - distance, cut + distance):
+                if low <= candidate < upper and text[candidate] in _TERMINAL_PUNCT:
+                    pos = candidate + 1
+                    while pos < upper and text[pos] in _TERMINAL_PUNCT:
+                        pos += 1
+                    if low <= pos <= upper:
+                        return pos
+    # Never leave trailing sentence punctuation orphaned at the start of the next line.
+    if not cut_before_punct and text[cut] in _SENTENCE_PUNCT:
+        pos = cut
+        while pos < upper and text[pos] in _SENTENCE_PUNCT:
+            pos += 1
+        return min(upper, pos)
+    if text[cut - 1].isspace() or text[cut].isspace():
         return cut
     for distance in range(1, window + 1):
         for candidate in (cut - distance, cut + distance):
-            if low < candidate < len(text):
+            if low <= candidate < len(text):
                 if text[candidate].isspace():
-                    # Keep the separator with the preceding run: the source run
-                    # already ended in a space, so the protected token that
-                    # follows must not be glued to the translated text.
-                    return min(len(text), candidate + 1)
-                if text[candidate] in ",.;:!?，。；：！？、":
-                    # Punctuation belongs to the run after the protected token
-                    # (``**word**，`` / ``[label](url)。``), so cut before it.
-                    return candidate
+                    pos = candidate + 1
+                    if low <= pos <= upper:
+                        return pos
+                if text[candidate] in _SENTENCE_PUNCT:
+                    pos = candidate if cut_before_punct else candidate + 1
+                    if low <= pos <= upper:
+                        return pos
     return cut
 
 
@@ -424,6 +521,149 @@ def _text_slots(children) -> list[int]:
     return slots
 
 
+def _strip_prefix_token(target: str, pattern: re.Pattern) -> str:
+    """Strip one occurrence of a leading structural marker from translated text."""
+    stripped = pattern.sub("", target, count=1)
+    if stripped != target:
+        return stripped
+    # Also handle a translation prefix placed before the marker (e.g. "译文：[ ] item").
+    embedded = re.compile(pattern.pattern.lstrip("^"))
+    return embedded.sub("", target, count=1)
+
+
+def _before_punct_flags(children, slots: list[int]) -> tuple[list[bool], list[bool]]:
+    """For each boundary between adjacent slots, punctuation placement & break flags."""
+    before_punct: list[bool] = []
+    prefer_sent: list[bool] = []
+    for left_idx, right_idx in zip(slots, slots[1:]):
+        between = [children[k].type for k in range(left_idx + 1, right_idx)]
+        has_break = any(kind in {"softbreak", "hardbreak"} for kind in between)
+        if has_break:
+            before_punct.append(False)
+            left_text = str(children[left_idx].content or "").rstrip()
+            prefer_sent.append(bool(left_text and left_text[-1] in _TERMINAL_PUNCT))
+            continue
+        prefer_sent.append(False)
+        right_text = str(children[right_idx].content or "").lstrip()
+        before_punct.append(bool(right_text and right_text[0] in _SENTENCE_PUNCT))
+    return before_punct, prefer_sent
+
+
+def _allocate_slots(children, slots: list[int], target: str) -> dict[int, str]:
+    """Map translated text onto text slots, anchoring on preserved literals when present."""
+    # Collect anchor spans in source token order:
+    #   ("literal", start_idx, end_idx, literal_text) for code_inline / autolink
+    #   ("strike", start_idx, end_idx, inner_slots) for ~~...~~ when target keeps ~~...~~
+    anchors: list[tuple] = []
+    idx = 0
+    while idx < len(children):
+        child = children[idx]
+        if child.type == "code_inline" and child.content.strip():
+            anchors.append(("literal", idx, idx + 1, child.content))
+            idx += 1
+            continue
+        if child.type == "link_open" and child.markup == "autolink":
+            end = idx + 1
+            parts: list[str] = []
+            while end < len(children) and not (
+                children[end].type == "link_close" and children[end].markup == "autolink"
+            ):
+                if children[end].type == "text":
+                    parts.append(children[end].content)
+                end += 1
+            literal = "".join(parts).strip()
+            if literal:
+                anchors.append(("literal", idx, end + 1, literal))
+            idx = end + 1
+            continue
+        if child.type == "s_open":
+            end = idx + 1
+            inner: list[int] = []
+            while end < len(children) and children[end].type != "s_close":
+                if end in slots:
+                    inner.append(end)
+                end += 1
+            if inner:
+                anchors.append(("strike", idx, end + 1, inner))
+            idx = end + 1
+            continue
+        idx += 1
+
+    # Walk anchors and match them left-to-right in ``target`` to partition slots cleanly.
+    slot_for: dict[int, str] = {}
+    remaining = target
+    slot_cursor = 0
+
+    def _fill_range(slot_slice: list[int], text_piece: str) -> None:
+        if not slot_slice:
+            return
+        cleaned = text_piece.replace("~~", "") if any(
+            children[k].type == "s_open" for k in range(len(children))
+        ) else text_piece
+        if not cleaned.strip():
+            cleaned = text_piece
+        weights = [max(1, len(children[s].content.strip())) for s in slot_slice]
+        flags, sent_flags = _before_punct_flags(children, slot_slice)
+        slices = _split_text(
+            cleaned, weights,
+            before_punct_flags=flags, prefer_sentence_end_flags=sent_flags,
+        )
+        for s_idx, piece in zip(slot_slice, slices):
+            slot_for[s_idx] = piece
+
+    for anchor in anchors:
+        kind = anchor[0]
+        start_tok = anchor[1]
+        before_slots = [s for s in slots[slot_cursor:] if s < start_tok]
+        if kind == "literal":
+            literal = anchor[3]
+            pos = remaining.find(literal)
+            if pos < 0:
+                continue
+            left_text = remaining[:pos]
+            right_text = remaining[pos + len(literal):]
+            if before_slots:
+                _fill_range(before_slots, left_text)
+                slot_cursor += len(before_slots)
+            remaining = right_text
+        elif kind == "strike":
+            inner_slots = anchor[3]
+            match = re.search(r"~~(.+?)~~", remaining)
+            if match is None:
+                continue
+            left_text = remaining[:match.start()]
+            inner_text = match.group(1)
+            right_text = remaining[match.end():]
+            if before_slots:
+                _fill_range(before_slots, left_text)
+                slot_cursor += len(before_slots)
+            _fill_range(inner_slots, inner_text)
+            slot_cursor += len(inner_slots)
+            remaining = right_text
+
+    tail_slots = slots[slot_cursor:]
+    # Strip any unmatched protected literals so they are not duplicated.
+    if tail_slots:
+        for anchor in anchors:
+            if anchor[0] == "literal" and anchor[1] >= (tail_slots[0] if tail_slots else 0):
+                remaining = _strip_protected_literal(remaining, anchor[3])
+        _fill_range(tail_slots, remaining)
+    return slot_for
+
+
+def _reattach_footnote_refs(rendered: str, source_refs: list[str], notes: list[str]) -> str:
+    """Re-attach any source ``[^label]`` footnote references dropped by translation."""
+    missing = [ref for ref in source_refs if ref not in rendered]
+    if not missing:
+        return rendered
+    notes.append("footnote_ref_reattached")
+    suffix = "".join(missing)
+    tail = re.search(r"([.。!?！？]+)\s*$", rendered)
+    if tail:
+        return rendered[:tail.start(1)] + suffix + rendered[tail.start(1):]
+    return rendered + suffix
+
+
 def _render_inline(inline, target: str, notes: list[str]) -> str | None:
     """Rebuild one inline run with the translation in its text tokens."""
     children = list(getattr(inline, "children", None) or ())
@@ -431,21 +671,52 @@ def _render_inline(inline, target: str, notes: list[str]) -> str | None:
     if not slots:
         return None
     clean_target = str(target)
-    autolink = 0
-    for index, child in enumerate(children):
-        if child.type == "link_open" and child.markup == "autolink":
-            autolink += 1
-        elif child.type == "link_close" and child.markup == "autolink":
-            autolink = max(0, autolink - 1)
-        elif child.type == "code_inline" and child.content.strip():
-            clean_target = _strip_protected_literal(clean_target, child.content)
-        elif child.type == "text" and autolink and child.content.strip():
-            clean_target = _strip_protected_literal(clean_target, child.content)
+
+    # Detect and protect leading structural prefixes (task checkbox / footnote def).
+    leading_prefix = ""
+    first_slot_idx = slots[0]
+    first_source = str(children[first_slot_idx].content or "")
+    fn_def = _FOOTNOTE_DEF_RE.match(first_source)
+    task_marker = None if fn_def else _TASK_MARKER_RE.match(first_source)
+    if fn_def:
+        leading_prefix = fn_def.group(1) + (fn_def.group(2) or " ")
+        clean_target = _strip_prefix_token(clean_target, _FOOTNOTE_DEF_RE)
+    elif task_marker:
+        leading_prefix = task_marker.group(1) + " "
+        clean_target = _strip_prefix_token(clean_target, _TASK_MARKER_RE)
+
+    # Collect inline footnote references present in source (excluding footnote def label).
+    source_fn_refs: list[str] = []
+    for idx in slots:
+        chunk = str(children[idx].content or "")
+        if idx == first_slot_idx and fn_def:
+            chunk = chunk[fn_def.end():]
+        for ref in _FOOTNOTE_REF_RE.findall(chunk):
+            if ref not in source_fn_refs:
+                source_fn_refs.append(ref)
+
     if not clean_target.strip():
         clean_target = str(target)
-    weights = [max(1, len(children[index].content.strip())) for index in slots]
-    slices = _split_text(clean_target, weights)
-    slot_for = {index: slices[position] for position, index in enumerate(slots)}
+    slot_for = _allocate_slots(children, slots, clean_target)
+    # Avoid emitting empty emphasis/strikethrough wrappers (e.g. ``****`` / ``~~~~``).
+    skip_wrappers: set[int] = set()
+    wrapper_stack: list[tuple[str, int]] = []
+    for idx, child in enumerate(children):
+        if child.type in {"strong_open", "emph_open", "s_open"}:
+            wrapper_stack.append((child.type[:-5], idx))
+        elif child.type in {"strong_close", "emph_close", "s_close"} and wrapper_stack:
+            name = child.type[:-6]
+            if wrapper_stack[-1][0] == name:
+                _wname, open_idx = wrapper_stack.pop()
+                has_content = any(
+                    str(slot_for.get(k, "")).strip()
+                    for k in range(open_idx + 1, idx)
+                    if k in slot_for
+                )
+                if not has_content:
+                    skip_wrappers.add(open_idx)
+                    skip_wrappers.add(idx)
+                    notes.append("inline_style_omitted")
     out: list[str] = []
     links: list[object] = []
     autolink = 0
@@ -456,13 +727,18 @@ def _render_inline(inline, target: str, notes: list[str]) -> str | None:
         if kind == "text":
             if index in slot_for:
                 source_text = str(child.content)
-                leading = source_text[:len(source_text) - len(source_text.lstrip())]
-                trailing = source_text[len(source_text.rstrip()):]
-                value = _escape_text(str(slot_for[index]).strip(), line_start=line_start)
-                if first_text:
-                    marker = _TASK_MARKER_RE.match(source_text)
-                    if marker:
-                        out.append(marker.group(1) + " ")
+                if first_text and leading_prefix:
+                    out.append(leading_prefix)
+                    source_body = source_text[
+                        fn_def.end() if fn_def else task_marker.end():
+                    ]
+                    leading = ""
+                    trailing = source_body[len(source_body.rstrip()):]
+                    value = _escape_text(str(slot_for[index]).strip(), line_start=False)
+                else:
+                    leading = source_text[:len(source_text) - len(source_text.lstrip())]
+                    trailing = source_text[len(source_text.rstrip()):]
+                    value = _escape_text(str(slot_for[index]).strip(), line_start=line_start)
                 first_text = False
                 out.append(leading + value + trailing)
                 line_start = False
@@ -473,11 +749,13 @@ def _render_inline(inline, target: str, notes: list[str]) -> str | None:
             out.append(f"{child.markup}{child.content}{child.markup}")
             line_start = False
         elif kind in {"strong_open", "emph_open", "s_open"}:
-            out.append(child.markup)
-            line_start = False
+            if index not in skip_wrappers:
+                out.append(child.markup)
+                line_start = False
         elif kind in {"strong_close", "emph_close", "s_close"}:
-            out.append(child.markup)
-            line_start = False
+            if index not in skip_wrappers:
+                out.append(child.markup)
+                line_start = False
         elif kind == "link_open":
             if child.markup == "autolink":
                 autolink += 1
@@ -526,7 +804,10 @@ def _render_inline(inline, target: str, notes: list[str]) -> str | None:
         else:
             notes.append(f"inline token {kind} could not be serialized")
             return None
-    return "".join(out)
+    rendered = "".join(out)
+    if source_fn_refs:
+        rendered = _reattach_footnote_refs(rendered, source_fn_refs, notes)
+    return rendered
 
 
 def _locate(source: str, offsets: list[int], block: _Block) -> tuple[int, int] | None:
@@ -648,6 +929,11 @@ def build_translation_markdown(state: dict, source: bytes) -> tuple[bytes, dict]
         if not target or not target.strip():
             if raw_index in merged:
                 notes.append("paragraph_merged_by_cleanup")
+            continue
+        # Unchanged paragraph (target == source): keep original source bytes
+        # verbatim so no syntax, whitespace or punctuation is altered.
+        if _normalize(target) == _normalize(raw[raw_index]) or _normalize(target) == _normalize(block.text):
+            translated += 1
             continue
         if block.kind == "table_row":
             parts = _table_parts(target, len(block.cells), notes)

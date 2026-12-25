@@ -412,6 +412,193 @@ def test_legacy_markdown_state_without_new_fields_opens_and_exports(data_env):
     assert "# Installation Guide" in bundle_md["translation.md"].decode("utf-8")
 
 
+_SUPERVISOR_REPRO = (
+    "A *soft* and **strong** word, ~~gone~~, <https://example.com>, a_b c*d.\n"
+    "Second line of same paragraph.\n\n"
+    "- [ ] todo item\n"
+    "- [x] done item\n\n"
+    "Term[^1] here.\n\n"
+    "[^1]: The note.\n"
+)
+
+
+def test_identity_roundtrip_is_byte_for_byte_identical_on_rich_markdown():
+    """Identity write-back (target == source) must match source bytes exactly."""
+    raw, _w, _rep = core.extract_document_paragraphs_with_report(
+        "repro.md", _SUPERVISOR_REPRO.encode("utf-8"))
+    state = _state(raw, list(raw), filename="repro.md")
+    exported, report = markdown_module.build_translation_markdown(
+        state, _SUPERVISOR_REPRO.encode("utf-8"))
+    assert exported.decode("utf-8") == _SUPERVISOR_REPRO
+    assert report["untranslated_paragraph_count"] == 0
+
+
+def test_unchanged_paragraph_is_kept_verbatim_while_changed_paragraphs_translate():
+    """Only changed paragraphs are rewritten; unchanged ones stay byte-for-byte."""
+    raw, _w, _rep = core.extract_document_paragraphs_with_report(
+        "repro.md", _SUPERVISOR_REPRO.encode("utf-8"))
+    targets = list(raw)
+    targets[1] = "[ ] 待办事项"
+    state = _state(raw, targets, filename="repro.md")
+    exported, _report = markdown_module.build_translation_markdown(
+        state, _SUPERVISOR_REPRO.encode("utf-8"))
+    text = exported.decode("utf-8")
+    assert "A *soft* and **strong** word, ~~gone~~, <https://example.com>, a_b c*d.\nSecond line of same paragraph." in text
+    assert "- [ ] 待办事项" in text
+    assert "- [x] done item" in text
+    assert "Term[^1] here." in text
+    assert "[^1]: The note." in text
+
+
+def test_translated_rich_markdown_preserves_syntax_punctuation_and_minimal_escaping():
+    """Translated text keeps softbreak, autolink punctuation, strikethrough, checkboxes, footnotes, and a_b."""
+    raw, _w, _rep = core.extract_document_paragraphs_with_report(
+        "repro.md", _SUPERVISOR_REPRO.encode("utf-8"))
+    prefixed = [f"译文：{p}" for p in raw]
+    state = _state(raw, prefixed, filename="repro.md")
+    exported, _report = markdown_module.build_translation_markdown(
+        state, _SUPERVISOR_REPRO.encode("utf-8"))
+    text = exported.decode("utf-8")
+
+    # Strikethrough, autolink punctuation, intraword underscore, softbreak punctuation
+    assert "\\~\\~" not in text
+    assert "~~gone~~" in text
+    assert "<https://example.com>, ," not in text
+    assert "<https://example.com>, " in text
+    assert "a_b" in text and "a\\_b" not in text
+    assert "\n." not in text
+    # Task list checkboxes not duplicated or escaped
+    assert "- [ ] 译文：todo item" in text
+    assert "- [x] 译文：done item" in text
+    assert "\\[ \\]" not in text and "\\[x\\]" not in text
+    # Footnote ref and definition stay unescaped and valid
+    assert "[^1]" in text and "\\[^1\\]" not in text
+    assert "\n[^1]: " in text
+
+    # Also test full Chinese translation without literal ~~ or [ ]
+    zh_targets = [
+        "一个柔和且有力的词，已删除，https://example.com，a_b c*d。同一段的第二行。",
+        "待办事项",
+        "已完成事项",
+        "这里有术语。",
+        "这是注释内容。",
+    ]
+    state_zh = _state(raw, zh_targets, filename="repro.md")
+    exported_zh, report_zh = markdown_module.build_translation_markdown(
+        state_zh, _SUPERVISOR_REPRO.encode("utf-8"))
+    zh_text = exported_zh.decode("utf-8")
+    assert "~~" in zh_text and "\\~\\~" not in zh_text
+    assert "<https://example.com>" in zh_text
+    assert "a_b" in zh_text and "a\\_b" not in zh_text
+    assert "\n。" not in zh_text
+    assert "- [ ] 待办事项" in zh_text
+    assert "- [x] 已完成事项" in zh_text
+    assert "[^1]" in zh_text and "\\[^1\\]" not in zh_text
+    assert "\n[^1]: 这是注释内容。" in zh_text
+    assert "footnote_ref_reattached" in report_zh["structure_notes"]
+
+
+def test_legacy_contract_without_deliver_markdown_does_not_invalidate_review_or_force_retranslate(data_env):
+    """Adding deliver_markdown to the job contract must not invalidate legacy review or force retranslation."""
+    from folith import translation_evidence
+    from folith.application import JobConfig
+    from folith.application import workspace
+    from folith.translation_core import fingerprint as core_fingerprint
+
+    source = "# Legacy Heading\n\nBody paragraph.\n".encode("utf-8")
+    raw, _w, rep = core.extract_document_paragraphs_with_report("legacy_contract.md", source)
+    legacy_delivery = {
+        "deliver_plain_docx": True,
+        "deliver_bilingual_docx": False,
+        "deliver_pdf": False,
+        "deliver_original_pdf": False,
+        "deliver_original_docx": False,
+        "deliver_epub": False,
+        "deliver_bilingual_epub": False,
+        "deliver_terms_xlsx": False,
+        "deliver_tbx": False,
+        "deliver_tmx": False,
+        "deliver_jsonl": False,
+        "deliver_evidence": False,
+        "deliver_cases": False,
+        "deliver_academic_workspace": False,
+        "deliver_review_report": False,
+        "enable_annotate": False,
+        "enable_report": False,
+    }
+    assert "deliver_markdown" not in legacy_delivery
+
+    state = core.new_job_state("legacy_contract.md")
+    state.update({
+        "p1_done": True,
+        "p2_done": True,
+        "target_lang": "简体中文",
+        "translation_core_review_required": True,
+        "enable_review": True,
+        "extraction_report": rep,
+        "paras": list(raw),
+        "source_paras": list(raw),
+        "source_paragraphs": list(raw),
+        "pairs": [
+            {"source": raw[0], "target": "旧标题", "reviewed": True,
+             "review_status": "reviewed_clean", "target_provenance": "reviewed"},
+            {"source": raw[1], "target": "旧正文段落。", "reviewed": True,
+             "review_status": "reviewed_clean", "target_provenance": "reviewed"},
+        ],
+        "review_evidence": [
+            {
+                "phase": "formal_review",
+                "review_scope": "current_translation",
+                "review_event_id": f"ev-{idx}",
+                "segment_ids": [idx],
+                "decision": "clean",
+                "freshness_status": "current",
+                "stale_segment_ids": [],
+                "completion_receipt": {"status": "completed", "reviewed_segment_ids": [idx]},
+                "translation_core": {
+                    "final_consumed_input_fingerprint": core_fingerprint({"segment": idx, "v": 1})
+                },
+            }
+            for idx in range(len(raw))
+        ],
+        "findings": [],
+        "human_actions": [],
+        "pipeline_config": {
+            "provider": "OpenAI",
+            "model": "gpt-5.1",
+            "target_lang": "简体中文",
+            "enable_review": True,
+            "delivery_config": dict(legacy_delivery),
+        },
+        "delivery_config": dict(legacy_delivery),
+    })
+    core.save_job_state("legacy-contract-job", state)
+    core.save_source("legacy-contract-job", source)
+
+    loaded = core.load_job_state("legacy-contract-job")
+    # 1. Resuming via JobConfig normalizes deliver_markdown=False without breaking saved fields.
+    cfg = JobConfig.from_frontend(
+        {"provider": "OpenAI", "model": "gpt-5.1", "api_key": "sk-test", "target_lang": "简体中文"},
+        state=loaded,
+    )
+    assert cfg.delivery_config["deliver_markdown"] is False
+    assert cfg.delivery_config["deliver_plain_docx"] is True
+
+    # 2. Review readiness stays current & ready (NOT stale / NOT invalidated).
+    readiness = translation_evidence.translation_review_readiness(loaded)
+    assert readiness["ready"] is True
+    assert readiness["status"] == "current"
+
+    # 3. Delivery preview stays deliverable and re-exports cleanly without re-translation.
+    preview = workspace.delivery_preview("legacy-contract-job", state=loaded)
+    assert preview["can_deliver"] is True
+    assert preview["blocking_count"] == 0
+    assert "translation.md" not in preview["asset_names"]
+    bundle = core.build_delivery_assets("legacy-contract-job", loaded)
+    assert "translation.docx" in bundle
+    assert "translation.md" not in bundle
+
+
 def test_supplement_offers_markdown_only_for_markdown_sources(data_env):
     from folith.qt import adapter
 

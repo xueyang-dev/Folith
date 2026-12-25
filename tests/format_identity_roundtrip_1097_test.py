@@ -392,14 +392,6 @@ def test_markdown_identity_preserves_paragraphs_headings_links_images_and_code()
     assert report["untranslated_paragraph_count"] == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "folith/markdown_export.py:40,185,326-343 parses CommonMark without a "
-        "footnote plugin and escapes '[' and ']' in plain text via _ALWAYS_ESCAPE, "
-        "turning [^1] and [^1]: into \\[^1\\] and \\[^1\\]:."
-    ),
-)
 def test_markdown_identity_preserves_footnote_syntax_unescaped():
     source = _SYNTHETIC_MARKDOWN.encode("utf-8")
     state = _identity_state("doc.md", source, mode="paragraph")
