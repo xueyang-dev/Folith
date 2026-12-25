@@ -448,13 +448,26 @@ def build_delivery_manifest(
     if original is not None:
         manifest["original_layout"] = original
     if bundle is not None and source_bin:
-        verification = _verbatim.verify_delivery_blocks(
-            source_filename or state.get("filename", ""),
-            source_bin,
-            bundle,
-            state=state,
-            skipped_assets=skipped_assets,
-        )
+        try:
+            verification = _verbatim.verify_delivery_blocks(
+                source_filename or state.get("filename", ""),
+                source_bin,
+                bundle,
+                state=state,
+                skipped_assets=skipped_assets,
+            )
+        except Exception as exc:  # noqa: BLE001 - verification must never block delivery packaging
+            verification = {
+                "ok": False,
+                "status": "check_failed",
+                "error": f"未能检查交付块完整性：{exc}"[:300],
+                "checked_assets": [],
+                "expected_verbatim_count": 0,
+                "expected_quote_count": 0,
+                "omission_count": 0,
+                "omissions": [],
+                "omitted_in_formats": [],
+            }
         if verification.get("status") != "not_applicable":
             manifest["block_verification"] = verification
     scope = page_scope_for_state(state)

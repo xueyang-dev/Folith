@@ -167,7 +167,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      inline_links: list | None = None,
                      footnote_paragraphs: set | None = None,
                      inline_styles: list[list[dict]] | None = None,
-                     pre_quotes: set[int] | None = None):
+                     pre_quotes: set[int] | None = None,
+                     translate_pre_quotes: bool = True):
     """返回 ``(段落, 未纳入内容)``；传入 ``headings`` 列表时，把每个标题块
     ``{"index": 标题段落在结果里的下标, "level": 1–6}`` 追加进去（结构解析用）。
     传入 ``anchors`` 字典时，把元素 id/name 映射到其段落在结果里的下标。
@@ -338,7 +339,7 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                     is_hidden = bool(hidden(node))
                 except Exception:  # noqa: BLE001 - a broken rule never drops text
                     is_hidden = False
-            if kind == "quote" and not is_hidden:
+            if kind == "quote" and not is_hidden and translate_pre_quotes:
                 if text.strip():
                     para_idx = len(paragraphs)
                     paragraphs.append(text)
@@ -574,7 +575,8 @@ def epub_spine_entries(book, package_path: str, manifest: dict, spine, encrypted
         yield item, path, content
 
 
-def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False):
+def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False,
+                        translate_pre_quotes: bool = True):
     """Return paragraphs, omitted-content records and factual import metadata.
 
     ``per_chapter=True``（结构解析用）额外把 EPUB 每个阅读顺序章节的段落原样
@@ -619,7 +621,8 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
                 chapter, missing = _html_paragraphs(
                     content, links=chapter_links, verbatim=chapter_verbatim,
                     hidden=hidden, inline_styles=chapter_inline_styles,
-                    pre_quotes=chapter_pre_quotes)
+                    pre_quotes=chapter_pre_quotes,
+                    translate_pre_quotes=translate_pre_quotes)
                 offset = len(paragraphs)
                 paragraphs.extend(chapter)
                 for local_idx, spans in enumerate(chapter_inline_styles):

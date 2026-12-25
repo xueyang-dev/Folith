@@ -68,6 +68,17 @@ def blocks(source) -> list[dict]:
     return normalized
 
 
+def uses_legacy_verbatim_quotes(source) -> bool:
+    """Whether *source* was persisted before literary <pre> quotes entered translation."""
+    report = _report(source)
+    if report.get("pre_quote_paragraphs"):
+        return False
+    return any(
+        item.get("kind") == "quote" and not item.get("hidden")
+        for item in blocks(report)
+    )
+
+
 def format_disposition(
     generated_assets=None,
     skipped_assets=None,
@@ -315,7 +326,9 @@ def verify_delivery_blocks(
             "omitted_in_formats": [],
         }
 
-    _paras, _unsupported, facts = extract_text_source(filename, source_bytes)
+    legacy_quotes = uses_legacy_verbatim_quotes(state)
+    _paras, _unsupported, facts = extract_text_source(
+        filename, source_bytes, translate_pre_quotes=not legacy_quotes)
     expected_verbatim = [b for b in blocks(facts) if not b.get("hidden")]
     expected_quotes = list(facts.get("pre_quote_paragraphs") or [])
     disp = format_disposition(list(bundle.keys()), skipped_assets)

@@ -212,3 +212,64 @@ def test_delivery_verification_checks_original_input_and_detects_whole_block_omi
     assert bad_result["omission_count"] == 1
     assert bad_result["omissions"][0]["asset"] == "translation.docx"
     assert bad_result["omissions"][0]["reason"] == "verbatim_block_omitted"
+
+
+def test_legacy_pre_quote_state_reexports_epub_and_docx_without_error():
+    """Legacy state built before AG-10 (quote in verbatim_blocks, no pre_quote_paragraphs) exports cleanly."""
+    from verbatim_blocks_test import EPUB_QUOTE, EPUB_TEXT, delivery_state, epub_with_pre
+
+    source = epub_with_pre()
+    # Exact state shape produced by ae2b2865 on epub_with_pre()
+    legacy_paragraphs = [EPUB_TEXT, "正文。"]
+    legacy_report = {
+        "format": "epub",
+        "status": "complete",
+        "verbatim_blocks": [{"kind": "quote", "text": EPUB_QUOTE, "at": 1, "hidden": False}],
+        "unsupported": [],
+        "notes": [],
+    }
+    legacy_pairs = [
+        {"source": text, "target": f"译文{idx}", "epub_source_paragraphs": [idx]}
+        for idx, text in enumerate(legacy_paragraphs)
+    ]
+    legacy_state = delivery_state("book.epub", legacy_paragraphs, legacy_pairs, legacy_report)
+
+    epub_bytes, _rep = build_translation_epub(legacy_state, source)
+    with zipfile.ZipFile(io.BytesIO(epub_bytes)) as book:
+        ch_xml = "".join(book.read(n).decode("utf-8") for n in book.namelist() if "chapter-" in n)
+    assert EPUB_QUOTE in ch_xml
+
+    docx_io, _drep = build_translation_docx(legacy_state, source)
+    docx_texts = [p.text for p in Document(io.BytesIO(docx_io.getvalue())).paragraphs]
+    assert EPUB_QUOTE in docx_texts
+
+
+def test_verify_delivery_blocks_exception_does_not_fail_delivery_manifest(monkeypatch):
+    """If verify_delivery_blocks raises, delivery packaging succeeds and marks check_failed."""
+    from folith import verbatim_blocks as _vb
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("corrupt zip header")
+
+    monkeypatch.setattr(_vb, "verify_delivery_blocks", boom)
+    source_bytes = YAML_MARKDOWN.encode("utf-8")
+    paragraphs, _w, report = core.extract_document_paragraphs_with_report("guide.md", source_bytes)
+    state = {
+        "filename": "guide.md",
+        "source_paras": paragraphs,
+        "extraction_report": report,
+        "pairs": [{"source": p, "target": f"译文：{p}"} for p in paragraphs],
+    }
+    manifest = build_delivery_manifest(
+        state,
+        "job-875-exc",
+        target_lang="简体中文",
+        generated_assets=["translation.docx", "delivery_manifest.json"],
+        bundle={"translation.docx": b"not-a-valid-docx"},
+        source_bin=source_bytes,
+    )
+    bv = manifest["block_verification"]
+    assert bv["ok"] is False
+    assert bv["status"] == "check_failed"
+    assert "corrupt zip header" in bv["error"]
+
