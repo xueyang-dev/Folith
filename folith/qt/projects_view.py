@@ -414,9 +414,38 @@ class ProjectsView(QWidget):
         self._archived_open = not self._archived_open
         self._fill_nav()
 
+    def has_unsaved_changes(self) -> bool:
+        """当前项目里是否有未保存的翻译判断编辑或风格指南改动。"""
+        return (self.page_precedents.has_unsaved_changes()
+                or self.page_style.has_unsaved_changes())
+
+    def _confirm_leave_project(self) -> bool:
+        if not self.has_unsaved_changes():
+            return True
+        if bootstrap.automation():
+            return True
+        return prompts.ConfirmDialog.ask(
+            self, i18n.tr('有尚未保存的修改'),
+            i18n.tr('切换项目会丢弃还没保存的修改。确定放弃吗？'),
+            yes=i18n.tr('放弃修改'), no=i18n.tr('继续编辑'), tone="danger")
+
+    def _restore_project_row(self) -> None:
+        row = next((item for item in self._nav_group.buttons()
+                    if item.key == self._selected), None)
+        if row is not None:
+            row.setChecked(True)
+        else:
+            self._fill_nav()
+
     def select(self, key: str) -> None:
         if key == self._selected:
             return
+        if not self._confirm_leave_project():
+            self._restore_project_row()
+            return
+        if self.has_unsaved_changes():
+            self.page_precedents.discard_unsaved_changes()
+            self.page_style.discard_unsaved_changes()
         self._selected = key
         self._tab = "terms" if key == "unsorted" else "overview"
         self._basis, self._show_singles, self._term_status = "all", False, "all"
