@@ -85,6 +85,26 @@ def merge(existing: Any, incoming: List[dict]) -> "tuple[List[dict], int]":
     return [old for old in current if old not in replaced] + fresh, len(fresh)
 
 
+def portable(entries: Any) -> List[dict]:
+    """导出用：来源书名只留文件名，不带本机路径。"""
+    result = normalize_precedents(entries)
+    for entry in result:
+        entry["source_title"] = entry["source_title"].replace("\\", "/").rsplit("/", 1)[-1]
+    return result
+
+
+def import_into(existing: Any, raw: Any) -> "tuple[List[dict], List[dict], int]":
+    """``(合并结果, 新增的条目, 跳过条数)``。只增不改：不同判断并列保留。
+
+    跳过的是项目里已经一模一样的，以及不是人工确认过的条目。
+    """
+    current = normalize_precedents(existing)
+    added = [entry for entry in portable(raw)
+             if entry not in current and entry not in portable(current)]
+    total = len(raw) if isinstance(raw, list) else 0
+    return current + added, added, total - len(added)
+
+
 def read_backup(directory: Path) -> "List[dict] | None":
     """副本不存在或读不出时返回 None（与“空列表”区分）。纯读取。"""
     try:
