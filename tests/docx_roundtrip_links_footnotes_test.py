@@ -192,7 +192,9 @@ def test_docx_hyperlinks_fixture_plain_translation_preserves_links_rels_and_book
     ext_link = next(h for h in hyperlinks if h.get(f"{{{R_NS}}}id") == "rId9")
     int_link = next(h for h in hyperlinks if h.get(f"{{{W_NS}}}anchor") == "sec_compliance")
     assert "".join(ext_link.itertext()) == "Example Documentation"
-    assert "".join(int_link.itertext()) == "internal compliance guidelines"
+    assert "".join(int_link.itertext()) == "[1]"
+    reopened = Document(io.BytesIO(out_bytes))
+    assert "internal compliance guidelines" not in reopened.paragraphs[2].text
 
     bm_names = {b.get(f"{{{W_NS}}}name") for b in out_doc.findall(f".//{TAG_BOOKMARK_START}")}
     assert bm_names == {"sec_compliance"}
@@ -267,8 +269,10 @@ def test_docx_hyperlink_and_footnote_in_same_paragraph_both_preserved(data_env):
     hyperlinks = out_doc.findall(f".//{TAG_HYPERLINK}")
     assert len(hyperlinks) == 2
     assert any(h.get(f"{{{R_NS}}}id") and "".join(h.itertext()) == "Spec Guide" for h in hyperlinks)
-    assert any(h.get(f"{{{W_NS}}}anchor") == "sec_notes" and "".join(h.itertext()) == "Notes Section"
+    assert any(h.get(f"{{{W_NS}}}anchor") == "sec_notes" and "".join(h.itertext()) == "[1]"
                for h in hyperlinks)
+    reopened = Document(io.BytesIO(out_bytes))
+    assert "Notes Section" not in reopened.paragraphs[1].text
     assert [el.get(f"{{{W_NS}}}id") for el in out_doc.findall(f".//{TAG_FOOTNOTE_REF}")] == ["1"]
     assert "sec_notes" in {b.get(f"{{{W_NS}}}name") for b in out_doc.findall(f".//{TAG_BOOKMARK_START}")}
     assert "1" in {el.get(f"{{{W_NS}}}id") for el in out_fn.findall(TAG_FOOTNOTE)}
@@ -344,3 +348,135 @@ def test_original_docx_failure_does_not_abort_other_delivery_formats(data_env):
     assert "原格式 DOCX 回写失败" in skipped_reason
     assert "未用重建文档代替" in skipped_reason
     assert any("原格式 DOCX 回写失败" in str(note) for note in manifest.get("renderer_notes") or [])
+
+
+def _whole_paragraph_toc_links_docx() -> bytes:
+    """Synthetic DOCX whose TOC paragraphs are each a single whole-paragraph internal link."""
+    doc = Document()
+    for label, anchor in (("Introduction", "sec_intro"), ("Methods", "sec_methods")):
+        p = doc.add_paragraph()
+        hl = OxmlElement("w:hyperlink")
+        hl.set(qn("w:anchor"), anchor)
+        r = OxmlElement("w:r")
+        t = OxmlElement("w:t")
+        t.text = label
+        r.append(t)
+        hl.append(r)
+        p._p.append(hl)
+    for bm_id, (heading, anchor) in enumerate(
+        (("Introduction", "sec_intro"), ("Methods", "sec_methods")), start=10
+    ):
+        p_h = doc.add_heading("", level=1)
+        bm_s = OxmlElement("w:bookmarkStart")
+        bm_s.set(qn("w:id"), str(bm_id))
+        bm_s.set(qn("w:name"), anchor)
+        bm_e = OxmlElement("w:bookmarkEnd")
+        bm_e.set(qn("w:id"), str(bm_id))
+        p_h._p.append(bm_s)
+        p_h.add_run(heading)
+        p_h._p.append(bm_e)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _inline_external_links_docx() -> bytes:
+    """Synthetic DOCX with 1-link and 2-link paragraphs where link text is translated."""
+    doc = Document()
+    # Single inline external link
+    p1 = doc.add_paragraph("Read ")
+    r1 = p1.part.relate_to("https://example.com/guide", RT.HYPERLINK, is_external=True)
+    hl1 = OxmlElement("w:hyperlink")
+    hl1.set(qn("r:id"), r1)
+    run1 = OxmlElement("w:r")
+    t1 = OxmlElement("w:t")
+    t1.text = "the guide"
+    run1.append(t1)
+    hl1.append(run1)
+    p1._p.append(hl1)
+    p1.add_run(" before you start.")
+
+    # Two inline external links in the same paragraph
+    p2 = doc.add_paragraph("Check ")
+    r2 = p2.part.relate_to("https://example.com/a", RT.HYPERLINK, is_external=True)
+    hl2 = OxmlElement("w:hyperlink")
+    hl2.set(qn("r:id"), r2)
+    run2 = OxmlElement("w:r")
+    t2 = OxmlElement("w:t")
+    t2.text = "first doc"
+    run2.append(t2)
+    hl2.append(run2)
+    p2._p.append(hl2)
+    p2.add_run(" and ")
+    r3 = p2.part.relate_to("https://example.com/b", RT.HYPERLINK, is_external=True)
+    hl3 = OxmlElement("w:hyperlink")
+    hl3.set(qn("r:id"), r3)
+    run3 = OxmlElement("w:r")
+    t3 = OxmlElement("w:t")
+    t3.text = "second doc"
+    run3.append(t3)
+    hl3.append(run3)
+    p2._p.append(hl3)
+    p2.add_run(" today.")
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def test_whole_paragraph_link_wraps_translated_text_without_appending_source(data_env):
+    """TOC-style whole-paragraph link wraps translated text ('引言'/'方法') with zero source leak."""
+    source = _whole_paragraph_toc_links_docx()
+    translations = {"Introduction": "引言", "Methods": "方法"}
+    _state, bundle = _run_plain_pipeline(
+        "ag14-toc-whole", "toc.docx", source, lambda u: translations[u],
+    )
+    out_bytes = bundle["original_format.docx"]
+    report = json.loads(bundle["original_format_report.json"])
+    assert verify_roundtrip_docx(source, out_bytes, report=report)["passed"]
+
+    reopened = Document(io.BytesIO(out_bytes))
+    assert [p.text for p in reopened.paragraphs[:2]] == ["引言", "方法"]
+    assert "Introduction" not in reopened.paragraphs[0].text
+    assert "Methods" not in reopened.paragraphs[1].text
+
+    with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
+        out_doc = ET.fromstring(zf.read("word/document.xml"))
+    links = out_doc.findall(f".//{TAG_HYPERLINK}")
+    assert [(h.get(f"{{{W_NS}}}anchor"), "".join(h.itertext())) for h in links] == [
+        ("sec_intro", "引言"),
+        ("sec_methods", "方法"),
+    ]
+
+
+def test_unmatched_inline_links_use_numbered_markers_without_source_text(data_env):
+    """Unmatched inline links append minimal clickable markers [1], [2] without leaking English text."""
+    source = _inline_external_links_docx()
+    translations = {
+        "Read the guide before you start.": "开始前请先阅读指南。",
+        "Check first doc and second doc today.": "今天请检查两份文档。",
+    }
+    _state, bundle = _run_plain_pipeline(
+        "ag14-inline-markers", "inline.docx", source, lambda u: translations[u],
+    )
+    out_bytes = bundle["original_format.docx"]
+    report = json.loads(bundle["original_format_report.json"])
+    assert verify_roundtrip_docx(source, out_bytes, report=report)["passed"]
+
+    reopened = Document(io.BytesIO(out_bytes))
+    assert reopened.paragraphs[0].text == "开始前请先阅读指南。[1]"
+    assert "the guide" not in reopened.paragraphs[0].text
+    assert reopened.paragraphs[1].text == "今天请检查两份文档。[1][2]"
+    assert "first doc" not in reopened.paragraphs[1].text
+    assert "second doc" not in reopened.paragraphs[1].text
+
+    with zipfile.ZipFile(io.BytesIO(source)) as src_zf, zipfile.ZipFile(io.BytesIO(out_bytes)) as out_zf:
+        assert src_zf.read("word/_rels/document.xml.rels") == out_zf.read("word/_rels/document.xml.rels")
+        out_doc = ET.fromstring(out_zf.read("word/document.xml"))
+    links = out_doc.findall(f".//{TAG_HYPERLINK}")
+    assert ["".join(h.itertext()) for h in links] == ["[1]", "[1]", "[2]"]
+    assert all(h.get(f"{{{R_NS}}}id") for h in links)
+
+    inferred = report.get("inferred_placements") or []
+    assert len(inferred) == 3
+    assert all(item["inferred"] is True and item["placement"] == "appended_at_end" for item in inferred)

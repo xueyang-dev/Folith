@@ -999,8 +999,43 @@ def _reattach_plain_target_markers(
     if not source_links and not source_refs:
         return _escape_xml_text(target)
 
+    # Whole-paragraph hyperlink (e.g. TOC entry): wrap the entire translation
+    # without appending any untranslated source text.
+    if len(source_links) == 1:
+        only_link = source_links[0]
+        only_orig = str(only_link.get("text") or "").strip()
+        if only_orig and unit.source_plain.strip() == only_orig:
+            lid = str(only_link.get("id") or "")
+            anchor = str(only_link.get("anchor") or "")
+            open_tag = (
+                f'<link id="{_escape_xml_attr(lid)}">'
+                if lid else f'<link anchor="{_escape_xml_attr(anchor)}">'
+            )
+            rendered = f"{open_tag}{_escape_xml_text(target)}</link>"
+            inferred_placements.append({
+                "instance_id": unit.instance_id,
+                "kind": "hyperlink",
+                "id": lid,
+                "anchor": anchor,
+                "text": only_orig,
+                "placement": "whole_paragraph",
+                "inferred": True,
+            })
+            for marker in source_refs:
+                fn_id = str(marker.get("id") or "")
+                rendered += f'<ref type="footnote" id="{_escape_xml_attr(fn_id)}"/>'
+                inferred_placements.append({
+                    "instance_id": unit.instance_id,
+                    "kind": "footnoteReference",
+                    "id": fn_id,
+                    "placement": "appended_at_end",
+                    "inferred": True,
+                })
+            return rendered
+
     # Pieces: (is_markup, text)
     pieces: List[Tuple[bool, str]] = [(False, target)]
+    appended_link_count = 0
 
     for item in source_links:
         lid = str(item.get("id") or "")
@@ -1042,14 +1077,18 @@ def _reattach_plain_target_markers(
                 "inferred": True,
             })
         else:
-            label = orig_text or lid or anchor
-            pieces.append((True, f" {open_tag}{_escape_xml_text(label)}</link>"))
+            # Never append untranslated source text into the body; use a minimal
+            # sequentially numbered clickable marker at the end of the paragraph.
+            appended_link_count += 1
+            marker_label = f"[{appended_link_count}]"
+            pieces.append((True, f"{open_tag}{marker_label}</link>"))
             inferred_placements.append({
                 "instance_id": unit.instance_id,
                 "kind": "hyperlink",
                 "id": lid,
                 "anchor": anchor,
                 "text": orig_text,
+                "marker": marker_label,
                 "placement": "appended_at_end",
                 "inferred": True,
             })
