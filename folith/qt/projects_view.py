@@ -484,6 +484,9 @@ class ProjectsView(QWidget):
         self.page_precedents.openJobRequested.connect(
             lambda job_id: self.openJobRequested.emit(job_id, -1))
         self.page_precedents.reloadRequested.connect(self.reloadRequested.emit)
+        self.page_style.sourceRequested.connect(self.openJobRequested.emit)
+        self.page_style.rulesChanged.connect(self._style_rules_changed)
+        self.page_style.messageRequested.connect(self._note)
         self.page_unsorted_terms = self._build_unsorted_terms()
         for page in (self.page_overview, self.page_terms, self.page_tm,
                      self.page_precedents, self.page_style, self.page_unsorted_terms):
@@ -584,6 +587,7 @@ class ProjectsView(QWidget):
             self.export_button.setText(i18n.tr('导出…'))
             self._fill_unsorted_terms()
             self._fill_tm()
+            self.page_style.clear_project()
         else:
             project = self._detail.get("project") or {}
             self.title.setText(str(project.get("name") or ""))
@@ -597,7 +601,7 @@ class ProjectsView(QWidget):
             self._fill_terms()
             self._fill_tm()
             self.page_precedents.load(self._detail)
-            self.page_style.load(self._detail.get("style_guide") or {})
+            self.page_style.apply_project(self._selected, self._detail)
         self._show_tab()
 
     # ================= 风格指南 =================
@@ -607,8 +611,13 @@ class ProjectsView(QWidget):
         except (OSError, ValueError) as exc:
             self._note(i18n.tr('保存风格指南失败：{v0}', v0=str(exc)))
             return
+        self.page_style.set_style_guide(guide)
         self._note(i18n.tr('项目风格指南已保存。'))
         self.reloadRequested.emit()
+
+    def _style_rules_changed(self) -> None:
+        self.reloadRequested.emit()
+        self._request_detail(use_cache=False)
 
     def _import_style_guide(self, kind: str) -> None:
         title = (i18n.tr('选择 Markdown 风格指南')

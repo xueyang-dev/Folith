@@ -3210,13 +3210,17 @@ def project_detail(project_id: str, *, basis: str = "all",
     tasks = []
     for job in job_list:
         row = rows_by_id.get(str(job["job_id"]))
+        state = job.get("state") or {}
         tasks.append({"job_id": job["job_id"],
-                      "name": str((job.get("state") or {}).get("filename") or job["job_id"]),
+                      "name": str(state.get("filename") or job["job_id"]),
                       "status": row.status_label if row else "",
                       "progress": row.progress_label if row else "",
                       "runtime_status": row.status if row else "",
                       "active": bool(row.active) if row else False,
-                      "percent": row.progress_percent if row else None})
+                      "percent": row.progress_percent if row else None,
+                      "updated_at": str(row.updated_at if row else state.get("updated_at") or ""),
+                      "source_lang": str(state.get("source_lang") or ""),
+                      "target_lang": str(state.get("target_lang") or "")})
     log = []
     for record in reversed(project.get("promotion_log") or []):
         log.append({"what": _log_text(record), "when": str(record.get("at") or "")})
@@ -3242,6 +3246,8 @@ def project_detail(project_id: str, *, basis: str = "all",
         "term_counts": {"confirmed": len(terms), "pending": review["total"],
                         "all": len(terms) + review["total"]},
         "style_rule_count": len(project.get("style_rules") or []),
+        "style_rules": [dict(rule) for rule in (project.get("style_rules") or [])
+                        if isinstance(rule, dict)],
         "style_guide": project.get("style_guide") or {},
         "precedents": precedent_entries,
         "precedent_job_exists": precedent_job_exists,
