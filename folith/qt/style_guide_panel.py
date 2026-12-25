@@ -198,8 +198,9 @@ class StyleGuidePanel(QWidget):
         """同项目重载：保留用户改过的字段，其余字段照常更新。"""
         guide = _style.normalize_style_guide(value)
         texts = self._guide_texts(guide)
+        current = self._guide_texts(self.guide())
         for key, new_text in texts.items():
-            if self._field_text(key) == self._guide_baselines.get(key, ""):
+            if current[key] == self._guide_baselines.get(key, ""):
                 self._set_field_text(key, new_text)
         self._guide_baselines = dict(texts)
         self.set_warning("")
@@ -210,8 +211,12 @@ class StyleGuidePanel(QWidget):
         self.rules_panel.clear_project()
 
     def has_unsaved_changes(self) -> bool:
-        """表单字段有未保存改动，或候选措辞框有没确认的改动。"""
-        if any(self._field_text(key) != self._guide_baselines.get(key, "")
+        """表单字段有未保存改动，或候选措辞框有没确认的改动。
+
+        按保存后的写法比较：禁用词用逗号分隔、行尾多空格，都不算改动。
+        """
+        current = self._guide_texts(self.guide())
+        if any(current[key] != self._guide_baselines.get(key, "")
                for key in self._GUIDE_KEYS):
             return True
         return self.rules_panel.has_unsaved_changes()

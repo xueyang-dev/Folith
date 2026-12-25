@@ -281,3 +281,24 @@ def test_switch_project_copy_is_translated_in_all_seven_locales():
             assert key in data and str(data[key]).strip()
             if code != "zh-CN":
                 assert data[key] != key
+
+
+def test_saved_banned_words_typed_with_commas_do_not_prompt(env, app, monkeypatch):
+    pid_a, pid_b = _projects(env, with_style=True)
+    view = _view(app, env, pid_a)
+    try:
+        panel = view.page_style
+        panel.banned_edit.setPlainText("赋能，抓手")
+        panel.notes_edit.setPlainText("说明文字\n")
+        assert view.has_unsaved_changes()
+        panel.set_style_guide(panel.guide())  # 保存成功后页面走的就是这一步
+        assert not view.has_unsaved_changes()
+
+        asked = _mock_confirm(monkeypatch, [])
+        view.select(pid_b)
+        assert not asked
+        assert view.selected_key() == pid_b
+    finally:
+        view.close()
+        view.deleteLater()
+        app.processEvents()
