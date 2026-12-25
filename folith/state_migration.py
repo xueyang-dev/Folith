@@ -117,6 +117,8 @@ def _default_new_fields() -> Dict[str, Any]:
         "exclusion_seq": 0,
         # 导入范围报告：本次提取到了什么、哪些内容没有进入翻译。
         "extraction_report": {},
+        # 表格/键值任务状态（非表格任务保持 None）。
+        "tabular": None,
         # Stage-level timing is an audit artifact, never a workflow gate.
         "performance": {},
         "delivery_approved_by_human": False,

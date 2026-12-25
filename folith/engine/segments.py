@@ -492,6 +492,11 @@ def _splice_positional_columns(state, at, remove_n, insert=None, *,
 
     ``output_segment_count`` tracks ``len(paras)`` afterwards.
     """
+    from folith.tabular.pipeline import is_tabular_state
+    if is_tabular_state(state):
+        raise ValueError(
+            "表格/键值任务不允许拆分、合并、插入、删除、排除或改写原文段落结构，以免破坏单元格编号对应关系。"
+        )
     insert = insert or {}
     for column in _POSITIONAL_LIST_COLUMNS:
         values = state.get(column)
@@ -902,6 +907,9 @@ def _auto_exclude_non_translatable_segments(job_id, state):
         # shift here would misalign persisted findings, review evidence and
         # delivery assets.  Exclusion is only decided while the list is built.
         return []
+    from folith.tabular.pipeline import is_tabular_state
+    if is_tabular_state(state):
+        return []
     indexes, outcomes = _non_translatable_exclusions(state)
     if not indexes:
         return []
@@ -1253,6 +1261,9 @@ def exclude_translation_scope(job_id, keys, *, actor="user"):
     state = _c.load_job_state(job_id)
     if state is None:
         raise ValueError(f"找不到任务 {job_id}")
+    from folith.tabular.pipeline import is_tabular_state
+    if is_tabular_state(state):
+        raise ValueError("表格/键值任务不支持范围排除或译前范围排除。")
 
     runtime = _c.get_job_runtime_status(job_id, state)
     if str(runtime.get("status") or "") in _c.RUNTIME_ACTIVE_STATUSES:
@@ -1566,6 +1577,9 @@ def _plan_scope_exclusion(state, job_id, wanted, nodes, *, actor, outline=None):
     排除账本描述的是"已从工作列表移出的翻译单元"，而这里还没有翻译单元。
     ``excluded_id`` 与账本共用同一个序号源，落账时沿用，绝不重号。
     """
+    from folith.tabular.pipeline import is_tabular_state
+    if is_tabular_state(state):
+        raise ValueError("表格/键值任务不支持译前范围排除。")
     outline = outline if outline is not None else state.get("source_outline")
     outline = outline if isinstance(outline, dict) else {}
     paragraphs = [str(item or "") for item in outline.get("paragraphs") or []]
@@ -1749,6 +1763,9 @@ def apply_scope_exclusion_plan(job_id, state):
         state.pop(SCOPE_PLAN_KEY, None)
         state.pop("source_outline", None)
         return {"applied": [], "unapplied": []}
+    from folith.tabular.pipeline import is_tabular_state
+    if is_tabular_state(state):
+        raise ValueError("表格/键值任务不支持译前范围排除。")
     if state.get("pairs"):
         # 位置契约已存在：事后静默位移会打乱已持久化的发现与审校引用，
         # 计划保持未应用并如实上报。
@@ -2053,6 +2070,11 @@ def mutate_translation_segments(
     state = _c.load_job_state(job_id)
     if state is None:
         raise ValueError(f"找不到任务 {job_id}")
+    from folith.tabular.pipeline import is_tabular_state
+    if is_tabular_state(state):
+        raise ValueError(
+            "表格/键值任务不允许拆分、合并、插入、删除、排除或改写原文段落结构，以免破坏单元格编号对应关系。"
+        )
 
     runtime = _c.get_job_runtime_status(job_id, state)
     runtime_status = str(runtime.get("status") or "")

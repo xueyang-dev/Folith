@@ -157,6 +157,9 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
         report["txt_preserve_indent"] = True
     if (facts or {}).get("docx_preserve_line_breaks"):
         report["docx_preserve_line_breaks"] = True
+    if (facts or {}).get("tabular_atomic_units"):
+        from folith.tabular.pipeline import attach_report_facts
+        attach_report_facts(report, facts)
     return report
 
 
@@ -335,6 +338,9 @@ def normalise_source_paragraph(item, *, state=None) -> str:
     """Normalise one source paragraph, preserving TXT/DOCX line breaks & indent on new tasks."""
     text = str(item or "")
     if isinstance(state, dict):
+        from folith.tabular.pipeline import is_tabular_state
+        if is_tabular_state(state):
+            return text
         report = state.get("extraction_report")
         has_report = isinstance(report, dict) and bool(report)
         filename = str(state.get("filename") or "").lower()
@@ -354,6 +360,10 @@ def segment_source_paragraphs(paragraphs, *, state=None, mode=None,
     ``source_paragraphs`` is kept by the caller for audit/export.  The return
     value is the translation-facing sequence plus a compact paragraph mapping.
     """
+    if isinstance(state, dict):
+        from folith.tabular.pipeline import is_tabular_state, tabular_atomic_segmentation
+        if is_tabular_state(state):
+            return tabular_atomic_segmentation(paragraphs)
     resolved_mode = _source_segmentation_mode(state, mode)
     language = source_lang
     preserve_indexes: set[int] = set()

@@ -817,6 +817,8 @@ def migrate_legacy_state(state: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[st
     """
     if not isinstance(state, dict):
         return state, {"status": "skipped", "reason": "invalid_state"}
+    if isinstance(state.get("tabular"), dict):
+        return state, {"status": "skipped", "reason": "tabular_atomic"}
     segmentation = state.get("segmentation")
     if not isinstance(segmentation, dict):
         return state, {"status": "skipped", "reason": "no_segmentation_metadata"}

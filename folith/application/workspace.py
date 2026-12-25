@@ -6174,6 +6174,9 @@ def prepare_source_update(job_id: str, path: str) -> dict:
     
 
     state = load_state(job_id)
+    from folith.tabular.pipeline import is_tabular_state
+    if is_tabular_state(state):
+        raise AdapterError("表格/键值任务不支持原文更新。")
     if core.load_translation_drafts(job_id):
         raise AdapterError("任务有未提交的草稿，请先保存或放弃所有草稿。")
     if not state.get("p2_done") or not state.get("pairs"):

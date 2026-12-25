@@ -540,6 +540,11 @@ def _load_job_state(job_id, output_dir, force_reload):
         # agree; W-74/C-113 gate flake: stale_at differed by one second).
         _translation_evidence.reconcile_runtime_review_truth(
             state, stale_at=_read_stamp_iso(signature))
+        if isinstance(state.get("tabular"), dict):
+            from folith.tabular.pipeline import annotate_loaded_state_integrity
+            src_path = p.parent / "source.bin"
+            src_bytes = read_shared_bytes(src_path) if src_path.exists() else None
+            annotate_loaded_state_integrity(state, file_bytes=src_bytes)
         if state.get("delivery_status") == "final":
             # Keep historical snapshot hashes over the full logical state.
             full = cold_state.project(p.parent, state, include_layout=True)

@@ -2176,7 +2176,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                                             ocr_psm=None, ocr_mode=None, ocr_backend=None,
                                             ocr_paddle_model=None, ocr_online_config=None,
                                             source_language=None,
-                                            understanding_provider=None, spatial_engine=None):
+                                            understanding_provider=None, spatial_engine=None, tabular_mapping=None):
     """Extract paragraphs together with an import-scope report.
 
     Returns ``(paragraphs, warnings, report)``.  The report is what makes the
@@ -2419,6 +2419,9 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
             from folith.text_import import extract_text_source
             paragraphs, unsupported, facts = extract_text_source(filename, file_bytes)
             paragraphs = [clean_xml_chars(item) for item in paragraphs]
+        elif name.endswith((".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx")):
+            from folith.tabular.pipeline import extract_tabular_source
+            paragraphs, unsupported, facts = extract_tabular_source(filename, file_bytes, mapping=tabular_mapping)
         else:
             warnings.append("不支持的文档格式，无法自动画像")
     except Exception as exc:  # noqa: BLE001
@@ -14360,7 +14363,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
                     ocr_backend=effective_ocr_backend,
                     ocr_paddle_model=effective_paddle_model,
                     ocr_online_config=effective_online_config,
-                    source_language=effective_source_language)
+                    source_language=effective_source_language,
+                    tabular_mapping=(state.get("tabular") or {}).get("mapping"))
 
             raw_paragraphs = list(paragraphs)
             # Persist the extraction boundary before remote cleanup starts.  If the
@@ -14369,6 +14373,9 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             # source audit trail.
             state["source_paras"] = raw_paragraphs
             state["extraction_report"] = extraction_report
+            if extraction_report.get("tabular_atomic_units"):
+                from folith.tabular.pipeline import apply_extraction_to_state
+                apply_extraction_to_state(state, extraction_report, save_cb=lambda: save_job_state(job_id, state))
             save_job_state(job_id, state)
         cleanup_meta = {
             "status": "skipped",
