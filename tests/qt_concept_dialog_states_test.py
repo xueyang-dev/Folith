@@ -796,6 +796,9 @@ def test_badge_aligns_with_first_target_line_in_both_states_and_does_not_jump(ap
     dialog.apply_analysis_result(_short_split_result())
     app.processEvents()
     app.processEvents()
+    dialog.analyze_button.setFocus()
+    app.processEvents()
+    app.processEvents()
     rows = dialog.split_editor.rows
     for row in rows:
         assert row.property('active') != 'true'
@@ -1019,3 +1022,258 @@ def test_sense_and_rationale_text_align_with_headers_in_both_states(app):
         assert abs(left - before[label]) <= 1.0
     dialog._allow_close = True
     dialog.close()
+
+
+def _multi_card_job(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, 'OUTPUT_DIR', tmp_path)
+    monkeypatch.setenv('FOLITH_OUTPUT_DIR', str(tmp_path))
+    registry = EntityRegistry()
+    pairs = [
+        {'source': 'Alpha spoke.', 'target': '甲说了。', 'target_provenance': 'generated'},
+        {'source': 'Alpha ran.', 'target': '乙跑了。', 'target_provenance': 'generated'},
+        {'source': 'Beta spoke.', 'target': '丙说了。', 'target_provenance': 'generated'},
+        {'source': 'Beta ran.', 'target': '丁跑了。', 'target_provenance': 'generated'},
+    ]
+    for index, (concept, target) in enumerate((
+            ('Alpha', '甲'), ('Alpha', '乙'), ('Beta', '丙'), ('Beta', '丁'))):
+        registry.observe(concept, target, segment_id=index)
+    state = core.new_job_state('multi.txt')
+    state.update(p1_done=True, p2_done=True, pairs=pairs,
+                 paras=[pair['source'] for pair in pairs],
+                 entity_registry=registry.to_list())
+    core.assign_missing_segment_uids(state, job_id='multi-cards')
+    core.save_job_state('multi-cards', state)
+    return 'multi-cards'
+
+
+def test_open_and_save_compute_only_one_card_detail(tmp_path, monkeypatch):
+    from folith.application import workspace
+
+    job = _multi_card_job(tmp_path, monkeypatch)
+    original = data._card_detail
+    calls = []
+
+    def counting(state, card):
+        calls.append(str(card.get('card_id') or ''))
+        return original(state, card)
+
+    monkeypatch.setattr(data, '_card_detail', counting)
+    view = data.dialog_view(job)
+    assert len(view['cards']) >= 2
+    assert len(calls) == 1
+    assert sum(1 for detail in view['details'] if detail) == 1
+    assert view['detail_card_id'] == view['cards'][0]['card_id']
+    dialog = ConceptDecisionDialog(view)
+    assert len(calls) == 1
+    dialog._allow_close = True
+    dialog.close()
+
+    monkeypatch.setattr(workspace, 'save_concept_decision',
+                        lambda *args, **kwargs: None)
+    saved = data.save_decision(job, view['cards'][1], {})
+    assert len(calls) == 2
+    assert saved['detail_card_id'] == view['cards'][1]['card_id']
+    assert sum(1 for detail in saved['details'] if detail) == 1
+    assert calls[-1] == view['cards'][1]['card_id']
+    detail = data.card_detail(job, view['cards'][1]['card_id'])
+    assert len(calls) == 3
+    assert detail['card_id'] == view['cards'][1]['card_id']
+
+
+def _three_card_view():
+    base = _short_post_view()
+    cards = []
+    details = []
+    for index in range(3):
+        card = copy.deepcopy(base['cards'][0])
+        card['card_id'] = f'concept-multi-{index}'
+        detail = copy.deepcopy(base['details'][0])
+        detail['card_id'] = card['card_id']
+        cards.append(card)
+        details.append(detail)
+    return {
+        'cards': cards,
+        'details': [details[0], None, None],
+        'detail_card_id': cards[0]['card_id'],
+        'running': False, 'delivered': False,
+    }, details
+
+
+def test_flipping_cards_loads_detail_in_background_caches_and_drops_late(app):
+    view, details = _three_card_view()
+    dialog = ConceptDecisionDialog(view)
+    requests = []
+    dialog.detailRequested.connect(
+        lambda card_id, token: requests.append((card_id, token)))
+    dialog.show()
+    app.processEvents()
+    app.processEvents()
+    assert dialog._card_id() == 'concept-multi-0'
+    assert dialog.detail()['card_id'] == 'concept-multi-0'
+    assert requests == []
+
+    def loading_labels():
+        return [label for label in dialog.findChildren(QLabel)
+                if label.objectName() == 'conceptLoadingHint'
+                and label.isVisibleTo(dialog)]
+
+    dialog.next_button.click()
+    app.processEvents()
+    app.processEvents()
+    assert dialog._card_id() == 'concept-multi-1'
+    assert not dialog._busy
+    assert len(requests) == 1 and requests[-1][0] == 'concept-multi-1'
+    assert not dialog.detail()
+    assert loading_labels() and loading_labels()[0].text() == '正在读取…'
+
+    # Move on before card 1's detail arrives; its late result must be dropped.
+    dialog.next_button.click()
+    app.processEvents()
+    app.processEvents()
+    assert dialog._card_id() == 'concept-multi-2'
+    assert len(requests) == 2 and requests[-1][0] == 'concept-multi-2'
+    first_id, first_token = requests[0]
+    dialog.receive_card_detail(copy.deepcopy(details[1]), first_id, first_token)
+    app.processEvents()
+    assert dialog._card_id() == 'concept-multi-2'
+    assert not dialog.detail()
+    assert loading_labels()
+    second_id, second_token = requests[1]
+    dialog.receive_card_detail(copy.deepcopy(details[2]), second_id, second_token + 99)
+    assert not dialog.detail()
+    dialog.receive_card_detail(copy.deepcopy(details[2]), second_id, second_token)
+    app.processEvents()
+    assert dialog.detail()['card_id'] == 'concept-multi-2'
+    assert not loading_labels()
+
+    # Going back fetches the dropped card again, then cached cards reuse data.
+    dialog.prev_button.click()
+    app.processEvents()
+    app.processEvents()
+    assert len(requests) == 3 and requests[-1][0] == 'concept-multi-1'
+    third_id, third_token = requests[-1]
+    dialog.receive_card_detail(copy.deepcopy(details[1]), third_id, third_token)
+    app.processEvents()
+    assert dialog.detail()['card_id'] == 'concept-multi-1'
+    dialog.prev_button.click()
+    app.processEvents()
+    app.processEvents()
+    assert len(requests) == 3
+    assert dialog.detail()['card_id'] == 'concept-multi-0'
+    dialog.next_button.click()
+    app.processEvents()
+    app.processEvents()
+    assert len(requests) == 3
+    assert dialog.detail()['card_id'] == 'concept-multi-1'
+    dialog._allow_close = True
+    dialog.close()
+
+
+def _arabic_row_view():
+    card = {
+        'card_id': 'concept-rtl-height', 'members': ['post'],
+        'member_keys': ['post'],
+        'options': [
+            {'target': 'بريد', 'count': 14, 'segment_indexes': [0],
+             'evidence': [{'segment_index': 0, 'source': 'The morning post came.',
+                           'target': 'وصل البريد صباحًا.'}]},
+            {'target': 'منصب', 'count': 10, 'segment_indexes': [1],
+             'evidence': [{'segment_index': 1, 'source': 'The keeper left his post.',
+                           'target': 'ترك الحارس منصبه.'}]},
+        ],
+        'affected_segments': [0, 1],
+        'decision': {
+            'contextual_variants': [
+                {'target': 'بريد', 'context_cues': ['morning', 'letters'],
+                 'sense_label': '信件', 'rationale': '', 'evidence_segments': [0]},
+                {'target': 'منصب', 'context_cues': ['keeper'],
+                 'sense_label': '职守', 'rationale': '', 'evidence_segments': [1]},
+            ],
+            'rejected_alternatives': [], 'keep_variants': True,
+            'preferred_target': '', 'exceptions': [], 'note': '',
+            'status': 'confirmed',
+        },
+    }
+    detail = {
+        'card_id': card['card_id'],
+        'kind': 'contextual', 'contextual': True, 'unified': False,
+        'examples': [
+            {'segment_index': 0, 'source': 'The morning post came.',
+             'target': 'وصل البريد صباحًا.', 'status': 'conforms',
+             'status_label': '符合', 'reason_code': '', 'variant': 'بريد',
+             'matched_targets': ['بريد'], 'unregistered': False,
+             'cues': ['morning'], 'blocked_reason': '', 'selectable': False,
+             'protected': []},
+        ],
+        'summary': {'segment_count': 2, 'variant_count': 2,
+                    'counts': {'conforms': 1, 'conflicts': 0, 'unclear': 0}},
+        'analysis_examples': 2,
+    }
+    return {'cards': [card], 'details': [detail],
+            'detail_card_id': card['card_id'], 'running': False,
+            'delivered': False}
+
+
+def test_rtl_row_height_returns_to_content_height_after_editing(app):
+    dialog = ConceptDecisionDialog(_arabic_row_view())
+    dialog.resize(1080, 760)
+    dialog.show()
+    app.processEvents()
+    app.processEvents()
+    dialog.analyze_button.setFocus()
+    app.processEvents()
+    app.processEvents()
+    rows = dialog.split_editor.rows
+    baseline = rows[0].height()
+    assert baseline == rows[1].height()
+    assert baseline == rows[0].sizeHint().height()
+
+    rows[0].target.setFocus()
+    app.processEvents()
+    app.processEvents()
+    assert rows[0].property('active') == 'true'
+    assert rows[0].height() >= baseline
+    dialog.analyze_button.setFocus()
+    app.processEvents()
+    app.processEvents()
+    assert rows[0].property('active') != 'true'
+    assert rows[0].height() == baseline
+    assert rows[0].height() == rows[1].height()
+    dialog._allow_close = True
+    dialog.close()
+
+
+def test_analysis_focus_lands_on_first_target_or_returns_to_analyze(app, analysis_job):
+    dialog = ConceptDecisionDialog(data.dialog_view(analysis_job))
+    dialog.show()
+    app.processEvents()
+    app.processEvents()
+    dialog.analyze_button.setFocus()
+    app.processEvents()
+    dialog.analyze_button.click()
+    app.processEvents()
+    assert dialog._analyzing
+    assert not dialog.analyze_button.isEnabled()
+    assert QApplication.focusWidget() is not dialog.more_button
+    dialog.apply_analysis_result(_analysis_split_result())
+    app.processEvents()
+    assert QApplication.focusWidget() is dialog.split_editor.rows[0].target
+    dialog._allow_close = True
+    dialog.close()
+
+    failed = ConceptDecisionDialog(data.dialog_view(analysis_job))
+    failed.show()
+    app.processEvents()
+    app.processEvents()
+    failed.analyze_button.setFocus()
+    app.processEvents()
+    failed.analyze_button.click()
+    app.processEvents()
+    failed.apply_analysis_result({
+        'ok': False, 'error': '连接超时', 'variants': [], 'calls': 1,
+        'usage': {'calls': 1, 'total_tokens': 1310}})
+    app.processEvents()
+    assert QApplication.focusWidget() is failed.analyze_button
+    assert QApplication.focusWidget() is not failed.more_button
+    failed._allow_close = True
+    failed.close()

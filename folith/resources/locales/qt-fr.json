@@ -2614,6 +2614,7 @@
   "正在识别第 {v0}/{v1} 页": "Reconnaissance de la page {v0}/{v1} en cours",
   "正在询问…": "Demande en cours…",
   "正在请求解读…": "Demande d'explication…",
+  "正在读取…": "Chargement…",
   "正在读取一致性回修建议…": "Chargement des suggestions de réparation de cohérence…",
   "正在读取任务数据…": "Chargement des données de la tâche…",
   "正在读取全书设定集…": "Lecture de la Bible du livre…",

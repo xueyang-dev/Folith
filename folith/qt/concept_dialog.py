@@ -130,6 +130,7 @@ QLineEdit#conceptOtherTarget, QLineEdit#conceptNote {{
     color: {t['text-primary']}; font-size: 13px;
 }}
 QLabel#conceptHint {{ font-size: 12px; color: {t['text-secondary']}; }}
+QLabel#conceptLoadingHint {{ font-size: 13px; color: {t['text-secondary']}; }}
 QLabel#conceptStatusLine {{ font-size: 12px; color: {t['text-secondary']}; }}
 QFrame#conceptCountBar {{ background: {t['bg-surface-sunken']}; border-radius: 8px; border: none; }}
 QPushButton#conceptCountChip, QLabel#conceptCountChip {{
@@ -522,6 +523,7 @@ class ConceptDecisionDialog(QDialog):
     splitRequested = Signal(dict, str, str)
     refreshRequested = Signal()
     analyzeRequested = Signal(dict)
+    detailRequested = Signal(str, int)
     MAX_ROWS = 500
 
     def __init__(self, view, parent=None, *, job_id: str = "",
@@ -545,6 +547,11 @@ class ConceptDecisionDialog(QDialog):
         self._snapshot = None
         self._cards = []
         self._details = []
+        self._detail_cache: dict[str, dict] = {}
+        self._detail_pending: set[str] = set()
+        self._detail_tokens: dict[str, int] = {}
+        self._detail_token_seq = 0
+        self._detail_errors: dict[str, str] = {}
         self._index = 0
         self._running = False
         self._delivered = False
@@ -851,8 +858,40 @@ class ConceptDecisionDialog(QDialog):
 
     def detail(self) -> dict:
         if 0 <= self._index < len(self._details):
-            return self._details[self._index]
+            value = self._details[self._index]
+            if isinstance(value, dict):
+                return value
         return {}
+
+    def _card_id(self) -> str:
+        return str(self.card().get("card_id") or "")
+
+    @staticmethod
+    def _kind_from_card(card: dict) -> str:
+        decision = card.get("decision") or {}
+        contextual = bool(decision.get("contextual_variants"))
+        preferred = str(decision.get("preferred_target") or "").strip()
+        unified = bool(preferred) and not decision.get("keep_variants") and not contextual
+        return ("contextual" if contextual else "unified" if unified
+                else "keep" if decision.get("keep_variants") else "none")
+
+    @staticmethod
+    def _fallback_summary(card: dict) -> dict:
+        options = card.get("options") or []
+        indexes = {
+            index for option in options if isinstance(option, dict)
+            for index in option.get("segment_indexes") or []
+            if isinstance(index, int) and not isinstance(index, bool)
+        }
+        affected = card.get("affected_segments") or []
+        if not indexes and isinstance(affected, list):
+            indexes = {index for index in affected
+                       if isinstance(index, int) and not isinstance(index, bool)}
+        return {
+            "segment_count": len(indexes),
+            "variant_count": len(options),
+            "counts": {"conforms": 0, "conflicts": 0, "unclear": 0},
+        }
 
     @staticmethod
     def _fallback_detail(card: dict) -> dict:
@@ -875,6 +914,7 @@ class ConceptDecisionDialog(QDialog):
                         "protected": [],
                     })
         return {
+            "card_id": str(card.get("card_id") or ""),
             "kind": ("contextual" if contextual else "unified" if unified
                      else "keep" if decision.get("keep_variants") else "none"),
             "contextual": contextual, "unified": unified,
@@ -892,12 +932,33 @@ class ConceptDecisionDialog(QDialog):
         if "view" in view and isinstance(view.get("view"), dict):
             view = view["view"]
         wanted = self.card().get("card_id")
-        self._cards = list(view.get("cards") or [])
+        cards = list(view.get("cards") or [])
+        self._cards = cards
         details = view.get("details")
-        if isinstance(details, list) and len(details) == len(self._cards):
-            self._details = list(details)
+        new_ids = [str(card.get("card_id") or "") for card in cards]
+        cache = {card_id: detail for card_id, detail in self._detail_cache.items()
+                 if card_id in new_ids and isinstance(detail, dict)}
+        if isinstance(details, list) and len(details) == len(cards):
+            merged = []
+            for index, card in enumerate(cards):
+                card_id = new_ids[index]
+                detail = details[index]
+                if isinstance(detail, dict):
+                    cache[card_id] = detail
+                    merged.append(detail)
+                elif card_id in cache:
+                    merged.append(cache[card_id])
+                else:
+                    merged.append(None)
+            self._details = merged
         else:
-            self._details = [self._fallback_detail(card) for card in self._cards]
+            self._details = [self._fallback_detail(card) for card in cards]
+            cache = {str(card.get("card_id") or ""): detail
+                     for card, detail in zip(cards, self._details)}
+        self._detail_cache = cache
+        self._detail_pending.clear()
+        self._detail_tokens.clear()
+        self._detail_errors.clear()
         self._running = bool(view.get("running", False))
         self._delivered = bool(view.get("delivered", False))
         self._snapshot = None
@@ -934,7 +995,7 @@ class ConceptDecisionDialog(QDialog):
             card = self.card()
             detail = self.detail()
             decision = card.get("decision") or {}
-            kind = str(detail.get("kind") or "")
+            kind = str(detail.get("kind") or self._kind_from_card(card))
             self._mode = "unify" if kind == "unified" else "split"
             self.mode_switch.set_value(self._mode)
             self.editor_stack.setCurrentIndex(0 if self._mode == "split" else 1)
@@ -961,6 +1022,68 @@ class ConceptDecisionDialog(QDialog):
         finally:
             self._loading = False
         self._sync()
+        card_id = self._card_id()
+        if card_id and not self.detail():
+            QTimer.singleShot(0, lambda value=card_id: self._ensure_detail(value))
+
+    def _ensure_detail(self, card_id: str) -> None:
+        if not Shiboken.isValid(self):
+            return
+        card_id = str(card_id or "")
+        if not card_id or card_id not in {
+                str(card.get("card_id") or "") for card in self._cards}:
+            return
+        index = next((i for i, card in enumerate(self._cards)
+                      if str(card.get("card_id") or "") == card_id), None)
+        if index is None or isinstance(self._details[index], dict):
+            return
+        if card_id in self._detail_pending:
+            return
+        self._detail_token_seq += 1
+        token = self._detail_token_seq
+        self._detail_pending.add(card_id)
+        self._detail_tokens[card_id] = token
+        self.detailRequested.emit(card_id, token)
+
+    def receive_card_detail(self, result, card_id: str | None = None,
+                            token: int | None = None) -> None:
+        if not Shiboken.isValid(self):
+            return
+        if card_id is None and isinstance(result, dict):
+            card_id = result.get("card_id")
+        card_id = str(card_id or "")
+        if token is None:
+            if card_id != self._card_id() or card_id not in self._detail_tokens:
+                return
+            token = self._detail_tokens.get(card_id)
+        if self._detail_tokens.get(card_id) != token:
+            return
+        self._detail_pending.discard(card_id)
+        self._detail_tokens.pop(card_id, None)
+        if not isinstance(result, dict) or result.get("error"):
+            error = (str(result.get("error") or "")
+                     if isinstance(result, dict) else "")
+            self._detail_errors[card_id] = error
+            if self._card_id() == card_id:
+                self._update_main_examples()
+                if error:
+                    self.show_error(error)
+            return
+        if str(result.get("card_id") or card_id) != card_id:
+            return
+        if self._card_id() != card_id:
+            return
+        index = next((i for i, card in enumerate(self._cards)
+                      if str(card.get("card_id") or "") == card_id), None)
+        if index is None:
+            return
+        self._detail_errors.pop(card_id, None)
+        self._detail_cache[card_id] = result
+        self._details[index] = result
+        self._update_header()
+        self._update_main_examples()
+        self._update_example_counts()
+        self._sync()
 
     def _update_header(self) -> None:
         card = self.card()
@@ -969,7 +1092,8 @@ class ConceptDecisionDialog(QDialog):
         members = [str(item) for item in card.get("members") or [] if str(item)]
         self.title_label.setText(members[0] if len(members) == 1 else " / ".join(members))
         detail = self.detail()
-        summary = detail.get("summary") or {}
+        summary = (detail.get("summary") if detail
+                   else self._fallback_summary(card)) or {}
         total = int(summary.get("segment_count") or 0)
         variants = int(summary.get("variant_count") or 0)
         if self.stack.currentWidget() is self.examples_page:
@@ -1118,6 +1242,15 @@ class ConceptDecisionDialog(QDialog):
     def _update_main_examples(self) -> None:
         self._clear_layout(self.preview_rows_layout)
         detail = self.detail()
+        if not detail:
+            self.examples_box.setVisible(True)
+            self.main_counts.setVisible(False)
+            loading = QLabel(self._detail_errors.get(
+                self._card_id(), i18n.tr("正在读取…")), self.preview_rows)
+            loading.setObjectName("conceptLoadingHint")
+            loading.setWordWrap(True)
+            self.preview_rows_layout.addWidget(loading)
+            return
         rows = list(detail.get("examples") or [])
         if not rows:
             self.examples_box.setVisible(False)
@@ -1135,6 +1268,9 @@ class ConceptDecisionDialog(QDialog):
 
     def _update_example_counts(self, current_key: str = "all") -> None:
         detail = self.detail()
+        if not detail:
+            self.main_counts.setVisible(False)
+            return
         summary = detail.get("summary") or {}
         counts = summary.get("counts") or {}
         total = int((counts.get("conforms") or 0) + (counts.get("conflicts") or 0)
@@ -1303,7 +1439,8 @@ class ConceptDecisionDialog(QDialog):
                                   and not self._running))
         self.save.setText(i18n.tr("保存统一译名") if self._mode == "unify"
                           else i18n.tr("保存分译"))
-        detail_kind = str(self.detail().get("kind") or "")
+        detail_kind = str(self.detail().get("kind")
+                          or self._kind_from_card(self.card()))
         self.preview.setEnabled(bool(editable and not self._dirty
                                      and detail_kind in ("contextual", "unified")))
         self.cancel_button.setEnabled(not self._busy)
@@ -1474,14 +1611,37 @@ class ConceptDecisionDialog(QDialog):
     def _analyze_clicked(self) -> None:
         if self._busy or self._analyzing or not self.card():
             return
+        had_focus = self.analyze_button.hasFocus()
         self._analyzing = True
         self._analysis_state = "busy"
         self._analysis_error = ""
         self._analysis_usage = (0, 0)
         self._analysis_card_id = str(self.card().get("card_id") or "")
         self.status.setVisible(False)
+        if had_focus:
+            if (self._mode == "split" and self.split_editor.rows
+                    and self.split_editor.rows[0].target.isVisibleTo(self)):
+                self.split_editor.rows[0].target.setFocus(Qt.FocusReason.OtherFocusReason)
+            else:
+                self.mode_switch.setFocus(Qt.FocusReason.OtherFocusReason)
         self._sync()
         self.analyzeRequested.emit(self.card())
+
+    def _focus_for_analysis(self, has_suggestion: bool) -> None:
+        QTimer.singleShot(
+            0, lambda value=has_suggestion: self._apply_analysis_focus(value))
+
+    def _apply_analysis_focus(self, has_suggestion: bool) -> None:
+        if not Shiboken.isValid(self) or not self.isVisible():
+            return
+        target = None
+        if (has_suggestion and self._mode == "split"
+                and self.split_editor.rows):
+            target = self.split_editor.rows[0].target
+        if target is None or not target.isVisibleTo(self) or not target.isEnabled():
+            target = self.analyze_button
+        if target is not None and target.isVisibleTo(self) and target.isEnabled():
+            target.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _capture_pre_suggestion(self) -> dict:
         return {
@@ -1512,6 +1672,7 @@ class ConceptDecisionDialog(QDialog):
                                     else "failed")
             self._analysis_error = error
             self._sync()
+            self._focus_for_analysis(False)
             return
         self._pre_suggestion = self._capture_pre_suggestion()
         recommendation = str(result.get("recommendation") or "split")
@@ -1543,6 +1704,7 @@ class ConceptDecisionDialog(QDialog):
         self._dirty = True
         self._snapshot = None
         self._sync()
+        self._focus_for_analysis(True)
 
     def _set_mode(self, mode: str) -> None:
         self._mode = "unify" if mode == "unify" else "split"
@@ -1588,6 +1750,7 @@ class ConceptDecisionDialog(QDialog):
                                 else "failed")
         self._analysis_error = message
         self._sync()
+        self._focus_for_analysis(False)
 
     # ---------------------------------------------------------------- header
     def _navigate(self, delta: int) -> None:
@@ -1790,8 +1953,39 @@ def open_concept_workflow(window):
             _backend.save_decision, card, fields,
             done=lambda d, result: d._save_finished(result),
             failure=lambda d, error: d.save_failed(error)))
-        dialog.refreshRequested.connect(lambda: run(
-            _backend.dialog_view, done=lambda d, result: d.set_view(result)))
+
+        def refresh():
+            current = live()
+            if current is None:
+                return
+            run(_backend.dialog_view, current._card_id(),
+                done=lambda d, result: d.set_view(result))
+
+        dialog.refreshRequested.connect(refresh)
+
+        def load_detail(card_id, token):
+            current = live()
+            if current is None:
+                return
+
+            def success(result):
+                target = live()
+                if target is None:
+                    return
+                target.receive_card_detail(result, card_id, token)
+
+            def failed(error, _detail):
+                target = live()
+                if target is None:
+                    return
+                target.receive_card_detail(
+                    {"card_id": card_id, "error": error}, card_id, token)
+
+            window.runner.submit(_backend.card_detail, job_id, card_id,
+                                 on_done=success, on_error=failed,
+                                 label="concept-detail")
+
+        dialog.detailRequested.connect(load_detail)
         dialog.previewRequested.connect(lambda card: run(
             _backend.preview_revision, card,
             done=lambda d, result: d.set_preview(result),

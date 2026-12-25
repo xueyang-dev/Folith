@@ -16,7 +16,7 @@ from folith import segment_locks, terminology
 from folith import translation_candidates as candidates
 
 __all__ = [
-    "dialog_view", "analyze_card", "save_decision", "preview_revision",
+    "dialog_view", "card_detail", "analyze_card", "save_decision", "preview_revision",
     "apply_revision", "split_concept",
 ]
 
@@ -191,6 +191,7 @@ def _card_detail(state: Mapping[str, Any], card: Mapping[str, Any]) -> Dict[str,
     }
     segment_count = len(rows) if rows else len(option_indexes)
     return {
+        "card_id": _text(card.get("card_id")),
         "kind": kind,
         "contextual": contextual,
         "unified": unified,
@@ -204,18 +205,50 @@ def _card_detail(state: Mapping[str, Any], card: Mapping[str, Any]) -> Dict[str,
     }
 
 
-def dialog_view(job_id: Any) -> Dict[str, Any]:
-    """Read everything the dialog shows in one background call (read-only)."""
+def _detail_for_card(state: Mapping[str, Any], cards: Sequence[Mapping[str, Any]],
+                     card_id: Any) -> tuple[str, Dict[str, Any] | None]:
+    if not cards:
+        return "", None
+    wanted = _text(card_id)
+    index = next((i for i, card in enumerate(cards)
+                  if wanted and _text(card.get("card_id")) == wanted), 0)
+    card = cards[index]
+    return _text(card.get("card_id")), _card_detail(state, card)
+
+
+def dialog_view(job_id: Any, detail_card_id: Any = None) -> Dict[str, Any]:
+    """Read the cards and only the requested card's per-segment detail."""
     state = _state(job_id)
     cards = cc.build_concept_cards(
         state.get("entity_registry") or [], state.get("pairs") or [],
         state.get("concept_decisions"))
+    chosen_id, detail = _detail_for_card(state, cards, detail_card_id)
+    details: List[Dict[str, Any] | None] = [None] * len(cards)
+    if detail is not None:
+        index = next((i for i, card in enumerate(cards)
+                      if _text(card.get("card_id")) == chosen_id), 0)
+        details[index] = detail
     return {
         "cards": cards,
-        "details": [_card_detail(state, card) for card in cards],
+        "details": details,
+        "detail_card_id": chosen_id,
         "running": _running(job_id),
         "delivered": _delivered(job_id, state),
     }
+
+
+def card_detail(job_id: Any, card_id: Any) -> Dict[str, Any]:
+    """Compute and return one card's per-segment detail in the background."""
+    state = _state(job_id)
+    cards = cc.build_concept_cards(
+        state.get("entity_registry") or [], state.get("pairs") or [],
+        state.get("concept_decisions"))
+    wanted = _text(card_id)
+    card = next((item for item in cards
+                 if _text(item.get("card_id")) == wanted), None)
+    if card is None:
+        raise ValueError("概念或译文已变化，请重新打开概念决策。")
+    return _card_detail(state, card)
 
 
 def analyze_card(job_id: Any, card: Mapping[str, Any], config: Any = None) -> Dict[str, Any]:
@@ -226,7 +259,7 @@ def analyze_card(job_id: Any, card: Mapping[str, Any], config: Any = None) -> Di
 def save_decision(job_id: Any, card: Mapping[str, Any], fields: Mapping[str, Any]) -> Dict[str, Any]:
     from folith.application import workspace as _workspace
     _workspace.save_concept_decision(job_id, dict(card), dict(fields))
-    return dialog_view(job_id)
+    return dialog_view(job_id, _text((card or {}).get("card_id")))
 
 
 def preview_revision(job_id: Any, card: Mapping[str, Any]) -> Dict[str, Any]:
@@ -237,13 +270,14 @@ def preview_revision(job_id: Any, card: Mapping[str, Any]) -> Dict[str, Any]:
 def apply_revision(job_id: Any, preview: Mapping[str, Any], selected: List[int]) -> Dict[str, Any]:
     from folith.application import workspace as _workspace
     result = _workspace.apply_concept_revision(job_id, dict(preview), list(selected))
-    return {**result, "view": dialog_view(job_id)}
+    card_id = _text(((preview or {}).get("card") or {}).get("card_id"))
+    return {**result, "view": dialog_view(job_id, card_id)}
 
 
 def split_concept(job_id: Any, card: Mapping[str, Any], form_a: str, form_b: str) -> Dict[str, Any]:
     from folith.application import workspace as _workspace
     _workspace.split_concept(job_id, dict(card), form_a, form_b)
-    return dialog_view(job_id)
+    return dialog_view(job_id, _text((card or {}).get("card_id")))
 
 
 def term_matches(form: str, source: str) -> bool:

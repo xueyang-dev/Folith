@@ -623,9 +623,35 @@ class VariantRow(_FocusFrame):
             field.set_editing_appearance(active)
         self.cues.set_editing(active)
         self.remove_button.setVisible(bool(active))
-        self.updateGeometry()
+        self._relayout_after_toggle()
         self._place_badge()
         QTimer.singleShot(0, self._place_badge)
+
+    def _relayout_after_toggle(self) -> None:
+        self.layout().invalidate()
+        for cell in (self.target_cell, self.cues_cell,
+                     self.sense_cell, self.rationale_cell):
+            cell.layout().invalidate()
+            cell.updateGeometry()
+        if self.cues.layout() is not None:
+            self.cues.layout().invalidate()
+        self.updateGeometry()
+        parent = self.parentWidget()
+        if parent is not None:
+            relayout = getattr(parent, "_relayout_rows", None)
+            if callable(relayout):
+                relayout()
+            elif parent.layout() is not None:
+                parent.layout().invalidate()
+                parent.layout().activate()
+            ancestor = parent.parentWidget()
+            for _ in range(3):
+                if ancestor is None:
+                    break
+                if ancestor.layout() is not None:
+                    ancestor.layout().invalidate()
+                ancestor.updateGeometry()
+                ancestor = ancestor.parentWidget()
 
     def _place_badge(self) -> None:
         if not _is_valid(self):
@@ -809,6 +835,12 @@ class VariantTable(QWidget):
 
     def _row_changed(self) -> None:
         self.changed.emit()
+
+    def _relayout_rows(self) -> None:
+        self._rows_layout.invalidate()
+        self.layout().invalidate()
+        self.updateGeometry()
+        self.layout().activate()
 
     def _refresh_remove_states(self) -> None:
         for row in self.rows:

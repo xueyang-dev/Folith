@@ -2613,6 +2613,7 @@
   "正在识别第 {v0}/{v1} 页": "Reconociendo la página {v0}/{v1}",
   "正在询问…": "Preguntando…",
   "正在请求解读…": "Solicitando una explicación…",
+  "正在读取…": "Cargando…",
   "正在读取一致性回修建议…": "Cargando sugerencias de reparación de consistencia…",
   "正在读取任务数据…": "Cargando datos de la tarea…",
   "正在读取全书设定集…": "Leyendo la Biblia del libro…",
