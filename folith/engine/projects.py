@@ -15,6 +15,7 @@ from folith import job_lock as _job_lock
 from folith import project as _project
 from folith import store_lock as _store_lock
 from folith import translation_memory as _tm_scope
+from folith.engine import tm_persistence as _tm_persistence
 from folith.engine.locks import _serialized_job_mutation
 from folith.engine.locks import _serialized_project_mutation
 from folith.engine.locks import job_state_mutation_lock
@@ -938,36 +939,42 @@ def import_project_memory(raw, *, name=None, description="", dry_run=False):
             description=description)
         saved = (_create_project_record(project) if creating
                  else save_project(project))
-
-    if imported_tm:
-        current = _c.load_tm(saved["project_id"])
-        recorded = _project.record_tm_conflicts(
-            saved, current, imported_tm,
-            imported_from=str((payload.get("project") or {}).get("name") or ""))
-        if recorded:
-            report["conflicts_recorded"] = report.get("conflicts_recorded", 0) + recorded
-            saved = save_project(saved)
-        added = conflicts = 0
-        for key, record in imported_tm.items():
-            if key in current:
-                if current[key].get("target") != record["target"]:
-                    conflicts += 1
-                continue
-            language = _tm_scope.tm_record_language(key, record)
-            if language:
-                # 语言可证明：经 tm_put 写入，保证键与记录字段都是规范形态
-                # （只靠键前缀传语言，任何一次键重写都会静默丢掉语言身份）。
-                _c.tm_put(current, _tm_scope.tm_unscope_key(key)[1],
-                       record["target"], language)
-            else:
-                # 语言不可证明：条目保留，但永不参与自动命中（fail closed）。
-                current[key] = record
-            added += 1
-        if added:
-            _c.save_tm(current, saved["project_id"])
-        report["tm_added"] = added
-        report["tm_conflicts_count"] = conflicts
+        # 译对合并和冲突登记留在同一次项目锁里（顺序固定：项目锁 → 记忆写锁），
+        # 中途别处的改动要么排在前面被读到，要么排在后面，不会被旧记录盖掉。
+        if imported_tm:
+            saved = _import_translation_memory(
+                saved, imported_tm, report,
+                imported_from=str((payload.get("project") or {}).get("name") or ""))
     return saved, report
+
+
+def _import_translation_memory(saved, imported_tm, report, *, imported_from):
+    """把导入的译对并进项目记忆（只增不改），本地不同的登记为待决冲突。
+
+    读盘、比较和写入都在记忆自己的写锁里完成；读盘失败时抛错，什么都不写。
+    """
+    entries = {}
+    for key, record in imported_tm.items():
+        language = _tm_scope.tm_record_language(key, record)
+        if language:
+            # 语言可证明：经 tm_put 写入，保证键与记录字段都是规范形态
+            # （只靠键前缀传语言，任何一次键重写都会静默丢掉语言身份）。
+            _c.tm_put(entries, _tm_scope.tm_unscope_key(key)[1],
+                      record["target"], language)
+        else:
+            # 语言不可证明：条目保留，但永不参与自动命中（fail closed）。
+            entries[key] = record
+    result = _tm_persistence.save_tm_add_only(entries, saved["project_id"])
+    report["tm_added"] = result["added"]
+    report["tm_conflicts_count"] = result["conflicts"]
+    local = {item["key"]: {"target": item["local"]}
+             for item in result["entries"] if item["action"] == "conflict"}
+    recorded = _project.record_tm_conflicts(
+        saved, local, entries, imported_from=imported_from)
+    if recorded:
+        report["conflicts_recorded"] = report.get("conflicts_recorded", 0) + recorded
+        saved = save_project(saved)
+    return saved
 
 
 def _empty_injection():
