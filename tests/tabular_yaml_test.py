@@ -198,6 +198,10 @@ def test_300_random_yaml_files_lossless_noop_and_single_edit():
         ("timestamp_iso", "2026-12-25T10:30:00Z"),
         ("leading_trailing_space", "  padded  "),
         ("embedded_newline", "line1\nline2"),
+        ("sexagesimal_time", "1:30"),
+        ("sexagesimal_hms", "12:30:00"),
+        ("yaml11_value_key", "="),
+        ("yaml11_merge_key", "<<"),
     ],
 )
 def test_plain_style_upgrades_to_double_quotes_for_every_unsafe_value(label: str, new_value: str):
@@ -343,6 +347,32 @@ def test_exclusions_duplicate_keys_multidoc_and_error_handling():
     # Unsupported encoding (GBK) -> UnsupportedEncodingError
     with pytest.raises(UnsupportedEncodingError):
         yaml_kv.read("key: 中文\n".encode("gbk"))
+
+
+def test_illegal_unquoted_colon_in_plain_values_raises_parse_error_and_time_reads_as_string():
+    # Supervisor review: unquoted plain values containing ': ' or trailing ':' are illegal YAML
+    for illegal in (
+        b"a: b: c\n",
+        b"a: foo:\n",
+        b"en:\n  msg: key: value\n",
+        b"items:\n  - a: b: c\n",
+        b"items:\n  - a: trailing:\n",
+    ):
+        with pytest.raises(ParseError):
+            yaml_kv.read(illegal)
+
+    # Reading time-like values such as 12:30 still lists them as string entries,
+    # while writing 1:30 / = / << upgrades to double quotes so PyYAML reads them back as strings.
+    src = b"en:\n  meeting: 12:30\n"
+    entries = yaml_kv.read(src)
+    assert len(entries) == 1 and entries[0].source == "12:30"
+    for target_val in ("1:30", "=", "<<"):
+        edited = yaml_kv.write(src, {"en.meeting": target_val})
+        assert f'meeting: "{target_val}"' in edited.decode("utf-8")
+        assert yaml_kv.read(edited)[0].source == target_val
+        yaml = pytest.importorskip("yaml")
+        loaded = yaml.safe_load(edited.decode("utf-8"))
+        assert loaded["en"]["meeting"] == target_val and isinstance(loaded["en"]["meeting"], str)
 
 
 def test_pyyaml_cross_check_300_random_samples():

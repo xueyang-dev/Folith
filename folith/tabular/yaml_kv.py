@@ -31,6 +31,7 @@ _BOOL_LITERALS = frozenset({
     "true", "false", "yes", "no", "on", "off", "y", "n",
 })
 _NULL_LITERALS = frozenset({"null", "~"})
+_PLAIN_RESERVED_VALUES = frozenset({"=", "<<"})
 
 _INT_RE = re.compile(
     r"^[+-]?(?:0|[1-9][0-9_]*|0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+)$"
@@ -38,6 +39,9 @@ _INT_RE = re.compile(
 _FLOAT_RE = re.compile(
     r"^[+-]?(?:(?:[0-9][0-9_]*\.[0-9_]*|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9_]+)?|"
     r"[0-9][0-9_]*[eE][+-]?[0-9_]+|\.(?:inf|Inf|INF)|\.nan|\.NaN|\.NAN)$"
+)
+_SEXAGESIMAL_RE = re.compile(
+    r"^[+-]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?$"
 )
 _DATE_RE = re.compile(
     r"^\d{4}-\d{1,2}-\d{1,2}(?:(?:[Tt]|[ \t]+)\d{1,2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[ \t]*[+-]\d{1,2}(?::\d{2})?)?)?$"
@@ -159,6 +163,8 @@ def _needs_double_quote_from_plain(val: str) -> bool:
         if code < 0x20 or code == 0x7F or ch in ("\u0085", "\u2028", "\u2029"):
             return True
     if _is_non_string_plain(val):
+        return True
+    if val in _PLAIN_RESERVED_VALUES or _SEXAGESIMAL_RE.match(val):
         return True
     return False
 
@@ -789,9 +795,13 @@ class _YamlParser:
         if ch in ("%", "@", "`", "}", "]", ","):
             raise ParseError(f"Unsupported YAML value syntax starting with {ch!r} (line {ln.lineno}).")
 
-        # Plain scalar (single line; reject ambiguous multiline plain continuations if unrecognized)
+        # Plain scalar (single line; reject ambiguous multiline plain continuations or illegal ': ')
         raw_val = ln.raw[val_col:]
         val_text, rel_end, inline_comment = _strip_plain_comment(raw_val)
+        if ": " in val_text or ":\t" in val_text or val_text.endswith(":"):
+            raise ParseError(
+                f"Illegal unquoted ':' in plain YAML scalar (line {ln.lineno}): {val_text!r}"
+            )
         if not val_text or _is_non_string_plain(val_text):
             return line_idx + 1
 
