@@ -1,5 +1,8 @@
 """#979 C1：项目里的翻译判断存储与旧版本保存后的恢复。"""
 import json
+from pathlib import Path
+
+import pytest
 
 from folith import project as projects
 from folith import project_precedents as precedents
@@ -62,3 +65,46 @@ def test_broken_backup_and_old_projects_are_harmless(tmp_path):
     assert precedents.KEY not in loaded
     projects.save_project(tmp_path, loaded)
     assert backup.read_text(encoding="utf-8") == "{broken"
+
+
+@pytest.mark.parametrize("damaged", [None, {}, "x", 3])
+def test_damaged_value_is_recovered_and_survives_a_save(tmp_path, damaged):
+    saved = _save(tmp_path, [_entry()])[precedents.KEY]
+    path = projects.project_path(tmp_path, PID)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw[precedents.KEY] = damaged
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    projects.save_project(tmp_path, projects.load_project(tmp_path, PID))
+    assert projects.load_project(tmp_path, PID)[precedents.KEY] == saved
+    assert precedents.read_backup(path.parent) == saved
+
+
+def test_damaged_value_without_backup_stays_absent(tmp_path):
+    record = projects.empty_project(PID, "Demo")
+    record[precedents.KEY] = None
+    assert precedents.KEY not in projects.save_project(tmp_path, record)
+    assert not (projects.project_dir(tmp_path, PID) / precedents.BACKUP_FILE).exists()
+
+
+def test_backup_failure_does_not_fail_the_save(tmp_path, monkeypatch, caplog):
+    first = _save(tmp_path, [_entry()])[precedents.KEY]
+    real = Path.replace
+
+    def replace(self, target):
+        if Path(target).name == precedents.BACKUP_FILE:
+            raise OSError("disk full at /secret")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    second = _save(tmp_path, [_entry("信号灯")])[precedents.KEY]
+    assert projects.load_project(tmp_path, PID)[precedents.KEY] == second
+    directory = projects.project_dir(tmp_path, PID)
+    assert precedents.read_backup(directory) == first
+    assert not list(directory.glob("*.tmp"))
+    assert "secret" not in caplog.text and "灯塔" not in caplog.text
+
+
+def test_save_without_the_key_is_recovered_from_the_backup(tmp_path):
+    saved = _save(tmp_path, [_entry()])[precedents.KEY]
+    projects.save_project(tmp_path, projects.empty_project(PID, "Demo"))
+    assert projects.load_project(tmp_path, PID)[precedents.KEY] == saved

@@ -472,7 +472,7 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     project["pending_conflicts"] = _normalize_conflicts(
         raw.get("pending_conflicts") or [])
     # 键缺失与空列表含义不同（见 project_precedents），所以有才带上。
-    if _precedents.KEY in raw:
+    if isinstance(raw.get(_precedents.KEY), list):
         project[_precedents.KEY] = _precedents.normalize_precedents(raw[_precedents.KEY])
     return project
 
