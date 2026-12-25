@@ -163,7 +163,9 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      anchor_spans: dict | None = None,
                      links: list | None = None,
                      link_starts: list | None = None,
-                     verbatim: list | None = None):
+                     verbatim: list | None = None,
+                     inline_links: list | None = None,
+                     footnote_paragraphs: set | None = None):
     """返回 ``(段落, 未纳入内容)``；传入 ``headings`` 列表时，把每个标题块
     ``{"index": 标题段落在结果里的下标, "level": 1–6}`` 追加进去（结构解析用）。
     传入 ``anchors`` 字典时，把元素 id/name 映射到其段落在结果里的下标。
@@ -208,7 +210,7 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             omitted[kind] = omitted.get(kind, 0) + 1
         element.drop_tree()
     body = next((node for node in root.iter() if _tag_name(node) == "body"), root)
-    blocks = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "blockquote", "div", "section"}
+    blocks = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "blockquote", "div", "section", "aside"}
     paragraphs = []
     # Flush around block boundaries; nested lists/divs never duplicate text.
     pending = []
@@ -216,6 +218,15 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     paragraph_first_is_link = [False]
     paragraph_has_text = [False]
     link_stack: list[dict] = []
+    inline_link_stack: list[dict] = []
+    current_para_links: list[dict] = []
+    pending_nonws = [0]
+    footnote_depth = [0]
+    if inline_links is not None or footnote_paragraphs is not None:
+        from .epub_footnotes import element_epub_types, is_footnote_container
+    else:
+        element_epub_types = None
+        is_footnote_container = None
     # Each open block remembers the images that belong *after that block*.
     # ``has_child_blocks`` decides what "after the block" means: a leaf block
     # (p/li/h1 that only contains inline content) resolves its images after its
@@ -228,14 +239,26 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
 
     def flush():
         text = re.sub(r"\s+", " ", "".join(pending)).strip()
+        total_nonws = pending_nonws[0]
         if text:
+            para_idx = len(paragraphs)
             paragraphs.append(text)
             if text_owners is not None:
                 text_owners.append(owners.copy())
             if link_starts is not None:
                 link_starts.append(paragraph_first_is_link[0])
+            if footnote_paragraphs is not None and footnote_depth[0] > 0:
+                footnote_paragraphs.add(para_idx)
+            if inline_links is not None and current_para_links:
+                for rec in current_para_links:
+                    rec["paragraph"] = para_idx
+                    rec["at_start"] = rec["start_pos"] == 0
+                    rec["at_end"] = rec["end_pos"] == total_nonws
+                    inline_links.append(rec)
         pending.clear()
         owners.clear()
+        current_para_links.clear()
+        pending_nonws[0] = 0
         paragraph_first_is_link[0] = False
         paragraph_has_text[0] = False
         for record in deferred:
@@ -245,7 +268,12 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     def add_text(text, owner):
         if text:
             pending.append(text)
+            nonws = len("".join(text.split()))
+            if nonws:
+                pending_nonws[0] += nonws
             for frame in link_stack:
+                frame["text"].append(text)
+            for frame in inline_link_stack:
                 frame["text"].append(text)
             if text.strip() and not paragraph_has_text[0]:
                 paragraph_has_text[0] = True
@@ -296,6 +324,13 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             if block_frames:
                 block_frames[-1]["has_child_blocks"] = True
             block_frames.append({"records": [], "has_child_blocks": False})
+        entered_footnote = (
+            footnote_paragraphs is not None
+            and is_footnote_container is not None
+            and is_footnote_container(node)
+        )
+        if entered_footnote:
+            footnote_depth[0] += 1
         if decorations is not None and keep_images and not suppress_images[0]:
             try:
                 decoration = decorations(node)
@@ -309,6 +344,39 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             link_frame = {"text": [], "href": str(node.get("href")),
                           "paragraph": len(paragraphs)}
             link_stack.append(link_frame)
+        inline_frame = None
+        if inline_links is not None and tag == "a" and node.get("href"):
+            anchor_ids: list[str] = []
+            for attr in ("id", "name"):
+                val = str(node.get(attr) or "").strip()
+                if val and val not in anchor_ids:
+                    anchor_ids.append(val)
+            parent = node.getparent()
+            if parent is not None and _tag_name(parent) in {"sup", "span"}:
+                elem_children = [c for c in parent if isinstance(getattr(c, "tag", None), str)]
+                if len(elem_children) == 1 and not (parent.text or "").strip():
+                    for attr in ("id", "name"):
+                        val = str(parent.get(attr) or "").strip()
+                        if val and val not in anchor_ids:
+                            anchor_ids.append(val)
+            in_sup = any(
+                _tag_name(anc) == "sup" for anc in node.iterancestors()
+            ) or any(
+                _tag_name(desc) == "sup" for desc in node.iter()
+                if desc is not node and isinstance(getattr(desc, "tag", None), str)
+            )
+            inline_frame = {
+                "href": str(node.get("href")).strip(),
+                "text": [],
+                "anchor_ids": anchor_ids,
+                "epub_types": element_epub_types(node) if element_epub_types else set(),
+                "role": str(node.get("role") or "").strip().lower(),
+                "classes": {tok.lower() for tok in str(node.get("class") or "").split()},
+                "in_sup": in_sup,
+                "start_pos": pending_nonws[0],
+                "hidden": bool(hidden(node)) if hidden is not None else False,
+            }
+            inline_link_stack.append(inline_frame)
         span_anchor = None
         if anchors is not None:
             node_id = node.get("id") or node.get("name")
@@ -359,6 +427,12 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             if visible:
                 links.append({"text": visible, "href": link_frame["href"],
                               "paragraph": link_frame["paragraph"]})
+        if inline_frame is not None:
+            inline_link_stack.pop()
+            inline_frame["text"] = re.sub(r"\s+", " ", "".join(inline_frame["text"])).strip()
+            inline_frame["end_pos"] = pending_nonws[0]
+            if inline_frame["text"] or inline_frame["anchor_ids"]:
+                current_para_links.append(inline_frame)
         if span_anchor is not None and anchor_spans is not None:
             anchor_spans[span_anchor[0]] = (span_anchor[1], len(paragraphs))
         if block:
@@ -379,6 +453,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                 else:
                     record.pop("candidate", None)
                     record["at"] = len(paragraphs)
+        if entered_footnote:
+            footnote_depth[0] -= 1
     walk(body)
     flush()
     return paragraphs, omitted

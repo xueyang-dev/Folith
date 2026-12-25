@@ -811,6 +811,9 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
     css_targets_all: set[str] = set()
     used_targets: set[str] = set()
     unmapped_links: list[dict] = []
+    raw_inline_links: list[dict] = []
+    global_anchor_spans: dict[tuple[str, str], tuple[int, int]] = {}
+    explicit_footnote_refs: set[int] = set()
 
     def skip(reason: str) -> None:
         skipped[reason] = int(skipped.get(reason, 0)) + 1
@@ -839,12 +842,22 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
             hidden = _epub_hidden_resolver(path, stylesheets, display_cache)
             hidden_anchor_names: set[str] = set()
             anchor_spans: dict[str, tuple[int, int]] = {}
+            chapter_inline_links: list[dict] = []
+            chapter_footnote_refs: set[int] = set()
             chapter, _omitted = _html_paragraphs(
                 content, headings=headings, anchors=anchors, images=images,
                 decorations=decorations, text_owners=text_owners,
                 hidden=hidden, hidden_anchors=hidden_anchor_names,
-                anchor_spans=anchor_spans, link_starts=link_starts, verbatim=verbatim_blocks)
+                anchor_spans=anchor_spans, link_starts=link_starts,
+                verbatim=verbatim_blocks, inline_links=chapter_inline_links,
+                footnote_paragraphs=chapter_footnote_refs)
             offset = len(paragraphs)
+            for item in chapter_inline_links:
+                item["paragraph"] = offset + int(item["paragraph"])
+                item["path"] = path
+                raw_inline_links.append(item)
+            for fn_local_ref in chapter_footnote_refs:
+                explicit_footnote_refs.add(offset + fn_local_ref)
             for block in verbatim_blocks:
                 if block.get("hidden"):
                     continue  # never re-show what the source hides (CX-47)
@@ -898,6 +911,13 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
                     ref = next((candidate for candidate in range(ref, limit)
                                 if candidate not in hidden_paragraphs), ref)
                 anchor_refs[anchor] = ref
+                span = anchor_spans.get(anchor)
+                if span is not None:
+                    span_start = offset + int(span[0])
+                    span_end = offset + min(int(span[1]), len(chapter))
+                    if span_end <= span_start:
+                        span_end = min(span_start + 1, offset + len(chapter))
+                    global_anchor_spans[(path, anchor)] = (span_start, span_end)
             documents.setdefault(path, (first_visible, anchor_refs))
             if first_visible is not None:
                 document_starts.add(first_visible)
@@ -983,6 +1003,26 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
             f"{_SKIP_IMAGE_LABELS.get(reason, reason)} {count} 处"
             for reason, count in skipped.items())
         warnings.append(f"EPUB 有 {skipped_count} 处图片未纳入译文：{details}。")
+    from .epub_footnotes import resolve_epub_footnotes
+
+    noterefs_by_ref, backlinks_by_ref, footnote_refs, handled_footnote_hrefs = (
+        resolve_epub_footnotes(
+            raw_inline_links, documents, global_anchor_spans,
+            explicit_footnote_refs, paragraph_links, hidden_paragraphs,
+        )
+    )
+    if handled_footnote_hrefs and unmapped_links:
+        filtered_unmapped: list[dict] = []
+        for item in unmapped_links:
+            handled = handled_footnote_hrefs.get(item.get("paragraph"))
+            if not handled:
+                filtered_unmapped.append(item)
+                continue
+            remaining = [h for h in (item.get("hrefs") or ()) if h not in handled]
+            if remaining:
+                filtered_unmapped.append({**item, "hrefs": remaining})
+        unmapped_links = filtered_unmapped
+
     nodes: list[dict] = []
     for index in range(len(paragraphs) + 1):
         for block in verbatim_at.get(index, ()):
@@ -1001,7 +1041,13 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
                 entry["document_type"] = document_types[index]
             if index in hidden_paragraphs:
                 entry["hidden"] = True
-            if index in paragraph_links:
+            if index in footnote_refs:
+                entry["is_footnote"] = True
+            if index in noterefs_by_ref:
+                entry["noterefs"] = noterefs_by_ref[index]
+            if index in backlinks_by_ref:
+                entry["backlinks"] = backlinks_by_ref[index]
+            if index in paragraph_links and index not in noterefs_by_ref and index not in backlinks_by_ref:
                 path, href = paragraph_links[index]
                 destination = _epub_link_destination(path, href, documents)
                 if destination is None:
@@ -1508,7 +1554,10 @@ _BASE_EPUB_CSS = (
     'img { max-width: 100%; height: auto; } '
     '.caption { text-align: center; font-size: 0.9em; } '
     '.cover { text-align: center; margin: 0; padding: 0; } '
-    '.cover img { max-height: 95vh; object-fit: contain; }'
+    '.cover img { max-height: 95vh; object-fit: contain; } '
+    'aside.footnote { font-size: 0.92em; margin: 0.7em 0; padding-inline-start: 0.8em; '
+    'border-inline-start: 2px solid #ccc; } '
+    '.noteref, .footnote-backlink { text-decoration: none; }'
 )
 
 _BILINGUAL_EPUB_CSS = (
@@ -1639,7 +1688,72 @@ def _build_epub(
                 "paragraph": ref, "href_ref": destination_ref,
                 "reason": "target_not_exported",
             })
+    from .epub_footnotes import render_paragraph_with_footnotes
+
+    node_by_ref = {node["ref"]: node for node in nodes if node["kind"] == "text"}
+    footnote_groups: set[int] = set()
+    group_noterefs: dict[int, list[dict]] = {}
+    group_backlinks: dict[int, list[dict]] = {}
+    emitted_noteref_anchors: dict[str, str] = {}
+    for index, group in enumerate(groups):
+        if index not in emitting:
+            continue
+        visible = [ref for ref in group["refs"] if ref not in hidden_refs]
+        if any(node_by_ref.get(ref, {}).get("is_footnote") for ref in visible):
+            footnote_groups.add(index)
+        for ref in visible:
+            node = node_by_ref.get(ref) or {}
+            for nr in node.get("noterefs") or ():
+                dest_ref = nr["target_ref"]
+                if dest_ref in hidden_refs:
+                    continue
+                dests = [c for c in groups_by_ref.get(dest_ref, [])
+                         if c in emitting and c != index]
+                if dests:
+                    bucket = group_noterefs.setdefault(index, [])
+                    anchor_id = f"fnref-{index}-{len(bucket)}"
+                    emitted_noteref_anchors[nr["ref_key"]] = anchor_id
+                    bucket.append({
+                        "anchor_id": anchor_id,
+                        "href": f"epub-unit:{dests[0]}",
+                        "label": nr["label"],
+                        "in_sup": nr.get("in_sup", False),
+                        "at_end": nr.get("at_end", False),
+                    })
+                else:
+                    unmapped_target_links.append({
+                        "paragraph": ref, "href_ref": dest_ref,
+                        "reason": "footnote_target_not_exported",
+                    })
+    for index, group in enumerate(groups):
+        if index not in emitting:
+            continue
+        visible = [ref for ref in group["refs"] if ref not in hidden_refs]
+        for ref in visible:
+            node = node_by_ref.get(ref) or {}
+            for bl in node.get("backlinks") or ():
+                dest_ref = bl["target_ref"]
+                if dest_ref in hidden_refs:
+                    continue
+                dests = [c for c in groups_by_ref.get(dest_ref, [])
+                         if c in emitting and c != index]
+                if dests:
+                    ref_key = bl.get("target_ref_key")
+                    anchor_id = emitted_noteref_anchors.get(ref_key) if ref_key else None
+                    href = f"epub-anchor:{anchor_id}" if anchor_id else f"epub-unit:{dests[0]}"
+                    group_backlinks.setdefault(index, []).append({
+                        "href": href,
+                        "label": bl["label"],
+                        "at_start": bl.get("at_start", False),
+                        "at_end": bl.get("at_end", False),
+                    })
+                else:
+                    unmapped_target_links.append({
+                        "paragraph": ref, "href_ref": dest_ref,
+                        "reason": "backlink_target_not_exported",
+                    })
     unit_locations = {}
+    anchor_locations: dict[str, str] = {}
     mixed_unsplittable = 0
     emitted = {index for index, group in enumerate(groups) if hidden_refs.issuperset(group["refs"])}
     chinese_target = str(language).lower().startswith("zh")
@@ -1701,15 +1815,26 @@ def _build_epub(
                     current_title = _normalize_title_dashes(
                         target, chinese=chinese_target)
                 tag = ("h1" if level <= 1 else f"h{min(level, 6)}") if heading else "p"
-                unit_locations[index] = f"chapter-{len(chapters) + 1:04d}.xhtml#unit-{index}"
+                chapter_file = f"chapter-{len(chapters) + 1:04d}.xhtml"
+                unit_locations[index] = f"{chapter_file}#unit-{index}"
                 # The heading shown in the chapter body must read exactly like
                 # the entry in the navigation / NCX (CX-126); body paragraphs
                 # are never touched.
                 shown = (_normalize_title_dashes(target, chinese=chinese_target)
                          if heading else target)
-                markup = _markup(shown)
-                if index in group_links:
-                    markup = f'<a href="epub-unit:{group_links[index]}">{markup}</a>'
+                nr_list = group_noterefs.get(index) or []
+                bl_list = group_backlinks.get(index) or []
+                for nr in nr_list:
+                    anchor_locations[nr["anchor_id"]] = f"{chapter_file}#{nr['anchor_id']}"
+                if nr_list or bl_list:
+                    markup = render_paragraph_with_footnotes(
+                        shown, noterefs=nr_list, backlinks=bl_list, markup_fn=_markup
+                    )
+                else:
+                    markup = _markup(shown)
+                    if index in group_links:
+                        markup = f'<a href="epub-unit:{group_links[index]}">{markup}</a>'
+                is_footnote_unit = (index in footnote_groups) and not heading
                 if bilingual:
                     source_text = _visible_group_source(groups[index], hidden_refs)
                     tgt_dir = text_direction(shown, target_lang_raw)
@@ -1723,6 +1848,21 @@ def _build_epub(
                                 f'<p class="bilingual-heading-source" lang="{source_language}" '
                                 f'xml:lang="{source_language}" dir="{src_dir}">'
                                 f'{_markup(source_text)}</p>')
+                    elif is_footnote_unit:
+                        fn_inner = []
+                        if source_text:
+                            src_dir = text_direction(source_text, source_lang_raw)
+                            fn_inner.append(
+                                f'<p class="bilingual-source" lang="{source_language}" '
+                                f'xml:lang="{source_language}" dir="{src_dir}">'
+                                f'{_markup(source_text)}</p>')
+                        fn_inner.append(
+                            f'<p class="bilingual-target" lang="{language}" '
+                            f'xml:lang="{language}" dir="{tgt_dir}">{markup}</p>')
+                        current_parts.append(
+                            f'<aside id="unit-{index}" class="footnote" '
+                            f'epub:type="footnote" role="doc-footnote">'
+                            f'{"".join(fn_inner)}</aside>')
                     else:
                         if source_text:
                             src_dir = text_direction(source_text, source_lang_raw)
@@ -1734,6 +1874,11 @@ def _build_epub(
                             f'<p id="unit-{index}" class="bilingual-target" '
                             f'lang="{language}" xml:lang="{language}" dir="{tgt_dir}">'
                             f'{markup}</p>')
+                elif is_footnote_unit:
+                    current_parts.append(
+                        f'<aside id="unit-{index}" class="footnote" '
+                        f'epub:type="footnote" role="doc-footnote">'
+                        f'<p>{markup}</p></aside>')
                 else:
                     current_parts.append(f'<{tag} id="unit-{index}">{markup}</{tag}>')
                 current_size += len(target)
@@ -1755,8 +1900,20 @@ def _build_epub(
         raise EpubExportError("EPUB 有译文无法定位到原文，已停止导出以避免遗漏。")
     if not chapters:
         raise EpubExportError("EPUB 尚无可导出的译文或图片。")
-    chapters = [(label, re.sub(r'href="epub-unit:(\d+)"', lambda match: f'href="{unit_locations[int(match[1])]}"', body))
-                for label, body in chapters]
+    def _resolve_epub_hrefs(body: str) -> str:
+        body = re.sub(
+            r'href="epub-unit:(\d+)"',
+            lambda match: f'href="{unit_locations[int(match[1])]}"',
+            body,
+        )
+        body = re.sub(
+            r'href="epub-anchor:([^"]+)"',
+            lambda match: f'href="{anchor_locations[match[1]]}"',
+            body,
+        )
+        return body
+
+    chapters = [(label, _resolve_epub_hrefs(body)) for label, body in chapters]
     warnings = list(dict.fromkeys(warnings))
     if caption_count:
         warnings.append(f"{caption_count} 条 PDF 图注保留原文；图片内部文字保持原样。")
@@ -1784,7 +1941,10 @@ def _build_epub(
               "skipped_image_reasons": {str(key): int(value)
                                         for key, value in (stats.get("skipped_reasons") or {}).items()},
               "has_cover": bool(cover), "original_caption_count": caption_count,
-              "chapter_count": len(chapters), "linked_toc_count": len(group_links), "missing_translation_count": missing,
+              "chapter_count": len(chapters), "linked_toc_count": len(group_links),
+              "footnote_ref_count": sum(len(items) for items in group_noterefs.values()),
+              "footnote_backlink_count": sum(len(items) for items in group_backlinks.values()),
+              "missing_translation_count": missing,
               "unmapped_link_count": len(unmapped_links),
               "unmapped_links": unmapped_links[:20],
               "mixed_hidden_group_count": mixed_unsplittable,
