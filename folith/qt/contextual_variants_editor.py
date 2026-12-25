@@ -223,6 +223,7 @@ class CueEditor(QWidget):
             item = self._flow.takeAt(0)
             widget = item.widget() if item is not None else None
             if widget is not None and widget not in (self.input, self.add_button):
+                widget.hide()
                 widget.setParent(None)
                 widget.deleteLater()
         for cue in self._cues:
@@ -435,6 +436,7 @@ class RejectedAlternativesEditor(QWidget):
                 self.rows.append(row)
         self._rebuild_flow()
         for row in old_rows:
+            row.hide()
             row.setParent(None)
             row.deleteLater()
         if emit:
@@ -454,6 +456,7 @@ class RejectedAlternativesEditor(QWidget):
         if row in self.rows:
             self.rows.remove(row)
             self._rebuild_flow()
+            row.hide()
             row.setParent(None)
             row.deleteLater()
             self.changed.emit()
@@ -790,6 +793,7 @@ class VariantTable(QWidget):
 
     def _clear_rows(self) -> None:
         for row in self.rows:
+            row.hide()
             row.setParent(None)
             row.deleteLater()
         self.rows = []
@@ -828,6 +832,7 @@ class VariantTable(QWidget):
     def _remove_row(self, row: VariantRow) -> None:
         if row in self.rows:
             self.rows.remove(row)
+            row.hide()
             row.setParent(None)
             row.deleteLater()
             self._refresh_remove_states()
@@ -931,6 +936,7 @@ class UnifiedEditor(QWidget):
             item = self.options_flow.takeAt(0)
             widget = item.widget() if item is not None else None
             if widget is not None:
+                widget.hide()
                 widget.setParent(None)
                 widget.deleteLater()
         self.options_flow.invalidate()
