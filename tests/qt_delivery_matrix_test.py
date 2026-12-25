@@ -36,13 +36,15 @@ def qapp():
     yield instance
 
 
-def _panel(qapp, *, filename="book.docx", is_pdf=False, is_docx=True, delivery=None):
+def _panel(qapp, *, filename="book.docx", is_pdf=False, is_docx=True,
+           is_markdown=False, delivery=None):
     from folith.qt import adapter
     from folith.qt.setup_panel import TaskSetupPanel
 
     panel = TaskSetupPanel()
     panel.set_choices(adapter.setup_choices())
-    view = {"filename": filename, "is_pdf": is_pdf, "is_docx": is_docx}
+    view = {"filename": filename, "is_pdf": is_pdf, "is_docx": is_docx,
+            "is_markdown": is_markdown}
     if delivery is not None:
         view["delivery"] = delivery
     panel.load(view)
@@ -72,7 +74,7 @@ def test_rows_and_formats_are_the_redesigned_ones(qapp):
 
     assert [title for _key, title in _CONTENT_ROWS] == [
         "译文", "双语对照", "标记术语与翻译难点", "保留原格式"]
-    assert _FORMATS == ("DOCX", "PDF", "EPUB")
+    assert _FORMATS == ("DOCX", "PDF", "EPUB", "MD")
     panel = _panel(qapp)
     try:
         shown = {content: [chip.text() for chip in row.findChildren(FormatChip)]
@@ -80,7 +82,7 @@ def test_rows_and_formats_are_the_redesigned_ones(qapp):
         assert shown["plain"] == ["DOCX", "PDF", "EPUB"]
         assert shown["bilingual"] == ["DOCX", "EPUB 实验"]
         assert shown["annotate"] == ["DOCX"]
-        assert shown["original"] == ["DOCX", "PDF"]
+        assert shown["original"] == ["DOCX", "PDF", "MD"]
         assert shown["assets"] == ["术语表", "TBX", "TMX", "JSONL"]
     finally:
         panel.deleteLater()
@@ -348,11 +350,12 @@ def test_chips_line_up_at_the_trailing_edge_and_never_overlap(qapp, lang):
         for content, row in sel.rows.items():
             if not row.isVisible():
                 continue
+            visible_chips = [chip for chip in row.findChildren(FormatChip) if chip.isVisible()]
             rects = sorted((QRect(chip.mapTo(sel, QPoint(0, 0)), chip.size())
-                            for chip in row.findChildren(FormatChip)), key=lambda r: r.left())
+                            for chip in visible_chips), key=lambda r: r.left())
             for left, right in zip(rects, rects[1:]):
                 assert right.left() - left.right() > 1, (lang, content)
-            for chip in row.findChildren(FormatChip):
+            for chip in visible_chips:
                 assert chip.width() >= chip.sizeHint().width(), (lang, content, chip.text())
             ends.add(rects[0].left() if lang == "ar" else rects[-1].right())
         assert len(ends) == 1, (lang, ends)
@@ -413,4 +416,35 @@ def test_delivery_is_always_expanded_and_prioritized_above_secondary_settings(qa
         assert y_of(panel.doc_section) < y_of(panel.advanced_section)
     finally:
         panel.close()
+        panel.deleteLater()
+
+
+def test_markdown_source_offers_the_markdown_chip(qapp):
+    from folith.qt.delivery_selector import _structural_reason
+
+    panel = _panel(qapp, filename="doc.md", is_pdf=False, is_docx=False,
+                   is_markdown=True)
+    try:
+        selector = panel.delivery_selector
+        chip = selector.buttons["deliver_markdown"]
+        assert chip.isEnabled()
+        assert not chip.isHidden()
+        assert not _structural_reason(
+            "original", "MD", is_pdf=False, is_docx=False, is_markdown=True)
+        chip.click()
+        assert panel.payload()["delivery"]["deliver_markdown"] is True
+    finally:
+        panel.deleteLater()
+
+
+def test_non_markdown_source_hides_and_disables_the_markdown_chip(qapp):
+    panel = _panel(qapp, filename="book.docx", is_pdf=False, is_docx=True,
+                   is_markdown=False)
+    try:
+        chip = panel.delivery_selector.buttons["deliver_markdown"]
+        assert chip.isHidden()
+        assert not chip.isEnabled()
+        assert not chip.isChecked()
+        assert "Markdown" in chip.accessibleDescription()
+    finally:
         panel.deleteLater()

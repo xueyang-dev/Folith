@@ -235,6 +235,13 @@ def _plan_entries(job_id: str, state: Mapping[str, Any]) -> list[Dict[str, str]]
                 else:
                     add(primary, "impossible",
                         "EPUB export does not support this source format")
+            if config.get("deliver_markdown"):
+                if suffix in {".md", ".markdown"} and source:
+                    add("translation.md", "definite")
+                    add("markdown_export_report.json", "definite")
+                else:
+                    add("translation.md", "impossible",
+                        "original-format Markdown requires a .md source")
             if config.get("enable_annotate"):
                 add("annotated_bilingual.docx", "definite")
             for flag, name in (

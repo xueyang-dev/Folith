@@ -48,6 +48,7 @@ ASSET_GROUPS: dict[str, str] = {
     "translation.docx": "translation",
     "translation.pdf": "translation",
     "translation.epub": "translation",
+    "translation.md": "translation",
     "original_format.docx": "translation",
     "original_layout.pdf": "translation",
     "bilingual.docx": "bilingual",
@@ -63,7 +64,7 @@ ASSET_GROUPS: dict[str, str] = {
 
 #: 导出报告 -> 它说的是哪种格式。
 _EXPORT_REPORTS = {"docx_export_report.json": "DOCX", "epub_export_report.json": "EPUB",
-                   "original_layout_report.json": "PDF"}
+                   "original_layout_report.json": "PDF", "markdown_export_report.json": "MD"}
 
 #: 所有会显示我们自己起的名称的文件：缩略图按它们量一格要多宽。
 KNOWN_FILES: tuple[str, ...] = (
@@ -112,7 +113,7 @@ def asset_title(name: str) -> str:
     base = str(name or "").rsplit("/", 1)[-1]
     if base in {"translation.docx", "translation.pdf", "translation.epub"}:
         return i18n.tr("译文")
-    if base == "original_format.docx":
+    if base in {"original_format.docx", "translation.md"}:
         return i18n.tr("译文 · 原格式")
     if base == "original_layout.pdf":
         return i18n.tr("译文 · 原版式")

@@ -173,6 +173,7 @@ DELIVERY_CONFIG_DEFAULTS = {
     "deliver_original_docx": False,
     "deliver_epub": False,
     "deliver_bilingual_epub": False,
+    "deliver_markdown": False,
     "deliver_terms_xlsx": True,
     "deliver_tbx": False,
     "deliver_tmx": False,
@@ -11599,7 +11600,7 @@ def _original_format_docx_notes(report):
 
 def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     """Build the configured delivery set used by both preview and snapshots."""
-    from folith import assets as _assets, verbatim_blocks as _verbatim
+    from folith import assets as _assets, markdown_export as _markdown_export, verbatim_blocks as _verbatim
     from folith import report_evidence as _report_evidence
 
     renderer_notes: list = []
@@ -11732,6 +11733,8 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                 from folith.engine.document_export import append_epub_delivery_assets
                 append_epub_delivery_assets(
                     bundle, skipped_assets, config, state, source, job_id=job_id)
+            if config["deliver_markdown"]:
+                _markdown_export.append_delivery_assets(bundle, skipped_assets, config, state, source)
             if config["enable_annotate"]:
                 bundle["annotated_bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, annotations=state.get("annotations"),

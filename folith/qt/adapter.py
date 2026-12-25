@@ -626,13 +626,11 @@ def job_config_values(config: EngineConfig, state: dict | None = None) -> dict:
     is the same code the Streamlit app uses.
     """
     state = state if isinstance(state, dict) else {}
-    # The original-layout PDF rebuilds the source document's own pages, so it
-    # only exists for a PDF task.  A saved client preference must not travel
-    # into a DOCX job and promise an artifact that will never be produced.
-    deliver_original_pdf = bool(config.deliver_original_pdf) and (
-        core.original_layout_pdf_applicable(state.get("filename")))
-    deliver_original_docx = bool(config.deliver_original_docx) and (
-        core.original_format_docx_applicable(state.get("filename")))
+    # Original-format outputs only apply when the source file matches the format.
+    fname = state.get("filename")
+    deliver_original_pdf = bool(config.deliver_original_pdf) and core.original_layout_pdf_applicable(fname)
+    deliver_original_docx = bool(config.deliver_original_docx) and core.original_format_docx_applicable(fname)
+    deliver_markdown = bool(config.deliver_markdown) and _task_setup.is_markdown_source(fname)
     try:
         base_url = config.translator_base_url()
     except ValueError:
@@ -680,8 +678,8 @@ def job_config_values(config: EngineConfig, state: dict | None = None) -> dict:
             "deliver_pdf": config.deliver_pdf,
             "deliver_original_pdf": deliver_original_pdf,
             "deliver_original_docx": deliver_original_docx,
-            "deliver_epub": config.deliver_epub,
-            "deliver_bilingual_epub": config.deliver_bilingual_epub,
+            "deliver_epub": config.deliver_epub, "deliver_bilingual_epub": config.deliver_bilingual_epub,
+            "deliver_markdown": deliver_markdown,
             "deliver_terms_xlsx": config.deliver_terms_xlsx,
             "deliver_evidence": config.deliver_evidence,
             "deliver_review_report": config.deliver_review_report,
@@ -1451,7 +1449,7 @@ def task_setup_view(config: EngineConfig, job_id: str,
         # delivery selection can seed it (a started task keeps its saved config).
         "pending": pending,
         "book_bible_approval_enabled": _task_setup.approval_switch_enabled(state),
-        "is_pdf": filename.lower().endswith(".pdf"),
+        "is_pdf": filename.lower().endswith(".pdf"), "is_markdown": _task_setup.is_markdown_source(filename),
         "is_docx": core.original_format_docx_applicable(filename),
         "target_lang": str(_pick(state, "target_lang", config.target_lang)),
         # 原文语言在导入时确定（它是任务身份的一部分）；准备页只显示，不改。

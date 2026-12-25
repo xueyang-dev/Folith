@@ -15,6 +15,7 @@ _CONTENT_OUTPUTS: tuple[tuple[str, str], ...] = (
     ("deliver_pdf", "translation.pdf"),
     ("deliver_original_pdf", "original_layout.pdf"),
     ("deliver_epub", "translation.epub"),
+    ("deliver_markdown", "translation.md"),
     ("deliver_bilingual_docx", "bilingual.docx"),
     ("deliver_bilingual_epub", "bilingual.epub"),
     ("enable_annotate", "annotated_bilingual.docx"),
@@ -47,6 +48,8 @@ def planned_outputs(state: Mapping[str, Any]) -> list[str]:
         if key == "deliver_original_docx" and not core.original_format_docx_applicable(filename):
             continue
         if key == "deliver_original_pdf" and not filename.lower().endswith(".pdf"):
+            continue
+        if key == "deliver_markdown" and not filename.lower().endswith((".md", ".markdown")):
             continue
         names.append(name)
     return names

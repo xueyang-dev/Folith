@@ -4490,6 +4490,7 @@ def delivery_preview(job_id: str, config: Any | None = None, *,
         enable_annotate=state.get("enable_annotate", False))
     names = _task_setup.expected_delivery_asset_names(
         configured,
+        source_filename=state.get("filename", ""),
         include_original_docx=core.original_format_docx_applicable(
             state.get("filename", "")))
     from folith import delivery as _delivery
@@ -4638,12 +4639,14 @@ def delivery_supplement_view(job_id: str, state: dict) -> dict | None:
     source = core.load_source(job_id)
     is_pdf = core.original_layout_pdf_applicable(filename, source)
     is_docx = core.original_format_docx_applicable(filename, source)
+    is_markdown = _task_setup.is_markdown_source(filename) and bool(source)
     items = _task_setup.delivery_items_for_source(
         (*_task_setup.DELIVERY_TRANSLATION_ITEMS, *_task_setup.DELIVERY_ASSET_ITEMS),
-        is_pdf, is_docx)
+        is_pdf, is_docx, is_markdown)
     offered = [{key: item[key] for key in ("key", "title", "format", "detail")}
                for item in items if not item.get("nested") and not current.get(item["key"])]
-    return {"config": current, "offered": offered, "is_pdf": is_pdf, "is_docx": is_docx}
+    return {"config": current, "offered": offered, "is_pdf": is_pdf, "is_docx": is_docx,
+            "is_markdown": is_markdown}
 
 
 

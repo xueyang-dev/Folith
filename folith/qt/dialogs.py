@@ -301,7 +301,8 @@ class EngineDialog(QDialog):
                     self.deliver_plain_box, self.deliver_bilingual_box, self.deliver_terms_box,
                     self.deliver_evidence_box, self.deliver_pdf_box,
                     self.deliver_original_pdf_box, self.deliver_original_docx_box,
-                    self.deliver_epub_box, self.deliver_bilingual_epub_box):
+                    self.deliver_epub_box, self.deliver_bilingual_epub_box,
+                    self.deliver_markdown_box):
             box.toggled.connect(self._immediate_changed)
         # 界面语言不进「立即生效」：改语言要先经过重启确认（#547）。
         for combo in (self.theme_box, self.ocr_backend_box,
@@ -1116,7 +1117,7 @@ class EngineDialog(QDialog):
         "ocr_language", "ocr_mode", "ocr_backend",
         "deliver_plain_docx", "deliver_bilingual_docx", "deliver_terms_xlsx",
         "deliver_evidence", "deliver_pdf", "deliver_original_pdf", "deliver_original_docx",
-        "deliver_epub", "deliver_bilingual_epub", "connections", "connection_roles", "connection_models",
+        "deliver_epub", "deliver_bilingual_epub", "deliver_markdown", "connections", "connection_roles", "connection_models",
         "connection_levels", "default_translation_mode",
         "usage_cap_default_mode", "usage_cap_default_fixed",
     })
@@ -1169,6 +1170,7 @@ class EngineDialog(QDialog):
         config.deliver_original_docx = self.deliver_original_docx_box.isChecked()
         config.deliver_epub = self.deliver_epub_box.isChecked()
         config.deliver_bilingual_epub = self.deliver_bilingual_epub_box.isChecked()
+        config.deliver_markdown = self.deliver_markdown_box.isChecked()
         config.default_translation_mode = str(self.default_mode_box.currentData() or "标准")
         from folith.model_connections import effective_config
         library = self.connection_library

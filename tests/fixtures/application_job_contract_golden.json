@@ -63,6 +63,7 @@
           "deliver_original_docx": false,
           "deliver_epub": false,
           "deliver_bilingual_epub": false,
+          "deliver_markdown": false,
           "deliver_terms_xlsx": true,
           "deliver_tbx": false,
           "deliver_tmx": false,
@@ -115,7 +116,7 @@
         "use_tm",
         "user_glossary"
       ],
-      "fingerprint": "19883ff847d740a01dadfc6a5d8db967f707234cb24543fa6c4a66633712b91b"
+      "fingerprint": "cd610fb7227d5c6821e582aee4b369b2198e5e72bdcea357985b0a3503efb1ec"
     },
     "qt_new_pdf_job": {
       "config": {
@@ -168,6 +169,7 @@
           "deliver_original_docx": false,
           "deliver_epub": false,
           "deliver_bilingual_epub": false,
+          "deliver_markdown": false,
           "deliver_terms_xlsx": true,
           "deliver_tbx": false,
           "deliver_tmx": false,
@@ -220,7 +222,7 @@
         "use_tm",
         "user_glossary"
       ],
-      "fingerprint": "cdd9d6f28ce39cfa75a99310778b7e796e7a71c9850415272eba9695a4e9065d"
+      "fingerprint": "7e85197395faca9e1f3a881dd24836e31556717417d86dd57f8edb695bf4188e"
     },
     "resumed_pdf_job": {
       "config": {
@@ -284,6 +286,7 @@
           "deliver_original_docx": false,
           "deliver_epub": false,
           "deliver_bilingual_epub": false,
+          "deliver_markdown": false,
           "deliver_terms_xlsx": true,
           "deliver_tbx": false,
           "deliver_tmx": false,
@@ -332,7 +335,7 @@
         "use_tm",
         "user_glossary"
       ],
-      "fingerprint": "7dd818326d17a179ddc968e042293e3896e761e57d5af94abdee63268d991322"
+      "fingerprint": "320dfc64b09d79e3bc59f7780db20b629381a1d2ada4a3add3d21a8339252c16"
     }
   }
 }
