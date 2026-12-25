@@ -170,3 +170,19 @@ def test_promoting_a_task_carries_its_judgments(tmp_path, monkeypatch):
     saved = engine.load_project(created["project_id"])
     assert _judgments(saved) == [("job-9", "灯塔")]
     assert saved[precedents.KEY][0]["source_title"] == "book.txt"
+
+
+def test_changing_one_of_two_overlapping_cards_keeps_the_other():
+    def cards(first, when="2026-12-25T01:00:00"):
+        return {"cards": {
+            "a": {"member_keys": ["beacon", "light"], "preferred_target": first,
+                  "decided_at": when},
+            "b": {"member_keys": ["light"], "preferred_target": "光",
+                  "decided_at": "2026-12-25T01:00:00"}}}
+
+    record = _promote(projects.empty_project(PID, "Demo"), cards("灯塔"))
+    changed = _promote(record, cards("信标", "2026-12-26T01:00:00"))
+    assert sorted(t for _job, t in _judgments(changed)) == sorted(["光", "信标"])
+    again = _promote(changed, cards("信标", "2026-12-26T01:00:00"))
+    assert again[precedents.KEY] == changed[precedents.KEY]
+    assert again["promotion_log"] == changed["promotion_log"]

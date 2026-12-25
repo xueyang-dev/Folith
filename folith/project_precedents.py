@@ -74,7 +74,8 @@ def merge(existing: Any, incoming: List[dict]) -> "tuple[List[dict], int]":
     """
     current = normalize_precedents(existing)
     fresh = [entry for entry in incoming if entry not in current]
-    replaced = [old for old in current for new in fresh
+    # 任务还持有的旧判断（在 incoming 里）不动，哪怕与改过的那张卡词形有交集。
+    replaced = [old for old in current if old not in incoming for new in fresh
                 if new["source_job_id"] and old["source_job_id"] == new["source_job_id"]
                 and set(old["member_keys"]) & set(new["member_keys"])]
     return [old for old in current if old not in replaced] + fresh, len(fresh)
