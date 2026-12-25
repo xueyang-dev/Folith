@@ -1078,15 +1078,6 @@ def import_memory(existing: Mapping[str, Any] | None, payload: Mapping[str, Any]
             project["name"] = str(name).strip() or project["name"]
         if description:
             project["description"] = str(description).strip()
-        if not project["target_lang"] and incoming_target:
-            project["target_lang"] = incoming_target
-            if not project["source_lang"] and incoming_source:
-                project["source_lang"] = incoming_source
-        elif (not project["source_lang"] and incoming_source
-              and (not incoming_target
-                   or direction_key("", project["target_lang"])
-                   == direction_key("", incoming_target))):
-            project["source_lang"] = incoming_source
 
     report = {"glossary_added": 0, "glossary_conflicts": [],
               "style_added": 0, "style_conflicts": [],

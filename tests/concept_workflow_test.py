@@ -413,3 +413,82 @@ def test_split_keeps_the_manual_lock_of_the_same_target(concept_job):
     assert record["status"] == "locked" and record["lock_source"] == "manual"
     assert [item.get("source") for item in kept] != ["concept_decision"]
     assert kept and all(item.get("source") != "concept_decision" for item in kept)
+
+
+def test_legacy_double_unify_downgrades_earlier_sourceless_lock_to_reviewed(
+        concept_job):
+    state = core.load_job_state(concept_job)
+    for record in state["entity_registry"]:
+        if record.get("source_form") == "Violet":
+            record["preferred_target"] = "维奥莱特"
+            record["observed_target"] = "维奥莱特"
+            record["status"] = "locked"
+            record["provenance"] = "human_locked"
+            record["notes"] = "concept decision:"
+            record.pop("lock_source", None)
+            record["observations"].extend([
+                {"target": "薇奥莱特", "segment_id": None,
+                 "provenance": "human_locked"},
+                {"target": "维奥莱特", "segment_id": None,
+                 "provenance": "human_locked"},
+            ])
+    state["concept_decisions"] = {
+        "version": 1, "disabled": False, "manual_splits": [], "log": [],
+        "cards": {cc.card_id(["violet"]): {
+            "member_keys": ["violet"], "preferred_target": "维奥莱特",
+            "keep_variants": False, "exceptions": [],
+            "decided_at": "2026-12-22T18:00:00+00:00", "note": ""}},
+    }
+    core.save_job_state(concept_job, state)
+
+    _decide(concept_job, **_contextual_fields())
+
+    record = _violet_record(concept_job)
+    assert record["status"] == "reviewed"
+    assert not record.get("lock_source")
+    assert not [item for item in record["observations"]
+                if item.get("provenance") == "human_locked"]
+    assert any(item.get("target") == "薇奥莱特"
+               and item.get("provenance") == "reviewed"
+               for item in record["observations"])
+
+
+def test_legacy_unlock_keeps_explicit_manual_source_and_refuses_non_concept_note(
+        concept_job):
+    state = core.load_job_state(concept_job)
+    for record in state["entity_registry"]:
+        if record.get("source_form") == "Violet":
+            record["preferred_target"] = "维奥莱特"
+            record["observed_target"] = "维奥莱特"
+            record["status"] = "locked"
+            record["provenance"] = "human_locked"
+            record["notes"] = "manual lock"
+            record.pop("lock_source", None)
+            record["observations"].append({
+                "target": "维奥莱特", "segment_id": None,
+                "provenance": "human_locked"})
+    state["concept_decisions"] = {
+        "version": 1, "disabled": False, "manual_splits": [], "log": [],
+        "cards": {cc.card_id(["violet"]): {
+            "member_keys": ["violet"], "preferred_target": "维奥莱特",
+            "keep_variants": False, "exceptions": [],
+            "decided_at": "2026-12-22T18:00:00+00:00", "note": ""}},
+    }
+    core.save_job_state(concept_job, state)
+    with pytest.raises(ValueError, match="另有锁定译名"):
+        _decide(concept_job, **_contextual_fields())
+
+    # Legacy concept record that also carries an explicit manual-source lock keeps it.
+    state = core.load_job_state(concept_job)
+    for record in state["entity_registry"]:
+        if record.get("source_form") == "Violet":
+            record["notes"] = "concept decision:"
+            record["observations"].append({
+                "target": "紫罗兰", "segment_id": None,
+                "provenance": "human_locked", "source": "manual"})
+    core.save_job_state(concept_job, state)
+    _decide(concept_job, **_contextual_fields())
+    record = _violet_record(concept_job)
+    assert record["status"] == "locked"
+    assert record["lock_source"] == "manual"
+    assert record["preferred_target"] == "紫罗兰"
