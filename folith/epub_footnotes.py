@@ -38,8 +38,17 @@ _SHORT_MARKER_RE = re.compile(
     r"^(?:\[[^\]]{1,8}\]|\([^)]{1,8}\)|（[^）]{1,8}）|[0-9]{1,4}[.)]?|"
     r"[ivxlcdmIVXLCDM]{1,5}[.)]?|[a-zA-Z][.)]?|[*†‡§¶#¹²³⁴⁵⁶⁷⁸⁹⁰①-⑳]+)$"
 )
-_BARE_ALNUM_RE = re.compile(r"^[0-9A-Za-z]+$")
-_PUNCT_BEFORE_RE = re.compile(r"""[。.!?！？,，;；:：”’"'）\]】》>—–\-\s]$""")
+_BARE_ALNUM_RE = re.compile(r"^[0-9A-Za-z\u0660-\u0669\u06f0-\u06f9]+$")
+_BRACKETED_MARKER_RE = re.compile(
+    r"^(?:\[[^\]]+\]|\([^)]+\)|（[^）]+）|【[^】]+】|〔[^〕]+〕|［[^］]+］)$"
+)
+_SUPERSCRIPT_OR_SYMBOL_RE = re.compile(r"^[¹²³⁴⁵⁶⁷⁸⁹⁰①-⑳*†‡§¶]+$")
+_DIGIT_CHAR_RE = re.compile(r"[0-9\u0660-\u0669\u06f0-\u06f9]")
+_CLOSING_WRAP_CHARS = frozenset("”’\"'」』】》）)]»")
+_FOLLOWING_PUNCT_CHARS = frozenset(
+    "。.!?！？,，、;；:：”’\"'」』】》）)]»…—–-،؛؟۔"
+)
+_SENTENCE_END_BEFORE_RE = re.compile(r"""[.!?。！？…؟۔][”’"'」』】》）)\]]*$""")
 
 
 def element_epub_types(element) -> set[str]:
@@ -312,42 +321,75 @@ def _overlaps(start: int, end: int, occupied: list[tuple[int, int]]) -> bool:
     return any(not (end <= s or start >= e) for s, e in occupied)
 
 
+def _is_digit_char(ch: str) -> bool:
+    return bool(ch) and bool(_DIGIT_CHAR_RE.match(ch))
+
+
 def _find_noteref_span(
     text: str,
     label: str,
     *,
-    at_end: bool,
+    at_end: bool = False,
     occupied: list[tuple[int, int]],
 ) -> tuple[int, int] | None:
-    """Find an unambiguous occurrence of *label* in *text* without mangling numbers."""
+    """Find a high-confidence, unique occurrence of *label* in *text*.
+
+    Rules (no guessing, never turn prose numbers such as "有 1 个儿子" or
+    mid-sentence "灯塔1照亮了海面" into superscript links):
+    1. Bracketed markers (``[1]``, ``（1）``, ``(1)``), Unicode superscript/circled
+       markers (``¹``, ``①``), or footnote symbols (``*``, ``†``): match uniquely.
+    2. Bare alphanumeric markers (``1``, ``2``, ``a``): match ONLY when
+       - immediately after a word char/closing quote AND immediately followed by
+         punctuation or end of paragraph (e.g. ``灯塔1。``, ``灯台1。``,
+         ``lighthouse1.``, ``المنارة1.``), OR
+       - immediately after sentence-ending punctuation (optionally with closing
+         quotes, e.g. ``儿子。1``, ``name.1``),
+       AND not adjacent to another digit (or ASCII letter for letter labels).
+    3. If more than one candidate position matches in the paragraph, refuse to
+       guess and return ``None`` so the caller appends cleanly at paragraph end.
+    """
+    _ = at_end  # Ambiguous multi-hit paragraphs must never guess by at_end.
     if not label:
         return None
     escaped = re.escape(label)
     matches: list[tuple[int, int]] = []
-    if _BARE_ALNUM_RE.match(label):
-        # Never match inside a longer word or number such as '1945'.
-        pattern = re.compile(rf"(?<![0-9A-Za-z]){escaped}(?![0-9A-Za-z])")
-        for m in pattern.finditer(text):
+    if _BRACKETED_MARKER_RE.match(label) or _SUPERSCRIPT_OR_SYMBOL_RE.match(label):
+        for m in re.finditer(escaped, text):
+            s, e = m.span()
+            if not _overlaps(s, e, occupied):
+                matches.append((s, e))
+    elif _BARE_ALNUM_RE.match(label):
+        ascii_alpha = label.isascii() and label.isalpha()
+        for m in re.finditer(escaped, text):
             s, e = m.span()
             if _overlaps(s, e, occupied):
                 continue
-            before = text[:s]
-            if not before or _PUNCT_BEFORE_RE.search(before):
+            before_ch = text[s - 1] if s > 0 else ""
+            after_ch = text[e] if e < len(text) else ""
+            if _is_digit_char(before_ch) or _is_digit_char(after_ch):
+                continue
+            if ascii_alpha and (
+                (before_ch.isascii() and before_ch.isalpha())
+                or (after_ch.isascii() and after_ch.isalpha())
+            ):
+                continue
+            after_word_before_punct_or_end = (
+                bool(before_ch)
+                and (before_ch.isalpha() or before_ch in _CLOSING_WRAP_CHARS)
+                and (not after_ch or after_ch in _FOLLOWING_PUNCT_CHARS)
+            )
+            after_sentence_end = (
+                bool(_SENTENCE_END_BEFORE_RE.search(text[:s]))
+                and (not after_ch or after_ch.isspace() or after_ch in _FOLLOWING_PUNCT_CHARS)
+            )
+            if after_word_before_punct_or_end or after_sentence_end:
                 matches.append((s, e))
     else:
         for m in re.finditer(escaped, text):
             s, e = m.span()
             if not _overlaps(s, e, occupied):
                 matches.append((s, e))
-    if not matches:
-        return None
-    if at_end:
-        for s, e in reversed(matches):
-            if not text[e:].strip():
-                return s, e
-    if len(matches) == 1:
-        return matches[0]
-    return None
+    return matches[0] if len(matches) == 1 else None
 
 
 def _find_backlink_span(
@@ -409,17 +451,19 @@ def render_paragraph_with_footnotes(
             inner = f"<sup>{inner_label}</sup>"
         else:
             inner = inner_label
-        tag = (
-            f'<a id="{anchor_id}" class="noteref" epub:type="noteref" '
-            f'role="doc-noteref" href="{href}">{inner}</a>'
-        )
-        span = _find_noteref_span(
-            shown, label, at_end=bool(nr.get("at_end")), occupied=occupied
-        )
+        span = _find_noteref_span(shown, label, occupied=occupied)
         if span is not None:
+            tag = (
+                f'<a id="{anchor_id}" class="noteref" epub:type="noteref" '
+                f'role="doc-noteref" href="{href}">{inner}</a>'
+            )
             occupied.append(span)
             replacements.append((span[0], span[1], tag))
         else:
+            tag = (
+                f'<a id="{anchor_id}" class="noteref noteref-appended" epub:type="noteref" '
+                f'role="doc-noteref" href="{href}">{inner}</a>'
+            )
             appends.append(tag)
 
     for bl in backlinks:

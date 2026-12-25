@@ -465,6 +465,7 @@ def render_inline_markup(
     noterefs: Sequence[dict],
     backlinks: Sequence[dict],
     markup_fn,
+    stats_out: dict | None = None,
 ) -> str:
     """Render *shown* with both inline emphasis tags and footnote links as valid XHTML."""
     from .epub_footnotes import _BACKLINK_GLYPHS, _BARE_ALNUM_RE, _find_backlink_span, _find_noteref_span
@@ -474,6 +475,7 @@ def render_inline_markup(
     occupied: list[tuple[int, int]] = []
     prepends: list[str] = []
     appends: list[str] = []
+    appended_noterefs = 0
 
     for nr in noterefs:
         label = str(nr.get("label") or "*").strip() or "*"
@@ -484,18 +486,23 @@ def render_inline_markup(
             inner = f"<sup>{inner_label}</sup>"
         else:
             inner = inner_label
-        tag = (
-            f'<a id="{anchor_id}" class="noteref" epub:type="noteref" '
-            f'role="doc-noteref" href="{href}">{inner}</a>'
-        )
-        span = _find_noteref_span(
-            shown, label, at_end=bool(nr.get("at_end")), occupied=occupied
-        )
+        span = _find_noteref_span(shown, label, occupied=occupied)
         if span is not None:
+            tag = (
+                f'<a id="{anchor_id}" class="noteref" epub:type="noteref" '
+                f'role="doc-noteref" href="{href}">{inner}</a>'
+            )
             occupied.append(span)
             replacements.append((span[0], span[1], tag))
         else:
+            tag = (
+                f'<a id="{anchor_id}" class="noteref noteref-appended" epub:type="noteref" '
+                f'role="doc-noteref" href="{href}">{inner}</a>'
+            )
             appends.append(tag)
+            appended_noterefs += 1
+    if stats_out is not None:
+        stats_out["appended_noterefs"] = int(stats_out.get("appended_noterefs") or 0) + appended_noterefs
 
     for bl in backlinks:
         label = str(bl.get("label") or "↩").strip() or "↩"

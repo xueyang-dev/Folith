@@ -1909,6 +1909,7 @@ def _build_epub(
     emphasis_preserved_count = 0
     emphasis_fallback_count = 0
     emphasis_fallbacks: list[dict] = []
+    footnote_render_stats: dict = {"appended_noterefs": 0}
     mixed_unsplittable = 0
     emitted = {index for index, group in enumerate(groups) if hidden_refs.issuperset(group["refs"])}
     chinese_target = str(language).lower().startswith("zh")
@@ -2031,6 +2032,7 @@ def _build_epub(
                         noterefs=nr_list,
                         backlinks=bl_list,
                         markup_fn=_markup,
+                        stats_out=footnote_render_stats,
                     )
                     if index in group_links and not nr_list and not bl_list:
                         markup = f'<a href="epub-unit:{group_links[index]}">{markup}</a>'
@@ -2135,6 +2137,10 @@ def _build_epub(
         warnings.append(
             f"{emphasis_fallback_count} 段的内联斜体/强调未能安全回填，已退回为无强调纯文本，"
             "译文文字完整保留（详见导出报告的 inline_emphasis_fallbacks）。")
+    appended_noterefs = int(footnote_render_stats.get("appended_noterefs") or 0)
+    if appended_noterefs:
+        warnings.append(
+            f"{appended_noterefs} 处脚注标号无法在译文原位唯一确认，已安全追加至对应段尾（正文数字未改动）。")
     if bilingual:
         warnings.append("双语对照 EPUB 为实验性导出（原文段在上、译文段在下交替排版），尚未经实机阅读器验收。")
     body_image_count = sum(node["kind"] == "image" for node in nodes)
@@ -2152,6 +2158,7 @@ def _build_epub(
               "chapter_count": len(chapters), "linked_toc_count": len(group_links),
               "synced_toc_label_count": len(toc_label_overrides),
               "footnote_ref_count": sum(len(items) for items in group_noterefs.values()),
+              "footnote_ref_appended_count": appended_noterefs,
               "footnote_backlink_count": sum(len(items) for items in group_backlinks.values()),
               "inline_emphasis_source_count": emphasis_source_count,
               "inline_emphasis_preserved_count": emphasis_preserved_count,

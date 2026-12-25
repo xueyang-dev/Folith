@@ -212,7 +212,7 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             omitted[kind] = omitted.get(kind, 0) + 1
         element.drop_tree()
     body = next((node for node in root.iter() if _tag_name(node) == "body"), root)
-    blocks = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "blockquote", "div", "section", "aside"}
+    blocks = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "blockquote", "div", "section"}
     paragraphs = []
     # Flush around block boundaries; nested lists/divs never duplicate text.
     pending = []
@@ -224,6 +224,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     current_para_links: list[dict] = []
     pending_nonws = [0]
     footnote_depth = [0]
+    para_in_footnote = [0]
+    para_out_footnote = [0]
     styled_chunks: list[tuple[str, tuple[tuple[int, str], ...]]] = []
     style_stack: list[tuple[int, str]] = []
     style_span_seq = [0]
@@ -257,7 +259,10 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                 text_owners.append(owners.copy())
             if link_starts is not None:
                 link_starts.append(paragraph_first_is_link[0])
-            if footnote_paragraphs is not None and footnote_depth[0] > 0:
+            if footnote_paragraphs is not None and (
+                footnote_depth[0] > 0
+                or (para_in_footnote[0] > 0 and para_out_footnote[0] == 0)
+            ):
                 footnote_paragraphs.add(para_idx)
             if inline_links is not None and current_para_links:
                 for rec in current_para_links:
@@ -273,6 +278,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
         styled_chunks.clear()
         current_para_links.clear()
         pending_nonws[0] = 0
+        para_in_footnote[0] = 0
+        para_out_footnote[0] = 0
         paragraph_first_is_link[0] = False
         paragraph_has_text[0] = False
         for record in deferred:
@@ -287,6 +294,11 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             nonws = len("".join(text.split()))
             if nonws:
                 pending_nonws[0] += nonws
+                if footnote_paragraphs is not None:
+                    if footnote_depth[0] > 0:
+                        para_in_footnote[0] += nonws
+                    else:
+                        para_out_footnote[0] += nonws
             for frame in link_stack:
                 frame["text"].append(text)
             for frame in inline_link_stack:

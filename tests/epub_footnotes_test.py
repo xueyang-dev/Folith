@@ -260,3 +260,178 @@ def test_excluded_footnote_does_not_leave_dangling_href():
     _assert_no_dangling_hrefs(files)
     assert report["footnote_ref_count"] == 0
     assert report["unmapped_link_count"] >= 1
+
+
+def _strip_appended_noterefs(element: ET.Element) -> str:
+    """Return paragraph text after removing any newly appended noteref <a> tags."""
+    parts: list[str] = []
+
+    def walk(node: ET.Element) -> None:
+        classes = set(str(node.get("class") or "").split())
+        if node.tag == f"{XHTML}a" and "noteref-appended" in classes:
+            if node.tail:
+                parts.append(node.tail)
+            return
+        if node.text:
+            parts.append(node.text)
+        for child in node:
+            walk(child)
+        if node.tail:
+            parts.append(node.tail)
+
+    walk(element)
+    return "".join(parts)
+
+
+def test_aside_does_not_alter_paragraph_splitting():
+    """<aside> must keep the exact same paragraph segmentation as ae2b2865."""
+    from folith.text_import import _html_paragraphs
+
+    p1, _ = _html_paragraphs("<html><body><aside>Note one.</aside><aside>Note two.</aside></body></html>")
+    assert p1 == ["Note one.Note two."]
+
+    p2, _ = _html_paragraphs("<html><body><p>Before <aside>inside</aside> after.</p></body></html>")
+    assert p2 == ["Before inside after."]
+
+    p3, _ = _html_paragraphs(
+        '<html><body><p>Body.</p><aside id="fn1" epub:type="footnote"><p>Note text.</p></aside></body></html>'
+    )
+    assert p3 == ["Body.", "Note text."]
+
+    # Legacy task whose source_paras used ae2b2865 segmentation must export cleanly
+    source = synthetic_epub([
+        {"href": "ch1.xhtml", "body": (
+            "<h1>Chapter 1</h1>"
+            "<p>Before <aside>inside</aside> after.</p>"
+            "<aside>Note one.</aside><aside>Note two.</aside>"
+        )},
+    ], title="Legacy Aside")
+    legacy_state = {
+        "filename": "book.epub",
+        "target_lang": "简体中文",
+        "source_paras": ["Chapter 1", "Before inside after.", "Note one.Note two."],
+        "pairs": [
+            {"source": "Chapter 1", "target": "第一章"},
+            {"source": "Before inside after.", "target": "前中后。"},
+            {"source": "Note one.Note two.", "target": "注一。注二。"},
+        ],
+    }
+    data, _report = build_translation_epub(legacy_state, source)
+    _assert_no_dangling_hrefs(_unzip(data))
+
+
+def test_cjk_and_high_confidence_markers_link_in_place_once():
+    """High-confidence markers (灯塔1。, 灯台1。, 儿子。1, [1], （1）, ¹) link in place once."""
+    source = synthetic_epub([
+        {"href": "ch1.xhtml", "body": (
+            "<h1>Chapter 1</h1>"
+            '<p>Lighthouse.<a id="r1" href="#f1" epub:type="noteref"><sup>1</sup></a></p>'
+            '<p>Japanese tower.<a id="r2" href="#f2" epub:type="noteref"><sup>1</sup></a></p>'
+            '<p>Son.<a id="r3" href="#f3" epub:type="noteref"><sup>1</sup></a></p>'
+            '<p>Bracket.<a id="r4" href="#f4" epub:type="noteref">[2]</a></p>'
+            '<p>Fullwidth.<a id="r5" href="#f5" epub:type="noteref">（3）</a></p>'
+            '<p>Super.<a id="r6" href="#f6" epub:type="noteref">¹</a></p>'
+            '<aside id="f1" epub:type="footnote"><p>N1 <a href="#r1">↩</a></p></aside>'
+            '<aside id="f2" epub:type="footnote"><p>N2 <a href="#r2">↩</a></p></aside>'
+            '<aside id="f3" epub:type="footnote"><p>N3 <a href="#r3">↩</a></p></aside>'
+            '<aside id="f4" epub:type="footnote"><p>N4 <a href="#r4">↩</a></p></aside>'
+            '<aside id="f5" epub:type="footnote"><p>N5 <a href="#r5">↩</a></p></aside>'
+            '<aside id="f6" epub:type="footnote"><p>N6 <a href="#r6">↩</a></p></aside>'
+        )},
+    ], title="In-Place Markers")
+    state = translated_state("book.epub", source)
+    targets = {
+        0: "第一章",
+        1: "灯塔1。",
+        2: "灯台1。",
+        3: "儿子。1",
+        4: "括号[2]中间。",
+        5: "全角（3）中间。",
+        6: "上标¹中间。",
+    }
+    for idx, val in targets.items():
+        state["pairs"][idx]["target"] = val
+
+    data, report = build_translation_epub(state, source)
+    files = _unzip(data)
+    _assert_no_dangling_hrefs(files)
+    assert report["footnote_ref_count"] == 6
+    assert report["footnote_ref_appended_count"] == 0, report
+    ch_xml = files["EPUB/chapter-0001.xhtml"].decode("utf-8")
+    assert "灯塔<a " in ch_xml and "><sup>1</sup></a>。" in ch_xml
+    assert "灯台<a " in ch_xml
+    assert "儿子。<a " in ch_xml
+    # Each marker appears exactly once (no duplication)
+    root = ET.fromstring(files["EPUB/chapter-0001.xhtml"])
+    for idx in range(1, 7):
+        el = next(e for e in root.iter(f"{XHTML}p") if e.get("id") == f"unit-{idx}")
+        assert "".join(el.itertext()) == targets[idx]
+
+
+def test_mid_sentence_and_ambiguous_bare_digits_stay_untouched_and_append_with_count():
+    """Never turn prose digits ('他有 1 个儿子。', '灯塔1照亮了海面。') or ambiguous hits into superscript."""
+    source = synthetic_epub([
+        {"href": "ch1.xhtml", "body": (
+            "<h1>Chapter 1</h1>"
+            '<p>He has 1 son.<a id="r1" href="#f1" epub:type="noteref"><sup>1</sup></a></p>'
+            '<p>Lighthouse shone.<a id="r2" href="#f2" epub:type="noteref"><sup>1</sup></a></p>'
+            '<p>Ambiguous.<a id="r3" href="#f3" epub:type="noteref"><sup>1</sup></a></p>'
+            '<aside id="f1" epub:type="footnote"><p>N1 <a href="#r1">↩</a></p></aside>'
+            '<aside id="f2" epub:type="footnote"><p>N2 <a href="#r2">↩</a></p></aside>'
+            '<aside id="f3" epub:type="footnote"><p>N3 <a href="#r3">↩</a></p></aside>'
+        )},
+    ], title="Safe Append")
+    state = translated_state("book.epub", source)
+    state["pairs"][0]["target"] = "第一章"
+    state["pairs"][1]["target"] = "他有 1 个儿子。"
+    state["pairs"][2]["target"] = "灯塔1照亮了海面。"
+    state["pairs"][3]["target"] = "灯塔1。儿子。1"  # two candidate spots -> refuse to guess
+
+    data, report = build_translation_epub(state, source)
+    files = _unzip(data)
+    _assert_no_dangling_hrefs(files)
+    assert report["footnote_ref_count"] == 3
+    assert report["footnote_ref_appended_count"] == 3, report
+    ch_xml = files["EPUB/chapter-0001.xhtml"].decode("utf-8")
+    assert "他有 1 个儿子。<a " in ch_xml
+    assert "灯塔1照亮了海面。<a " in ch_xml
+    assert "灯塔1。儿子。1<a " in ch_xml
+
+
+def test_prose_text_verbatim_preserved_across_zh_ja_en_ar():
+    """Removing newly appended footnote markers must reproduce the exact translation across zh/ja/en/ar."""
+    cases = [
+        ("灯塔1。", 0),
+        ("他有 1 个儿子。", 1),
+        ("灯台1。", 0),
+        ("彼には 1 人の息子がいる。", 1),
+        ("The lighthouse1.", 0),
+        ("He has 1 son.", 1),
+        ("المنارة1.", 0),
+        ("لديه 1 ابن.", 1),
+    ]
+    body_parts = ["<h1>Chapter 1</h1>"]
+    note_parts = []
+    for idx in range(len(cases)):
+        body_parts.append(
+            f'<p>Source {idx}.<a id="r{idx}" href="#f{idx}" epub:type="noteref"><sup>1</sup></a></p>'
+        )
+        note_parts.append(
+            f'<aside id="f{idx}" epub:type="footnote"><p>Note {idx} <a href="#r{idx}">↩</a></p></aside>'
+        )
+    source = synthetic_epub([{"href": "ch1.xhtml", "body": "".join(body_parts + note_parts)}], title="Multilingual")
+    state = translated_state("book.epub", source)
+    state["pairs"][0]["target"] = "第一章"
+    for idx, (text, _exp_appended) in enumerate(cases, 1):
+        state["pairs"][idx]["target"] = text
+
+    data, report = build_translation_epub(state, source)
+    files = _unzip(data)
+    _assert_no_dangling_hrefs(files)
+    assert report["footnote_ref_count"] == len(cases)
+    assert report["footnote_ref_appended_count"] == sum(a for _t, a in cases), report
+    root = ET.fromstring(files["EPUB/chapter-0001.xhtml"])
+    for idx, (expected_text, _exp_appended) in enumerate(cases, 1):
+        p_el = next(e for e in root.iter(f"{XHTML}p") if e.get("id") == f"unit-{idx}")
+        assert _strip_appended_noterefs(p_el) == expected_text
+
