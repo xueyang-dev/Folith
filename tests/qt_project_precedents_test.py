@@ -8,7 +8,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListView, QPushButton, QWidget  # noqa: E402
 
 from folith import project_precedents as precedents_mod  # noqa: E402
@@ -312,6 +312,18 @@ def test_detail_shows_split_unified_long_rtl_and_deleted_task(env, app):  # noqa
                          "三种意思中文没有同一个词", "海港来信"):
             assert expected in joined, (expected, joined)
         assert panel.open_job_button is not None
+        source_labels = [label for label in panel.detail_pane.findChildren(QLabel)
+                         if "海港来信" in label.text()]
+        assert source_labels
+        source_label = source_labels[0]
+        source_right = source_label.mapTo(
+            panel.detail_pane, source_label.rect().topRight()).x()
+        button_left = panel.open_job_button.mapTo(
+            panel.detail_pane, panel.open_job_button.rect().topLeft()).x()
+        assert 0 <= button_left - source_right <= 24, (source_right, button_left)
+        button_right = panel.open_job_button.mapTo(
+            panel.detail_pane, panel.open_job_button.rect().topRight()).x()
+        assert button_right < panel.detail_pane.width() - 40
         panel.open_job_button.click()
         assert opened == ["book-1"]
 
@@ -331,7 +343,8 @@ def test_detail_shows_split_unified_long_rtl_and_deleted_task(env, app):  # noqa
         rtl_labels = [label for label in panel.detail_pane.findChildren(QLabel)
                       if "بريد الميناء" in label.text()]
         assert rtl_labels
-        assert rtl_labels[0].alignment() & Qt.AlignmentFlag.AlignRight
+        assert rtl_labels[0].alignment() & Qt.AlignmentFlag.AlignLeft
+        assert not (rtl_labels[0].alignment() & Qt.AlignmentFlag.AlignRight)
 
         _select_word(panel, "gone")
         app.processEvents()
@@ -534,6 +547,183 @@ def test_keyboard_access_and_accessible_names(env, app):  # noqa: F811
         view.deleteLater()
 
 
+def _monkey_confirm(monkeypatch, answers):
+    from folith.qt import bootstrap, prompts
+
+    asked: list[tuple] = []
+
+    def fake(_parent, title, message, **kwargs):
+        asked.append((title, message, kwargs))
+        return answers.pop(0)
+
+    monkeypatch.setattr(bootstrap, "automation", lambda: False)
+    monkeypatch.setattr(prompts.ConfirmDialog, "ask", staticmethod(fake))
+    return asked
+
+
+def _click_row(panel, word):
+    for row in range(panel.model.rowCount()):
+        if word in panel.model.entry(row).get("member_keys", []):
+            panel.list_view.setCurrentIndex(panel.model.index(row, 0))
+            return row
+    raise AssertionError(f"row not found: {word}")
+
+
+def test_edit_keeps_draft_when_search_or_filter_changes(env, app, monkeypatch):  # noqa: F811
+    project_id, detail = _world(env, [
+        _post_entry(),
+        _entry("quay", split=False, target="码头", book="守灯人"),
+    ])
+    view = _view(app, env, project_id, detail=detail)
+    try:
+        panel = view.page_precedents
+        asked = _monkey_confirm(monkeypatch, [])
+        _select_word(panel, "post")
+        app.processEvents()
+        panel.edit_button.click()
+        app.processEvents()
+        panel.variant_rows[0].target_edit.setText("信件草稿")
+        panel.note_edit.setText("改过的理由")
+
+        panel.search.setText("quay")
+        app.processEvents()
+        assert panel.save_button is not None and panel.variant_rows
+        assert panel.variant_rows[0].target_edit.text() == "信件草稿"
+        assert panel.note_edit.text() == "改过的理由"
+        assert panel.model.rowCount() == 1
+        assert panel.model.entry(0)["member_keys"] == ["quay"]
+        assert asked == []
+
+        panel.search.setText("")
+        panel.kind_filter.setCurrentIndex(panel.kind_filter.findData("unified"))
+        app.processEvents()
+        assert panel.save_button is not None
+        assert panel.variant_rows[0].target_edit.text() == "信件草稿"
+        assert panel.note_edit.text() == "改过的理由"
+        assert panel.model.rowCount() == 1
+        assert panel.model.entry(0)["member_keys"] == ["quay"]
+
+        panel.search.setText("没有结果")
+        app.processEvents()
+        assert panel.model.rowCount() == 0
+        assert panel.save_button is not None
+        assert panel.variant_rows[0].target_edit.text() == "信件草稿"
+        assert asked == []
+    finally:
+        view.deleteLater()
+
+
+def test_edit_asks_before_switching_rows_and_cancel_keeps_draft(env, app, monkeypatch):  # noqa: F811
+    project_id, detail = _world(env, [
+        _post_entry(),
+        _entry("quay", split=False, target="码头", book="守灯人"),
+    ])
+    view = _view(app, env, project_id, detail=detail)
+    try:
+        panel = view.page_precedents
+        asked = _monkey_confirm(monkeypatch, [False, True])
+        _select_word(panel, "post")
+        app.processEvents()
+        panel.edit_button.click()
+        app.processEvents()
+        panel.variant_rows[0].target_edit.setText("信件草稿")
+
+        _click_row(panel, "quay")
+        app.processEvents()
+        assert len(asked) == 1
+        assert panel.save_button is not None
+        assert panel.variant_rows[0].target_edit.text() == "信件草稿"
+        current = panel.list_view.currentIndex().row()
+        assert panel.model.entry(current)["member_keys"] == ["post"]
+
+        _click_row(panel, "quay")
+        app.processEvents()
+        assert len(asked) == 2
+        assert panel.save_button is None and panel.edit_button is not None
+        assert "码头" in "\n".join(_labels(panel.detail_pane))
+        current = panel.list_view.currentIndex().row()
+        assert panel.model.entry(current)["member_keys"] == ["quay"]
+    finally:
+        view.deleteLater()
+
+
+def test_edit_switches_rows_without_prompt_when_unchanged(env, app, monkeypatch):  # noqa: F811
+    project_id, detail = _world(env, [
+        _post_entry(),
+        _entry("quay", split=False, target="码头", book="守灯人"),
+    ])
+    view = _view(app, env, project_id, detail=detail)
+    try:
+        panel = view.page_precedents
+        asked = _monkey_confirm(monkeypatch, [])
+        _select_word(panel, "post")
+        app.processEvents()
+        panel.edit_button.click()
+        app.processEvents()
+        _click_row(panel, "quay")
+        app.processEvents()
+        assert asked == []
+        assert panel.save_button is None and panel.edit_button is not None
+        assert "码头" in "\n".join(_labels(panel.detail_pane))
+        current = panel.list_view.currentIndex().row()
+        assert panel.model.entry(current)["member_keys"] == ["quay"]
+    finally:
+        view.deleteLater()
+
+
+def test_source_book_filter_caps_width_elides_and_tooltips_full_title(env, app):  # noqa: F811
+    long_title = "一九〇三年北海沿岸航行、领港与灯塔事务通信汇编（修订本）"
+    project_id, detail = _world(env, [
+        _entry("post", split=False, target="邮件", book=long_title),
+        _entry("quay", split=False, target="码头", book="守灯人"),
+    ])
+    view = _view(app, env, project_id, detail=detail)
+    try:
+        panel = view.page_precedents
+        index = panel.book_filter.findData(long_title)
+        assert index > 0
+        panel.book_filter.setCurrentIndex(index)
+        app.processEvents()
+        assert panel.book_filter.maximumWidth() <= 220
+        assert panel.book_filter.sizeHint().width() <= 220
+        assert panel.book_filter.width() <= 220
+        assert panel.book_filter.currentText() == f"《{long_title}》"
+        assert panel.book_filter.toolTip() == long_title
+        full_width = panel.book_filter.fontMetrics().horizontalAdvance(panel.book_filter.currentText())
+        assert panel.book_filter.width() < full_width
+    finally:
+        view.deleteLater()
+
+
+def test_rtl_detail_second_column_stays_left_aligned(env, app):  # noqa: F811
+    project_id, detail = _world(env, [
+        _entry("post", split=True, book="مشروع الميناء", note="ثلاثة معانٍ",
+               variants=[_variant("بريد", ("morning", "letters"), "رسائل", "ما يصل من بريد"),
+                         _variant("منصب", ("keeper",), "وظيفة", "مكان حراسة")],
+               rejected=[{"target": "مخفر", "reason": "يشبه المصطلح العسكري"}]),
+    ])
+    view = _view(app, env, project_id, detail=detail)
+    try:
+        panel = view.page_precedents
+        _select_word(panel, "post")
+        app.processEvents()
+        labels = panel.detail_pane.findChildren(QLabel)
+        checks = ["见到 morning、letters", "ما يصل من بريد",
+                  "مخفر　يشبه المصطلح العسكري", "ثلاثة معانٍ"]
+        for needle in checks:
+            matching = [label for label in labels if needle in label.text()]
+            assert matching, needle
+            for label in matching:
+                alignment = label.alignment()
+                assert alignment & Qt.AlignmentFlag.AlignLeft, label.text()
+                assert not (alignment & Qt.AlignmentFlag.AlignRight), label.text()
+                left = label.mapTo(panel.detail_pane, QPoint(0, 0)).x()
+                assert left < panel.detail_scroll.viewport().width() / 2, (label.text(), left)
+                assert label.textFormat() == Qt.TextFormat.PlainText
+    finally:
+        view.deleteLater()
+
+
 def test_locale_catalogs_cover_new_strings_and_backend_messages():
     import importlib.util
     import json
@@ -559,6 +749,7 @@ def test_locale_catalogs_cover_new_strings_and_backend_messages():
         "没有符合条件的判断", "换个筛选条件试试。",
         "{v0} 条里找到 {v1} 条", "{v0} 条，按原词排序", "第 {v0} 条",
         "删除「{v0}」的判断？", "以后的书不会再提示沿用它。已经沿用的书不变。",
+        "切换判断会丢弃还没保存的修改。确定放弃吗？",
         "《{v0}》", "{v0} 月 {v1} 日", "翻译判断列表", "筛选判断类型", "筛选来源书",
         "这条判断的内容不完整，请重新打开。", "这条判断已经不在了，请重新打开。",
         "这条判断已经被别处改动或删除，请重新打开后再试。",

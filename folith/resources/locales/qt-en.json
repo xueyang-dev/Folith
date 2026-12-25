@@ -710,6 +710,7 @@
   "分译": "Split",
   "分译和统一": "Split and unified",
   "切分段落": "Segmenting",
+  "切换判断会丢弃还没保存的修改。确定放弃吗？": "Switching judgments will discard unsaved changes. Discard them?",
   "切换到「{v0}」需要重启 Folith 才能完全生效。": "Switching to \"{v0}\" requires a restart for Folith to apply it fully.",
   "切换到卡片": "Show as covers",
   "切换到表格": "Show as table",

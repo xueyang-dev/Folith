@@ -7,12 +7,14 @@ is a real model/view so 1,000 rows stay cheap: no widgets are created per row.
 from __future__ import annotations
 
 import copy
+import math
 import re
 from datetime import datetime
 from types import SimpleNamespace
 
-from PySide6.QtCore import (QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, Signal)
-from PySide6.QtGui import QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtCore import (QAbstractListModel, QModelIndex, QPointF, QRect, QRectF, QSize, Qt,
+                            Signal)
+from PySide6.QtGui import (QFont, QFontMetrics, QPainter, QPen, QTextLayout, QTextOption)
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListView,
                                QPushButton, QScrollArea, QSizePolicy, QStyle,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
@@ -23,28 +25,27 @@ from folith.application import precedents as _precedent_ops
 from . import bootstrap, components, i18n, prompts
 from . import style as style_module
 from . import theme as theme_module
+from .library_controls import TextPicker
 
 PREVIEW_ROLE = Qt.ItemDataRole.UserRole + 1
 ENTRY_ROLE = Qt.ItemDataRole.UserRole + 2
 _CUE_SPLIT = re.compile(r"[,，、;；\n]+")
-_RTL_RANGES = ((0x0590, 0x05FF), (0x0600, 0x06FF), (0x0700, 0x074F),
-               (0x0750, 0x077F), (0x08A0, 0x08FF), (0xFB1D, 0xFB4F),
-               (0xFB50, 0xFDFF), (0xFE70, 0xFEFF))
+_LEFT_TOP = (Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute
+             | Qt.AlignmentFlag.AlignTop)
 
 
-def _rtl(text: str) -> bool:
-    for ch in str(text or ""):
-        code = ord(ch)
-        if any(low <= code <= high for low, high in _RTL_RANGES):
-            return True
-        if ch.isalpha():
-            return False
-    return False
-
-
-def _value_alignment(text: str) -> Qt.AlignmentFlag:
-    flag = Qt.AlignmentFlag.AlignRight if _rtl(text) else Qt.AlignmentFlag.AlignLeft
-    return flag | Qt.AlignmentFlag.AlignAbsolute
+def _edit_signature_for_entry(entry: dict) -> tuple:
+    rejected = tuple((str(item.get("target") or "").strip(),
+                      str(item.get("reason") or "").strip())
+                     for item in entry.get("rejected_alternatives") or [])
+    note = str(entry.get("note") or "").strip()
+    if _is_split(entry):
+        variants = tuple((str(variant.get("target") or "").strip(),
+                          tuple(str(cue) for cue in variant.get("context_cues") or []
+                                if str(cue).strip()))
+                         for variant in entry.get("contextual_variants") or [])
+        return ("split", variants, note, rejected)
+    return ("unified", str(entry.get("preferred_target") or "").strip(), note, rejected)
 
 
 def _source_word(entry: dict) -> str:
@@ -133,6 +134,98 @@ def _text_label(text: str, role: str, *, wrap: bool = True) -> QLabel:
     label.setWordWrap(wrap)
     style_module.set_text_role(label, role)
     return label
+
+
+class _SourceValue(QWidget):
+    SPACING = 6
+
+    def __init__(self, label: QLabel, button: QPushButton | None,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.label = label
+        self.button = button
+        label.setParent(self)
+        label.setAlignment(_LEFT_TOP)
+        label.setWordWrap(True)
+        if button is not None:
+            button.setParent(self)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt naming
+        return True
+
+    def _layout_for(self, width: float) -> tuple[int, int, int, int, int, int, int]:
+        button = self.button
+        button_w = button.sizeHint().width() if button is not None else 0
+        button_h = button.sizeHint().height() if button is not None else 0
+        gap = self.SPACING if button is not None else 0
+        available = max(40, int(width) - button_w - gap)
+        text = self.label.text()
+        layout = QTextLayout(text, self.label.font())
+        option = QTextOption()
+        option.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute)
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        lines = []
+        y = 0.0
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(available)
+            line.setPosition(QPointF(0.0, y))
+            lines.append((line.naturalTextWidth(), line.height(), y))
+            y += line.height()
+        layout.endLayout()
+        if not lines:
+            return 0, 0, 0, 0, 0, 0, 0
+        total_h = y
+        first_w = lines[0][0]
+        if len(lines) == 1:
+            label_w = min(available, max(1, int(math.ceil(first_w)) + 1))
+        else:
+            label_w = available
+        last_w, last_h, last_y = lines[-1]
+        label_h = int(math.ceil(total_h))
+        if button is not None:
+            button_y = last_y + (last_h - button_h) / 2.0
+            offset = max(0, int(math.ceil(-button_y)))
+            label_h += offset
+            button_y += offset
+            button_x = min(int(width) - button_w,
+                           max(0, int(math.ceil(last_w)) + gap))
+            height = max(label_h, int(math.ceil(button_y + button_h)))
+        else:
+            offset = 0
+            button_x = button_y = 0
+            height = label_h
+        return label_w, label_h, offset, height, button_x, int(round(button_y)), button_w
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt naming
+        if self.button is not None:
+            button_h = self.button.sizeHint().height()
+        else:
+            button_h = 0
+        _w, _h, _off, height, _x, _y, _bw = self._layout_for(width)
+        return max(height, button_h) if self.button is not None else height
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt naming
+        return QSize(80, 20)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt naming
+        return QSize(180, self.heightForWidth(180))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        width = self.width()
+        label_w, label_h, offset, height, button_x, button_y, button_w =             self._layout_for(width)
+        self.label.setGeometry(0, offset, label_w, label_h)
+        if self.button is not None:
+            self.button.move(button_x, button_y)
+            self.button.resize(button_w, self.button.sizeHint().height())
+        if self.minimumHeight() != height:
+            self.setMinimumHeight(height)
 
 
 class _PrecedentModel(QAbstractListModel):
@@ -244,6 +337,21 @@ class _PrecedentDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class _BookFilterPicker(TextPicker):
+    MAX_WIDTH = 220
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMaximumWidth(self.MAX_WIDTH)
+        self.currentIndexChanged.connect(self.sync_tooltip)
+        self.sync_tooltip()
+
+    def sync_tooltip(self, *_args) -> None:
+        data = self.currentData()
+        self.setToolTip(str(data) if data else self.currentText())
+        self.updateGeometry()
+
+
 class _VariantRow(SimpleNamespace):
     pass
 
@@ -290,8 +398,7 @@ class PrecedentsPanel(QWidget):
             self.kind_filter.addItem(i18n.tr(label), value)
         self.kind_filter.currentIndexChanged.connect(self._filters_changed)
         bar.addWidget(self.kind_filter)
-        self.book_filter = style_module.ComboBox()
-        self.book_filter.setObjectName("libraryPicker")
+        self.book_filter = _BookFilterPicker()
         self.book_filter.setAccessibleName(i18n.tr('筛选来源书'))
         self.book_filter.currentIndexChanged.connect(self._filters_changed)
         bar.addWidget(self.book_filter)
@@ -453,15 +560,11 @@ class PrecedentsPanel(QWidget):
         if index < 0:
             index = 0
         self.book_filter.setCurrentIndex(index)
+        self.book_filter.sync_tooltip()
         self._block_filters(False)
 
     # -------------------------------------------------------------- list refresh
     def _filters_changed(self, *_args) -> None:
-        if self._editing:
-            self._editing = False
-            self._edit_expected = None
-            self._edit_split = False
-            self.notice.set_text("")
         self._refresh()
 
     def _refresh(self) -> None:
@@ -496,6 +599,13 @@ class PrecedentsPanel(QWidget):
         self.empty_state.setVisible(False)
         self.bar.setVisible(True)
         if not rows:
+            if self._editing:
+                self.no_result_state.setVisible(False)
+                self.content.setVisible(True)
+                self.split.setVisible(True)
+                self._clear_list_selection()
+                self._update_footer()
+                return
             self.content.setVisible(False)
             self.no_result_state.setVisible(True)
             self._blank_detail()
@@ -513,15 +623,20 @@ class PrecedentsPanel(QWidget):
         self.no_result_state.setVisible(False)
         self.content.setVisible(True)
         self.split.setVisible(True)
+        if self._editing:
+            row = self._row_for_identity(self._selected_identity)
+            if row >= 0:
+                self._select_row(row, emit=False)
+            else:
+                self._clear_list_selection()
+            self._update_footer()
+            return
         row = self._row_for_identity(self._selected_identity)
         if row < 0:
             row = 0
         self._select_row(row, emit=False)
         self._selected_identity = _identity(rows[row])
-        if self._editing:
-            self._render_edit(rows[row])
-        else:
-            self._render_detail(rows[row])
+        self._render_detail(rows[row])
         self._update_footer()
 
     def _row_for_identity(self, identity: str) -> int:
@@ -551,6 +666,46 @@ class PrecedentsPanel(QWidget):
         if emit:
             self._selected_identity = _identity(self._filtered[row])
 
+    def _clear_list_selection(self) -> None:
+        self._syncing = True
+        try:
+            self.list_view.clearSelection()
+            self.list_view.setCurrentIndex(QModelIndex())
+        finally:
+            self._syncing = False
+
+    def _restore_edit_selection(self) -> None:
+        row = self._row_for_identity(self._selected_identity)
+        if row >= 0:
+            self._select_row(row, emit=False)
+        else:
+            self._clear_list_selection()
+
+    def _edit_signature(self) -> tuple:
+        rejected = tuple((row.target_edit.text().strip(), row.reason_edit.text().strip())
+                         for row in self.rejected_rows)
+        note = self.note_edit.text().strip() if self.note_edit is not None else ""
+        if self._edit_split:
+            variants = tuple((row.target_edit.text().strip(),
+                              tuple(_parse_cues(row.cues_edit.text())))
+                             for row in self.variant_rows)
+            return ("split", variants, note, rejected)
+        target = self.target_edit.text().strip() if self.target_edit is not None else ""
+        return ("unified", target, note, rejected)
+
+    def _has_edit_changes(self) -> bool:
+        if not self._editing or self._edit_expected is None:
+            return False
+        return self._edit_signature() != _edit_signature_for_entry(self._edit_expected)
+
+    def _confirm_discard_edit(self) -> bool:
+        if bootstrap.automation():
+            return True
+        return prompts.ConfirmDialog.ask(
+            self, i18n.tr('编辑尚未保存'),
+            i18n.tr('切换判断会丢弃还没保存的修改。确定放弃吗？'),
+            yes=i18n.tr('放弃修改'), no=i18n.tr('继续编辑'), tone="danger")
+
     def _current_changed(self, current: QModelIndex, _previous: QModelIndex) -> None:
         if self._syncing or not current.isValid():
             return
@@ -559,6 +714,13 @@ class PrecedentsPanel(QWidget):
             return
         entry = self._filtered[row]
         if self._editing:
+            if _identity(entry) == self._selected_identity:
+                self._update_footer()
+                return
+            if self._has_edit_changes() and not self._confirm_discard_edit():
+                self._restore_edit_selection()
+                self._update_footer()
+                return
             self._editing = False
             self._edit_expected = None
             self._edit_split = False
@@ -594,7 +756,8 @@ class PrecedentsPanel(QWidget):
         self.kind_filter.setCurrentIndex(0)
         self.book_filter.setCurrentIndex(0 if self.book_filter.count() else -1)
         self._block_filters(False)
-        self.notice.set_text("")
+        if not self._editing:
+            self.notice.set_text("")
         self._refresh()
 
     def _clear_no_results(self) -> None:
@@ -713,7 +876,7 @@ class PrecedentsPanel(QWidget):
                     lines.append(sense or rationale)
                 if lines:
                     value = _text_label("\n".join(lines), "meta")
-                    value.setAlignment(_value_alignment(lines[-1]) | Qt.AlignmentFlag.AlignTop)
+                    value.setAlignment(_LEFT_TOP)
                     grid.addWidget(value, row, 1, Qt.AlignmentFlag.AlignTop)
                 row += 1
         else:
@@ -725,7 +888,7 @@ class PrecedentsPanel(QWidget):
                                    | Qt.AlignmentFlag.AlignTop)
                 grid.addWidget(label, row, 0, Qt.AlignmentFlag.AlignTop)
                 value = _text_label(target, "body")
-                value.setAlignment(_value_alignment(target) | Qt.AlignmentFlag.AlignTop)
+                value.setAlignment(_LEFT_TOP)
                 grid.addWidget(value, row, 1, Qt.AlignmentFlag.AlignTop)
                 row += 1
         rejected = [item for item in entry.get("rejected_alternatives") or []
@@ -745,7 +908,7 @@ class PrecedentsPanel(QWidget):
                 reason = str(item.get("reason") or "").strip()
                 text = f"{target}　{reason}" if reason else target
                 value = _text_label(text, "meta")
-                value.setAlignment(_value_alignment(target) | Qt.AlignmentFlag.AlignTop)
+                value.setAlignment(_LEFT_TOP)
                 holder_layout.addWidget(value)
             grid.addWidget(holder, row, 1, Qt.AlignmentFlag.AlignTop)
             row += 1
@@ -757,7 +920,7 @@ class PrecedentsPanel(QWidget):
                                | Qt.AlignmentFlag.AlignTop)
             grid.addWidget(label, row, 0, Qt.AlignmentFlag.AlignTop)
             value = _text_label(note, "body")
-            value.setAlignment(_value_alignment(note) | Qt.AlignmentFlag.AlignTop)
+            value.setAlignment(_LEFT_TOP)
             grid.addWidget(value, row, 1, Qt.AlignmentFlag.AlignTop)
             row += 1
 
@@ -769,26 +932,20 @@ class PrecedentsPanel(QWidget):
         label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute
                            | Qt.AlignmentFlag.AlignTop)
         grid.addWidget(label, row, 0, Qt.AlignmentFlag.AlignTop)
-        source_holder = QWidget()
-        source_row = QHBoxLayout(source_holder)
-        source_row.setContentsMargins(0, 0, 0, 0)
-        source_row.setSpacing(6)
         book_text = _book_display(source_title, source_job_id)
         if when:
             when = when.replace(" ", "\u00a0")
             book_text = f"{book_text} · {when}" if book_text else when
         source_label = _text_label(book_text, "meta")
-        source_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute
-                                  | Qt.AlignmentFlag.AlignTop)
+        source_label.setAlignment(_LEFT_TOP)
         source_label.setToolTip(source_title or source_job_id)
-        source_row.addWidget(source_label, 1, Qt.AlignmentFlag.AlignTop)
         if source_job_id and self._job_exists.get(source_job_id, False):
             self.open_job_button = QPushButton(i18n.tr('打开任务'))
             style_module.set_button(self.open_job_button, "plain", small=True)
             self.open_job_button.setAccessibleName(i18n.tr('打开任务'))
             self.open_job_button.clicked.connect(
                 lambda _checked=False, job=source_job_id: self.openJobRequested.emit(job))
-            source_row.addWidget(self.open_job_button, 0, Qt.AlignmentFlag.AlignTop)
+        source_holder = _SourceValue(source_label, self.open_job_button)
         grid.addWidget(source_holder, row, 1, Qt.AlignmentFlag.AlignTop)
         row += 1
         layout.addStretch(1)
