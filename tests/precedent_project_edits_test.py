@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import json
 import threading
 import time
@@ -402,3 +403,41 @@ def test_merge_reports_skipped_count_directly():
     merged, changed, skipped = precedents.merge(existing, incoming)
     assert merged == precedents.normalize_precedents(existing)
     assert changed == 0 and skipped == 1
+
+
+def test_edits_and_deletions_only_hold_within_a_language_direction():
+    def entry(target_lang, target, **extra):
+        return precedents.normalize_precedents([{
+            "status": "confirmed", "member_keys": ["beacon"], "preferred_target": target,
+            "source_job_id": "book-1", "source_title": "book-1", "confirmed_at": "t",
+            "source_lang": "en", "target_lang": target_lang, **extra}])[0]
+
+    edited = entry("zh", "信标", project_edited=True, project_edited_at="t2")
+    gone = precedents.deletion_record(entry("zh", "灯塔"), "t2")
+    japanese = entry("ja", "灯台")
+
+    result, changed, skipped = precedents.merge([edited], [japanese])
+    assert result == [edited, japanese] and (changed, skipped) == (1, 0)
+    result, changed, skipped = precedents.merge([], [japanese], deletions=[gone])
+    assert result == [japanese] and (changed, skipped) == (1, 0)
+    # 旧记录没有写方向时仍然挡住，不让删掉的判断悄悄回来。
+    result, changed, skipped = precedents.merge(
+        [], [japanese], deletions=[{**gone, "source_lang": "", "target_lang": ""}])
+    assert result == [] and (changed, skipped) == (0, 1)
+
+
+@pytest.mark.parametrize("language", ["en", "de", "fr", "es", "ru", "ar"])
+def test_result_message_is_translated(language):
+    from folith import i18n
+
+    before = i18n.language()
+    try:
+        i18n.set_language(language)
+        for message in ("已提升到项目「Harbour」",
+                        "已提升到项目「Harbour」；3 条在项目里改过或删掉，没有更新"):
+            shown = i18n.tr_dynamic(message)
+            assert "Harbour" in shown
+            assert ("3" in shown) == ("3" in message)
+            assert not re.search(r"[\u4e00-\u9fff]", shown), shown
+    finally:
+        i18n.set_language(before)

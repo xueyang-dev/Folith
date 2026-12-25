@@ -277,8 +277,7 @@ def delete_precedent(project_id, expected):
             project.get(project_precedents.DELETIONS_KEY))
         deletions = [
             item for item in deletions
-            if not (item["source_job_id"] == record["source_job_id"]
-                    and item["member_keys"] == record["member_keys"])]
+            if any(item[name] != record[name] for name in record if name != "deleted_at")]
         deletions.append(record)
         project[project_precedents.KEY] = remaining
         project[project_precedents.DELETIONS_KEY] = deletions

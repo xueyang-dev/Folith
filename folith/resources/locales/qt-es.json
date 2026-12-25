@@ -1413,6 +1413,8 @@
   "已提交人工修改。修改会进入交付内容，需要重新审校后才能交付。": "Cambios manuales enviados. Formarán parte de la entrega y deben revisarse de nuevo antes de entregar.",
   "已提交但已被修改": "Confirmado pero modificado después",
   "已提交的确定性修复": "Reparación determinista confirmada",
+  "已提升到项目「{v0}」": "Añadido a la memoria del proyecto «{v0}»",
+  "已提升到项目「{v0}」；{v1} 条在项目里改过或删掉，没有更新": "Añadido a la memoria del proyecto «{v0}»; {v1} decisión(es) modificada(s) o eliminada(s) en el proyecto, sin actualizar",
   "已提取 {v0} 段": "Se extrajeron {v0} segmentos",
   "已撤下 {v0} 项译前排除计划。": "Se retiraron {v0} planes de exclusión previos.",
   "已撤销上一次结构操作；恢复的段落需要重新审校。": "Se deshizo el último cambio de estructura; los segmentos restaurados necesitan nueva revisión.",

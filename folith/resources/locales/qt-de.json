@@ -1414,6 +1414,8 @@
   "已提交人工修改。修改会进入交付内容，需要重新审校后才能交付。": "Manuelle Änderungen übermittelt. Sie fließen in die Lieferung ein und müssen vor der Lieferung erneut geprüft werden.",
   "已提交但已被修改": "Übernommen, aber seither geändert",
   "已提交的确定性修复": "Übernommene deterministische Korrektur",
+  "已提升到项目「{v0}」": "In das Projekt „{v0}“ übernommen",
+  "已提升到项目「{v0}」；{v1} 条在项目里改过或删掉，没有更新": "In das Projekt „{v0}“ übernommen; {v1} im Projekt geänderte oder gelöschte Entscheidung(en) nicht aktualisiert",
   "已提取 {v0} 段": "{v0} Segmente extrahiert",
   "已撤下 {v0} 项译前排除计划。": "{v0} Ausschlusspläne vor der Übersetzung zurückgenommen.",
   "已撤销上一次结构操作；恢复的段落需要重新审校。": "Letzte Strukturänderung rückgängig gemacht; wiederhergestellte Segmente müssen erneut überprüft werden.",

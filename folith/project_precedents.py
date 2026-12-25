@@ -127,6 +127,16 @@ def _same_source_overlap(left: Mapping[str, Any],
                      & set(right.get("member_keys") or [])))
 
 
+def _guards(kept: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    """项目里改过或删过的 ``kept`` 是否挡住原书的 ``new``：语言方向也要一致。
+
+    旧记录可能没有方向，缺的一边不比较。
+    """
+    return _same_source_overlap(kept, new) and all(
+        not kept.get(lang) or not new.get(lang) or kept[lang] == new[lang]
+        for lang in ("source_lang", "target_lang"))
+
+
 def merge(existing: Any, incoming: List[dict],
           deletions: Any = None) -> "tuple[List[dict], int, int]":
     """``(合并结果, 新增或改过的条数, 跳过的条数)``。
@@ -141,8 +151,7 @@ def merge(existing: Any, incoming: List[dict],
     kept: List[dict] = []
     skipped = 0
     for new in normalize_precedents(incoming):
-        if any(_same_source_overlap(new, old) for old in protected) \
-                or any(_same_source_overlap(new, gone) for gone in deleted):
+        if any(_guards(kept_or_gone, new) for kept_or_gone in (*protected, *deleted)):
             skipped += 1
             continue
         kept.append(new)

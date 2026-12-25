@@ -1412,6 +1412,8 @@
   "已提交人工修改。修改会进入交付内容，需要重新审校后才能交付。": "Manual edits submitted. They become part of the delivery and must be reviewed again before you can deliver.",
   "已提交但已被修改": "Committed but since modified",
   "已提交的确定性修复": "Committed deterministic repair",
+  "已提升到项目「{v0}」": "Promoted to project “{v0}”",
+  "已提升到项目「{v0}」；{v1} 条在项目里改过或删掉，没有更新": "Promoted to project “{v0}”; {v1} judgment(s) edited or deleted in the project were not updated",
   "已提取 {v0} 段": "Extracted {v0} segments",
   "已撤下 {v0} 项译前排除计划。": "Withdrew {v0} pretranslation exclusion plan(s).",
   "已撤销上一次结构操作；恢复的段落需要重新审校。": "Undid the last structure change; restored segments need a new review.",
