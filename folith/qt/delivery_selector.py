@@ -69,6 +69,9 @@ _ALL_KEYS = ("deliver_plain_docx", "deliver_pdf", "deliver_epub",
              "deliver_terms_xlsx", "deliver_tbx", "deliver_tmx", "deliver_jsonl")
 
 
+_MARKDOWN_ONLY_REASON = '仅 Markdown 任务可用。'
+
+
 def source_reasons(*, is_pdf: bool, is_docx: bool,
                    is_markdown: bool | None = None) -> dict[str, str]:
     """Why a source-type-specific product is unavailable (kept for old callers)."""
@@ -78,7 +81,7 @@ def source_reasons(*, is_pdf: bool, is_docx: bool,
     if not is_docx:
         reasons["deliver_original_docx"] = i18n.tr('仅 DOCX 任务可用：需要原 DOCX 文件作为写回基础。')
     if is_markdown is False:
-        reasons["deliver_markdown"] = i18n.tr('仅 Markdown 任务可用：需要 .md 源文件作为结构基础。')
+        reasons["deliver_markdown"] = i18n.tr(_MARKDOWN_ONLY_REASON)
     return reasons
 
 
@@ -92,7 +95,7 @@ def _structural_reason(content: str, fmt: str, *, is_pdf: bool, is_docx: bool,
     if (content, fmt) == ("original", "PDF") and not is_pdf:
         return i18n.tr('仅 PDF 原文支持原版式 PDF。')
     if (content, fmt) == ("original", "MD") and not is_markdown:
-        return i18n.tr('仅 Markdown 任务可用：需要 .md 源文件作为结构基础。')
+        return i18n.tr(_MARKDOWN_ONLY_REASON)
     return ""
 
 

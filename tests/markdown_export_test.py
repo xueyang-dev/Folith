@@ -343,7 +343,7 @@ def test_all_seven_catalogs_translate_the_markdown_entry():
         "Markdown（原格式）",
         "保留标题层级、列表、链接与行内代码，只替换可译文本。",
         "仅 Markdown 任务可用：保留标题层级、列表、链接与行内代码，只替换可译文本。",
-        "仅 Markdown 任务可用：需要 .md 源文件作为结构基础。",
+        "仅 Markdown 任务可用。",
     ]
     prev_lang = i18n.language()
     try:
@@ -625,7 +625,7 @@ def test_legacy_contract_without_deliver_markdown_does_not_invalidate_review_or_
     (
         "**Note:** the server must be restarted.\n",
         "**注意：**必须重启服务器。",
-        "**注意：**必须重启服务器。\n",
+        "<strong>注意：</strong>必须重启服务器。\n",
     ),
     (
         "Price is 3 * 4 and **bold** x.\n",
@@ -828,6 +828,43 @@ def test_reference_links_titles_images_and_inline_html_survive():
     assert structure(exported.decode("utf-8")) == structure(source)
 
 
+def test_director_review_italic_and_unparseable_marker_cases():
+    """Director review: em_open/em_close recognition + HTML fallback for unparseable Rule 1 markers."""
+    cases = [
+        ("The *cat* ran.\n", "猫跑了。", "猫跑了。\n", 1, {"strong": 0, "emph": 1, "s": 0}),
+        (
+            "A *new* and *old* thing.\n",
+            "新旧东西 *重点* 。",
+            "新旧东西 *重点* 。\n",
+            1,
+            {"strong": 0, "emph": 1, "s": 0},
+        ),
+        (
+            "He read *Emma* twice.\n",
+            "他读了两遍 Emma。",
+            "他读了两遍 *Emma*。\n",
+            0,
+            {"strong": 0, "emph": 0, "s": 0},
+        ),
+        (
+            "**Note:** the server must be restarted.\n",
+            "**注意：**必须重启服务器。",
+            "<strong>注意：</strong>必须重启服务器。\n",
+            0,
+            {"strong": 0, "emph": 0, "s": 0},
+        ),
+    ]
+    for source_md, translation, expected_md, expected_dropped, expected_by_kind in cases:
+        raw, _w, _rep = core.extract_document_paragraphs_with_report(
+            "review.md", source_md.encode("utf-8"))
+        state = _state(raw, [translation], filename="review.md")
+        exported, report = markdown_module.build_translation_markdown(
+            state, source_md.encode("utf-8"))
+        assert exported.decode("utf-8") == expected_md
+        assert report["dropped_style_count"] == expected_dropped
+        assert report["dropped_style_counts"] == expected_by_kind
+
+
 def test_leading_colon_label_and_cjk_flanking_html_fallback():
     """Leading colon label wraps up to colon and uses <strong> when CommonMark flanking fails."""
     from markdown_it import MarkdownIt
@@ -855,12 +892,18 @@ def test_translated_property_200_random_paragraphs_fixed_seed():
         def __init__(self):
             super().__init__()
             self.parts: list[str] = []
-            self.in_appended_arrow = False
+            self.style_counts = {"strong": 0, "emph": 0, "s": 0}
 
         def handle_starttag(self, tag, attrs):
             if tag == "a":
                 self._cur_a = True
                 self._a_buf = []
+            elif tag == "strong":
+                self.style_counts["strong"] += 1
+            elif tag == "em":
+                self.style_counts["emph"] += 1
+            elif tag in {"s", "del"}:
+                self.style_counts["s"] += 1
 
         def handle_endtag(self, tag):
             if tag == "a" and getattr(self, "_cur_a", False):
@@ -991,6 +1034,27 @@ def test_translated_property_200_random_paragraphs_fixed_seed():
         else:
             exp_plain = tr_para
         exp_plain = re.sub(r"\s+", " ", exp_plain).strip()
+        # Verify per-kind style accounting: kept + dropped == source styles per kind.
+        src_tokens = md.parseInline(src_para.strip(), {})
+        src_style_counts = {"strong": 0, "emph": 0, "s": 0}
+        for ch in getattr(src_tokens[0], "children", None) or ():
+            if ch.type == "strong_open":
+                src_style_counts["strong"] += 1
+            elif ch.type == "em_open":
+                src_style_counts["emph"] += 1
+            elif ch.type == "s_open":
+                src_style_counts["s"] += 1
+        dropped_by_kind = _rep.get("dropped_style_counts") or {}
+        for style_kind in ("strong", "emph", "s"):
+            assert (
+                parser.style_counts[style_kind] + int(dropped_by_kind.get(style_kind) or 0)
+                == src_style_counts[style_kind]
+            ), (
+                f"case {idx} style count mismatch for {style_kind}:\n"
+                f"  src={src_para!r}\n  tr ={tr_para!r}\n  out={out_text!r}\n"
+                f"  kept={parser.style_counts} dropped={dropped_by_kind} src={src_style_counts}"
+            )
+
         assert got_plain == exp_plain, (
             f"case {idx} plain text mismatch:\n  src={src_para!r}\n  tr ={tr_para!r}\n  out={out_text!r}\n  got={got_plain!r}\n  exp={exp_plain!r}"
         )

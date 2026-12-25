@@ -337,7 +337,8 @@ _BALANCED_STYLE_RE: dict[str, re.Pattern] = {
         r"(?<!\*)\*\*(?!\s)(.+?)(?<!\s)\*\*(?!\*)|(?<!_)__(?!\s)(.+?)(?<!\s)__(?!_)"
     ),
     "emph": re.compile(
-        r"(?<!\*)\*(?![\s*])(.+?)(?<!\s)\*(?!\*)|(?<!\w)_(?!\s)(.+?)(?<!\s)_(?!\w)"
+        r"(?<![A-Za-z0-9*])\*(?![\s*])(.+?)(?<!\s)\*(?![A-Za-z0-9*])"
+        r"|(?<!\w)_(?!\s)(.+?)(?<!\s)_(?!\w)"
     ),
     "s": re.compile(r"(?<!~)~~(?!\s)(.+?)(?<!\s)~~(?!~)"),
 }
@@ -651,16 +652,16 @@ def _extract_source_inline(children) -> dict:
                         "title": frame["title"],
                         "text": text,
                     })
-        elif kind in {"strong_open", "emph_open", "s_open"}:
-            style_kind = {"strong_open": "strong", "emph_open": "emph", "s_open": "s"}[kind]
+        elif kind in {"strong_open", "em_open", "s_open"}:
+            style_kind = {"strong_open": "strong", "em_open": "emph", "s_open": "s"}[kind]
             style_stack.append({
                 "kind": style_kind,
                 "markup": str(child.markup or ""),
                 "start": None,
                 "parts": [],
             })
-        elif kind in {"strong_close", "emph_close", "s_close"}:
-            style_kind = {"strong_close": "strong", "emph_close": "emph", "s_close": "s"}[kind]
+        elif kind in {"strong_close", "em_close", "s_close"}:
+            style_kind = {"strong_close": "strong", "em_close": "emph", "s_close": "s"}[kind]
             if style_stack and style_stack[-1]["kind"] == style_kind:
                 frame = style_stack.pop()
                 text = _normalize("".join(frame["parts"]))
@@ -823,7 +824,8 @@ def _render_inline(
         return None
 
     counters = stats if stats is not None else {
-        "dropped_styles": 0, "appended_links": 0, "dropped_code": 0, "dropped_hardbreaks": 0,
+        "dropped_styles": 0, "dropped_strong": 0, "dropped_emph": 0, "dropped_s": 0,
+        "appended_links": 0, "dropped_code": 0, "dropped_hardbreaks": 0,
     }
 
     clean_target = str(target or "")
@@ -870,7 +872,13 @@ def _render_inline(
             )
             if unmatched_idx is None:
                 break
-            claimed.append((s, e, "passthrough", match.group(0)))
+            raw_matched = match.group(0)
+            inner_matched = next(
+                (grp for grp in match.groups() if grp is not None), ""
+            )
+            marker_len = (len(raw_matched) - len(inner_matched)) // 2
+            matched_markup = raw_matched[:marker_len] if marker_len > 0 else remaining_styles[unmatched_idx]["markup"]
+            claimed.append((s, e, "passthrough_style", (kind, matched_markup, inner_matched)))
             satisfied_indices.add(unmatched_idx)
 
     # 2. Inline code: match each literal independently of order; identical literals left-to-right.
@@ -962,6 +970,8 @@ def _render_inline(
                     continue
         # Rule 5: drop marker, keep text untouched, count it
         counters["dropped_styles"] += 1
+        kind_key = f"dropped_{st['kind']}"
+        counters[kind_key] = counters.get(kind_key, 0) + 1
         notes.append("inline_style_dropped")
 
     claimed.sort(key=lambda item: item[0])
@@ -1008,12 +1018,11 @@ def _render_inline(
                 raw_seg = str(seg_data)
                 rendered_parts.append(_render_plain(raw_seg, at_line_start))
                 at_line_start = raw_seg.endswith("\n")
-            elif seg_kind == "passthrough":
-                raw_span, _payload = seg_data
-                span_str = str(raw_span)
-                rendered_parts.append(span_str)
-                for k, v in _md_style_token_counts(span_str).items():
-                    expected_md[k] += v
+            elif seg_kind == "passthrough_style":
+                _raw_span, (st_kind, st_markup, inner_raw) = seg_data
+                part_idx = len(rendered_parts)
+                rendered_parts.append(f"{st_markup}{inner_raw}{st_markup}")
+                style_indices.append((part_idx, inner_raw, st_kind, st_markup))
                 at_line_start = False
             elif seg_kind == "code":
                 _raw_span, (literal, markup) = seg_data
@@ -1204,6 +1213,9 @@ def build_translation_markdown(state: dict, source: bytes) -> tuple[bytes, dict]
     notes: list[str] = []
     stats: dict[str, int] = {
         "dropped_styles": 0,
+        "dropped_strong": 0,
+        "dropped_emph": 0,
+        "dropped_s": 0,
         "appended_links": 0,
         "dropped_code": 0,
         "dropped_hardbreaks": 0,
@@ -1284,6 +1296,11 @@ def build_translation_markdown(state: dict, source: bytes) -> tuple[bytes, dict]
         "html_block_count": scan.html_block_count,
         "front_matter_preserved": bool(scan.front_matter),
         "dropped_style_count": stats["dropped_styles"],
+        "dropped_style_counts": {
+            "strong": stats["dropped_strong"],
+            "emph": stats["dropped_emph"],
+            "s": stats["dropped_s"],
+        },
         "appended_link_count": stats["appended_links"],
         "dropped_inline_code_count": stats["dropped_code"],
         "dropped_hardbreak_count": stats["dropped_hardbreaks"],
