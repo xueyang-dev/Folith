@@ -165,7 +165,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      link_starts: list | None = None,
                      verbatim: list | None = None,
                      inline_links: list | None = None,
-                     footnote_paragraphs: set | None = None):
+                     footnote_paragraphs: set | None = None,
+                     inline_styles: list[list[dict]] | None = None):
     """返回 ``(段落, 未纳入内容)``；传入 ``headings`` 列表时，把每个标题块
     ``{"index": 标题段落在结果里的下标, "level": 1–6}`` 追加进去（结构解析用）。
     传入 ``anchors`` 字典时，把元素 id/name 映射到其段落在结果里的下标。
@@ -222,11 +223,19 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     current_para_links: list[dict] = []
     pending_nonws = [0]
     footnote_depth = [0]
+    styled_chunks: list[tuple[str, tuple[tuple[int, str], ...]]] = []
+    style_stack: list[tuple[int, str]] = []
+    style_span_seq = [0]
     if inline_links is not None or footnote_paragraphs is not None:
         from .epub_footnotes import element_epub_types, is_footnote_container
     else:
         element_epub_types = None
         is_footnote_container = None
+    if inline_styles is not None:
+        from .epub_emphasis import EMPHASIS_TAGS, normalize_styled_chunks
+    else:
+        EMPHASIS_TAGS = frozenset()
+        normalize_styled_chunks = None
     # Each open block remembers the images that belong *after that block*.
     # ``has_child_blocks`` decides what "after the block" means: a leaf block
     # (p/li/h1 that only contains inline content) resolves its images after its
@@ -255,8 +264,12 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                     rec["at_start"] = rec["start_pos"] == 0
                     rec["at_end"] = rec["end_pos"] == total_nonws
                     inline_links.append(rec)
+            if inline_styles is not None and normalize_styled_chunks is not None:
+                norm_styled, spans = normalize_styled_chunks(styled_chunks)
+                inline_styles.append(spans if norm_styled == text else [])
         pending.clear()
         owners.clear()
+        styled_chunks.clear()
         current_para_links.clear()
         pending_nonws[0] = 0
         paragraph_first_is_link[0] = False
@@ -268,6 +281,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     def add_text(text, owner):
         if text:
             pending.append(text)
+            if inline_styles is not None:
+                styled_chunks.append((text, tuple(style_stack)))
             nonws = len("".join(text.split()))
             if nonws:
                 pending_nonws[0] += nonws
@@ -331,6 +346,10 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
         )
         if entered_footnote:
             footnote_depth[0] += 1
+        entered_style = inline_styles is not None and tag in EMPHASIS_TAGS
+        if entered_style:
+            style_span_seq[0] += 1
+            style_stack.append((style_span_seq[0], tag))
         if decorations is not None and keep_images and not suppress_images[0]:
             try:
                 decoration = decorations(node)
@@ -403,6 +422,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                         flush()
                     else:
                         pending.append(" ")
+                        if inline_styles is not None:
+                            styled_chunks.append((" ", tuple(style_stack)))
                 elif child_tag in {"img", "svg"}:
                     if keep_images and not suppress_images[0]:
                         for record in _image_records(child, child_tag):
@@ -420,6 +441,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                     walk(child)
                 if child_tag in {"td", "th"}:
                     pending.append(" | ")
+                    if inline_styles is not None:
+                        styled_chunks.append((" | ", tuple(style_stack)))
             add_text(child.tail, node)
         if link_frame is not None:
             link_stack.pop()
@@ -453,6 +476,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                 else:
                     record.pop("candidate", None)
                     record["at"] = len(paragraphs)
+        if entered_style:
+            style_stack.pop()
         if entered_footnote:
             footnote_depth[0] -= 1
     walk(body)
@@ -541,6 +566,7 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
             chapters = 0
             source_links: list[dict] = []
             verbatim_blocks: list[dict] = []
+            inline_styles_map: dict[str, list[dict]] = {}
             # Hidden blocks are excluded from every delivery format, not only
             # from the EPUB rebuild (CX-47).  The same CSS resolver the EPUB
             # exporter uses is applied here so the extraction report can say a
@@ -557,14 +583,18 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
                     content = decode_text(content)
                 chapter_links: list[dict] = []
                 chapter_verbatim: list[dict] = []
+                chapter_inline_styles: list[list[dict]] = []
                 stylesheets = list(_epub_stylesheets(
                     book, path, content, encrypted, css_cache))
                 hidden = _epub_hidden_resolver(path, stylesheets, display_cache)
                 chapter, missing = _html_paragraphs(
                     content, links=chapter_links, verbatim=chapter_verbatim,
-                    hidden=hidden)
+                    hidden=hidden, inline_styles=chapter_inline_styles)
                 offset = len(paragraphs)
                 paragraphs.extend(chapter)
+                for local_idx, spans in enumerate(chapter_inline_styles):
+                    if spans:
+                        inline_styles_map[str(offset + local_idx)] = spans
                 for block in chapter_verbatim:
                     record = {"kind": block["kind"], "text": block["text"],
                               "at": offset + int(block["at"])}
@@ -587,6 +617,8 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
                 facts["source_links"] = source_links
             if verbatim_blocks:
                 facts["verbatim_blocks"] = verbatim_blocks
+            if inline_styles_map:
+                facts["inline_styles"] = inline_styles_map
     elif lower.endswith((".md", ".markdown")):
         markup = MarkdownIt("commonmark").enable("table").render(decode_text(data))
         verbatim_blocks: list[dict] = []

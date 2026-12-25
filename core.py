@@ -6858,13 +6858,15 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 state, glossary_text, texts, segment_ids=[offset + i for i, _ in to_translate])
             _dynamic_batch_record = None
             _dynamic_batch_started = 0.0
+            from folith import epub_emphasis as _epub_emphasis
+            prompt_texts, _emphasis_specs = _epub_emphasis.prepare_batch_sources(state, to_translate, offset)
             with trace.span("translation", operation="context_build", job_id=job_id, items_in=len(texts)):
                 if effective_context_mode == _dynamic_context.EXPERIMENTAL_CONTEXT_MODE:
                     # EXPERIMENTAL / RESEARCH / OPT-IN ONLY (not promoted):
                     # same packet shape/renderer/protocol; only the injected
                     # context differs.
                     context_packet = _dynamic_context.build_dynamic_packet(
-                        current_batch=texts,
+                        current_batch=prompt_texts,
                         offset=offset,
                         total_segments=len(paras),
                         previous_source=ctx_prev,
@@ -6908,7 +6910,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         previous_source=ctx_prev,
                         previous_target=previous_target,
                         next_source=ctx_next,
-                        current_batch=texts,
+                        current_batch=prompt_texts,
                         style_rules=style_rules,
                         entity_hints=entity_hints,
                         context_budget_chars=max(5200, min(12000, effective_max_chars * 3)),
@@ -6956,7 +6958,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     # 用途标注（#167）：事件里"已发送模型请求"要能对上这批段。
                     with llm_call_purpose(
                             f"正在翻译第 {offset + 1}–{offset + len(batch)} 段", operation_id="translation"):
-                        targets = translate_batch(texts, ctx_prev, ctx_next, glossary_text, style_rules,
+                        targets = translate_batch(prompt_texts, ctx_prev, ctx_next, glossary_text, style_rules,
                                                   target_lang, translator_config["provider"],
                                                   translator_config["api_key"],
                                                   translator_config["model"],
@@ -6989,7 +6991,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         on_caption(f"批次 {bi + 1} 翻译返回格式异常，降级为逐段翻译...")
                     try:
                         targets = _retry_helpers.translate_one_by_one_fallback(
-                            to_translate, batch, batch_pairs, context_packet, ctx_prev, ctx_next,
+                            [(i, pt) for (i, _), pt in zip(to_translate, prompt_texts)], batch, batch_pairs, context_packet, ctx_prev, ctx_next,
                             offset=offset,
                             translate_single_fn=lambda src, pkt, p_src, n_src: translate_batch(
                                 [src], p_src, n_src, glossary_text, style_rules, target_lang,
@@ -7013,8 +7015,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     # those segments once, then leave any still-empty target
                     # in place for the blocking finding/review gate instead of
                     # silently treating the paragraph as translated.
-                    retry_sources = [
-                        to_translate[position][1] for position in empty_positions]
+                    retry_sources = [prompt_texts[position] for position in empty_positions]
                     retry_targets = None
                     try:
                         retry_targets = translate_batch(
@@ -7042,15 +7043,11 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                 to_translate[position][0])
                 with commit_lock:
                     _record_translation_prompt_cost(state, batch_prompt_cost)
-                for (i, src), tgt in zip(to_translate, targets):
-                    batch_pairs[i] = _line_break.generated_pair(
-                        src, clean_xml_chars(tgt), preserve_lines=preserve_lines)
-                    if i in empty_target_local_indexes:
-                        batch_pairs[i]["empty_target_retry_exhausted"] = True
-                    if i in tm_conflict_references:
-                        batch_pairs[i].update(
-                            tm_context_conflict=True, tm_match="context_conflict",
-                            tm_review_reason="same_source_different_context")
+                _epub_emphasis.apply_batch_targets(
+                    batch_pairs, to_translate, targets,
+                    expected_by_local=_emphasis_specs, empty_target_local_indexes=empty_target_local_indexes,
+                    tm_conflict_references=tm_conflict_references, preserve_lines=preserve_lines,
+                    clean_xml_fn=clean_xml_chars, generated_pair_fn=_line_break.generated_pair)
 
             batch_sources = [p["source"] for p in batch_pairs]
             batch_targets = [p["target"] for p in batch_pairs]

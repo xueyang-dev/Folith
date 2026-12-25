@@ -814,6 +814,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
     raw_inline_links: list[dict] = []
     global_anchor_spans: dict[tuple[str, str], tuple[int, int]] = {}
     explicit_footnote_refs: set[int] = set()
+    source_inline_styles: dict[int, list[dict]] = {}
 
     def skip(reason: str) -> None:
         skipped[reason] = int(skipped.get(reason, 0)) + 1
@@ -844,14 +845,19 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
             anchor_spans: dict[str, tuple[int, int]] = {}
             chapter_inline_links: list[dict] = []
             chapter_footnote_refs: set[int] = set()
+            chapter_inline_styles: list[list[dict]] = []
             chapter, _omitted = _html_paragraphs(
                 content, headings=headings, anchors=anchors, images=images,
                 decorations=decorations, text_owners=text_owners,
                 hidden=hidden, hidden_anchors=hidden_anchor_names,
                 anchor_spans=anchor_spans, link_starts=link_starts,
                 verbatim=verbatim_blocks, inline_links=chapter_inline_links,
-                footnote_paragraphs=chapter_footnote_refs)
+                footnote_paragraphs=chapter_footnote_refs,
+                inline_styles=chapter_inline_styles)
             offset = len(paragraphs)
+            for local_idx, spans in enumerate(chapter_inline_styles):
+                if spans:
+                    source_inline_styles[offset + local_idx] = spans
             for item in chapter_inline_links:
                 item["paragraph"] = offset + int(item["paragraph"])
                 item["path"] = path
@@ -1047,6 +1053,8 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
                 entry["noterefs"] = noterefs_by_ref[index]
             if index in backlinks_by_ref:
                 entry["backlinks"] = backlinks_by_ref[index]
+            if index in source_inline_styles:
+                entry["source_inline_styles"] = source_inline_styles[index]
             if index in paragraph_links and index not in noterefs_by_ref and index not in backlinks_by_ref:
                 path, href = paragraph_links[index]
                 destination = _epub_link_destination(path, href, documents)
@@ -1382,6 +1390,44 @@ def _visible_group_target(group: dict, hidden_refs: set) -> tuple[str, bool]:
     return _join_targets(group["targets"]), True
 
 
+def _join_group_emphasis(group: dict, target_text: str) -> tuple[list[dict], list[str]]:
+    """Project per-pair validated emphasis spans onto a group's joined target text."""
+    from .epub_emphasis import valid_pair_spans
+
+    pairs = group.get("pairs") or []
+    result = ""
+    projected: list[dict] = []
+    fallback_reasons: list[str] = []
+    for pair in pairs:
+        raw_target = str(pair.get("target") or "")
+        spans, fb_reason = valid_pair_spans(pair, raw_target)
+        if fb_reason:
+            fallback_reasons.append(fb_reason)
+        cleaned = _text(raw_target)
+        value = cleaned.strip()
+        if not value:
+            continue
+        leading = len(cleaned) - len(cleaned.lstrip())
+        if _ORPHAN_PUNCT_RE.match(value):
+            if result and value == "." and result[-1] in _SENTENCE_END:
+                continue
+            base = len(result)
+            result += value
+        else:
+            if result and not _joins_without_space(result, value):
+                result += " "
+            base = len(result)
+            result += value
+        for sp in spans:
+            s = base + max(0, sp["start"] - leading)
+            e = base + min(len(value), sp["end"] - leading)
+            if 0 <= s < e <= len(target_text):
+                projected.append({"tag": sp["tag"], "start": s, "end": e})
+    if result != target_text:
+        return [], fallback_reasons or ["group_join_mismatch"]
+    return projected, fallback_reasons
+
+
 def _markup(value: Any) -> str:
     return escape(_text(value)).replace("\n", "<br/>")
 
@@ -1533,10 +1579,12 @@ def _translation_groups(state: dict, paragraphs: list[str]):
         if groups and groups[-1]["refs"] == refs:
             groups[-1]["targets"].append(pair.get("target") or "")
             groups[-1]["sources"].append(pair.get("source") or "")
+            groups[-1]["pairs"].append(pair)
         else:
             groups.append({"refs": refs, "targets": [pair.get("target") or ""],
                            "sources": [pair.get("source") or ""],
-                           "source": pair.get("source") or ""})
+                           "source": pair.get("source") or "",
+                           "pairs": [pair]})
     groups_by_ref = {}
     for index, group in enumerate(groups):
         for ref in group["refs"]:
@@ -1688,7 +1736,7 @@ def _build_epub(
                 "paragraph": ref, "href_ref": destination_ref,
                 "reason": "target_not_exported",
             })
-    from .epub_footnotes import render_paragraph_with_footnotes
+    from .epub_emphasis import render_inline_markup
 
     node_by_ref = {node["ref"]: node for node in nodes if node["kind"] == "text"}
     footnote_groups: set[int] = set()
@@ -1754,6 +1802,10 @@ def _build_epub(
                     })
     unit_locations = {}
     anchor_locations: dict[str, str] = {}
+    emphasis_source_count = 0
+    emphasis_preserved_count = 0
+    emphasis_fallback_count = 0
+    emphasis_fallbacks: list[dict] = []
     mixed_unsplittable = 0
     emitted = {index for index, group in enumerate(groups) if hidden_refs.issuperset(group["refs"])}
     chinese_target = str(language).lower().startswith("zh")
@@ -1822,14 +1874,52 @@ def _build_epub(
                 # are never touched.
                 shown = (_normalize_title_dashes(target, chinese=chinese_target)
                          if heading else target)
+                visible_refs = [ref for ref in groups[index]["refs"] if ref not in hidden_refs]
+                src_spans_for_group = [
+                    sp for ref in visible_refs
+                    for sp in (node_by_ref.get(ref, {}).get("source_inline_styles") or ())
+                ]
+                emphasis_source_count += len(src_spans_for_group)
+                group_emphasis, fb_reasons = _join_group_emphasis(groups[index], target)
+                if group_emphasis and shown != target:
+                    group_emphasis = [
+                        sp for sp in group_emphasis if sp["end"] <= len(shown)
+                    ]
+                if not group_emphasis and not fb_reasons and len(visible_refs) == 1:
+                    sole_ref = visible_refs[0]
+                    sole_src = paragraphs[sole_ref]
+                    sole_spans = node_by_ref.get(sole_ref, {}).get("source_inline_styles") or []
+                    whole_tags = [
+                        sp["tag"] for sp in sole_spans
+                        if sp["start"] == 0 and sp["end"] == len(sole_src)
+                    ]
+                    if whole_tags and len(whole_tags) == len(sole_spans) and shown:
+                        group_emphasis = [
+                            {"tag": t, "start": 0, "end": len(shown)} for t in whole_tags
+                        ]
+                if group_emphasis:
+                    emphasis_preserved_count += len(group_emphasis)
+                elif src_spans_for_group:
+                    emphasis_fallback_count += 1
+                    emphasis_fallbacks.append({
+                        "unit": index,
+                        "reason": fb_reasons[0] if fb_reasons else "missing_inline_styles",
+                        "source_span_count": len(src_spans_for_group),
+                    })
                 nr_list = group_noterefs.get(index) or []
                 bl_list = group_backlinks.get(index) or []
                 for nr in nr_list:
                     anchor_locations[nr["anchor_id"]] = f"{chapter_file}#{nr['anchor_id']}"
-                if nr_list or bl_list:
-                    markup = render_paragraph_with_footnotes(
-                        shown, noterefs=nr_list, backlinks=bl_list, markup_fn=_markup
+                if nr_list or bl_list or group_emphasis:
+                    markup = render_inline_markup(
+                        shown,
+                        emphasis_spans=group_emphasis,
+                        noterefs=nr_list,
+                        backlinks=bl_list,
+                        markup_fn=_markup,
                     )
+                    if index in group_links and not nr_list and not bl_list:
+                        markup = f'<a href="epub-unit:{group_links[index]}">{markup}</a>'
                 else:
                     markup = _markup(shown)
                     if index in group_links:
@@ -1927,6 +2017,10 @@ def _build_epub(
         warnings.append(
             f"{len(unmapped_links)} 个正文链接未能映射到译文锚点，已从正文链接中移除"
             "（详见导出报告的 unmapped_links）。")
+    if emphasis_fallback_count:
+        warnings.append(
+            f"{emphasis_fallback_count} 段的内联斜体/强调未能安全回填，已退回为无强调纯文本，"
+            "译文文字完整保留（详见导出报告的 inline_emphasis_fallbacks）。")
     if bilingual:
         warnings.append("双语对照 EPUB 为实验性导出（原文段在上、译文段在下交替排版），尚未经实机阅读器验收。")
     body_image_count = sum(node["kind"] == "image" for node in nodes)
@@ -1944,6 +2038,10 @@ def _build_epub(
               "chapter_count": len(chapters), "linked_toc_count": len(group_links),
               "footnote_ref_count": sum(len(items) for items in group_noterefs.values()),
               "footnote_backlink_count": sum(len(items) for items in group_backlinks.values()),
+              "inline_emphasis_source_count": emphasis_source_count,
+              "inline_emphasis_preserved_count": emphasis_preserved_count,
+              "inline_emphasis_fallback_count": emphasis_fallback_count,
+              "inline_emphasis_fallbacks": emphasis_fallbacks[:20],
               "missing_translation_count": missing,
               "unmapped_link_count": len(unmapped_links),
               "unmapped_links": unmapped_links[:20],

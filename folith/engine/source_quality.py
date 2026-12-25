@@ -142,6 +142,12 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
     if (facts or {}).get("source_links"):
         report["source_links"] = [dict(item) for item in facts["source_links"]
                                   if isinstance(item, dict)]
+    if (facts or {}).get("inline_styles"):
+        report["inline_styles"] = {
+            str(k): [dict(span) for span in v if isinstance(span, dict)]
+            for k, v in facts["inline_styles"].items()
+            if isinstance(v, list) and v
+        }
     return report
 
 
