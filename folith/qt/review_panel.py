@@ -270,14 +270,31 @@ def _risk_reason_line(reason: dict) -> str:
 def _findings_summary_text(view: dict) -> str:
     """Unified unresolved findings summary from ``state.findings`` (#880/#886).
 
-    Always renders explicit counts including 0 so scanned PDFs and clean tasks
-    never appear to have missing QA stats.
+    Shows explicit counts whenever findings exist, or when review actually
+    completed full coverage with 0 unresolved findings.  Hides the count on
+    unreviewed or partially reviewed tasks that have 0 findings so "0" never
+    sits beside "尚未审校" or incomplete coverage.
     """
     counts = (view or {}).get("queue_counts") or {}
     blocking = int(counts.get("blocking") or 0)
     actionable = int(counts.get("actionable") or 0)
     informational = int(counts.get("informational") or 0)
     total = blocking + actionable + informational
+    if total == 0:
+        readiness = (view or {}).get("readiness") or {}
+        status = str(readiness.get("status") or "")
+        coverage_complete = readiness.get("coverage_complete")
+        if coverage_complete is None:
+            coverage_complete = status == "current" and not readiness.get("skipped_count")
+        has_reviewed_count = "reviewed_count" in readiness
+        reviewed_count = int(readiness.get("reviewed_count") or 0)
+        fully_checked = (
+            status == "current"
+            and bool(coverage_complete)
+            and (reviewed_count > 0 if has_reviewed_count else True)
+        )
+        if not fully_checked:
+            return ""
     return i18n.tr(
         "告警统计：{v0} 条（阻断 {v1} · 建议 {v2} · 参考 {v3}）",
         v0=total, v1=blocking, v2=actionable, v3=informational,
@@ -653,7 +670,7 @@ class ReviewPanel(QWidget):
         summary_text = _findings_summary_text(self._view)
         self.findings_summary.setText(summary_text)
         self.findings_summary.setAccessibleName(summary_text)
-        self.findings_summary.setVisible(True)
+        self.findings_summary.setVisible(bool(summary_text))
         risk_text = _risk_summary_text(self._view)
         self.risk_hint.setText(risk_text)
         self.risk_hint.setToolTip(_risk_tooltip(self._view))
@@ -742,7 +759,7 @@ class ReviewPanel(QWidget):
         title, hint = _coverage_texts(self._view)
         title = title or i18n.tr('尚未审校')
         summary_text = _findings_summary_text(self._view)
-        combined_hint = f"{hint}\n{summary_text}" if hint else summary_text
+        combined_hint = f"{hint}\n{summary_text}" if (hint and summary_text) else (hint or summary_text)
         # 审校已完成：没有要做的事，就不给按钮。
         self.empty_state.set_text(title, combined_hint)
         coverage_complete = readiness.get("coverage_complete")

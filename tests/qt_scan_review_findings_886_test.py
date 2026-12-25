@@ -52,7 +52,39 @@ def _two_page_scanned_pdf_bytes() -> bytes:
         return scanned.tobytes()
 
 
-def _task_state(filename: str, findings: list[dict], *, scanned: bool) -> dict:
+def _review_event(index: int, *, decision: str = "clean", skip_reason: str = "") -> dict:
+    from folith.translation_core import fingerprint
+
+    is_skip = decision == "skipped_low_risk"
+    event = {
+        "phase": "formal_review",
+        "review_scope": "current_translation",
+        "review_event_id": f"ev-{index}",
+        "segment_ids": [index],
+        "decision": decision,
+        "freshness_status": "current",
+        "stale_segment_ids": [],
+        "completion_receipt": {
+            "status": decision if is_skip else "completed",
+            "reviewed_segment_ids": [] if is_skip else [index],
+        },
+        "translation_core": {
+            "final_consumed_input_fingerprint": fingerprint({"segment": index, "version": "v1"}),
+        },
+    }
+    if skip_reason:
+        event["skip_reason"] = skip_reason
+    return event
+
+
+def _task_state(
+    filename: str,
+    findings: list[dict],
+    *,
+    scanned: bool,
+    review_evidence: list[dict] | None = None,
+    review_required: bool = True,
+) -> dict:
     extraction = {
         "format": "pdf" if scanned else "markdown",
         "status": "complete",
@@ -61,6 +93,8 @@ def _task_state(filename: str, findings: list[dict], *, scanned: bool) -> dict:
     if scanned:
         extraction["semantic_source"] = "vlm"
         extraction["ocr"] = {"paragraph_count": 2, "paragraph_confidences": [0.62, 0.91]}
+    if review_evidence is None:
+        review_evidence = [_review_event(0), _review_event(1)]
     return {
         "job_id": "job-886-scan" if scanned else "job-886-md",
         "filename": filename,
@@ -69,6 +103,7 @@ def _task_state(filename: str, findings: list[dict], *, scanned: bool) -> dict:
         "p1_done": True,
         "p2_done": True,
         "ocr_used": scanned,
+        "translation_core_review_required": review_required,
         "extraction_report": extraction,
         "source_paras": ["Scanned Page 1 body text.", "Scanned Page 2 body text."],
         "source_paragraphs": ["Scanned Page 1 body text.", "Scanned Page 2 body text."],
@@ -79,10 +114,8 @@ def _task_state(filename: str, findings: list[dict], *, scanned: bool) -> dict:
             {"source": "Scanned Page 2 body text.", "target": "扫描第二页正文。",
              "segment_uid": "u1", "review_status": "reviewed_clean", "reviewed": True},
         ],
-        "review_events": [
-            {"segment_id": 0, "review_event_id": "ev-0", "status": "ok", "input_fingerprint": "fp0"},
-            {"segment_id": 1, "review_event_id": "ev-1", "status": "ok", "input_fingerprint": "fp1"},
-        ],
+        "review_evidence": list(review_evidence),
+        "human_actions": [],
         "findings": list(findings),
         # Deliberately stale review_stats to confirm counts come from state.findings (#880)
         "review_stats": {"blocking": 0, "actionable": 0, "informational": 0},
@@ -179,5 +212,74 @@ def test_empty_queue_with_unreceipted_state_findings_still_shows_real_count(qapp
         assert panel.findings_summary.text() == expected
         visible = "\n".join(_visible_panel_texts(panel))
         assert expected in visible, visible
+    finally:
+        panel.close()
+
+
+def test_unreviewed_task_does_not_display_zero_findings(qapp):
+    """Unreviewed task (not_run) must not display '告警统计：0 条' next to '尚未审校'."""
+    state = _task_state("scan_unreviewed.pdf", [], scanned=True, review_evidence=[])
+    view = review_workbench_view(state, state["job_id"])
+    assert view["readiness"]["status"] == "not_run"
+
+    panel = ReviewPanel()
+    try:
+        panel.resize(1100, 720)
+        panel.show()
+        panel.apply(view)
+        qapp.processEvents()
+
+        assert panel.findings_summary.text() == ""
+        assert not panel.findings_summary.isVisible()
+        visible = "\n".join(_visible_panel_texts(panel))
+        assert "0 条" not in visible, visible
+    finally:
+        panel.close()
+
+
+def test_partially_reviewed_task_hides_zero_but_shows_real_findings(qapp):
+    """Partial review (missing or policy-skipped) hides 0 count, but still shows >0 findings."""
+    for evidence, expected_status in (
+        ([_review_event(0)], "missing"),
+        ([_review_event(0), _review_event(1, decision="skipped_low_risk",
+                                          skip_reason="clean_deterministic")], "current"),
+    ):
+        state = _task_state("scan_partial.pdf", [], scanned=True, review_evidence=evidence)
+        view = review_workbench_view(state, state["job_id"])
+        assert view["readiness"]["status"] == expected_status
+        assert not view["readiness"]["coverage_complete"]
+
+        panel = ReviewPanel()
+        try:
+            panel.resize(1100, 720)
+            panel.show()
+            panel.apply(view)
+            qapp.processEvents()
+
+            assert panel.findings_summary.text() == ""
+            assert not panel.findings_summary.isVisible()
+            visible = "\n".join(_visible_panel_texts(panel))
+            assert "0 条" not in visible, visible
+        finally:
+            panel.close()
+
+    # Partial review that already recorded an unresolved finding still reports the count.
+    partial_with_finding = _task_state(
+        "scan_partial_warn.pdf",
+        [{"finding_id": "f-p1", "type": "check", "severity": "blocking", "segment_index": 0,
+          "resolved": None, "reason": "识别漏字"}],
+        scanned=True,
+        review_evidence=[_review_event(0)],
+    )
+    panel = ReviewPanel()
+    try:
+        panel.resize(1100, 720)
+        panel.show()
+        panel.apply(review_workbench_view(partial_with_finding, partial_with_finding["job_id"]))
+        qapp.processEvents()
+
+        expected = "告警统计：1 条（阻断 1 · 建议 0 · 参考 0）"
+        assert panel.findings_summary.text() == expected
+        assert panel.findings_summary.isVisible()
     finally:
         panel.close()
