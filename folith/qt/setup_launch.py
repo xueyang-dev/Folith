@@ -65,6 +65,26 @@ def _dismiss_prepare_tip(window) -> None:
         marks.close()
 
 
+def _adopt_selected_precedents(window, job_id: str, panel, payload: dict) -> bool:
+    """Adopt checked judgments before starting; failure is shown and stops start."""
+    from . import adapter
+
+    cards = getattr(panel, "precedent_cards", None) if panel is not None else None
+    if cards is None or not callable(getattr(cards, "adopt_selected", None)):
+        return True
+    try:
+        cards.adopt_selected(
+            job_id, target_lang=str(payload.get("target_lang") or ""),
+            source_lang=str(payload.get("source_lang") or ""))
+    except adapter.AdapterError as exc:
+        window._failure(i18n.tr('无法保存译前设置'), str(exc))
+        return False
+    except Exception as exc:  # noqa: BLE001 - keep the preparation page on failure
+        window._failure(i18n.tr('无法保存译前设置'), f"{type(exc).__name__}: {exc}")
+        return False
+    return True
+
+
 def apply_setup_and_dismiss_prepare_tip(window, job_id: str, setup: dict) -> None:
     """Apply the preparation payload and retire the prepare tip on start."""
     from . import adapter
@@ -116,6 +136,8 @@ def persist_pending_setup(window, job_id: str) -> bool:
     picked_project = str(payload.get("project_id") or "")
     dirty = set(getattr(panel, "_dirty", None) or ())
     if not dirty and picked_project == saved_project:
+        if not _adopt_selected_precedents(window, job_id, panel, payload):
+            return False
         _persist_pending_usage_cap(window, job_id, pending_state, panel)
         _dismiss_prepare_tip(window)
         return True
@@ -135,6 +157,8 @@ def persist_pending_setup(window, job_id: str) -> bool:
     current_state = adapter.load_state(job_id)
     if isinstance(current_state, dict):
         _persist_pending_usage_cap(window, job_id, current_state, panel)
+    if not _adopt_selected_precedents(window, job_id, panel, payload):
+        return False
     _dismiss_prepare_tip(window)
     return True
 

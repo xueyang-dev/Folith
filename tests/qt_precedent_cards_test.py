@@ -13,7 +13,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
 from folith import project_precedents as precedents_mod  # noqa: E402
 from folith.application import precedents  # noqa: E402
@@ -123,28 +124,39 @@ def _panel(app, env, job_id, *, config=None):
     return panel, config
 
 
-def _fake_window(panel, config, job_id):
-    state = {"failures": [], "starts": 0, "refreshes": 0}
+def _fake_window(panel, config, job_id, monkeypatch=None):
+    from folith.qt import setup_launch, window as window_module
+
+    state = {"failures": [], "starts": 0, "refreshes": 0, "submitted": []}
 
     def failure(*args, **_kwargs):
         state["failures"].append(args)
 
-    def start_or_resume():
-        state["starts"] += 1
-
     def refresh_workbench(**_kwargs):
         state["refreshes"] += 1
 
-    window = SimpleNamespace(
-        config=config,
-        workbench=SimpleNamespace(setup_panel=panel),
-        _coach=None,
-        _current_job_id=job_id,
-        _failure=failure,
-        start_or_resume=start_or_resume,
-        refresh_workbench=refresh_workbench,
-    )
-    return window, state
+    fake = window_module.MainWindow.__new__(window_module.MainWindow)
+    fake.config = config
+    fake.stored_task_defaults = {}
+    fake.workbench = SimpleNamespace(
+        setup_panel=panel, _state={}, job_id=job_id,
+        start_button=QPushButton())
+    fake._coach = None
+    fake._current_job_id = job_id
+    fake._starting_jobs = set()
+    fake._failure = failure
+    fake._notice = lambda *a, **k: None
+    fake.refresh_workbench = refresh_workbench
+    fake._choose_vision_connection = lambda _job: True
+    fake._persist_pending_setup = lambda target: setup_launch.persist_pending_setup(
+        fake, target)
+    fake.runner = SimpleNamespace(
+        submit=lambda _fn, **kwargs: state["submitted"].append(kwargs.get("label")))
+    if monkeypatch is not None:
+        monkeypatch.setattr(window_module.adapter, "job_is_alive", lambda _job: False)
+        monkeypatch.setattr(window_module.components, "ButtonActivity",
+                            lambda *a, **k: SimpleNamespace(close=lambda: None))
+    return fake, state
 
 
 def _texts(widget):
@@ -166,6 +178,7 @@ def test_cards_show_fields_hide_without_matches_and_keep_four_visible(env, app):
     try:
         cards = _wait_cards(app, panel, 1)
         assert not cards.isHidden()
+        assert cards.layout().contentsMargins().top() >= 12
         assert cards.title_label.text() == "上次的判断"
         assert cards.hint_label.text() == "勾选后，这本书照着做；不勾就不用"
         card = cards.card_widgets[0]
@@ -267,7 +280,7 @@ def test_selection_writes_nothing_until_start_and_double_start_adopts_once(
         assert env["core"].load_job_state(job_id) == before
         assert calls == []
 
-        fake, fake_state = _fake_window(panel, config, job_id)
+        fake, fake_state = _fake_window(panel, config, job_id, monkeypatch)
         payload = panel.payload()
         window_module.MainWindow.start_from_setup(fake, payload)
         window_module.MainWindow.start_from_setup(fake, payload)
@@ -275,7 +288,7 @@ def test_selection_writes_nothing_until_start_and_double_start_adopts_once(
         assert calls[0][2]["target_lang"] == "简体中文"
         assert calls[0][2]["source_lang"] == "English"
         assert fake_state["failures"] == []
-        assert fake_state["starts"] >= 1
+        assert fake_state["submitted"] == ["start-job"]
         state = env["core"].load_job_state(job_id)
         decisions = state.get("concept_decisions") or {}
         assert len(decisions.get("cards") or {}) == 1
@@ -314,9 +327,9 @@ def test_adoption_write_failure_blocks_start_and_marks_the_card(env, app, monkey
             return real_save(job, state)
 
         monkeypatch.setattr(env["core"], "save_job_state", failing_save)
-        fake, fake_state = _fake_window(panel, config, job_id)
+        fake, fake_state = _fake_window(panel, config, job_id, monkeypatch)
         window_module.MainWindow.start_from_setup(fake, panel.payload())
-        assert fake_state["starts"] == 0
+        assert fake_state["submitted"] == []
         assert fake_state["failures"]
         assert cards.selected_count() == 1
         assert card.error_label.isHidden() is False
@@ -530,7 +543,7 @@ def test_long_names_and_rtl_cards_keep_content_direction_and_accessibility(env, 
         target_labels = [label for label in card.findChildren(QLabel)
                          if label.text() == long_target]
         assert target_labels and target_labels[0].wordWrap() is True
-        assert target_labels[0].maximumWidth() <= 150
+        assert 140 <= target_labels[0].width() <= 150
         assert any("authority of the Board of Trade" in item
                    for item in _texts(card))
         assert "《一九〇三年" in card.source_label.fullText()
@@ -546,20 +559,41 @@ def test_long_names_and_rtl_cards_keep_content_direction_and_accessibility(env, 
                   _variant("منصب", ("keeper",), "职守", "位置")],
         rejected=[{"target": "مخفر", "reason": "عسكري"}],
         note="ثلاثة معانٍ")
+    rtl_unified = _entry(
+        "harbour", split=False, target="ميناء", target_lang="العربية",
+        source_lang="English", job_id="book-h",
+        rejected=[{"target": "مرسى", "reason": "أصغر"}], note="مكان ترسو فيه السفن")
     _rtl_pid, rtl_job = _task(
-        env, [rtl_entry], name="عربي", source="English", target="العربية",
-        job_id="rtl-book", pairs=[{"source": "The post arrived.", "target": ""}])
+        env, [rtl_entry, rtl_unified], name="عربي", source="English",
+        target="العربية", job_id="rtl-book",
+        pairs=[{"source": "The post reached the harbour.", "target": ""}])
     panel, _config = _panel(app, env, rtl_job)
     try:
-        cards = _wait_cards(app, panel, 1)
-        card = cards.card_widgets[0]
+        cards = _wait_cards(app, panel, 2)
+        app.processEvents()
+        card = next(c for c in cards.card_widgets if c.word_label == "post")
         target = next(label for label in card.findChildren(QLabel)
                       if label.text() == "بريد")
         assert target.layoutDirection() == target.layoutDirection().RightToLeft
+        assert target.alignment() & target.alignment().AlignLeft
+        assert target.alignment() & target.alignment().AlignAbsolute
         assert any("بريد" in item for item in _texts(card))
         assert any("مخفر" in item for item in _texts(card))
         assert any("عسكري" in item for item in _texts(card))
         assert card.checkbox.accessibleName()
+
+        # Unified RTL card: second column sits right next to the label,
+        # left aligned, while Arabic keeps RTL base direction.
+        unified = next(c for c in cards.card_widgets if c.word_label == "harbour")
+        label = next(lab for lab in unified.findChildren(QLabel) if lab.text() == "译名")
+        value = next(lab for lab in unified.findChildren(QLabel)
+                     if lab.text() == "ميناء")
+        assert value.layoutDirection() == value.layoutDirection().RightToLeft
+        assert value.alignment() & value.alignment().AlignLeft
+        assert value.alignment() & value.alignment().AlignAbsolute
+        assert value.geometry().left() - label.geometry().right() <= 30
+        assert value.geometry().left() < unified.width() // 2
+        assert unified.checkbox.accessibleName()
     finally:
         panel.close()
         panel.deleteLater()
@@ -582,3 +616,134 @@ def test_c4_copy_is_translated_in_all_seven_locales():
             assert key in data and str(data[key]).strip(), (code, key)
             if code != "zh-CN":
                 assert data[key] != key, (code, key)
+
+
+def _prompt(state):
+    from folith import terminology
+
+    selected, _counts = terminology.select_glossary_for_segments(
+        ["The post arrived in the morning."], [], segment_ids=[0], state=state)
+    return terminology.glossary_block(selected, include_ids=False)
+
+
+@pytest.mark.parametrize("entry", ["panel", "top"])
+@pytest.mark.parametrize("dirty", [False, True])
+def test_both_start_paths_adopt_checked_judgments_once(env, app, monkeypatch, entry, dirty):
+    from folith.qt import window as window_module
+
+    _pid, job_id = _task(
+        env, [_entry("post", target="灯塔")],
+        pairs=[{"source": "The post arrived in the morning.", "target": ""}])
+    panel, config = _panel(app, env, job_id)
+    try:
+        cards = _wait_cards(app, panel, 1)
+        card = cards.card_widgets[0]
+        card.checkbox.click()
+        app.processEvents()
+        if dirty:
+            panel._dirty.add("strategy")
+        calls = []
+        original = precedents.adopt_many
+
+        def spy(job, keys, **kwargs):
+            calls.append((job, list(keys), dict(kwargs)))
+            return original(job, keys, **kwargs)
+
+        monkeypatch.setattr(precedents, "adopt_many", spy)
+        fake, fake_state = _fake_window(panel, config, job_id, monkeypatch)
+        if entry == "panel":
+            window_module.MainWindow.start_from_setup(fake, panel.payload())
+        else:
+            fake.start_or_resume()
+        assert len(calls) == 1
+        assert calls[0][2]["target_lang"] == "简体中文"
+        assert calls[0][2]["source_lang"] == "English"
+        assert fake_state["failures"] == []
+        assert fake_state["submitted"] == ["start-job"]
+        state = env["core"].load_job_state(job_id)
+        decisions = state.get("concept_decisions") or {}
+        assert len(decisions.get("cards") or {}) == 1
+        assert "post -> 灯塔" in _prompt(state)
+        assert cards.selected_count() == 0
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("entry", ["panel", "top"])
+@pytest.mark.parametrize("dirty", [False, True])
+def test_both_start_paths_block_start_when_adoption_fails(
+        env, app, monkeypatch, entry, dirty):
+    from folith.qt import window as window_module
+
+    _pid, job_id = _task(
+        env, [_entry("post", target="灯塔")],
+        pairs=[{"source": "The post arrived in the morning.", "target": ""}])
+    panel, config = _panel(app, env, job_id)
+    try:
+        cards = _wait_cards(app, panel, 1)
+        card = cards.card_widgets[0]
+        card.checkbox.click()
+        app.processEvents()
+        if dirty:
+            panel._dirty.add("strategy")
+        real_save = env["core"].save_job_state
+
+        def failing_save(job, state):
+            if (state.get("concept_decisions") or {}).get("cards"):
+                raise OSError("disk full")
+            return real_save(job, state)
+
+        monkeypatch.setattr(env["core"], "save_job_state", failing_save)
+        fake, fake_state = _fake_window(panel, config, job_id, monkeypatch)
+        if entry == "panel":
+            window_module.MainWindow.start_from_setup(fake, panel.payload())
+        else:
+            fake.start_or_resume()
+        assert fake_state["submitted"] == []
+        assert fake_state["failures"]
+        assert not fake._starting_jobs
+        assert cards.selected_count() == 1
+        assert card.error_label.isHidden() is False
+        assert "disk full" in card.error_label.text()
+        state = env["core"].load_job_state(job_id)
+        assert not (state.get("concept_decisions") or {}).get("cards")
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_short_card_content_stays_top_aligned_beside_tall_card(env, app):
+    tall = _entry(
+        "post", split=True, note="三种意思中文没有同一个词",
+        variants=[_variant("邮件", ("morning", "letters", "stamp"), "信件",
+                           "说的是送来的信"),
+                  _variant("岗位", ("keeper", "lighthouse", "on duty"), "职守",
+                           "指人守着的位置"),
+                  _variant("木桩", ("rope", "tied"), "柱子", "能拴绳子的东西")],
+        rejected=[{"target": "哨所", "reason": "太像军事用语"}])
+    short = _entry("quay", target="码头", note="同一个地方", job_id="book-q")
+    _pid, job_id = _task(
+        env, [tall, short], pairs=[{"source": "The post left the quay.", "target": ""}])
+    panel, _config = _panel(app, env, job_id)
+    try:
+        cards = _wait_cards(app, panel, 2)
+        app.processEvents()
+        short_card = next(c for c in cards.card_widgets if c.word_label == "quay")
+        tall_card = next(c for c in cards.card_widgets if c.word_label == "post")
+        assert short_card.height() == tall_card.height()
+        assert short_card.content_layout.count() > 0
+        assert short_card.content_layout.itemAt(
+            short_card.content_layout.count() - 1).spacerItem() is not None
+        footer_y = short_card.decide_button.mapTo(short_card, QPoint(0, 0)).y()
+        assert footer_y < short_card.height() - 20
+        gap = short_card.height() - (
+            short_card.decide_button.mapTo(short_card, QPoint(0, 0)).y()
+            + short_card.decide_button.height())
+        assert gap > 20
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()

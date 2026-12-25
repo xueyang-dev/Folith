@@ -65,18 +65,18 @@ def _is_split(entry: dict) -> bool:
 
 
 def _dir_label(label: QLabel, text: str) -> None:
-    """User-content label follows the text's own direction; UI labels keep app direction."""
+    """Keep the text's own writing direction but align the column cell left.
+
+    RTL content (Arabic etc.) must keep RightToLeft as its base direction for
+    shaping/order, yet start right beside the row label in column two instead of
+    floating to the far right edge of the card.
+    """
     rtl = text_direction(text) == "rtl"
-    if rtl:
-        label.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        label.setAlignment(Qt.AlignmentFlag.AlignRight
-                           | Qt.AlignmentFlag.AlignAbsolute
-                           | Qt.AlignmentFlag.AlignTop)
-    else:
-        label.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
-        label.setAlignment(Qt.AlignmentFlag.AlignLeft
-                           | Qt.AlignmentFlag.AlignAbsolute
-                           | Qt.AlignmentFlag.AlignTop)
+    label.setLayoutDirection(
+        Qt.LayoutDirection.RightToLeft if rtl else Qt.LayoutDirection.LeftToRight)
+    label.setAlignment(Qt.AlignmentFlag.AlignLeft
+                       | Qt.AlignmentFlag.AlignAbsolute
+                       | Qt.AlignmentFlag.AlignTop)
 
 
 def _content_label(text: str, role: str = "body", *, bold: bool = False,
@@ -252,6 +252,8 @@ class PrecedentCard(QWidget):
         self.error_label.setWordWrap(True)
         self.error_label.setVisible(False)
         content.addWidget(self.error_label)
+        content.addStretch(1)
+        self.content_layout = content
 
         self.checkbox.toggled.connect(
             lambda checked: self.toggled.emit(self.key, checked))
@@ -272,14 +274,16 @@ class PrecedentCard(QWidget):
         entry = self.entry
         variants = list(entry.get("contextual_variants") or [])
         if _is_split(entry) and variants:
+            rows_data = []
+            max_width = 0
             for variant in variants:
                 target = str(variant.get("target") or "").strip()
                 if not target:
                     continue
                 target_label = _content_label(target, "body", bold=True, parent=self)
-                target_label.setMaximumWidth(150)
-                target_label.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                           QSizePolicy.Policy.Preferred)
+                max_width = max(
+                    max_width,
+                    target_label.fontMetrics().horizontalAdvance(target) + 2)
                 cues = [str(cue).strip() for cue in variant.get("context_cues") or []
                         if str(cue).strip()]
                 parts = []
@@ -292,9 +296,14 @@ class PrecedentCard(QWidget):
                     sense = str(variant.get("sense_label") or "").strip()
                     if sense:
                         parts.append(sense)
-                value_text = "\n".join(parts)
-                value = _content_label(value_text, "meta", parent=self)
-                self._add_detail(target_label, value)
+                rows_data.append((target_label, "\n".join(parts)))
+            column_width = max(24, min(150, max_width))
+            for target_label, value_text in rows_data:
+                target_label.setFixedWidth(column_width)
+                target_label.setSizePolicy(QSizePolicy.Policy.Fixed,
+                                           QSizePolicy.Policy.Preferred)
+                self._add_detail(
+                    target_label, _content_label(value_text, "meta", parent=self))
         else:
             target = str(entry.get("preferred_target") or "").strip()
             if target:
@@ -307,23 +316,10 @@ class PrecedentCard(QWidget):
             reason = str(alt.get("reason") or "").strip()
             if not rejected and not reason:
                 continue
-            holder = QWidget(self)
-            holder.setObjectName("transparent")
-            holder.setMinimumWidth(0)
-            holder_row = QHBoxLayout(holder)
-            holder_row.setContentsMargins(0, 0, 0, 0)
-            holder_row.setSpacing(8)
-            if rejected:
-                rejected_label = _content_label(rejected, "body", parent=holder)
-                rejected_label.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                             QSizePolicy.Policy.Preferred)
-                holder_row.addWidget(rejected_label, 0, Qt.AlignmentFlag.AlignTop)
-            if reason:
-                reason_label = _content_label(reason, "meta", parent=holder)
-                holder_row.addWidget(reason_label, 1, Qt.AlignmentFlag.AlignTop)
-            else:
-                holder_row.addStretch(1)
-            self._add_detail(self._literal_label(i18n.tr('不用')), holder)
+            text = rejected if not reason else (
+                f"{rejected}　{reason}" if rejected else reason)
+            self._add_detail(self._literal_label(i18n.tr('不用')),
+                             _content_label(text, "body", parent=self))
         note = str(entry.get("note") or "").strip() or str(entry.get("scope_note") or "").strip()
         if note:
             self._add_detail(self._literal_label(i18n.tr('理由')),
@@ -402,12 +398,12 @@ class PrecedentCardsPanel(QWidget):
         self.setMinimumWidth(0)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(0, 16, 0, 0)
         root.setSpacing(0)
         self.header = QWidget(self)
         self.header.setObjectName("transparent")
         head = QHBoxLayout(self.header)
-        head.setContentsMargins(0, 0, 0, 4)
+        head.setContentsMargins(0, 0, 0, 6)
         head.setSpacing(8)
         self.title_label = QLabel(i18n.tr('上次的判断'))
         self.title_label.setObjectName("groupHeader")
