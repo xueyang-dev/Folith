@@ -698,6 +698,15 @@ class PrecedentsPanel(QWidget):
             return False
         return self._edit_signature() != _edit_signature_for_entry(self._edit_expected)
 
+    def has_unsaved_changes(self) -> bool:
+        """翻译判断页是否有尚未保存的编辑。"""
+        return self._has_edit_changes()
+
+    def discard_unsaved_changes(self) -> None:
+        """放弃当前未保存的编辑，回到保存前的详情。"""
+        if self._editing:
+            self._cancel_edit()
+
     def _confirm_discard_edit(self) -> bool:
         if bootstrap.automation():
             return True

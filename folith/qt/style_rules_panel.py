@@ -742,6 +742,16 @@ class StyleRulesPanel(QWidget):
         self._render_budget()
         self._refresh_fits()
 
+    def has_unsaved_changes(self) -> bool:
+        """候选措辞框里还有没确认/没保存的用户改动。"""
+        return bool(self._candidate_drafts)
+
+    def discard_unsaved_changes(self) -> None:
+        if not self._candidate_drafts:
+            return
+        self._candidate_drafts = {}
+        self._render_candidates()
+
     def set_project_state(self, project_id: str, detail: dict) -> None:
         """应用项目详情（项目详情本身在后台读取，这里不再读盘）。"""
         project_id = str(project_id or "")

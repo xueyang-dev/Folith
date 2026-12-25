@@ -209,6 +209,18 @@ class StyleGuidePanel(QWidget):
         self._guide_project_id = ""
         self.rules_panel.clear_project()
 
+    def has_unsaved_changes(self) -> bool:
+        """表单字段有未保存改动，或候选措辞框有没确认的改动。"""
+        if any(self._field_text(key) != self._guide_baselines.get(key, "")
+               for key in self._GUIDE_KEYS):
+            return True
+        return self.rules_panel.has_unsaved_changes()
+
+    def discard_unsaved_changes(self) -> None:
+        for key in self._GUIDE_KEYS:
+            self._set_field_text(key, self._guide_baselines.get(key, ""))
+        self.rules_panel.discard_unsaved_changes()
+
     def set_style_guide(self, value: Any) -> None:
         guide = _style.normalize_style_guide(value)
         self._guide_baselines = self._guide_texts(guide)
