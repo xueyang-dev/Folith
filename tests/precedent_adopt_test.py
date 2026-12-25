@@ -134,6 +134,54 @@ def test_a_conflicting_locked_term_refuses_and_writes_nothing(world, from_task):
     assert states["book-2"] == before
 
 
+@pytest.mark.parametrize("from_task", [True, False])
+@pytest.mark.parametrize("locked_target", ["灯塔", "烽火"])
+def test_split_judgment_with_locked_term_refuses_and_writes_nothing(
+    world, from_task, locked_target,
+):
+    states, book = world
+    variants = [{"target": "灯塔", "context_cues": ["dusk"], "evidence_segments": [0]},
+                {"target": "信标", "context_cues": ["signal"]}]
+    book("book-3", concept_decisions=_decisions(
+        member_keys=["beacon", "beacons"],
+        preferred_target="", contextual_variants=variants))
+    projects.promote_job_to_project("book-3", state=states["book-3"])
+    project_id = states["book-2"]["project_id"]
+    if from_task:
+        states["book-2"]["glossary"] = [
+            {"source": "beacon", "target": locked_target, "status": "locked"}]
+    else:
+        projects.set_project_term(project_id, "beacon", locked_target)
+    before_state = copy.deepcopy(states["book-2"])
+    before_project = copy.deepcopy(projects.load_project(project_id))
+
+    split = next(m for m in precedents.matches_for_task("book-2")
+                 if m["precedent"]["source_job_id"] == "book-3")
+    assert split["term_conflicts"] == [("beacon", locked_target)]
+    with pytest.raises(ValueError, match=f"锁定为 {locked_target}"):
+        precedents.adopt("book-2", split["key"])
+    assert states["book-2"] == before_state
+    assert projects.load_project(project_id)["glossary"] == before_project["glossary"]
+
+
+def test_split_judgment_with_locked_preserve_term_refuses(world):
+    states, book = world
+    variants = [{"target": "灯塔", "context_cues": ["dusk"]},
+                {"target": "信标", "context_cues": ["signal"]}]
+    book("book-3", concept_decisions=_decisions(
+        preferred_target="", contextual_variants=variants))
+    projects.promote_job_to_project("book-3", state=states["book-3"])
+    states["book-2"]["glossary"] = [
+        {"source": "beacon", "target": "", "status": "locked", "behavior": "preserve"}]
+    before_state = copy.deepcopy(states["book-2"])
+    split = next(m for m in precedents.matches_for_task("book-2")
+                 if m["precedent"]["source_job_id"] == "book-3")
+    assert split["term_conflicts"] == [("beacon", "保留原文")]
+    with pytest.raises(ValueError, match="保留原文"):
+        precedents.adopt("book-2", split["key"])
+    assert states["book-2"] == before_state
+
+
 def test_judgments_stay_within_their_language_direction(world):
     states, book = world
     project_id = states["book-2"]["project_id"]

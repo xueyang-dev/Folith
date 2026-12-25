@@ -412,15 +412,7 @@ def _truncate(text: str, limit: int) -> str:
     return text[:max(0, limit - 1)].rstrip() + "…"
 
 
-def prompt_block(
-    value: Any, *, max_chars: int = MAX_PROMPT_CHARS,
-    truncated_marker: str = "",
-) -> str:
-    """Bounded, deterministic style-guide block for translation/review prompts.
-
-    When the block does not fit, it is cut at a paragraph/field boundary and
-    the caller may pass ``truncated_marker`` so the prompt says it was cut.
-    """
+def _guide_prompt_parts(value: Any) -> Tuple[str, List[str]]:
     guide = normalize_style_guide(value)
     parts: List[str] = []
     # Banned words come first: they are short and must survive the final bound.
@@ -435,10 +427,33 @@ def prompt_block(
     if notes:
         parts.append(f"自由说明：{notes}")
     if not parts:
+        return "", []
+    return f"{PROMPT_HEADER}\n{STYLE_GUIDE_DATA_NOTICE}", parts
+
+
+def prompt_block(
+    value: Any, *, max_chars: int = MAX_PROMPT_CHARS,
+    truncated_marker: str = "",
+) -> str:
+    """Bounded, deterministic style-guide block for translation/review prompts.
+
+    When the block does not fit, it is cut at a paragraph/field boundary and
+    the caller may pass ``truncated_marker`` so the prompt says it was cut.
+    """
+    header, parts = _guide_prompt_parts(value)
+    if not parts:
         return ""
-    header = f"{PROMPT_HEADER}\n{STYLE_GUIDE_DATA_NOTICE}"
-    text = _truncate_fields(header, parts, int(max_chars), truncated_marker)
-    return text
+    return _truncate_fields(header, parts, int(max_chars), truncated_marker)
+
+
+def full_prompt_length(confirmed_rules: str, guide: Any) -> int:
+    """Unbounded prompt length of confirmed rules combined with the style guide."""
+    confirmed = str(confirmed_rules or "").strip()
+    header, parts = _guide_prompt_parts(guide)
+    guide_text = "\n".join([header, *parts]) if parts else ""
+    if confirmed and guide_text:
+        return len(confirmed) + 1 + len(guide_text)
+    return len(confirmed) or len(guide_text)
 
 
 def _truncate_fields(header: str, parts: Sequence[str], limit: int,
