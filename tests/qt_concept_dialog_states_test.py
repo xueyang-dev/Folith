@@ -728,7 +728,7 @@ def test_suggestion_badge_follows_target_and_editing_padding_is_even(app):
 
     margins = cell.layout().contentsMargins()
     assert margins.left() == margins.right() and margins.left() >= 6
-    assert margins.top() == margins.bottom() and margins.top() >= 3
+    assert margins.top() == margins.bottom()
     for widget, parent in ((row.target, row.target_cell),
                            (row.sense, row.sense_cell),
                            (row.rationale, row.rationale_cell)):
@@ -765,5 +765,133 @@ def test_rejected_alternatives_and_add_variant_share_one_wrapping_line(app):
     app.processEvents()
     assert len(rejected.rows) == 2
     assert rejected.rows[1].isVisibleTo(editor)
+    dialog._allow_close = True
+    dialog.close()
+
+
+def _first_line_center_in(dialog, row):
+    from PySide6.QtCore import QPoint
+    target = row.target
+    cursor = target.textCursor()
+    cursor.setPosition(0)
+    rect = target.cursorRect(cursor)
+    origin = target.viewport().mapTo(dialog, QPoint(0, 0))
+    return origin.y() + rect.top() + rect.height() / 2.0
+
+
+def _badge_center_in(dialog, row):
+    point = row.badge.mapTo(dialog, row.badge.rect().center())
+    return point.y()
+
+
+def test_badge_aligns_with_first_target_line_in_both_states_and_does_not_jump(app):
+    dialog = ConceptDecisionDialog(_short_post_view())
+    dialog.show()
+    app.processEvents()
+    dialog.apply_analysis_result(_short_split_result())
+    app.processEvents()
+    app.processEvents()
+    rows = dialog.split_editor.rows
+    for row in rows:
+        assert row.property('active') != 'true'
+        assert not row.badge.isHidden()
+        assert abs(_badge_center_in(dialog, row)
+                   - _first_line_center_in(dialog, row)) <= 2.0
+
+    row = rows[0]
+    before_line = _first_line_center_in(dialog, row)
+    before_badge = _badge_center_in(dialog, row)
+    before_height = row.height()
+    row.set_active(True)
+    app.processEvents()
+    app.processEvents()
+    assert abs(_badge_center_in(dialog, row)
+               - _first_line_center_in(dialog, row)) <= 2.0
+    assert abs(_first_line_center_in(dialog, row) - before_line) <= 1.0
+    assert abs(_badge_center_in(dialog, row) - before_badge) <= 1.0
+    assert row.height() == before_height
+    row.set_active(False)
+    app.processEvents()
+    app.processEvents()
+    assert abs(_badge_center_in(dialog, row)
+               - _first_line_center_in(dialog, row)) <= 2.0
+    assert abs(_first_line_center_in(dialog, row) - before_line) <= 1.0
+    assert abs(_badge_center_in(dialog, row) - before_badge) <= 1.0
+    assert row.height() == before_height
+    dialog._allow_close = True
+    dialog.close()
+
+
+def _long_office_view():
+    long_name = '海关与税务总署驻港联络办事处'
+    card = {
+        'card_id': 'concept-long-office', 'members': ['the Office'],
+        'member_keys': ['the office'],
+        'options': [
+            {'target': long_name, 'count': 5, 'segment_indexes': [0],
+             'evidence': [{'segment_index': 0, 'source': 'The Office sent a man.',
+                           'target': f'{long_name}派了一个人。'}]},
+            {'target': '办公室', 'count': 4, 'segment_indexes': [1],
+             'evidence': [{'segment_index': 1, 'source': 'The Office was quiet.',
+                           'target': '办公室里很安静。'}]},
+        ],
+        'affected_segments': [0, 1],
+        'decision': {
+            'contextual_variants': [
+                {'target': long_name, 'context_cues': ['sent'],
+                 'sense_label': '机构', 'rationale': '政府部门',
+                 'evidence_segments': [0]},
+                {'target': '办公室', 'context_cues': ['quiet'],
+                 'sense_label': '房间', 'rationale': '', 'evidence_segments': [1]},
+            ],
+            'rejected_alternatives': [],
+            'keep_variants': True, 'preferred_target': '', 'exceptions': [],
+            'note': '', 'status': 'confirmed',
+        },
+    }
+    detail = {
+        'kind': 'contextual', 'contextual': True, 'unified': False,
+        'examples': [
+            {'segment_index': 0, 'source': 'The Office sent a man.',
+             'target': f'{long_name}派了一个人。', 'status': 'conforms',
+             'status_label': '符合', 'reason_code': '', 'variant': long_name,
+             'matched_targets': [], 'unregistered': False, 'cues': ['sent'],
+             'blocked_reason': '', 'selectable': False, 'protected': []},
+        ],
+        'summary': {'segment_count': 2, 'variant_count': 2,
+                    'counts': {'conforms': 1, 'conflicts': 0, 'unclear': 0}},
+        'analysis_examples': 2,
+    }
+    return {'cards': [card], 'details': [detail], 'running': False,
+            'delivered': False}
+
+
+def test_long_wrapped_target_shows_full_second_line_inactive_and_active(app):
+    dialog = ConceptDecisionDialog(_long_office_view())
+    dialog.resize(1080, 760)
+    dialog.show()
+    app.processEvents()
+    app.processEvents()
+    row = dialog.split_editor.rows[0]
+    target = row.target
+    assert target.toPlainText() == '海关与税务总署驻港联络办事处'
+
+    def assert_complete(label):
+        document = target.document()
+        layout = document.firstBlock().layout()
+        margin = document.documentMargin()
+        assert layout.lineCount() >= 2, label
+        needed = layout.boundingRect().height() + 2 * margin
+        assert target.height() >= needed - 0.5, label
+        last = layout.lineAt(layout.lineCount() - 1).rect()
+        assert margin + last.bottom() <= target.viewport().height() + 0.5, label
+        assert target.height() <= row.target_cell.height(), label
+
+    assert_complete('inactive')
+    row.target.setFocus()
+    app.processEvents()
+    app.processEvents()
+    assert row.property('active') == 'true'
+    assert_complete('active')
     dialog._allow_close = True
     dialog.close()

@@ -97,10 +97,20 @@ class AutoTextEdit(QPlainTextEdit):
         try:
             document = self.document()
             document.setTextWidth(max(20, self.viewport().width()))
-            lines = max(1, int(math.ceil(document.size().height())))
+            content = 0.0
+            block = document.begin()
+            while block.isValid():
+                layout = block.layout()
+                height = layout.boundingRect().height() if layout is not None else 0.0
+                if height <= 0:
+                    height = float(self.fontMetrics().lineSpacing())
+                content += height
+                block = block.next()
+            if content <= 0:
+                content = float(self.fontMetrics().lineSpacing())
             margin = int(document.documentMargin())
             wanted = max(self._min_height,
-                         lines * self.fontMetrics().lineSpacing() + 2 * margin)
+                         int(math.ceil(content)) + 2 * margin)
             if self.height() != wanted:
                 self.setFixedHeight(wanted)
         finally:
@@ -518,7 +528,7 @@ class VariantRow(_FocusFrame):
         self.badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.badge.setVisible(bool(suggested))
         self._target_layout.addWidget(self.target, 1,
-                                      Qt.AlignmentFlag.AlignVCenter)
+                                      Qt.AlignmentFlag.AlignTop)
         self.target_cell.setFixedWidth(178)
 
         self.cues_cell, self._cues_layout = cell()
@@ -530,7 +540,7 @@ class VariantRow(_FocusFrame):
         self.sense = AutoTextEdit(str(data.get("sense_label") or ""),
                                   i18n.tr("可选"), self.sense_cell)
         self.sense.setAccessibleName(i18n.tr("含义"))
-        self._sense_layout.addWidget(self.sense, 1, Qt.AlignmentFlag.AlignVCenter)
+        self._sense_layout.addWidget(self.sense, 1, Qt.AlignmentFlag.AlignTop)
         self.sense_cell.setFixedWidth(132)
 
         self.rationale_cell, self._rationale_layout = cell()
@@ -538,7 +548,7 @@ class VariantRow(_FocusFrame):
                                       i18n.tr("可选"), self.rationale_cell)
         self.rationale.setAccessibleName(i18n.tr("理由"))
         self._rationale_layout.addWidget(self.rationale, 1,
-                                         Qt.AlignmentFlag.AlignVCenter)
+                                         Qt.AlignmentFlag.AlignTop)
 
         self.count_label = QLabel("", self)
         self.count_label.setObjectName("conceptCountLabel")
@@ -579,21 +589,32 @@ class VariantRow(_FocusFrame):
                 and event.type() in (QEvent.Type.Resize,
                                      QEvent.Type.LayoutRequest,
                                      QEvent.Type.Move)):
+            self._place_badge()
             QTimer.singleShot(0, self._place_badge)
         return super().eventFilter(watched, event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
+        self._place_badge()
+        QTimer.singleShot(0, self._place_badge)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        self._place_badge()
         QTimer.singleShot(0, self._place_badge)
 
     def _on_active_changed(self, active: bool) -> None:
-        margins = (8, 5, 8, 5) if active else (0, 0, 0, 0)
-        for layout in self._cell_layouts:
-            layout.setContentsMargins(*margins)
+        field_margins = (8, 0, 8, 0) if active else (0, 3, 0, 3)
+        for layout in (self._target_layout, self._sense_layout,
+                       self._rationale_layout):
+            layout.setContentsMargins(*field_margins)
+        self._cues_layout.setContentsMargins(
+            *((8, 0, 8, 0) if active else (0, 3, 0, 3)))
         for field in (self.target, self.sense, self.rationale):
             field.set_editing_appearance(active)
         self.cues.set_editing(active)
         self.remove_button.setVisible(bool(active))
+        self.updateGeometry()
         self._place_badge()
         QTimer.singleShot(0, self._place_badge)
 
@@ -614,8 +635,10 @@ class VariantRow(_FocusFrame):
         x = origin.x() + margin + natural + 4
         max_x = cell.width() - self.badge.width() - 6
         x = max(origin.x() + margin, min(x, max_x))
-        line_center = (origin.y() + margin
-                       + metrics.lineSpacing() / 2.0)
+        cursor = self.target.textCursor()
+        cursor.setPosition(0)
+        line_rect = self.target.cursorRect(cursor)
+        line_center = origin.y() + line_rect.top() + line_rect.height() / 2.0
         y = int(round(line_center - self.badge.height() / 2.0))
         y = max(origin.y(), y)
         self.badge.move(x, y)
