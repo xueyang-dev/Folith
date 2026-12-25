@@ -2442,8 +2442,8 @@ def prepare_followup_retry(job_id: str, part: str) -> dict:
 
 
 def concept_workflow_view(job_id: str) -> dict:
-    from folith.engine import concept_workflow
-    return concept_workflow.view(job_id)
+    from folith.application import concept_dialog_data
+    return concept_dialog_data.dialog_view(job_id)
 
 
 
