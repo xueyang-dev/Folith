@@ -588,20 +588,27 @@ def epub_spine_entries(book, package_path: str, manifest: dict, spine, encrypted
 
 
 def _extract_txt_paragraphs(text: str) -> list[str]:
-    """Split plain text on blank lines while preserving first-line indentation."""
+    """Split plain text with legacy ``\\n\\s*\\n``, preserving first-line indent
+    only on blocks with >=2 non-blank lines all starting with >=2 ASCII spaces or a tab.
+    """
     paragraphs: list[str] = []
-    for part in re.split(r"\n[ \t]*\n+", text):
-        lines = [line.rstrip() for line in part.split("\n")]
+    for part in re.split(r"\n\s*\n", text):
+        stripped = part.strip()
+        if not stripped:
+            continue
+        lines = part.split("\n")
         while lines and not lines[0].strip():
             lines.pop(0)
         while lines and not lines[-1].strip():
             lines.pop()
-        if not lines:
-            continue
-        block = "\n".join(lines)
-        if len(lines) == 1 and not block.startswith(("  ", "\t")):
-            block = block.lstrip()
-        paragraphs.append(block)
+        non_blank = [line for line in lines if line.strip()]
+        if len(non_blank) >= 2 and all(
+            line.startswith(("  ", "\t")) for line in non_blank
+        ):
+            lines[-1] = lines[-1].rstrip()
+            paragraphs.append("\n".join(lines))
+        else:
+            paragraphs.append(stripped)
     return paragraphs
 
 

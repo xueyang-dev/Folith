@@ -159,3 +159,68 @@ def test_text_and_markdown_reports_do_not_claim_images_are_preserved(suffix, dat
     assert "译文 EPUB" not in notes
     if suffix in {".md", ".markdown"}:
         assert "Markdown 图片不纳入" in notes
+
+
+def test_txt_unicode_blank_lines_and_indented_block_rules():
+    """Director review: preserve legacy \\n\\s*\\n splitting and keep indent only on fully indented multi-line blocks."""
+    from folith.text_import import extract_text_source
+
+    # 1. Blank lines containing U+3000, U+00A0, or form feed must still split paragraphs.
+    paras_cjk, _, _ = extract_text_source("a.txt", "　　第一段。\n　　\n　　第二段。\n".encode("utf-8"))
+    assert paras_cjk == ["第一段。", "第二段。"]
+
+    paras_nbsp, _, _ = extract_text_source("b.txt", "One.\n\u00a0\nTwo.".encode("utf-8"))
+    assert paras_nbsp == ["One.", "Two."]
+
+    paras_ff, _, _ = extract_text_source("c.txt", "End of page.\n\x0c\nNext page.".encode("utf-8"))
+    assert paras_ff == ["End of page.", "Next page."]
+
+    # 2. Only blocks with >=2 non-blank lines all starting with >=2 ASCII spaces or a tab keep first-line indent.
+    doc = (
+        "    Once upon a time there was\na fox\n\n"
+        "        CHAPTER ONE\n\n"
+        "　　第一行\n　　第二行\n\n"
+        "    def hello():\n        return 42\n\n"
+        "  Roses are red\n  Violets are blue\n\n"
+        "\tline_one()\n\t\tline_two()\n"
+    ).encode("utf-8")
+    paras, _, _ = extract_text_source("mix.txt", doc)
+    assert paras == [
+        "Once upon a time there was\na fox",
+        "CHAPTER ONE",
+        "第一行\n　　第二行",
+        "    def hello():\n        return 42",
+        "  Roses are red\n  Violets are blue",
+        "\tline_one()\n\t\tline_two()",
+    ]
+
+
+def test_txt_paragraph_partition_matches_legacy_on_randomized_whitespace():
+    """Randomized comparison: new TXT paragraphs equal legacy paragraphs modulo leading ASCII indent on indented blocks."""
+    import random
+    from folith.text_import import extract_text_source
+
+    rng = random.Random(20261225)
+    seps = ["\n\n", "\n \n", "\n\t\n", "\n　　\n", "\n\u00a0\n", "\n\x0c\n", "\r\n\r\n", "\n\n\n", "\r\n \u00a0 \r\n"]
+    indents = ["", " ", "  ", "    ", "\t", "　　", "\u00a0\u00a0"]
+    words = ["alpha", "beta", "第一段。", "def f():", "return 1", "CHAPTER", "verse line"]
+
+    for _ in range(120):
+        chunks = []
+        for _b in range(rng.randint(2, 6)):
+            line_count = rng.randint(1, 3)
+            lines = [rng.choice(indents) + rng.choice(words) + rng.choice(["", " ", "\t"]) for _ in range(line_count)]
+            nl = rng.choice(["\n", "\r\n"])
+            chunks.append(nl.join(lines))
+        raw_text = chunks[0]
+        for ch in chunks[1:]:
+            raw_text += rng.choice(seps) + ch
+        if rng.random() < 0.3:
+            raw_text = rng.choice(["\n", "  \n\n", "　\n"]) + raw_text
+        if rng.random() < 0.3:
+            raw_text = raw_text + rng.choice(["\n", "\n\n", "\r\n"])
+        data = raw_text.encode("utf-8")
+        new_paras, _, _ = extract_text_source("rand.txt", data, preserve_txt_indent=True)
+        old_paras, _, _ = extract_text_source("rand.txt", data, preserve_txt_indent=False)
+        assert [p.strip() for p in new_paras] == old_paras
+        assert [p.lstrip(" \t") for p in new_paras] == old_paras
