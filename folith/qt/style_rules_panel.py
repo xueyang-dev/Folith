@@ -359,6 +359,7 @@ class _RuleTextEdit(QPlainTextEdit):
 
     MIN_HEIGHT = 30
     MAX_HEIGHT = 132
+    heightChanged = Signal()
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -389,6 +390,8 @@ class _RuleTextEdit(QPlainTextEdit):
             if height > self.MAX_HEIGHT else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         if self.height() != clamped:
             self.setFixedHeight(clamped)
+            self.updateGeometry()
+            self.heightChanged.emit()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
@@ -420,6 +423,7 @@ class StyleCandidateCard(QFrame):
         self._operation_error = ""
         self._busy = False
         self._theme_refreshing = False
+        self._syncing_height = False
         self.example_labels: List[QLabel] = []
         self.setObjectName("styleCandidateCard")
         self.setMinimumWidth(0)
@@ -507,6 +511,7 @@ class StyleCandidateCard(QFrame):
         box.addWidget(self.error_label)
 
         self.edit.textChanged.connect(self._on_text_changed)
+        self.edit.heightChanged.connect(self._fit_height)
         self.confirm_button.clicked.connect(
             lambda _checked=False: self.confirmRequested.emit(self.key))
         self.ignore_button.clicked.connect(
@@ -538,7 +543,25 @@ class StyleCandidateCard(QFrame):
         painter.end()
 
     def _fit_height(self) -> None:
-        self.edit._fit_height()
+        if self._syncing_height:
+            return
+        self._syncing_height = True
+        try:
+            self.edit._fit_height()
+            layout = self.layout()
+            if layout is not None:
+                layout.invalidate()
+                layout.activate()
+                hint = layout.sizeHint().height()
+                if self.minimumHeight() != hint:
+                    self.setMinimumHeight(hint)
+                self.updateGeometry()
+                parent = self.parentWidget()
+                if parent is not None and parent.layout() is not None:
+                    parent.layout().invalidate()
+                    parent.layout().activate()
+        finally:
+            self._syncing_height = False
 
     def text(self) -> str:
         return self.edit.toPlainText()
@@ -605,6 +628,7 @@ class StyleRulesPanel(QWidget):
         self._selected_job_id = ""
         self._generation = 0
         self._candidates: List[dict] = []
+        self._candidate_drafts: Dict[str, str] = {}
         self._candidates_loaded = False
         self._scanning = False
         self._scan_error = ""
@@ -698,6 +722,7 @@ class StyleRulesPanel(QWidget):
         self._tasks_by_id = {}
         self._selected_job_id = ""
         self._candidates = []
+        self._candidate_drafts = {}
         self._candidates_loaded = False
         self._scanning = False
         self._scan_error = ""
@@ -813,6 +838,7 @@ class StyleRulesPanel(QWidget):
         self._candidates_loaded = False
         if clear:
             self._candidates = []
+            self._candidate_drafts = {}
         self.candidate_cards = {}
         self._render_candidates()
         self._runner.submit(
@@ -943,8 +969,12 @@ class StyleRulesPanel(QWidget):
                 key = str(entry.get("key") or "")
                 card = StyleCandidateCard(entry, rtl=text_direction("", target_lang) == "rtl",
                                           parent=holder)
+                draft = self._candidate_drafts.get(key)
+                if draft is not None:
+                    card.edit.setPlainText(draft)
                 card.confirmRequested.connect(self._confirm_candidate)
                 card.ignoreRequested.connect(self._ignore_candidate)
+                card.edit.textChanged.connect(lambda k=key: self._remember_candidate_text(k))
                 card.edit.textChanged.connect(lambda k=key: self._fit_card(k))
                 grid.addWidget(card, index // cols, index % cols)
                 self.candidate_cards[key] = card
@@ -989,6 +1019,16 @@ class StyleRulesPanel(QWidget):
                             str(task.get("target_lang") or "")),
             actor=ACTOR,
         )
+
+    def _remember_candidate_text(self, key: str) -> None:
+        card = self.candidate_cards.get(key)
+        if card is None:
+            return
+        text = card.text()
+        if text == _suggested_rule(card.candidate):
+            self._candidate_drafts.pop(key, None)
+        else:
+            self._candidate_drafts[key] = text
 
     def _fit_card(self, key: str) -> None:
         card = self.candidate_cards.get(key)
@@ -1059,6 +1099,7 @@ class StyleRulesPanel(QWidget):
 
     def _confirmed(self, project: dict, key: str, candidate) -> None:
         self._hidden_keys.add(key)
+        self._candidate_drafts.pop(key, None)
         self._style_rules = [dict(rule) for rule in (project.get("style_rules") or [])
                              if isinstance(rule, dict)]
         self._style_guide = dict(project.get("style_guide") or self._style_guide)
@@ -1084,6 +1125,7 @@ class StyleRulesPanel(QWidget):
 
     def _ignored(self, key: str) -> None:
         self._hidden_keys.add(key)
+        self._candidate_drafts.pop(key, None)
         self._candidates = [entry for entry in self._candidates
                             if str(entry.get("key") or "") != key]
         self._render_candidates()
@@ -1114,6 +1156,7 @@ class StyleRulesPanel(QWidget):
     def _rule_removed(self, project: dict, candidate_key: str) -> None:
         if candidate_key:
             self._hidden_keys.add(candidate_key)
+            self._candidate_drafts.pop(candidate_key, None)
         self._style_rules = [dict(rule) for rule in (project.get("style_rules") or [])
                              if isinstance(rule, dict)]
         self._render_budget()

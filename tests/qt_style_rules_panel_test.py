@@ -67,10 +67,10 @@ def _add_job(core, pid, job_id, filename, pairs, *, source="English",
     return state
 
 
-def _detail(env, updated_at=None):
+def _detail(env, updated_at=None, *, pid=None):
     from folith.qt import adapter
 
-    detail = adapter.project_detail(env["pid"])
+    detail = adapter.project_detail(pid or env["pid"])
     for task in detail.get("tasks") or []:
         if updated_at and task["job_id"] in updated_at:
             task["updated_at"] = updated_at[task["job_id"]]
@@ -459,3 +459,90 @@ def test_old_word_uses_secondary_color_and_strikethrough_follows_theme(env, app)
     finally:
         style.apply_theme(app, "light")
         app.processEvents()
+
+
+def test_same_project_reload_keeps_unsaved_guide_edits(env, app):
+    core = env["core"]
+    _add_job(core, env["pid"], "guide-book", "指南.docx", [])
+    from folith import project_style_assets as style_assets
+    from folith.qt.style_guide_panel import StyleGuidePanel
+
+    style_assets.save(env["pid"], {
+        "register": "正式", "person": "第三人称", "punctuation": "全角",
+        "banned_words": ["竟然"], "free_notes": "旧说明",
+    })
+    panel = StyleGuidePanel()
+    panel.apply_project(env["pid"], _detail(env))
+    assert panel.register_edit.text() == "正式"
+    assert panel.notes_edit.toPlainText() == "旧说明"
+
+    panel.register_edit.setText("我改的语域")
+    panel.notes_edit.setPlainText("我改的说明")
+    style_assets.save(env["pid"], {
+        "register": "正式、克制", "person": "第一人称", "punctuation": "半角",
+        "banned_words": ["不禁", "竟然"], "free_notes": "新说明",
+    })
+    panel.apply_project(env["pid"], _detail(env))
+    assert panel.register_edit.text() == "我改的语域"
+    assert panel.notes_edit.toPlainText() == "我改的说明"
+    assert panel.person_edit.text() == "第一人称"
+    assert panel.punctuation_edit.text() == "半角"
+    assert panel.banned_edit.toPlainText() == "不禁\n竟然"
+
+    # 保存后不再算改过：同项目再载入应接受新的已保存值。
+    saved = panel.guide()
+    style_assets.save(env["pid"], saved)
+    panel.set_style_guide(saved)
+    style_assets.save(env["pid"], {**saved, "register": "保存后外部改动",
+                                   "free_notes": "保存后外部说明"})
+    panel.apply_project(env["pid"], _detail(env))
+    assert panel.register_edit.text() == "保存后外部改动"
+    assert panel.notes_edit.toPlainText() == "保存后外部说明"
+
+    # 导入仍是整张覆盖。
+    panel.register_edit.setText("未保存")
+    panel.load({"register": "导入内容", "person": "导入人称"})
+    assert panel.register_edit.text() == "导入内容"
+    assert panel.person_edit.text() == "导入人称"
+
+    # 切换项目照常整张载入。
+    other = core.create_project("另一个项目", source_lang="English",
+                                target_lang="简体中文")
+    style_assets.save(other["project_id"], {"register": "另一个项目语域"})
+    panel.apply_project(other["project_id"], _detail(env, pid=other["project_id"]))
+    assert panel.register_edit.text() == "另一个项目语域"
+    assert panel.person_edit.text() == ""
+    assert panel.notes_edit.toPlainText() == ""
+
+
+def test_edited_candidate_wording_survives_other_candidate_actions(env, app):
+    core = env["core"]
+    pairs = []
+    pairs += _pairs("您", "你")
+    pairs += _pairs("旅馆", "客栈", prefix="他们住", suffix="。")
+    pairs += _pairs("小船", "舟船", prefix="一条", suffix="靠了岸。")
+    _add_job(core, env["pid"], "draft-book", "措辞.docx", pairs)
+    panel = _panel(app, env)
+    assert _wait(app, lambda: panel._candidates_loaded
+                 and len(panel.candidate_cards) == 3)
+    keys = list(panel.candidate_cards)
+    first_key, second_key, third_key = keys
+    custom = "我改过的候选措辞，不能丢"
+    first = panel.candidate_cards[first_key]
+    first.edit.setPlainText(custom)
+    app.processEvents()
+    assert first.text() == custom
+
+    second = panel.candidate_cards[second_key]
+    second.confirm_button.click()
+    assert _wait(app, lambda: not panel._write_busy
+                 and second_key not in panel.candidate_cards)
+    assert first_key in panel.candidate_cards
+    assert panel.candidate_cards[first_key].text() == custom
+
+    third = panel.candidate_cards[third_key]
+    third.ignore_button.click()
+    assert _wait(app, lambda: not panel._write_busy
+                 and third_key not in panel.candidate_cards)
+    assert first_key in panel.candidate_cards
+    assert panel.candidate_cards[first_key].text() == custom

@@ -29,8 +29,13 @@ class StyleGuidePanel(QWidget):
     rulesChanged = Signal()
     messageRequested = Signal(str)
 
+    _GUIDE_KEYS = ("register", "person", "punctuation", "numbers_units",
+                   "citation", "banned_words", "free_notes")
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._guide_project_id = ""
+        self._guide_baselines: Dict[str, str] = {}
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
@@ -142,26 +147,77 @@ class StyleGuidePanel(QWidget):
             self.messageRequested.emit(message)
         self.rulesChanged.emit()
 
+    def _guide_texts(self, guide: Dict[str, Any]) -> Dict[str, str]:
+        return {
+            "register": str(guide.get("register") or ""),
+            "person": str(guide.get("person") or ""),
+            "punctuation": str(guide.get("punctuation") or ""),
+            "numbers_units": str(guide.get("numbers_units") or ""),
+            "citation": str(guide.get("citation") or ""),
+            "banned_words": "\n".join(guide.get("banned_words") or []),
+            "free_notes": str(guide.get("free_notes") or ""),
+        }
+
+    def _field_widget(self, key: str):
+        return {
+            "register": self.register_edit,
+            "person": self.person_edit,
+            "punctuation": self.punctuation_edit,
+            "numbers_units": self.numbers_edit,
+            "citation": self.citation_edit,
+            "banned_words": self.banned_edit,
+            "free_notes": self.notes_edit,
+        }[key]
+
+    def _field_text(self, key: str) -> str:
+        widget = self._field_widget(key)
+        if isinstance(widget, QPlainTextEdit):
+            return widget.toPlainText()
+        return widget.text()
+
+    def _set_field_text(self, key: str, text: str) -> None:
+        widget = self._field_widget(key)
+        if isinstance(widget, QPlainTextEdit):
+            if widget.toPlainText() != text:
+                widget.setPlainText(text)
+        elif widget.text() != text:
+            widget.setText(text)
+
     def apply_project(self, project_id: str, detail: Any) -> None:
+        project_id = str(project_id or "")
         detail = detail if isinstance(detail, dict) else {}
-        self.load(detail.get("style_guide") or {})
+        incoming = detail.get("style_guide") or {}
+        if not self._guide_project_id or project_id != self._guide_project_id:
+            self._guide_project_id = project_id
+            self.load(incoming)
+        else:
+            self._merge_guide_on_reload(incoming)
         self.rules_panel.set_project_state(project_id, detail)
 
+    def _merge_guide_on_reload(self, value: Any) -> None:
+        """同项目重载：保留用户改过的字段，其余字段照常更新。"""
+        guide = _style.normalize_style_guide(value)
+        texts = self._guide_texts(guide)
+        for key, new_text in texts.items():
+            if self._field_text(key) == self._guide_baselines.get(key, ""):
+                self._set_field_text(key, new_text)
+        self._guide_baselines = dict(texts)
+        self.set_warning("")
+        self.rules_panel.set_style_guide(guide)
+
     def clear_project(self) -> None:
+        self._guide_project_id = ""
         self.rules_panel.clear_project()
 
     def set_style_guide(self, value: Any) -> None:
-        self.rules_panel.set_style_guide(_style.normalize_style_guide(value))
+        guide = _style.normalize_style_guide(value)
+        self._guide_baselines = self._guide_texts(guide)
+        self.rules_panel.set_style_guide(guide)
 
     def load(self, value: Any) -> None:
         guide = _style.normalize_style_guide(value)
-        self.register_edit.setText(str(guide.get("register") or ""))
-        self.person_edit.setText(str(guide.get("person") or ""))
-        self.punctuation_edit.setText(str(guide.get("punctuation") or ""))
-        self.numbers_edit.setText(str(guide.get("numbers_units") or ""))
-        self.citation_edit.setText(str(guide.get("citation") or ""))
-        self.banned_edit.setPlainText("\n".join(guide.get("banned_words") or []))
-        self.notes_edit.setPlainText(str(guide.get("free_notes") or ""))
+        for key, text in self._guide_texts(guide).items():
+            self._set_field_text(key, text)
         self.set_warning("")
         self.set_style_guide(guide)
 
