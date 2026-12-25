@@ -268,6 +268,8 @@ def is_missing_translation_finding(state: Dict[str, Any], finding: Dict[str, Any
     if index is None or not 0 <= index < len(pairs):
         return False
     pair = pairs[index]
+    if isinstance(pair, dict) and pair.get("readonly"):
+        return False
     return isinstance(pair, dict) and not str(pair.get("target") or "").strip()
 
 
@@ -291,7 +293,7 @@ def is_untranslated_target_blocker(state: Dict[str, Any], blocker: Any) -> bool:
     if index is None or not 0 <= index < len(pairs):
         return False
     pair = pairs[index]
-    return (isinstance(pair, dict) and not pair.get("excluded")
+    return (isinstance(pair, dict) and not pair.get("excluded") and not pair.get("readonly")
             and str(pair.get("source") or "").strip()
             and not str(pair.get("target") or "").strip())
 
@@ -361,7 +363,7 @@ def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     # (delivery gate, CLI blocking_count, review queue) sees the same blocker.
     if translation_finished:
         for index, pair in enumerate(state.get("pairs") or []):
-            if not isinstance(pair, dict) or pair.get("excluded"):
+            if not isinstance(pair, dict) or pair.get("excluded") or pair.get("readonly"):
                 continue
             if not str(pair.get("source") or "").strip():
                 continue

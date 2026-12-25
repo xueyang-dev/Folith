@@ -14,7 +14,9 @@ from . import segmentation as _seg
 
 
 def preserve_lines(state: Any) -> bool:
-    """Whether the task preserves explicit line breaks (TXT lines mode or EPUB <pre> quotes)."""
+    """Whether the task preserves explicit line breaks (TXT lines mode, EPUB <pre>, or tabular)."""
+    if isinstance((state or {}).get("tabular"), dict):
+        return True
     if str((state or {}).get("segmentation", {}).get("mode") or "") == "lines":
         return True
     report = (state or {}).get("extraction_report") or {}

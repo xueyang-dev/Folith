@@ -100,10 +100,14 @@ def validate_translation_pairs(
 ) -> Dict[str, Any]:
     """Validate all pairs and return a serializable report with segment reasons."""
     issues: List[Dict[str, Any]] = []
+    locked_empty_count = 0
     for index, pair in enumerate(pairs or []):
         if not isinstance(pair, dict):
             issues.append(_issue("invalid_pair", "双语段落记录不是对象",
                                  segment_index=index))
+            continue
+        if pair.get("readonly") and not str(pair.get("target") or "").strip():
+            locked_empty_count += 1
             continue
         report = validate_translation_target(
             pair.get("source"), pair.get("target"), segment_index=index,
@@ -115,6 +119,7 @@ def validate_translation_pairs(
         "blocking": any(issue["severity"] == "blocking" for issue in issues),
         "issues": issues,
         "checked_pairs": len(pairs or []),
+        "locked_empty_count": locked_empty_count,
     }
 
 

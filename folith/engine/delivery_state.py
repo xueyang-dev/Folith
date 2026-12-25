@@ -282,6 +282,17 @@ def validate_translation_pairs(pairs, glossary=None, target_lang="", *,
         [str(pair.get("target") or "") for pair in pairs if isinstance(pair, dict)],
         glossary or [], target_lang or "简体中文", source_links=source_links,
         document_profile=document_profile, concept_decisions=concept_decisions)
+    qa_findings = [
+        finding for finding in qa_findings
+        if not (
+            isinstance(finding.get("segment_index"), int)
+            and 0 <= finding["segment_index"] < len(pairs)
+            and isinstance(pairs[finding["segment_index"]], dict)
+            and pairs[finding["segment_index"]].get("readonly")
+            and not str(pairs[finding["segment_index"]].get("target") or "").strip()
+            and finding.get("category") == "completeness"
+        )
+    ]
     if allow_empty:
         for finding in qa_findings:
             index = finding.get("segment_index")

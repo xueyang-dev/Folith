@@ -6412,7 +6412,11 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     }
     batch_strategy = _batch_strategy(state)
     paragraph_ranges = (state.get("segmentation") or {}).get("paragraph_ranges") or []
-    if batch_strategy == "paragraph":
+    from folith.tabular import batching as _tab_batch
+    _tab_rt = _tab_batch.prepare_runtime(state, job_id, load_source)
+    if _tab_rt is not None:
+        batches, segment_paragraph = _tab_rt.make_batches(paras, batch_size, max_batch_chars, make_batches), None
+    elif batch_strategy == "paragraph":
         # 段落批的规模：新任务跟着任务带来的批次参数走（桌面预设 保守 4/2400、
         # 均衡 6/4800、快速 8/6400）——一次请求的字符上限照用调用方给的值，
         # 条数上限按 5 倍放大、下限 20 段，整段不拆，同时「快速」的批次仍然
@@ -6773,8 +6777,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             section_profile = _batch_section_profile(document_profile, offset, len(batch))
             _locked_guard = _locked_terms.LockedTermGuard(glossary, concept_decisions=state.get("concept_decisions"))
             for i, para in enumerate(batch):
-                clean_src = _segmentation.source_line_text(para, preserve_lines=preserve_lines)
+                clean_src = para if _tab_rt is not None else _segmentation.source_line_text(para, preserve_lines=preserve_lines)
                 source_index = offset + i
+                if _tab_rt is not None and _tab_rt.prefill_pair(i, source_index, para, batch_pairs, blocked_local_indexes):
+                    continue
                 source_flag = blocked_source_indexes.get(source_index)
                 if source_flag is not None:
                     blocked_local_indexes.add(i)
@@ -6789,10 +6795,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     }
                     continue
                 if _tm_enabled:
-                    prev_src = (_paras_all[source_index - 1].replace('\n', ' ')
-                                if source_index > 0 else None)
-                    next_src = (_paras_all[source_index + 1].replace('\n', ' ')
-                                if source_index + 1 < len(_paras_all) else None)
+                    prev_src, next_src = _tab_batch.tm_context(_tab_rt, _paras_all, source_index)
                     _tm_t0 = time.perf_counter()
                     hit, tm_match = tm_lookup(
                         tm, clean_src, tm_norm_index, target_lang=_tm_lang,
@@ -6934,6 +6937,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 context_packet["tm_conflict_reference_context"] = [
                     {"segment_index": offset + i, **reference}
                     for i, reference in tm_conflict_references.items()]
+            _tab_batch.attach_prompt_hints(_tab_rt, context_packet, to_translate, offset)
             # #656: render this packet exactly once.  The prompt is built here and
             # both the provider request and the commit-path audit record consume
             # this result, instead of the commit path re-rendering the same
@@ -7049,6 +7053,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                 to_translate[position][0])
                 with commit_lock:
                     _record_translation_prompt_cost(state, batch_prompt_cost)
+                targets = _tab_batch.check_misalignment(
+                    _tab_rt, bi, to_translate, targets, offset, translate_fn=translate_batch,
+                    translate_args=(prompt_texts, ctx_prev, ctx_next, glossary_text, style_rules, target_lang),
+                    translate_kwargs=dict(translator_config=translator_config, context_packet=context_packet, call_llm_fn=translator_call, prompt_stats=batch_prompt_cost, legacy_policy=legacy_policy))
                 _epub_emphasis.apply_batch_targets(
                     batch_pairs, to_translate, targets,
                     expected_by_local=_emphasis_specs, empty_target_local_indexes=empty_target_local_indexes,
@@ -7077,6 +7085,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     source_links=_source_links, concept_decisions=state.get("concept_decisions"))
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
+            _tab_batch.finalize_batch(_tab_rt, bi, offset, batch, batch_pairs, findings, review_context=review_context)
             _mark("translation_deterministic_qa")
 
             # 3) 确定性问题自动修复（一轮）
@@ -7213,7 +7222,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         for pair in batch_pairs:
                             if (not pair.get("from_tm")
                                     and pair.get("target_provenance")
-                                    != "source_review_required"):
+                                    not in ("source_review_required", "imported_existing", "tabular_locked")):
                                 pair["review_status"] = "review_failed"
                     elif usage_cap_stop is None:
                         review_succeeded = True
@@ -7735,6 +7744,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             ]
             findings.extend(_project_style.check_state_batch(
                 batch_sources, [p["target"] for p in batch_pairs], state))
+            findings.extend(_tab_batch.misalignment_findings(_tab_rt, bi))
 
         # 批内冲突检测（跨段同术语多译法）——在 TM 入库前执行
         with _critical_path.phase("commit_conflict_detection") as _cf_sink:
@@ -7881,10 +7891,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     if _line_break.status_guard(p, p.get("source"), p.get("target")):
                         continue
                     segment_id = offset + j
-                    prev_src = (paras[segment_id - 1].replace('\n', ' ')
-                                if segment_id > 0 else None)
-                    next_src = (paras[segment_id + 1].replace('\n', ' ')
-                                if segment_id + 1 < len(paras) else None)
+                    prev_src, next_src = _tab_batch.tm_context(_tab_rt, paras, segment_id)
                     seg_findings = _findings_index.by_segment(segment_id)
                     if not p.get("from_tm"):
                         if review_skipped:

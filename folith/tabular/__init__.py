@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import List
 
-from . import csv_tsv, document, json_kv, mapping, pipeline, po_file, protect, rpy_file, xlsx, yaml_kv
+from . import batching, csv_tsv, document, json_kv, mapping, pipeline, po_file, protect, rpy_file, xlsx, yaml_kv
 from .common import (
     EditConflictError,
     EditSpec,
@@ -73,6 +73,7 @@ __all__ = [
     "SUPPORTED_TABULAR_FORMATS",
     "TabularError",
     "UnsupportedEncodingError",
+    "batching",
     "csv_tsv",
     "decode_strict",
     "document",
