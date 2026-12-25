@@ -1297,6 +1297,24 @@ def _toc_title_loose_key(value: str) -> str:
     return re.sub(r"[\W_]+", " ", cleaned).strip().casefold()
 
 
+def _is_human_curated_pair(pair: dict) -> bool:
+    """Whether a segment was explicitly edited, confirmed, or locked by a human."""
+    if not isinstance(pair, dict):
+        return False
+    if (
+        pair.get("human_edited")
+        or pair.get("human_accepted")
+        or pair.get("accepted_by_human")
+        or pair.get("locked")
+    ):
+        return True
+    provenance = str(pair.get("target_provenance") or "").strip().lower()
+    if provenance in {"human_edit", "human_edited", "human_accepted", "human_locked", "human"}:
+        return True
+    status = str(pair.get("review_status") or "").strip().lower()
+    return status in {"human_accepted", "approved", "reviewed_human"}
+
+
 def _resolve_toc_label_overrides(
     paragraphs: list[str],
     nodes: list[dict],
@@ -1322,6 +1340,8 @@ def _resolve_toc_label_overrides(
     overrides: dict[int, str] = {}
     for index, dest_group in group_links.items():
         if dest_group == index or incoming_counts[dest_group] != 1:
+            continue
+        if any(_is_human_curated_pair(pair) for pair in groups[index].get("pairs") or ()):
             continue
         src_visible = [ref for ref in groups[index]["refs"] if ref not in hidden_refs]
         dst_visible = [ref for ref in groups[dest_group]["refs"] if ref not in hidden_refs]

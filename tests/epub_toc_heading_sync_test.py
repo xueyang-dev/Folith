@@ -47,6 +47,14 @@ def _resolve_heading_text(files: dict[str, bytes], href: str) -> str:
     return ""
 
 
+def _machine_translated_state(filename: str, source: bytes) -> dict:
+    """Build a machine-translated state (not human-edited) for TOC sync tests."""
+    state = translated_state(filename, source)
+    for pair in state["pairs"]:
+        pair["target_provenance"] = "generated"
+    return state
+
+
 def test_matching_toc_entry_nav_and_chapter_heading_share_one_translation():
     """Minimal #862 repro: 'Music at Night' in TOC and unique heading unify."""
     source = synthetic_epub([
@@ -59,7 +67,7 @@ def test_matching_toc_entry_nav_and_chapter_heading_share_one_translation():
             "<p>A quiet essay on listening.</p>"
         )},
     ], title="Music at Night")
-    state = translated_state("book.epub", source)
+    state = _machine_translated_state("book.epub", source)
     state["pairs"][0]["target"] = "目录"
     state["pairs"][1]["target"] = "夜间音乐"
     state["pairs"][2]["target"] = "夜里的音乐"
@@ -91,7 +99,7 @@ def test_explicit_href_with_minor_punctuation_difference_unifies():
             "<p>It had been raining for seven years.</p>"
         )},
     ], title="Stories")
-    state = translated_state("book.epub", source)
+    state = _machine_translated_state("book.epub", source)
     state["pairs"][0]["target"] = "目录"
     state["pairs"][1]["target"] = "全在一个夏日"
     state["pairs"][2]["target"] = "夏日一日"
@@ -130,7 +138,7 @@ def test_abbreviated_entries_and_generic_frontmatter_keep_their_own_labels():
             "<p>Opening line.</p>"
         )},
     ], title="Frontmatter And Abbrev")
-    state = translated_state("book.epub", source)
+    state = _machine_translated_state("book.epub", source)
     state["pairs"][0]["target"] = "目录"
     state["pairs"][1]["target"] = "题献"
     state["pairs"][2]["target"] = "版权说明"
@@ -172,7 +180,7 @@ def test_duplicate_ambiguous_headings_are_not_merged():
             "<p>Second interlude prose.</p>"
         )},
     ], title="Duplicate Headings")
-    state = translated_state("book.epub", source)
+    state = _machine_translated_state("book.epub", source)
     state["pairs"][0]["target"] = "目录"
     state["pairs"][1]["target"] = "幕间一"
     state["pairs"][2]["target"] = "幕间二"
@@ -203,7 +211,7 @@ def test_unlinked_plain_toc_matching_unique_heading_also_unifies():
             "<p>Body paragraph.</p>"
         )},
     ], title="Plain TOC")
-    state = translated_state("book.epub", source)
+    state = _machine_translated_state("book.epub", source)
     state["pairs"][0]["target"] = "目录"
     state["pairs"][1]["target"] = "夜间音乐"
     state["pairs"][2]["target"] = "夜里的音乐"
@@ -218,3 +226,70 @@ def test_unlinked_plain_toc_matching_unique_heading_also_unifies():
     assert _resolve_heading_text(files, href) == "夜里的音乐"
     assert "夜里的音乐" in _nav_labels(files)
     assert report["synced_toc_label_count"] == 1
+
+
+def _human_curated_toc_source_and_state():
+    source = synthetic_epub([
+        {"href": "toc.xhtml", "body": (
+            "<h1>Contents</h1>"
+            '<p><a href="ch1.xhtml#c1">Music at Night</a></p>'
+        )},
+        {"href": "ch1.xhtml", "body": (
+            '<h1 id="c1">Music at Night</h1>'
+            "<p>A quiet essay on listening.</p>"
+        )},
+    ], title="Music at Night")
+    state = _machine_translated_state("book.epub", source)
+    state["pairs"][0]["target"] = "目录"
+    state["pairs"][1]["target"] = "夜乐（人工定名）"
+    state["pairs"][2]["target"] = "夜里的音乐"
+    state["pairs"][3]["target"] = "一篇关于聆听的安静随笔。"
+    return source, state
+
+
+def test_human_edited_toc_entry_is_not_overridden_by_heading():
+    """Human-edited TOC entries must keep their manual translation."""
+    source, state = _human_curated_toc_source_and_state()
+    state["pairs"][1]["human_edited"] = True
+    state["pairs"][1]["target_provenance"] = "human_edit"
+
+    data, report = build_translation_epub(state, source)
+    files = _unzip(data)
+    links = _toc_links_in_chapter(files, "EPUB/chapter-0001.xhtml")
+    assert len(links) == 1
+    href, toc_label = links[0]
+    assert toc_label == "夜乐（人工定名）"
+    assert _resolve_heading_text(files, href) == "夜里的音乐"
+    assert report["synced_toc_label_count"] == 0
+
+
+def test_human_accepted_toc_entry_is_not_overridden_by_heading():
+    """Human-accepted / confirmed TOC entries must not be overwritten."""
+    source, state = _human_curated_toc_source_and_state()
+    state["pairs"][1]["human_accepted"] = True
+
+    data, report = build_translation_epub(state, source)
+    files = _unzip(data)
+    links = _toc_links_in_chapter(files, "EPUB/chapter-0001.xhtml")
+    assert len(links) == 1
+    href, toc_label = links[0]
+    assert toc_label == "夜乐（人工定名）"
+    assert _resolve_heading_text(files, href) == "夜里的音乐"
+    assert report["synced_toc_label_count"] == 0
+
+
+def test_locked_or_provenance_human_toc_entry_is_not_overridden():
+    """TOC entries marked via target_provenance or locked stay intact."""
+    for marker in (
+        {"target_provenance": "human_edit"},
+        {"accepted_by_human": "editor"},
+        {"review_status": "human_accepted"},
+        {"locked": True},
+    ):
+        source, state = _human_curated_toc_source_and_state()
+        state["pairs"][1].update(marker)
+        data, report = build_translation_epub(state, source)
+        files = _unzip(data)
+        links = _toc_links_in_chapter(files, "EPUB/chapter-0001.xhtml")
+        assert links[0][1] == "夜乐（人工定名）", marker
+        assert report["synced_toc_label_count"] == 0
