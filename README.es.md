@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://folith.de"><strong>Sitio web oficial (folith.de)</strong></a> · <a href="https://github.com/xueyang-dev/Folith/releases/latest"><strong>Descargar Folith</strong></a> · <a href="#-inicio-rápido">Inicio rápido</a> · <a href="https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8">Ver demo</a>
+  <a href="https://folith.de"><strong>Sitio web oficial (folith.de)</strong></a> · <a href="https://github.com/xueyang-dev/Folith/releases/latest"><strong>Descargar Folith</strong></a> · <a href="#-inicio-rápido">Inicio rápido</a> · <a href="https://github.com/user-attachments/assets/4861f16e-bd8b-4e9f-8b5f-c5fdb9340c5a">Ver demo</a>
 </p>
 
 <p align="center">
@@ -36,9 +36,9 @@ Traducir un pasaje es fácil. Lo difícil es usar las mismas palabras en el cap�
 
 ## 🎬 Folith en un minuto
 
-https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8
+https://github.com/user-attachments/assets/4861f16e-bd8b-4e9f-8b5f-c5fdb9340c5a
 
-Un libro, desde la importación, pasando por la preparación, la traducción y la revisión humana, hasta la entrega, en un minuto. Las imágenes de la interfaz se capturaron fuera de pantalla desde el cliente de Folith con un libro de ejemplo sintético de dominio público (*Los hermanos Karamázov*) y no contienen archivos reales de usuarios; las tomas marcadas como «Illustration» son explicaciones animadas. El vídeo se grabó antes del rediseño de 0.9.0: el proceso es el mismo, pero las pantallas actuales son distintas.
+Un libro, desde la importación hasta la entrega, pasando por la traducción, el cambio de un término y la corrección de la coherencia, en un minuto. Es una grabación real de la pantalla del cliente de Folith (en inglés) mientras traduce del francés al inglés los primeros capítulos de *La vuelta al mundo en ochenta días*, obra de dominio público; se han cortado las esperas y no aparecen archivos reales de usuarios. La escena de la oficina es el [Estudio editorial Folio](#estudio-editorial-folio-vista-opcional), una vista opcional.
 
 ---
 
