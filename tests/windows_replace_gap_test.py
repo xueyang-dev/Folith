@@ -75,6 +75,29 @@ def test_the_file_is_never_missing_while_it_is_replaced(tmp_path):
 
 
 @windows_only
+def test_a_volume_without_posix_rename_still_saves(tmp_path, monkeypatch):
+    source, target = tmp_path / "next.tmp", tmp_path / "state.json"
+    source.write_bytes(b"new")
+    target.write_bytes(b"old")
+
+    def unsupported(_source, _destination):
+        raise atomic_file._win_os_error(87)
+
+    monkeypatch.setattr(atomic_file, "_posix_rename_windows", unsupported)
+    atomic_file.replace_file(source, target)
+    assert target.read_bytes() == b"new" and not source.exists()
+
+
+@windows_only
+def test_names_outside_ascii_and_a_new_file(tmp_path):
+    source, target = tmp_path / "下一个.tmp", tmp_path / "书 名.json"
+    for content in (b"first", b"second"):  # new destination, then an existing one
+        source.write_bytes(content)
+        atomic_file._posix_rename_windows(source, target)
+        assert target.read_bytes() == content and not source.exists()
+
+
+@windows_only
 def test_a_kill_during_replacement_keeps_the_file(tmp_path):
     chance = random.Random(20261225)
     lost = []
