@@ -880,7 +880,8 @@ def _render_tagged_target_to_runs(p: LET._Element, target_text: str,
     def _process_node(node: ET.Element, current_formats: Set[str], current_parent: LET._Element):
         # Text before children
         if node.text:
-            _append_run(current_parent, node.text, current_formats)
+            _append_run(current_parent, node.text, current_formats,
+                        is_hyperlink=(current_parent.tag == TAG_HYPERLINK))
 
         for child in node:
             child_formats = set(current_formats)
@@ -957,9 +958,125 @@ def _body_paragraph_ordinals(source_bytes: bytes) -> Tuple[List[str], Dict[int, 
     return paragraphs, by_body_index
 
 
+_XML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9_-]*(?:\s[^<>]*)?/?>")
+
+
+def _escape_xml_text(text: str) -> str:
+    return (
+        str(text or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def _escape_xml_attr(value: str) -> str:
+    return _escape_xml_text(value).replace('"', "&quot;")
+
+
+def _reattach_plain_target_markers(
+    unit: DocxUnit,
+    target: str,
+    inferred_placements: List[Dict[str, Any]],
+) -> str:
+    """Re-attach source hyperlinks and footnote references onto a plain-text target.
+
+    Ordinary translation pairs come from plain-text extraction and carry no XML
+    tags.  If ``target`` already contains explicit markup tags, return it as-is
+    so strict ``validate_target_tags`` remains enforced.
+    """
+    if not target or _XML_TAG_RE.search(target):
+        return target
+
+    source_links = [
+        item for item in unit.tags
+        if item.get("type") == "hyperlink" and (item.get("id") or item.get("anchor"))
+    ]
+    source_refs = [
+        m for m in unit.protected_markers
+        if m.get("type") == "footnoteReference" and m.get("id")
+    ]
+    if not source_links and not source_refs:
+        return _escape_xml_text(target)
+
+    # Pieces: (is_markup, text)
+    pieces: List[Tuple[bool, str]] = [(False, target)]
+
+    for item in source_links:
+        lid = str(item.get("id") or "")
+        anchor = str(item.get("anchor") or "")
+        orig_text = str(item.get("text") or "")
+        if lid:
+            open_tag = f'<link id="{_escape_xml_attr(lid)}">'
+        else:
+            open_tag = f'<link anchor="{_escape_xml_attr(anchor)}">'
+
+        matched = False
+        if orig_text:
+            for idx, (is_markup, seg) in enumerate(pieces):
+                if is_markup:
+                    continue
+                pos = seg.find(orig_text)
+                if pos < 0 and orig_text.isascii():
+                    pos = seg.lower().find(orig_text.lower())
+                if pos >= 0:
+                    matched_span = seg[pos:pos + len(orig_text)]
+                    replacement: List[Tuple[bool, str]] = []
+                    if pos > 0:
+                        replacement.append((False, seg[:pos]))
+                    replacement.append((True, f"{open_tag}{_escape_xml_text(matched_span)}</link>"))
+                    if pos + len(orig_text) < len(seg):
+                        replacement.append((False, seg[pos + len(orig_text):]))
+                    pieces[idx:idx + 1] = replacement
+                    matched = True
+                    break
+
+        if matched:
+            inferred_placements.append({
+                "instance_id": unit.instance_id,
+                "kind": "hyperlink",
+                "id": lid,
+                "anchor": anchor,
+                "text": orig_text,
+                "placement": "matched_text",
+                "inferred": True,
+            })
+        else:
+            label = orig_text or lid or anchor
+            pieces.append((True, f" {open_tag}{_escape_xml_text(label)}</link>"))
+            inferred_placements.append({
+                "instance_id": unit.instance_id,
+                "kind": "hyperlink",
+                "id": lid,
+                "anchor": anchor,
+                "text": orig_text,
+                "placement": "appended_at_end",
+                "inferred": True,
+            })
+
+    rendered = "".join(
+        seg if is_markup else _escape_xml_text(seg)
+        for is_markup, seg in pieces
+    )
+
+    for marker in source_refs:
+        fn_id = str(marker.get("id") or "")
+        rendered += f'<ref type="footnote" id="{_escape_xml_attr(fn_id)}"/>'
+        inferred_placements.append({
+            "instance_id": unit.instance_id,
+            "kind": "footnoteReference",
+            "id": fn_id,
+            "placement": "appended_at_end",
+            "inferred": True,
+        })
+
+    return rendered
+
+
 def _assign_targets_by_identity(state: Dict[str, Any], source_bytes: bytes,
                                 units: List[DocxUnit],
-                                untranslated: List[Dict[str, Any]]) -> None:
+                                untranslated: List[Dict[str, Any]],
+                                inferred_placements: Optional[List[Dict[str, Any]]] = None) -> None:
     """Give each unit the translation of *its own* source paragraph(s).
 
     Segments are sentence-level and CAT edits (range/manual exclusion, split,
@@ -1012,7 +1129,8 @@ def _assign_targets_by_identity(state: Dict[str, Any], source_bytes: bytes,
         else:
             target = _join_targets(covered[body_index])
             if target:
-                u.target = target
+                u.target = _reattach_plain_target_markers(
+                    u, target, inferred_placements if inferred_placements is not None else [])
                 continue
             reason = "no_target"
         u.target = u.source
@@ -1034,13 +1152,14 @@ def write_roundtrip_docx(source_bytes: bytes,
     """
     # 1. Resolve units
     untranslated_units: List[Dict[str, Any]] = []
+    inferred_placements: List[Dict[str, Any]] = []
     if isinstance(units_or_state, dict):
         # Called with Folith job state
         state = units_or_state
         target_lang = target_lang or state.get("target_lang")
         extracted_units, manifest = extract_roundtrip_units(source_bytes)
         _assign_targets_by_identity(state, source_bytes, extracted_units,
-                                    untranslated_units)
+                                    untranslated_units, inferred_placements)
         units = extracted_units
     elif isinstance(units_or_state, list):
         if units_or_state and isinstance(units_or_state[0], dict):
@@ -1178,6 +1297,7 @@ def write_roundtrip_docx(source_bytes: bytes,
         "preserved": manifest["preserved"],
         "rejected": manifest["rejected"],
         "untranslated_units": untranslated_units,
+        "inferred_placements": inferred_placements,
     }
     return output_bytes, report
 

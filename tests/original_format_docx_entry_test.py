@@ -159,8 +159,13 @@ def test_untranslated_unit_is_visible_in_report_and_notes(data_env):
 def test_failed_write_back_is_an_explicit_error_not_a_rebuild(data_env):
     state = _finished_job("oformat-bad", "doc.docx", b"this is not a zip package",
                          plain_docx=False)
-    with pytest.raises(RuntimeError, match="原格式 DOCX 回写失败"):
-        core.build_delivery_assets("oformat-bad", state)
+    bundle = core.build_delivery_assets("oformat-bad", state)
+    assert "original_format.docx" not in bundle
+    assert "original_format_report.json" not in bundle
+    manifest = json.loads(bundle["delivery_manifest.json"])
+    reason = (manifest.get("skipped_assets") or {}).get("original_format.docx", "")
+    assert "原格式 DOCX 回写失败" in reason
+    assert "未用重建文档代替" in reason
 
 
 def test_supplement_is_refused_for_a_non_docx_source(data_env):

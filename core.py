@@ -11573,7 +11573,6 @@ def report_docx_bytes(job_id, state=None, frozen_assets=None):
     return _bytes(markdown_to_word(report, state.get("theory") or ""))
 
 
-
 def _original_format_docx_notes(report):
     """Content the write-back kept but did not translate, in plain words.
 
@@ -11682,14 +11681,15 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                     try:
                         docx_bytes, docx_report = build_roundtrip_docx(state, source)
                     except Exception as exc:
-                        raise RuntimeError(
-                            "原格式 DOCX 回写失败，未用重建文档代替："
-                            f"{type(exc).__name__}: {exc}") from exc
-                    bundle["original_format.docx"] = _bytes(docx_bytes)
-                    bundle["original_format_report.json"] = (
-                        json.dumps(docx_report, ensure_ascii=False, indent=2) + "\n"
-                    ).encode("utf-8")
-                    renderer_notes.extend(_original_format_docx_notes(docx_report))
+                        reason = f"原格式 DOCX 回写失败，未用重建文档代替：{type(exc).__name__}: {exc}"
+                        skipped_assets["original_format.docx"] = reason
+                        renderer_notes.append(reason)
+                    else:
+                        bundle["original_format.docx"] = _bytes(docx_bytes)
+                        bundle["original_format_report.json"] = (
+                            json.dumps(docx_report, ensure_ascii=False, indent=2) + "\n"
+                        ).encode("utf-8")
+                        renderer_notes.extend(_original_format_docx_notes(docx_report))
             if config["deliver_bilingual_docx"]:
                 bundle["bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, source_lang=state.get("source_lang"),
