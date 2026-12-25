@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from . import models
+from . import project_precedents as _precedents
 from . import project_style as _style_guide
 from . import translation_memory as _tm_scope
 from .translation_core import memory as _core_memory
@@ -286,7 +287,9 @@ def load_project(root: Path, project_id: str) -> Optional[Dict[str, Any]]:
         raw = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return normalize_project(raw)
+    project = normalize_project(raw)
+    _precedents.restore_missing(project, raw, p.parent)
+    return project
 
 
 def save_project(root: Path, project: Mapping[str, Any]) -> Dict[str, Any]:
@@ -309,6 +312,7 @@ def save_project(root: Path, project: Mapping[str, Any]) -> Dict[str, Any]:
         tmp.replace(d / PROJECT_FILE)
     finally:
         tmp.unlink(missing_ok=True)
+    _precedents.write_backup(normalized, d)
     return normalized
 
 
@@ -467,6 +471,9 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     ]
     project["pending_conflicts"] = _normalize_conflicts(
         raw.get("pending_conflicts") or [])
+    # 键缺失与空列表含义不同（见 project_precedents），所以有才带上。
+    if _precedents.KEY in raw:
+        project[_precedents.KEY] = _precedents.normalize_precedents(raw[_precedents.KEY])
     return project
 
 
