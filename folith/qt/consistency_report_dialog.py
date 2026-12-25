@@ -151,8 +151,8 @@ class ConsistencyReportDialog(QDialog):
             top.setText(3, i18n.tr("{v0} 段", v0=count))
             top.setText(4, i18n.tr("可预览并统一") if available
                         else i18n.tr("需人工处理"))
-            top.setText(5, _clip(conflict.get("reason") or conflict.get("basis")))
-            top.setToolTip(5, str(conflict.get("basis") or conflict.get("reason") or ""))
+            top.setText(5, _clip(i18n.tr_dynamic(conflict.get("reason") or conflict.get("basis") or "")))
+            top.setToolTip(5, i18n.tr_dynamic(str(conflict.get("basis") or conflict.get("reason") or "")))
             # 子行只在展开时创建，全书级定位（可能上万段）不会卡住界面。
             placeholder = QTreeWidgetItem(top)
             placeholder.setText(1, i18n.tr("展开查看段落定位与依据…"))

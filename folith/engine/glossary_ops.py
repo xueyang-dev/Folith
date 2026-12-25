@@ -20,6 +20,7 @@ from folith.glossary_human_edits import (
 )
 from folith import knowledge as _knowledge
 from folith import models as _models
+from folith import script_leak as _script_leak
 from folith.engine.glossary_checks import normalize_glossary
 from folith.engine.locks import _serialized_job_mutation
 from folith.engine.tm_store import state_target_lang
@@ -967,6 +968,13 @@ def auto_freeze_core_glossary(
             continue
         source = str(e.get("source") or "").strip()
         preferred = str(e.get("preferred") or e.get("target") or "").strip()
+        if (e.get("source_status") == "auto"
+                and str(e.get("id") or "") not in protected_ids
+                and _script_leak.target_off_script(
+                    source, preferred, state_target_lang(state))):
+            # 译名文字不属于目标语言：不锁定、不注入，留待人工确认。
+            e["source_status"] = "unapproved"
+            continue
         if not source or not preferred:
             continue
         forms = set(_terminology.matching_source_forms(e))

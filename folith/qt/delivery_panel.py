@@ -554,7 +554,7 @@ class DeliveryWorkspace(QWidget):
             return
         if model.frozen and not self._gate:
             self.status_label.set_status(delivered, "done",
-                                         facts=(moment_text(model.created_at), model.note))
+                                         facts=(moment_text(model.created_at), i18n.tr_dynamic(model.note)))
             return
         segments = i18n.tr("{v0} 段", v0=f"{self._book.segments:,}") if self._book.segments else ""
         clear = i18n.tr('必须处理的问题已清零') if self._ready and not self._show_fix else ""

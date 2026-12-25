@@ -83,6 +83,10 @@ _ZH_DELIVERY_CONTEXT = ('交付', '快照')
 #: section 3; once the rewrite lands the count drops and the check prints a
 #: "shrink the baseline" TODO instead of failing.
 _SOURCE_BASELINE: dict[str, int] = {}
+
+#: 引擎写进任务数据的旧措辞：目录键必须与数据一字不差才能在显示时翻译，
+#: 所以对这些键只检查中文目录里的**值**（给人看的那一半）。
+_ENGINE_DATA_KEY_PREFIXES = ('冻结术语表已',)
 # 基线为空 = 中文界面文案里已经**没有任何**废弃说法（2026-11-04 全部落地后清的）。
 # 以后新增一处就报错；如果某个文件确实暂时改不了，往这里加一条 `路径: 处数`，
 # 脚本会把它打印成 TODO，而不是拦住整个门禁。
@@ -265,7 +269,9 @@ def glossary_check():
         if not path.is_file():
             continue
         key = _relative(path)
-        for text in json.loads(path.read_text(encoding='utf-8')):
+        for text, value in json.loads(path.read_text(encoding='utf-8')).items():
+            if text.startswith(_ENGINE_DATA_KEY_PREFIXES):
+                text = value
             hits = zh_glossary_hits(text)
             if not hits:
                 continue
