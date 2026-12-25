@@ -2800,6 +2800,7 @@
   "没能在源文件里定位这一段。": "Impossible de localiser ce segment dans le fichier source.",
   "没能读取任务列表": "Impossible de lire la liste des tâches",
   "沿用 {v0} 条判断": "Reprendre {v0} jugements",
+  "沿用 {v0} 条判断#one": "Reprendre {v0} jugement",
   "沿用「{v0}」的判断": "Reprendre le jugement de « {v0} »",
   "沿用判断失败：{v0}": "Impossible de reprendre les jugements : {v0}",
   "沿用翻译模型（默认）": "Utiliser le modèle de traduction (par défaut)",

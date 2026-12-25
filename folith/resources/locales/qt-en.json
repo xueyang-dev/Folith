@@ -2798,6 +2798,7 @@
   "没能在源文件里定位这一段。": "Could not locate this segment in the source file.",
   "没能读取任务列表": "Couldn’t read the task list",
   "沿用 {v0} 条判断": "Carry over {v0} judgments",
+  "沿用 {v0} 条判断#one": "Carry over {v0} judgment",
   "沿用「{v0}」的判断": "Carry over the judgment for “{v0}”",
   "沿用判断失败：{v0}": "Could not carry over judgments: {v0}",
   "沿用翻译模型（默认）": "Use the translation model (default)",

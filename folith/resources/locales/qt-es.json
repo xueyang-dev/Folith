@@ -2799,6 +2799,7 @@
   "没能在源文件里定位这一段。": "No se pudo ubicar este segmento en el archivo fuente.",
   "没能读取任务列表": "No se pudo leer la lista de tareas",
   "沿用 {v0} 条判断": "Reutilizar {v0} juicios",
+  "沿用 {v0} 条判断#one": "Reutilizar {v0} juicio",
   "沿用「{v0}」的判断": "Reutilizar el juicio de «{v0}»",
   "沿用判断失败：{v0}": "No se pudieron reutilizar los juicios: {v0}",
   "沿用翻译模型（默认）": "Usar el modelo de traducción (predeterminado)",

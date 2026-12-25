@@ -488,6 +488,8 @@ class ProjectsView(QWidget):
             return
         if key != self._selected:
             self.select(key)
+            if key != self._selected:       # 有未保存的修改，用户选了留下
+                return
         self._tab = "terms"
         self.tab_bar.set_value("terms")
         self._show_tab()

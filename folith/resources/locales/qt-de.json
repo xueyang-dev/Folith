@@ -2800,6 +2800,7 @@
   "没能在源文件里定位这一段。": "Dieses Segment konnte in der Quelldatei nicht lokalisiert werden.",
   "没能读取任务列表": "Aufgabenliste konnte nicht gelesen werden",
   "沿用 {v0} 条判断": "{v0} Festlegungen übernehmen",
+  "沿用 {v0} 条判断#one": "{v0} Festlegung übernehmen",
   "沿用「{v0}」的判断": "Festlegung für „{v0}“ übernehmen",
   "沿用判断失败：{v0}": "Festlegungen konnten nicht übernommen werden: {v0}",
   "沿用翻译模型（默认）": "Übersetzungsmodell übernehmen (Standard)",

@@ -823,6 +823,6 @@ class PrecedentCardsPanel(QWidget):
         if label is None:
             return
         count = self.selected_count()
-        text = i18n.tr('沿用 {v0} 条判断', v0=count) if count else ""
+        text = i18n.tr_n('沿用 {v0} 条判断', count, v0=count) if count else ""
         label.setText(text)
         label.setVisible(bool(text))
