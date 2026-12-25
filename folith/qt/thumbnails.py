@@ -38,14 +38,14 @@ MAX_TEXT_PARAGRAPHS = 40
 _TEXT_SUFFIXES = (".txt", ".md", ".markdown")
 
 
-def _pdf_first_page(data: bytes) -> QImage | None:
+def _pdf_first_page(data: bytes, width: int = PAGE_WIDTH) -> QImage | None:
     import fitz
 
     with fitz.open(stream=data, filetype="pdf") as document:
         if document.needs_pass or document.page_count < 1:
             return None
         page = document[0]
-        zoom = PAGE_WIDTH / max(1.0, page.rect.width)
+        zoom = width / max(1.0, page.rect.width)
         pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
         image = QImage.fromData(pixmap.tobytes("png"), "PNG")
     return None if image.isNull() else image
