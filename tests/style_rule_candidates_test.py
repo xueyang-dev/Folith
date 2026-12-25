@@ -47,3 +47,28 @@ def test_proper_nouns_and_unedited_segments_are_ignored():
     names = [_pair(f"Then Anna {x} home.", f"Then Hanna {x} home.") for x in ("went", "ran", "came")]
     assert find_style_candidates(names) == []
     assert find_style_candidates([{**p, "human_edited": False} for p in _address()]) == []
+
+
+def test_deletion_only_edits_find_wording_candidates():
+    zh = [_pair(f"对{x}进行分析。", f"对{x}分析。") for x in ("数据", "方案", "结果")]
+    found_zh = find_style_candidates(zh)
+    assert [(c.kind, c.before, c.after, c.segments) for c in found_zh] == [
+        ("wording", "进行", "", (0, 1, 2))]
+
+    en = [_pair(f"This is really {x}.", f"This is {x}.")
+          for x in ("clear", "useful", "fast")]
+    found_en = find_style_candidates(en)
+    assert [(c.kind, c.before, c.after, c.segments) for c in found_en] == [
+        ("wording", "really", "", (0, 1, 2))]
+
+    # Confirmed counter-examples still suppress deletion candidates; unaccepted MT does not.
+    assert find_style_candidates(zh + [{"target": "需要进行复核。", "human_accepted": True}]) == []
+    assert find_style_candidates(zh + [{"target": "需要进行复核。"}])
+
+    # Terminology, proper nouns, and pure wording insertions stay filtered out.
+    assert find_style_candidates(zh, terms=["进行"]) == []
+    proper = [_pair(f"Then Anna {x} home.", f"Then {x} home.")
+              for x in ("went", "ran", "came")]
+    assert find_style_candidates(proper) == []
+    insert_only = [_pair(f"他{x}了。", f"其实他{x}了。") for x in ("来", "走", "说")]
+    assert find_style_candidates(insert_only) == []

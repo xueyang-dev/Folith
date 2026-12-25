@@ -63,3 +63,58 @@ def test_a_rule_that_does_not_fit_is_refused(task):
         _confirm(found[0], "长" * 1300)
     assert _project(task)["style_rules"] == []
     assert ops.candidates_for_task("job-1")
+
+
+def test_confirming_rule_refuses_when_rules_plus_style_guide_exceed_budget(
+    task, monkeypatch,
+):
+    from folith import project_style_assets
+
+    guide = project_style_assets.save(task, {
+        "register": "正式、克制",
+        "punctuation": "全角中文标点",
+        "banned_words": ["进行"],
+        "free_notes": "规" * 500,
+    })
+    first_pairs = [{"target": f"请问你{x}吗？", "human_edited": True,
+                    "_translation_edit_restore": {"target": f"请问您{x}吗？"}}
+                   for x in ("来了", "吃了", "看过")]
+    second_pairs = [{"target": f"他说「{x}」。", "human_edited": True,
+                     "_translation_edit_restore": {"target": f"他说\"{x}\"。"}}
+                    for x in ("好", "不", "走")]
+    state = {"project_id": task, "filename": "book.txt", "pairs": first_pairs}
+    monkeypatch.setattr(core, "load_job_state", lambda job_id: state)
+
+    first = ops.candidates_for_task("job-1")[0]
+    _confirm(first, "称呼读者用“你”。")
+    before = _project(task)
+    before_prompt = _rules(task)
+    assert "称呼读者用“你”。" in before_prompt
+    assert "【项目风格指南】" in before_prompt
+    assert "已截断" not in before_prompt
+
+    state["pairs"] = second_pairs
+    second = ops.candidates_for_task("job-1")[0]
+    # Rule alone fits well within 1,200 chars, but combined with the style guide it overflows.
+    with pytest.raises(ValueError, match="风格指南.*1,200|1,200.*风格指南"):
+        _confirm(second, "引" * 600)
+
+    after = _project(task)
+    assert after["style_guide"] == guide
+    assert after["style_rules"] == before["style_rules"]
+    assert _rules(task) == before_prompt
+    assert "已截断" not in _rules(task)
+    assert ops.candidates_for_task("job-1")
+
+
+def test_confirming_rule_refuses_when_existing_guide_already_exceeds_budget(task):
+    from folith import project_style_assets
+
+    guide = project_style_assets.save(task, {"free_notes": "规" * 1300})
+    found = ops.candidates_for_task("job-1")
+    with pytest.raises(ValueError, match="1,200"):
+        _confirm(found[0], "称呼读者用“你”。")
+    after = _project(task)
+    assert after["style_guide"] == guide
+    assert after["style_rules"] == []
+    assert ops.candidates_for_task("job-1")

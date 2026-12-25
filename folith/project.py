@@ -878,8 +878,21 @@ def memory_view(project: Mapping[str, Any], *,
 INJECTED_STATUS = "locked"
 
 
+DEFAULT_STYLE_RULE_LIMIT = 40
+
+
+def confirmed_style_rules_text(project: Mapping[str, Any], *,
+                               style_limit: int = DEFAULT_STYLE_RULE_LIMIT) -> str:
+    """拼接进入提示词的已确认风格规则（不含项目风格指南）。"""
+    project = normalize_project(project)
+    return "；".join(
+        str(rule.get("rule") or rule.get("text") or "").strip()
+        for rule in project["style_rules"][:max(0, style_limit)]
+        if str(rule.get("rule") or rule.get("text") or "").strip())
+
+
 def injection_for(project: Mapping[str, Any], *, glossary_limit: int = 400,
-                  style_limit: int = 40) -> Dict[str, Any]:
+                  style_limit: int = DEFAULT_STYLE_RULE_LIMIT) -> Dict[str, Any]:
     """构造注入新任务的 `user_glossary` 与 `style_rules`。
 
     返回的术语条目状态一律为 locked，因此：
@@ -893,12 +906,9 @@ def injection_for(project: Mapping[str, Any], *, glossary_limit: int = 400,
         injected["status"] = INJECTED_STATUS
         injected["scope"] = injected.get("scope") or "project"
         entries.append(injected)
-    rules = "；".join(
-        str(rule.get("rule") or rule.get("text") or "").strip()
-        for rule in project["style_rules"][:max(0, style_limit)]
-        if str(rule.get("rule") or rule.get("text") or "").strip())
     rules = _style_guide.bounded_style_rules(
-        rules, project.get("style_guide"))
+        confirmed_style_rules_text(project, style_limit=style_limit),
+        project.get("style_guide"))
     return {"glossary": entries, "style_rules": rules,
             "style_guide": dict(project["style_guide"]),
             "glossary_version": (latest_glossary_version(project) or {}).get("version"),

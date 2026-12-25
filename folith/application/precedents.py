@@ -29,16 +29,23 @@ def _same_direction(entry, state) -> bool:
 
 
 def _locked_elsewhere(entry, terms):
-    """统一译名与任务生效术语表里锁定的译名对不上时，列出 ``(原词, 术语译名)``。"""
-    if entry["keep_variants"] or not entry["preferred_target"]:
+    """判断与任务生效术语表里锁定的译名冲突时，列出 ``(原词, 术语译名)``。"""
+    if not entry["keep_variants"] and not entry["preferred_target"]:
         return []
-    members, found = set(entry["member_keys"]), []
+    members = {str(key).casefold() for key in entry["member_keys"]}
+    found = []
     for term in models.normalize_glossary(terms):
-        target = str(term.get("preferred") or term.get("target") or "").strip()
-        if term["status"] != "locked" or term["behavior"] != "translate" or not target:
+        if term["status"] != "locked":
             continue
-        if members & {form.casefold() for form in terminology.source_forms(term)} \
-                and target != entry["preferred_target"]:
+        if not (members & {form.casefold() for form in terminology.source_forms(term)}):
+            continue
+        if term["behavior"] == "preserve":
+            found.append((term["source"], "保留原文"))
+            continue
+        target = str(term.get("preferred") or term.get("target") or "").strip()
+        if term["behavior"] != "translate" or not target:
+            continue
+        if entry["keep_variants"] or target != entry["preferred_target"]:
             found.append((term["source"], target))
     return found
 
@@ -90,6 +97,9 @@ def adopt(job_id, key):
         raise ValueError("这条判断已经不适用，请重新打开。")
     if match["term_conflicts"]:
         source, target = match["term_conflicts"][0]
+        if match["precedent"].get("keep_variants"):
+            raise ValueError(
+                f"术语表已把 {source} 锁定为 {target}，与分译判断冲突，请先改术语。")
         raise ValueError(f"术语表已把 {source} 锁定为 {target}，请先改术语。")
     entry = match["precedent"]
     decisions = cc.normalize_concept_decisions(state.get("concept_decisions"))

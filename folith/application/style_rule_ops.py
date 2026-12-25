@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import core
 from folith import models
 from folith import project as project_core
+from folith import project_style
 from folith.engine import projects
 from folith.engine.segments import segment_uid
 from folith.style_rule_candidates import find_style_candidates
@@ -70,10 +71,28 @@ def confirm_candidate(job_id, candidate, rule_text, actor, *, actor_type):
         merged = project_core.merge_confirmed_knowledge(
             current, style_rules=[rule], source_job_id=job_id,
             source_job_name=str(state.get("filename") or ""), actor=actor)
-        if text not in project_core.injection_for(merged)["style_rules"]:
+        confirmed_text = project_core.confirmed_style_rules_text(merged)
+        guide = merged.get("style_guide")
+        has_guide = bool(project_style.prompt_block(guide))
+        in_limit = any(
+            r.get("rule_id") == rule["rule_id"]
+            for r in merged["style_rules"][:project_core.DEFAULT_STYLE_RULE_LIMIT]
+        )
+        over_budget = (
+            not in_limit
+            or project_style.full_prompt_length(confirmed_text, guide)
+            > project_style.MAX_PROMPT_CHARS
+            or text not in project_core.injection_for(merged)["style_rules"]
+        )
+        if over_budget:
+            if has_guide:
+                raise ValueError(
+                    f"已确认风格规则与项目风格指南合计超过提示词上限"
+                    f"（最多 {project_style.MAX_PROMPT_CHARS:,} 字符），这条没有保存。"
+                    "请先精简风格指南、删掉不用的规则或缩短措辞。")
             raise ValueError(
-                "项目风格规则已经放满（提示词里最多 1,200 字符），这条没有保存。"
-                "请先删掉不用的规则或缩短措辞。")
+                f"项目风格规则已经放满（提示词里最多 {project_style.MAX_PROMPT_CHARS:,} 字符），"
+                "这条没有保存。请先删掉不用的规则或缩短措辞。")
         return projects.save_project(merged)
 
 

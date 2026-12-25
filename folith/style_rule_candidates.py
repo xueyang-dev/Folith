@@ -65,12 +65,14 @@ def _classify(before: str, after: str, terms: Sequence[str]):
         return None
     if all(not side or _PUNCT_RE.match(side) for side in (before, after)):
         return "punctuation", before, after
-    if not before or not after:
+    if not before:
         return None
     # 专名：任一侧出现首字母大写的拉丁词，或与术语互相包含。
     if any(w[:1].isupper() for w in re.findall(r"[A-Za-zÀ-ɏ]+", f"{before} {after}")):
         return None
     for side in (before, after):
+        if not side:
+            continue
         if any(term in side or (len(side) > 1 and side in term) for term in terms):
             return None
     return "wording", before, after
