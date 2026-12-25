@@ -19,6 +19,7 @@ ORIGINAL_LAYOUT_OVERFLOW = "original_layout.overflow"
 ORIGINAL_FORMAT_DOCX_PRESERVED = "original_format_docx.preserved"
 ORIGINAL_FORMAT_DOCX_UNTRANSLATED = "original_format_docx.untranslated"
 ORIGINAL_FORMAT_DOCX_REJECTED = "original_format_docx.rejected"
+MARKDOWN_EXPORT_FALLBACK = "markdown_export.fallback"
 
 
 def note(code: str, **params: Any) -> Dict[str, Any]:
@@ -27,6 +28,7 @@ def note(code: str, **params: Any) -> Dict[str, Any]:
 
 
 __all__ = [
+    "MARKDOWN_EXPORT_FALLBACK",
     "ORIGINAL_FORMAT_DOCX_PRESERVED",
     "ORIGINAL_FORMAT_DOCX_REJECTED",
     "ORIGINAL_FORMAT_DOCX_UNTRANSLATED",

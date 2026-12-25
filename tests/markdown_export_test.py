@@ -122,7 +122,8 @@ def test_export_keeps_source_syntax_and_replaces_only_text():
     assert "- Item two `x`" in text
     assert "| Name | Description |" in text
     assert "| `foo` | First line |" in text
-    assert "[docs](https://example.com/docs)" in text
+    assert '[↗](https://example.com/docs "文档")' in text
+    assert report["appended_link_count"] == 1
     assert "`make build`" in text
     assert "![架构图](https://example.com/arch.png)" in text
     # Fenced code is byte-for-byte; front matter is not translated.
@@ -487,7 +488,8 @@ def test_translated_rich_markdown_preserves_syntax_punctuation_and_minimal_escap
     exported_zh, report_zh = markdown_module.build_translation_markdown(
         state_zh, _SUPERVISOR_REPRO.encode("utf-8"))
     zh_text = exported_zh.decode("utf-8")
-    assert "~~" in zh_text and "\\~\\~" not in zh_text
+    assert "已删除" in zh_text and "\\~\\~" not in zh_text
+    assert report_zh["dropped_style_count"] >= 1
     assert "<https://example.com>" in zh_text
     assert "a_b" in zh_text and "a\\_b" not in zh_text
     assert "\n。" not in zh_text
@@ -599,6 +601,49 @@ def test_legacy_contract_without_deliver_markdown_does_not_invalidate_review_or_
     assert "translation.md" not in bundle
 
 
+@pytest.mark.parametrize("source_md,translation,expected_md", [
+    (
+        "Use the **Export** button to *quickly* save your file.\n",
+        "点击“导出”按钮可以快速保存文件。",
+        "点击“导出”按钮可以快速保存文件。\n",
+    ),
+    (
+        "He used GitHub and **GitLab** daily.\n",
+        "他每天都用 GitHub 和 GitLab。",
+        "他每天都用 GitHub 和 **GitLab**。\n",
+    ),
+    (
+        "See the [installation guide](https://a.b/c) before you start.\n",
+        "开始之前请先阅读安装指南。",
+        '开始之前请先阅读安装指南。[↗](https://a.b/c "installation guide")\n',
+    ),
+    (
+        "Run `npm install` first, then open `config.json`.\n",
+        "先打开 config.json，再运行 npm install。",
+        "先打开 `config.json`，再运行 `npm install`。\n",
+    ),
+    (
+        "**Note:** the server must be restarted.\n",
+        "**注意：**必须重启服务器。",
+        "**注意：**必须重启服务器。\n",
+    ),
+    (
+        "Price is 3 * 4 and **bold** x.\n",
+        "价格是 3 * 4，加粗 * 号。",
+        "价格是 3 * 4，加粗 * 号。\n",
+    ),
+])
+def test_director_six_no_guessing_cases(source_md, translation, expected_md):
+    """Director decision: never guess inline positions by length."""
+    raw, _w, _rep = core.extract_document_paragraphs_with_report(
+        "case.md", source_md.encode("utf-8"))
+    assert len(raw) == 1
+    state = _state(raw, [translation], filename="case.md")
+    exported, _report = markdown_module.build_translation_markdown(
+        state, source_md.encode("utf-8"))
+    assert exported.decode("utf-8") == expected_md
+
+
 def test_supplement_offers_markdown_only_for_markdown_sources(data_env):
     from folith.qt import adapter
 
@@ -623,7 +668,7 @@ def test_link_destination_with_parentheses_survives_the_round_trip():
         state, source.encode("utf-8"))
     text = exported.decode("utf-8")
     assert "https://example.com/a(b)" in text
-    assert "[docs]" in text
+    assert '[↗](<https://example.com/a(b)> "文档")' in text
     reimported, _warnings, _report = \
         core.extract_document_paragraphs_with_report("doc.md", exported)
     assert len(reimported) == len(paragraphs)
@@ -688,7 +733,7 @@ def test_line_start_markers_are_escaped(target, escaped):
     assert markdown_module._escape_text(target, line_start=True) == escaped
 
 
-def test_a_translation_after_a_softbreak_is_escaped_at_line_start():
+def test_a_translation_after_a_softbreak_drops_softbreak():
     source = "第一行\n第二行\n"
     paragraphs, _warnings, _report = \
         core.extract_document_paragraphs_with_report("doc.md", source.encode())
@@ -697,27 +742,35 @@ def test_a_translation_after_a_softbreak_is_escaped_at_line_start():
     exported, _report = markdown_module.build_translation_markdown(
         state, source.encode("utf-8"))
     text = exported.decode("utf-8")
-    assert "\\#标题" in text
+    assert text == "第一行#标题\n"
     reimported, _warnings, _report = \
         core.extract_document_paragraphs_with_report("doc.md", exported)
     assert len(reimported) == 1
     assert structure(exported.decode("utf-8")) == structure(source)
 
 
-def test_a_translation_after_a_hardbreak_is_escaped_at_line_start():
+def test_a_translation_after_a_hardbreak_is_escaped_when_aligned_and_dropped_otherwise():
     source = "第一行  \n第二行\n"
     paragraphs, _warnings, _report = \
         core.extract_document_paragraphs_with_report("doc.md", source.encode())
-    state = _state(paragraphs, ["第一行#标题"])
-    exported, _report = markdown_module.build_translation_markdown(
-        state, source.encode("utf-8"))
-    text = exported.decode("utf-8")
+    # Unaligned translation drops hardbreak cleanly and counts it.
+    state_drop = _state(paragraphs, ["第一行#标题"])
+    exported_drop, report_drop = markdown_module.build_translation_markdown(
+        state_drop, source.encode("utf-8"))
+    assert exported_drop.decode("utf-8") == "第一行#标题\n"
+    assert report_drop["dropped_hardbreak_count"] == 1
+    # 1-to-1 line break keeps hardbreak and escapes line-start marker on line 2.
+    state_keep = _state(paragraphs, ["第一行\n#标题"])
+    exported_keep, report_keep = markdown_module.build_translation_markdown(
+        state_keep, source.encode("utf-8"))
+    text = exported_keep.decode("utf-8")
     assert "\\#标题" in text
     assert text.count("\\\n") == 1
+    assert report_keep["dropped_hardbreak_count"] == 0
     reimported, _warnings, _report = \
-        core.extract_document_paragraphs_with_report("doc.md", exported)
+        core.extract_document_paragraphs_with_report("doc.md", exported_keep)
     assert len(reimported) == 1
-    assert structure(exported.decode("utf-8")) == structure(source)
+    assert structure(exported_keep.decode("utf-8")) == structure(source)
 
 
 def test_table_cells_with_literal_pipes_keep_their_column_count():
@@ -766,9 +819,216 @@ def test_reference_links_titles_images_and_inline_html_survive():
     assert "引用标题" in text
     assert "https://example.com/a.png" in text
     assert "图片标题" in text and "图 *alt*" in text
-    assert '<span class="k">' in text
-    assert "***" in text
+    assert '[↗](https://example.com/docs "文档")' in text
+    assert _report["appended_link_count"] == 1
+    assert _report["dropped_style_count"] >= 1
     reimported, _warnings, _report = \
         core.extract_document_paragraphs_with_report("doc.md", exported)
     assert len(reimported) == len(paragraphs)
     assert structure(exported.decode("utf-8")) == structure(source)
+
+
+def test_leading_colon_label_and_cjk_flanking_html_fallback():
+    """Leading colon label wraps up to colon and uses <strong> when CommonMark flanking fails."""
+    from markdown_it import MarkdownIt
+
+    source = "**Note:** the server must be restarted.\n"
+    raw, _w, _rep = core.extract_document_paragraphs_with_report("c.md", source.encode("utf-8"))
+    state = _state(raw, ["注意：必须重启服务器。"], filename="c.md")
+    exported, report = markdown_module.build_translation_markdown(state, source.encode("utf-8"))
+    out = exported.decode("utf-8")
+    assert out == "<strong>注意：</strong>必须重启服务器。\n"
+    assert report["dropped_style_count"] == 0
+    html = MarkdownIt("commonmark").renderInline(out.strip())
+    assert "<strong>注意：</strong>" in html
+    assert " <strong>" not in out and "</strong> " not in out
+
+
+def test_translated_property_200_random_paragraphs_fixed_seed():
+    """200 random paragraphs (fixed seed): plain text equals translation (minus ↗/autolinks), all URLs & images survive."""
+    import random
+    import re
+    from html.parser import HTMLParser
+    from markdown_it import MarkdownIt
+
+    class _PlainText(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.parts: list[str] = []
+            self.in_appended_arrow = False
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "a":
+                self._cur_a = True
+                self._a_buf = []
+
+        def handle_endtag(self, tag):
+            if tag == "a" and getattr(self, "_cur_a", False):
+                txt = "".join(self._a_buf)
+                if txt != "↗":
+                    self.parts.append(txt)
+                self._cur_a = False
+
+        def handle_data(self, data):
+            if getattr(self, "_cur_a", False):
+                self._a_buf.append(data)
+            else:
+                self.parts.append(data)
+
+    md = MarkdownIt("commonmark").enable("strikethrough")
+    rng = random.Random(20261225)
+    en_words = ["alpha", "beta", "gamma", "GitLab", "Export", "server", "client", "widget", "token", "build"]
+    zh_words = ["系统", "按钮", "保存", "配置", "服务", "安装", "文档", "数据", "节点", "模块"]
+    codes = ["npm install", "config.json", "make build", "foo_bar", "x=1"]
+
+    for idx in range(200):
+        src_parts: list[str] = []
+        tr_parts: list[str] = []
+        expected_urls: list[str] = []
+        expected_imgs: list[str] = []
+        appended_autolink_urls: list[str] = []
+
+        if rng.random() < 0.25:
+            img_url = f"https://img.example.com/s{idx}.png"
+            src_parts.append(f"![s{idx}]({img_url})")
+            expected_imgs.append(img_url)
+
+        if rng.random() < 0.35:
+            src_parts.append("**Note:**")
+            tr_parts.append("注意：" if rng.random() < 0.5 else "**注意：**")
+
+        n_elems = rng.randint(2, 5)
+        used_codes: list[str] = []
+        for j in range(n_elems):
+            kind = rng.choice(["plain", "strong", "emph", "strike", "link", "autolink", "code", "stars"])
+            if kind == "plain":
+                src_parts.append(rng.choice(en_words))
+                tr_parts.append(rng.choice(zh_words))
+            elif kind == "strong":
+                w = rng.choice(["GitLab", "Export", "important"])
+                src_parts.append(f"**{w}**")
+                if rng.random() < 0.4:
+                    tr_parts.append(w)
+                elif rng.random() < 0.4:
+                    tr_parts.append(f"“{rng.choice(zh_words)}”")
+                else:
+                    tr_parts.append(rng.choice(zh_words))
+            elif kind == "emph":
+                w = rng.choice(["quickly", "GitHub", "alpha"])
+                src_parts.append(f"*{w}*")
+                tr_parts.append(w if rng.random() < 0.35 else rng.choice(zh_words))
+            elif kind == "strike":
+                src_parts.append("~~obsolete~~")
+                tr_parts.append("obsolete" if rng.random() < 0.3 else "已废弃")
+            elif kind == "link":
+                url = f"https://example.com/p{idx}_{j}"
+                expected_urls.append(url)
+                ltxt = f"guide_{idx}_{j}" if rng.random() < 0.4 else "installation guide"
+                src_parts.append(f"[{ltxt}]({url})")
+                tr_parts.append(ltxt if rng.random() < 0.4 else "安装指南")
+            elif kind == "autolink":
+                url = f"https://auto.example.com/a{idx}_{j}"
+                expected_urls.append(url)
+                src_parts.append(f"<{url}>")
+                if rng.random() < 0.5:
+                    tr_parts.append(url)
+                else:
+                    tr_parts.append("官网链接")
+                    appended_autolink_urls.append(url)
+            elif kind == "code":
+                c = rng.choice(codes)
+                src_parts.append(f"`{c}`")
+                used_codes.append(c)
+            elif kind == "stars":
+                src_parts.append("3 * 4")
+                tr_parts.append("3 * 4 和 * 号" if rng.random() < 0.5 else "a*b*c 与 x_y")
+
+        # Insert codes into translation in possibly swapped order (or omit some)
+        rng.shuffle(used_codes)
+        for c in used_codes:
+            if rng.random() < 0.8:
+                pos = rng.randint(0, len(tr_parts))
+                tr_parts.insert(pos, c)
+
+        if rng.random() < 0.25:
+            img_url = f"https://img.example.com/e{idx}.png"
+            src_parts.append(f"![e{idx}]({img_url})")
+            expected_imgs.append(img_url)
+
+        src_para = " ".join(src_parts) + ".\n"
+        tr_para = "，".join(tr_parts) + "。"
+        raw, _w, _rep = core.extract_document_paragraphs_with_report(f"p{idx}.md", src_para.encode("utf-8"))
+        assert len(raw) == 1
+
+        # Identity export must stay byte-for-byte identical.
+        id_state = _state(raw, list(raw), filename=f"p{idx}.md")
+        id_out, _ = markdown_module.build_translation_markdown(id_state, src_para.encode("utf-8"))
+        assert id_out == src_para.encode("utf-8")
+
+        # Translated export invariants.
+        tr_state = _state(raw, [tr_para], filename=f"p{idx}.md")
+        out_bytes, _rep = markdown_module.build_translation_markdown(tr_state, src_para.encode("utf-8"))
+        out_text = out_bytes.decode("utf-8").strip()
+
+        for url in expected_urls:
+            assert url in out_text, f"case {idx}: missing URL {url} in {out_text!r}"
+        for img_url in expected_imgs:
+            assert img_url in out_text, f"case {idx}: missing image {img_url} in {out_text!r}"
+
+        # Compare plain text rendered by MarkdownIt against expected translation
+        # (ignoring appended ↗ links, appended <url> autolinks, and user-provided **...** markers).
+        html = md.renderInline(out_text)
+        parser = _PlainText()
+        parser.feed(html)
+        got_plain = "".join(parser.parts)
+        for aurl in appended_autolink_urls:
+            got_plain = got_plain.replace(aurl, "")
+        got_plain = re.sub(r"\s+", " ", got_plain).strip()
+
+        if "**注意：**" in tr_para:
+            # Rule 1 keeps user's **注意：** as Markdown; its plain text strips the ** markers.
+            exp_plain = tr_para.replace("**注意：**", "注意：")
+        else:
+            exp_plain = tr_para
+        exp_plain = re.sub(r"\s+", " ", exp_plain).strip()
+        assert got_plain == exp_plain, (
+            f"case {idx} plain text mismatch:\n  src={src_para!r}\n  tr ={tr_para!r}\n  out={out_text!r}\n  got={got_plain!r}\n  exp={exp_plain!r}"
+        )
+
+
+def test_markdown_fallback_delivery_note_localized_all_7_locales():
+    """Structured MARKDOWN_EXPORT_FALLBACK note renders cleanly in all 7 locales."""
+    import re
+    from folith import delivery_notes
+    from folith.qt import delivery_notes as qt_delivery_notes
+    from folith.qt import i18n
+
+    note = delivery_notes.note(
+        delivery_notes.MARKDOWN_EXPORT_FALLBACK,
+        dropped_styles=3,
+        appended_links=2,
+        dropped_code=0,
+        dropped_hardbreaks=0,
+    )
+    prev = i18n.language()
+    try:
+        i18n.set_language("zh-CN")
+        zh_lines = qt_delivery_notes.render_notes([note])
+        assert zh_lines == ["Markdown：3 处强调没有保留，2 处链接放在段末，请核对。"]
+
+        full_note = delivery_notes.note(
+            delivery_notes.MARKDOWN_EXPORT_FALLBACK,
+            dropped_styles=1,
+            appended_links=2,
+            dropped_code=3,
+            dropped_hardbreaks=4,
+        )
+        cjk_re = re.compile(r"[\u4e00-\u9fff]")
+        for loc in ("en", "es", "ru", "ar", "fr", "de"):
+            i18n.set_language(loc)
+            rendered = qt_delivery_notes.render_notes([full_note])
+            assert len(rendered) == 1
+            assert not cjk_re.search(rendered[0]), f"CJK leaked in {loc}: {rendered[0]!r}"
+            assert "1" in rendered[0] and "2" in rendered[0] and "3" in rendered[0] and "4" in rendered[0]
+    finally:
+        i18n.set_language(prev)

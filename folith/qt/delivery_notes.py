@@ -79,6 +79,24 @@ def _render_record(record: Dict[str, Any]) -> str:
         return i18n.tr(
             "原格式 DOCX：{v0}未处理"
             "（详见 original_format_report.json 的 rejected）。", v0=label)
+    if code == _notes.MARKDOWN_EXPORT_FALLBACK:
+        parts: List[str] = []
+        dropped_styles = int(params.get("dropped_styles") or 0)
+        appended_links = int(params.get("appended_links") or 0)
+        dropped_code = int(params.get("dropped_code") or 0)
+        dropped_hardbreaks = int(params.get("dropped_hardbreaks") or 0)
+        if dropped_styles:
+            parts.append(i18n.tr("{v0} 处强调没有保留", v0=dropped_styles))
+        if appended_links:
+            parts.append(i18n.tr("{v0} 处链接放在段末", v0=appended_links))
+        if dropped_code:
+            parts.append(i18n.tr("{v0} 处行内代码未出现在译文中", v0=dropped_code))
+        if dropped_hardbreaks:
+            parts.append(i18n.tr("{v0} 处强制换行未保留", v0=dropped_hardbreaks))
+        if not parts:
+            return ""
+        sep = "，" if i18n.language().startswith("zh") else ", "
+        return i18n.tr("Markdown：{v0}，请核对。", v0=sep.join(parts))
     # New unknown codes are not shown: the default producer only emits known
     # codes.  Legacy plain text is handled separately below.
     return ""

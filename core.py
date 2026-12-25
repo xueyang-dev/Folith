@@ -11734,7 +11734,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                 append_epub_delivery_assets(
                     bundle, skipped_assets, config, state, source, job_id=job_id)
             if config["deliver_markdown"]:
-                _markdown_export.append_delivery_assets(bundle, skipped_assets, config, state, source)
+                _markdown_export.append_delivery_assets(bundle, skipped_assets, config, state, source, renderer_notes)
             if config["enable_annotate"]:
                 bundle["annotated_bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, annotations=state.get("annotations"),
