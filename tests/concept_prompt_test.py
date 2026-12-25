@@ -221,3 +221,34 @@ def test_exception_without_a_quotable_line_is_not_written():
              "concept_exceptions": [{"segment_id": 3, "target": "堤岸"}],
              "concept_hit_count": 2}
     assert terminology.glossary_block([entry]) == ""
+
+
+def test_multi_form_concept_card_keeps_all_matched_forms_and_contextual_cues():
+    decisions = {"cards": {"c": {
+        "member_keys": ["beacon", "lighthouse"],
+        "preferred_target": "",
+        "keep_variants": True,
+        "contextual_variants": [
+            {"target": "灯塔", "context_cues": ["dusk"]},
+            {"target": "信标", "context_cues": ["signal"]},
+        ],
+        "decided_at": "2026-12-25T01:00:00",
+    }}}
+    block = _batch(
+        ["The beacon shone at dusk.", "The signal lighthouse flashed."],
+        [], decisions)[0]
+    assert "beacon / lighthouse" in block
+    assert "dusk" in block and "灯塔" in block
+    assert "signal" in block and "信标" in block
+
+    adopted_unified = {"cards": {"c": {
+        "member_keys": ["beacon", "lighthouse"],
+        "preferred_target": "灯塔",
+        "keep_variants": False,
+        "adopted_from": {"source_job_id": "book-1", "source_title": "b1.txt"},
+        "decided_at": "2026-12-25T01:00:00",
+    }}}
+    unified_block = _batch(
+        ["The beacon shone.", "The lighthouse stood tall."],
+        [], adopted_unified)[0]
+    assert "beacon / lighthouse -> 灯塔" in unified_block

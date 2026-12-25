@@ -197,3 +197,107 @@ def test_judgments_stay_within_their_language_direction(world):
     saved.update(source_lang="", target_lang="")  # 旧记录没有语言
     projects.save_project(project)
     assert precedents.matches_for_task("book-fr")
+
+
+def test_unknown_target_lang_refuses_directed_judgment_but_setup_selection_allows_adopt(world):
+    states, book = world
+    project_id = states["book-2"]["project_id"]
+    project = projects.load_project(project_id)
+    project.update(source_lang="", target_lang="")
+    projects.save_project(project)
+
+    # Unstarted task whose state has no target_lang yet: must NOT adopt en->zh blindly.
+    book("book-unset", source_lang="en", target_lang="")
+    assert precedents.matches_for_task("book-unset") == []
+    book2_key = precedents.matches_for_task("book-2")[0]["key"]
+    with pytest.raises(ValueError):
+        precedents.adopt("book-unset", book2_key)
+    assert "concept_decisions" not in states["book-unset"]
+
+    # Setup page selected zh (not started yet, same direction) -> CAN list and adopt.
+    found = precedents.matches_for_task("book-unset", target_lang="zh")
+    assert len(found) == 1
+    precedents.adopt("book-unset", found[0]["key"], target_lang="zh")
+    assert "beacon -> 灯塔" in _prompt(states["book-unset"])
+
+    # Setup page selected fr (different direction) -> refused even if state had zh.
+    assert precedents.matches_for_task("book-2", target_lang="fr") == []
+    with pytest.raises(ValueError):
+        precedents.adopt("book-2", book2_key, target_lang="fr")
+
+
+def test_locked_preserve_term_allows_unified_judgment_equal_to_source(world):
+    states, book = world
+    book("book-keep", concept_decisions=_decisions(preferred_target="beacon"))
+    projects.promote_job_to_project("book-keep", state=states["book-keep"])
+    states["book-2"]["glossary"] = [
+        {"source": "beacon", "target": "", "status": "locked", "behavior": "preserve"}]
+    matches = precedents.matches_for_task("book-2")
+    same_as_source = next(m for m in matches
+                          if m["precedent"]["source_job_id"] == "book-keep")
+    translated = next(m for m in matches
+                      if m["precedent"]["source_job_id"] == "book-1")
+    assert same_as_source["term_conflicts"] == []
+    assert translated["term_conflicts"] == [("beacon", "保留原文")]
+    precedents.adopt("book-2", same_as_source["key"])
+    assert states["book-2"]["concept_decisions"]["cards"]
+
+
+def test_adopt_serializes_with_concurrent_project_term_lock(world, monkeypatch):
+    states, _ = world
+    project_id = states["book-2"]["project_id"]
+    key = precedents.matches_for_task("book-2")[0]["key"]
+
+    # Case 1: adopt holds project_mutation_lock -> job_state_mutation_lock, so a
+    # concurrent set_project_term cannot interleave mid-adopt.
+    other = threading.Thread(
+        target=projects.set_project_term, args=(project_id, "beacon", "信标"))
+    real = core._invalidate_final_delivery_state
+    waited = []
+
+    def while_adopting(state):
+        other.start()
+        other.join(0.3)
+        waited.append(other.is_alive())
+        real(state)
+
+    monkeypatch.setattr(core, "_invalidate_final_delivery_state", while_adopting)
+    precedents.adopt("book-2", key)
+    other.join(10)
+    monkeypatch.setattr(core, "_invalidate_final_delivery_state", real)
+    assert waited == [True]
+    assert states["book-2"]["concept_decisions"]["cards"]
+
+    # Case 2: set_project_term holds project_mutation_lock first -> adopt waits,
+    # then sees the newly locked term under the lock and refuses cleanly.
+    states["book-2"].pop("concept_decisions", None)
+    projects.remove_project_term(project_id, "beacon")
+    entered = threading.Event()
+    release = threading.Event()
+
+    def lock_first():
+        with projects.project_mutation_lock(project_id):
+            entered.set()
+            release.wait(timeout=5)
+            projects.set_project_term(project_id, "beacon", "信标")
+
+    t = threading.Thread(target=lock_first)
+    t.start()
+    assert entered.wait(timeout=5)
+    err = []
+
+    def try_adopt():
+        try:
+            precedents.adopt("book-2", key)
+        except ValueError as exc:
+            err.append(str(exc))
+
+    adopter = threading.Thread(target=try_adopt)
+    adopter.start()
+    adopter.join(0.2)
+    assert adopter.is_alive()
+    release.set()
+    t.join(10)
+    adopter.join(10)
+    assert err and "锁定为 信标" in err[0]
+    assert "concept_decisions" not in states["book-2"]

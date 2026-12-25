@@ -45,6 +45,21 @@ def candidates_for_task(job_id):
     return [(candidate_key(c), c) for c in found if candidate_key(c) not in seen]
 
 
+def _check_project_direction(state, owner) -> None:
+    """确认进项目的风格规则须与项目语言方向兼容，防止跨语种串入提示词。"""
+    direction = projects.project_direction(owner)
+    if not direction["target_lang"]:
+        return
+    task_source = str(state.get("source_lang") or "").strip()
+    task_target = projects.state_target_lang(state)
+    if not project_core.directions_compatible(
+            direction["source_lang"], direction["target_lang"],
+            task_source, task_target):
+        raise ValueError(
+            "这个任务的语言方向与项目不一致（或尚未确定目标语言），"
+            "这条风格规则没有保存；请核对项目与任务的语言方向。")
+
+
 def confirm_candidate(job_id, candidate, rule_text, actor, *, actor_type):
     """把候选写成项目风格规则；放不进提示词预算时抛错、什么都不写。"""
     actor, text = str(actor or "").strip(), str(rule_text or "").strip()
@@ -66,25 +81,29 @@ def confirm_candidate(job_id, candidate, rule_text, actor, *, actor_type):
         current = projects.load_project(owner["project_id"])
         if current is None:
             raise ValueError("读不到项目记录，规则没有保存。")
+        _check_project_direction(state, current)
         if any(r.get("rule_id") == rule["rule_id"] for r in current["style_rules"]):
             return current
         merged = project_core.merge_confirmed_knowledge(
             current, style_rules=[rule], source_job_id=job_id,
             source_job_name=str(state.get("filename") or ""), actor=actor)
-        confirmed_text = project_core.confirmed_style_rules_text(merged)
-        guide = merged.get("style_guide")
-        has_guide = bool(project_style.prompt_block(guide))
         in_limit = any(
             r.get("rule_id") == rule["rule_id"]
             for r in merged["style_rules"][:project_core.DEFAULT_STYLE_RULE_LIMIT]
         )
-        over_budget = (
-            not in_limit
-            or project_style.full_prompt_length(confirmed_text, guide)
+        if not in_limit:
+            raise ValueError(
+                f"项目风格规则已经放满（提示词里最多 {project_core.DEFAULT_STYLE_RULE_LIMIT} 条），"
+                "这条没有保存。请先删掉不用的规则。")
+        confirmed_text = project_core.confirmed_style_rules_text(merged)
+        guide = merged.get("style_guide")
+        has_guide = bool(project_style.prompt_block(guide))
+        over_chars = (
+            project_style.full_prompt_length(confirmed_text, guide)
             > project_style.MAX_PROMPT_CHARS
             or text not in project_core.injection_for(merged)["style_rules"]
         )
-        if over_budget:
+        if over_chars:
             if has_guide:
                 raise ValueError(
                     f"已确认风格规则与项目风格指南合计超过提示词上限"

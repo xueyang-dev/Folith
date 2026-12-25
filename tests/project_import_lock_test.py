@@ -83,3 +83,78 @@ def test_unreadable_memory_is_not_overwritten(setup, monkeypatch):
     with pytest.raises(OSError):
         projects.import_project_memory(text, name="Target")
     assert core.tm_path(pid).read_bytes() == before
+
+
+def test_concurrent_imports_for_new_project_name_create_only_one_project(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    core._TM_DIR_READY.clear()
+    base = project_core.empty_project(project_core.new_project_id(), "Shared")
+    pay_a = project_core.export_memory(project_core.set_term(base, "alpha", "阿尔法"))
+    pay_b = project_core.export_memory(project_core.set_term(base, "beta", "贝塔"))
+
+    barrier = threading.Barrier(2)
+    real_find = projects.find_project_by_name
+    synced = threading.Event()
+
+    def hooked_find(name, *, exclude=""):
+        result = real_find(name, exclude=exclude)
+        if name == "Shared" and result is None and not synced.is_set():
+            try:
+                barrier.wait(timeout=5)
+            finally:
+                synced.set()
+        return result
+
+    monkeypatch.setattr(projects, "find_project_by_name", hooked_find)
+    ids, errors = [], []
+
+    def worker(payload):
+        try:
+            saved, _report = projects.import_project_memory(payload, name="Shared")
+            ids.append(saved["project_id"])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(p,)) for p in (pay_a, pay_b)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert errors == []
+    shared = [p for p in projects.list_projects() if p["name"] == "Shared"]
+    assert len(shared) == 1
+    assert set(ids) == {shared[0]["project_id"]}
+    assert {e["source"] for e in shared[0]["glossary"]} == {"alpha", "beta"}
+
+
+def test_concurrent_create_and_import_for_same_name_never_duplicates(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    core._TM_DIR_READY.clear()
+    base = project_core.empty_project(project_core.new_project_id(), "RaceProj")
+    pay = project_core.export_memory(project_core.set_term(base, "alpha", "阿尔法"))
+    outcomes = []
+
+    def do_create():
+        try:
+            projects.create_project("RaceProj")
+            outcomes.append("created")
+        except ValueError:
+            outcomes.append("refused_dup")
+
+    def do_import():
+        projects.import_project_memory(pay, name="RaceProj")
+        outcomes.append("imported")
+
+    t1, t2 = threading.Thread(target=do_create), threading.Thread(target=do_import)
+    t1.start()
+    t2.start()
+    t1.join(10)
+    t2.join(10)
+    same = [p for p in projects.list_projects() if p["name"] == "RaceProj"]
+    assert len(same) == 1
+    assert "imported" in outcomes
+    assert {e["source"] for e in same[0]["glossary"]} == {"alpha"}

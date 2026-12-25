@@ -93,10 +93,14 @@ def _unlock_entity_locks(registry, keys, expected_target):
                 # targets; unknown origin is kept as a manual lock.
                 if item.get("source") == "concept_decision":
                     continue
-                # Tasks saved before locks had a source: drop the one match.
-                if (legacy and not removed and not item.get("source")
-                        and cc._casefold(item.get("target")) == expected):
-                    removed = True
+                # Tasks saved before locks had a source: drop the current match,
+                # and downgrade remaining sourceless locks to reviewed so earlier
+                # legacy concept decisions stay recorded without reviving as locks.
+                if legacy and not item.get("source"):
+                    if not removed and cc._casefold(item.get("target")) == expected:
+                        removed = True
+                        continue
+                    kept.append({**item, "provenance": "reviewed"})
                     continue
             kept.append(item)
         record["observations"] = kept

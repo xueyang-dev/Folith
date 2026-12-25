@@ -951,12 +951,20 @@ def export_memory(project: Mapping[str, Any], *,
         else:
             # 语言不可证明：原样保留（导入后也不会自动命中），但**不猜**一个语言。
             tm[str(source)] = {"target": target, "reviewed": True}
+    project_meta = {
+        "project_id": project["project_id"],
+        "name": project["name"],
+        "description": project["description"],
+    }
+    if project["source_lang"]:
+        project_meta["source_lang"] = project["source_lang"]
+    if project["target_lang"]:
+        project_meta["target_lang"] = project["target_lang"]
     payload = {
         "format": MEMORY_FORMAT,
         "format_version": MEMORY_FORMAT_VERSION,
         "exported_at": exported_at or _now_iso(),
-        "project": {"project_id": project["project_id"], "name": project["name"],
-                    "description": project["description"]},
+        "project": project_meta,
         "glossary": deepcopy(project["glossary"]),
         "glossary_versions": deepcopy(project["glossary_versions"]),
         "style_rules": deepcopy(project["style_rules"]),
@@ -1055,9 +1063,15 @@ def import_memory(existing: Mapping[str, Any] | None, payload: Mapping[str, Any]
     payload = validate_memory_payload(payload)
     source_project = payload.get("project") or {}
     label = str(name or source_project.get("name") or "").strip() or "导入的项目"
+    incoming_source = str(source_project.get("source_lang") or "").strip()
+    incoming_target = str(source_project.get("target_lang") or "").strip()
     if existing is None:
         project = empty_project(project_id or new_project_id(), label,
                                 description=description)
+        if incoming_source:
+            project["source_lang"] = incoming_source
+        if incoming_target:
+            project["target_lang"] = incoming_target
     else:
         project = normalize_project(existing)
         if name:

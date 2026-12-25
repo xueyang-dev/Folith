@@ -55,3 +55,32 @@ def test_files_without_judgments_import_as_before(source):
     assert precedents.KEY not in json.loads(text)
     saved, report = projects.import_project_memory(text, name="Plain copy")
     assert precedents.KEY not in saved and "judgments_added" not in report
+
+
+def test_export_and_import_carry_project_language_direction(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    origin = projects.create_project("Directed", source_lang="en", target_lang="zh")
+    text = projects.export_project_memory(origin["project_id"])
+    payload = json.loads(text)
+    assert payload["project"]["source_lang"] == "en"
+    assert payload["project"]["target_lang"] == "zh"
+
+    imported, _report = projects.import_project_memory(text, name="Directed Copy")
+    assert (imported["source_lang"], imported["target_lang"]) == ("en", "zh")
+
+    # Legacy export without language direction fields still imports cleanly.
+    payload["project"].pop("source_lang", None)
+    payload["project"].pop("target_lang", None)
+    payload["content_sha256"] = project_core._payload_digest(payload)
+    legacy, _report = projects.import_project_memory(
+        json.dumps(payload), name="Legacy Copy")
+    assert (legacy["source_lang"], legacy["target_lang"]) == ("", "")
+
+    # Importing into an existing project never alters its direction (even if unset).
+    projects.create_project("French", source_lang="en", target_lang="fr")
+    merged, _report = projects.import_project_memory(text, name="French")
+    assert (merged["source_lang"], merged["target_lang"]) == ("en", "fr")
+
+    projects.create_project("Mixed")
+    merged_empty, _report = projects.import_project_memory(text, name="Mixed")
+    assert (merged_empty["source_lang"], merged_empty["target_lang"]) == ("", "")
