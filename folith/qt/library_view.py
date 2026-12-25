@@ -769,7 +769,7 @@ class HomeView(QWidget):
         self.continue_card.setProperty("nextTarget", step["target"])
         self.continue_button.setProperty("nextTarget", step["target"])
         title, status = library_text.book_title(row), library_text.status_of(row)
-        self.continue_paper.set_book(row.job_id, title)
+        self.continue_paper.set_book(row.job_id, title, library_text.book_format(row))
         self.continue_title.setText(title)
         self.continue_meta.setText(" · ".join(part for part in (
             library_text.segments_text(row),
