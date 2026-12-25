@@ -241,3 +241,63 @@ def test_locked_preserve_term_allows_unified_judgment_equal_to_source(world):
     assert translated["term_conflicts"] == [("beacon", "保留原文")]
     precedents.adopt("book-2", same_as_source["key"])
     assert states["book-2"]["concept_decisions"]["cards"]
+
+
+def test_adopt_serializes_with_concurrent_project_term_lock(world, monkeypatch):
+    states, _ = world
+    project_id = states["book-2"]["project_id"]
+    key = precedents.matches_for_task("book-2")[0]["key"]
+
+    # Case 1: adopt holds project_mutation_lock -> job_state_mutation_lock, so a
+    # concurrent set_project_term cannot interleave mid-adopt.
+    other = threading.Thread(
+        target=projects.set_project_term, args=(project_id, "beacon", "信标"))
+    real = core._invalidate_final_delivery_state
+    waited = []
+
+    def while_adopting(state):
+        other.start()
+        other.join(0.3)
+        waited.append(other.is_alive())
+        real(state)
+
+    monkeypatch.setattr(core, "_invalidate_final_delivery_state", while_adopting)
+    precedents.adopt("book-2", key)
+    other.join(10)
+    monkeypatch.setattr(core, "_invalidate_final_delivery_state", real)
+    assert waited == [True]
+    assert states["book-2"]["concept_decisions"]["cards"]
+
+    # Case 2: set_project_term holds project_mutation_lock first -> adopt waits,
+    # then sees the newly locked term under the lock and refuses cleanly.
+    states["book-2"].pop("concept_decisions", None)
+    projects.remove_project_term(project_id, "beacon")
+    entered = threading.Event()
+    release = threading.Event()
+
+    def lock_first():
+        with projects.project_mutation_lock(project_id):
+            entered.set()
+            release.wait(timeout=5)
+            projects.set_project_term(project_id, "beacon", "信标")
+
+    t = threading.Thread(target=lock_first)
+    t.start()
+    assert entered.wait(timeout=5)
+    err = []
+
+    def try_adopt():
+        try:
+            precedents.adopt("book-2", key)
+        except ValueError as exc:
+            err.append(str(exc))
+
+    adopter = threading.Thread(target=try_adopt)
+    adopter.start()
+    adopter.join(0.2)
+    assert adopter.is_alive()
+    release.set()
+    t.join(10)
+    adopter.join(10)
+    assert err and "锁定为 信标" in err[0]
+    assert "concept_decisions" not in states["book-2"]

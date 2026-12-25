@@ -6,12 +6,14 @@
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import core
 from folith import concept_cards as cc
 from folith import models, project_precedents, terminology
 from folith import project as project_core
 from folith.engine import projects
-from folith.engine.locks import _serialized_job_mutation
+from folith.engine.locks import job_state_mutation_lock, project_mutation_lock
 from folith.engine.segments import is_excluded
 from folith.entity_registry import EntityRegistry
 
@@ -115,12 +117,7 @@ def matches_for_task(job_id, *, target_lang=None, source_lang=None):
                     target_lang=target_lang, source_lang=source_lang)
 
 
-@_serialized_job_mutation
-def adopt(job_id, key, *, target_lang=None, source_lang=None):
-    """把一条判断写成本任务的概念决策。"""
-    if core._job_execution_alive(job_id):
-        raise ValueError("任务仍在执行，请等待后台处理结束")
-    state = _load(job_id)
+def _adopt_locked(job_id, state, key, *, target_lang=None, source_lang=None):
     match = next(
         (m for m in _matches(job_id, state,
                              target_lang=target_lang, source_lang=source_lang)
@@ -157,3 +154,29 @@ def adopt(job_id, key, *, target_lang=None, source_lang=None):
     core._invalidate_final_delivery_state(state)
     core.save_job_state(job_id, state)
     return cc.decision_for_keys(decisions, entry["member_keys"])
+
+
+def adopt(job_id, key, *, target_lang=None, source_lang=None):
+    """把一条判断写成本任务的概念决策。
+
+    加锁顺序与全仓一致：项目锁（project_mutation_lock）→ 任务锁（job_state_mutation_lock），
+    使读取项目术语/判断与写入任务概念决策在同一事务窗口内完成，避免与并发锁定项目术语竞态。
+    """
+    for _ in range(2):
+        hint = _load(job_id)
+        owner_id = projects.resolved_project_id(hint)
+        project_lock = (
+            nullcontext()
+            if not owner_id or project_core.is_system_project_id(owner_id)
+            else project_mutation_lock(owner_id)
+        )
+        with project_lock, job_state_mutation_lock(job_id):
+            if core._job_execution_alive(job_id):
+                raise ValueError("任务仍在执行，请等待后台处理结束")
+            state = _load(job_id)
+            if projects.resolved_project_id(state) != owner_id:
+                continue
+            return _adopt_locked(
+                job_id, state, key,
+                target_lang=target_lang, source_lang=source_lang)
+    raise ValueError("任务所属项目刚发生变化，请重新打开后再沿用。")
