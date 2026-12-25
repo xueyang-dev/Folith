@@ -247,8 +247,14 @@ def build_parser() -> argparse.ArgumentParser:
                                help="导出报告到指定路径（.json 默认 JSON，其余默认 Markdown）；只写该路径")
             child.add_argument("--format", dest="output_format", default=None,
                                help="导出格式：md / markdown / json（省略按 --output 后缀）")
-        elif name in ("names", "validate"):
+        elif name == "names":
             child.add_argument("job", metavar="JOB", help="任务 ID")
+        elif name == "validate":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--fidelity", action="store_true",
+                               help="只读核验已导出产物的结构保真度（重新打开产物实数，不改任务状态）")
+            child.add_argument("--artifact", default=None,
+                               help="配合 --fidelity 指定待核验的导出文件路径（省略时检查最新快照中的主产物）")
         elif name == "propose":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             mode = child.add_mutually_exclusive_group()
@@ -1236,6 +1242,18 @@ def _render_validate(result: Dict[str, Any]) -> str:
         lines.append("交付问题：")
         for message in result.get("review_issues") or []:
             lines.append(f"  - {message}")
+    fidelity = result.get("fidelity")
+    if isinstance(fidelity, dict):
+        lines.append(
+            f"保真核验：status={fidelity.get('status')} ok={fidelity.get('ok')} "
+            f"({fidelity.get('source_format')} -> {fidelity.get('exported_format')})"
+        )
+        for row in fidelity.get("rows") or []:
+            if row.get("source_count") or row.get("exported_count") or row.get("report_mismatch"):
+                lines.append(
+                    f"  - {row.get('kind')}: {row.get('exported_count')}/{row.get('source_count')} "
+                    f"[{row.get('status')}]"
+                )
     return "\n".join(lines)
 
 
@@ -2047,11 +2065,19 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     **cli_review.names_view(ns.job, data_dir),
                 }
             elif command == "validate":
+                use_fidelity = bool(getattr(ns, "fidelity", False))
+                artifact_path = getattr(ns, "artifact", None)
+                if use_fidelity:
+                    val_payload = cli_review.validate_view(
+                        ns.job, data_dir, fidelity=True, artifact_path=artifact_path,
+                    )
+                else:
+                    val_payload = cli_review.validate_view(ns.job, data_dir)
                 result = {
                     "schema_version": SCHEMA_VERSION,
                     "command": "validate",
                     "data_dir": data_dir_text,
-                    **cli_review.validate_view(ns.job, data_dir),
+                    **val_payload,
                 }
             elif command == "propose":
                 repair_id = getattr(ns, "repair_id", None)

@@ -1440,6 +1440,123 @@
       {
         "arguments": [
           {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（本命令不读写数据目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "formats",
+        "result_schema": {
+          "properties": {
+            "command": {
+              "const": "formats",
+              "type": "string"
+            },
+            "formats": {
+              "items": {
+                "properties": {
+                  "assets": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "can_read": {
+                    "type": "boolean"
+                  },
+                  "can_write": {
+                    "type": "boolean"
+                  },
+                  "does_not_preserve": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "export_format": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "extensions": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "fidelity_checked": {
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "preserves": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "reports": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "source_required": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "extensions",
+                  "can_read",
+                  "can_write",
+                  "export_format",
+                  "assets",
+                  "reports",
+                  "source_required",
+                  "fidelity_checked",
+                  "preserves",
+                  "does_not_preserve"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "formats"
+          ],
+          "type": "object"
+        },
+        "summary": "列出每种格式的读写支持与结构保留能力（单一能力表，只读）"
+      },
+      {
+        "arguments": [
+          {
             "description": "操作：plan（只预览）/ run（执行）/ resume（续跑）/ retry（只重试失败项）/ status（查看批次）",
             "name": "action",
             "required": true,
@@ -10638,6 +10755,18 @@
             "type": "string"
           },
           {
+            "description": "只读核验已导出产物的结构保真度（重新打开产物实数，不改任务状态）",
+            "name": "--fidelity",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "配合 --fidelity 指定待核验的导出文件路径（省略时检查最新快照中的主产物）",
+            "name": "--artifact",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -10686,6 +10815,91 @@
             },
             "entity_conflicts": {
               "type": "integer"
+            },
+            "fidelity": {
+              "properties": {
+                "checked": {
+                  "type": "boolean"
+                },
+                "exported_format": {
+                  "type": "string"
+                },
+                "has_translated_content": {
+                  "type": "boolean"
+                },
+                "ok": {
+                  "type": "boolean"
+                },
+                "report_discrepancies": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "rows": {
+                  "items": {
+                    "properties": {
+                      "delta": {
+                        "type": "integer"
+                      },
+                      "exported_count": {
+                        "type": "integer"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "report_mismatch": {
+                        "type": "boolean"
+                      },
+                      "reported_count": {
+                        "type": "integer"
+                      },
+                      "source_count": {
+                        "type": "integer"
+                      },
+                      "status": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "source_count",
+                      "exported_count",
+                      "delta",
+                      "status"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "source_format": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "object"
+                },
+                "translated_sample_matched": {
+                  "type": "integer"
+                },
+                "translated_sample_total": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "status",
+                "checked",
+                "ok",
+                "source_format",
+                "exported_format",
+                "has_translated_content",
+                "summary",
+                "rows",
+                "report_discrepancies"
+              ],
+              "type": "object"
             },
             "findings": {
               "items": {
@@ -10879,7 +11093,7 @@
           ],
           "type": "object"
         },
-        "summary": "只读运行确定性检查与交付预检；返回发现项与 can_deliver（与 GUI 同一门禁）"
+        "summary": "只读运行确定性检查与交付预检；返回发现项与 can_deliver（与 GUI 同一门禁），可选 --fidelity 核验产物保真度"
       },
       {
         "arguments": [
@@ -11646,6 +11860,91 @@
                 },
                 "entity_conflicts": {
                   "type": "integer"
+                },
+                "fidelity": {
+                  "properties": {
+                    "checked": {
+                      "type": "boolean"
+                    },
+                    "exported_format": {
+                      "type": "string"
+                    },
+                    "has_translated_content": {
+                      "type": "boolean"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "report_discrepancies": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "rows": {
+                      "items": {
+                        "properties": {
+                          "delta": {
+                            "type": "integer"
+                          },
+                          "exported_count": {
+                            "type": "integer"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "report_mismatch": {
+                            "type": "boolean"
+                          },
+                          "reported_count": {
+                            "type": "integer"
+                          },
+                          "source_count": {
+                            "type": "integer"
+                          },
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "source_count",
+                          "exported_count",
+                          "delta",
+                          "status"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "source_format": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "type": "object"
+                    },
+                    "translated_sample_matched": {
+                      "type": "integer"
+                    },
+                    "translated_sample_total": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "checked",
+                    "ok",
+                    "source_format",
+                    "exported_format",
+                    "has_translated_content",
+                    "summary",
+                    "rows",
+                    "report_discrepancies"
+                  ],
+                  "type": "object"
                 },
                 "findings": {
                   "items": {
@@ -18459,5 +18758,576 @@
       "validation_status": "pass"
     },
     "working_exportable": true
+  },
+  "formats": {
+    "command": "formats",
+    "formats": [
+      {
+        "assets": [
+          "translation.docx"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "does_not_preserve": [
+          "toc",
+          "footnote",
+          "link",
+          "table",
+          "emphasis"
+        ],
+        "export_format": "docx",
+        "extensions": [
+          ".docx"
+        ],
+        "fidelity_checked": true,
+        "id": "docx",
+        "preserves": [
+          "heading",
+          "image",
+          "code_block",
+          "line_break"
+        ],
+        "reports": [
+          "docx_export_report.json"
+        ],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "original_format.docx"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "does_not_preserve": [],
+        "export_format": "original-docx",
+        "extensions": [
+          ".docx"
+        ],
+        "fidelity_checked": true,
+        "id": "original-docx",
+        "preserves": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "reports": [
+          "original_format_report.json"
+        ],
+        "source_required": "docx"
+      },
+      {
+        "assets": [
+          "bilingual.docx"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "table",
+          "emphasis"
+        ],
+        "export_format": "bilingual-docx",
+        "extensions": [
+          ".docx"
+        ],
+        "fidelity_checked": false,
+        "id": "bilingual-docx",
+        "preserves": [
+          "code_block",
+          "line_break"
+        ],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "annotated_bilingual.docx"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "table",
+          "emphasis"
+        ],
+        "export_format": "annotated-docx",
+        "extensions": [
+          ".docx"
+        ],
+        "fidelity_checked": false,
+        "id": "annotated-docx",
+        "preserves": [
+          "code_block",
+          "line_break"
+        ],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "translation.epub"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "does_not_preserve": [
+          "table"
+        ],
+        "export_format": "epub",
+        "extensions": [
+          ".epub"
+        ],
+        "fidelity_checked": true,
+        "id": "epub",
+        "preserves": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "emphasis",
+          "line_break"
+        ],
+        "reports": [
+          "epub_export_report.json"
+        ],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "bilingual.epub"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "does_not_preserve": [
+          "table"
+        ],
+        "export_format": "bilingual-epub",
+        "extensions": [
+          ".epub"
+        ],
+        "fidelity_checked": false,
+        "id": "bilingual-epub",
+        "preserves": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "emphasis",
+          "line_break"
+        ],
+        "reports": [
+          "bilingual_epub_export_report.json"
+        ],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "translation.md"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "does_not_preserve": [
+          "toc"
+        ],
+        "export_format": "markdown",
+        "extensions": [
+          ".md",
+          ".markdown"
+        ],
+        "fidelity_checked": true,
+        "id": "markdown",
+        "preserves": [
+          "heading",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "reports": [
+          "markdown_export_report.json"
+        ],
+        "source_required": "markdown"
+      },
+      {
+        "assets": [],
+        "can_read": true,
+        "can_write": false,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "image",
+          "table",
+          "emphasis"
+        ],
+        "export_format": null,
+        "extensions": [
+          ".txt"
+        ],
+        "fidelity_checked": true,
+        "id": "txt",
+        "preserves": [
+          "footnote",
+          "link",
+          "code_block",
+          "line_break"
+        ],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "translation.pdf"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "table",
+          "emphasis"
+        ],
+        "export_format": "pdf",
+        "extensions": [
+          ".pdf"
+        ],
+        "fidelity_checked": false,
+        "id": "pdf",
+        "preserves": [
+          "code_block",
+          "line_break"
+        ],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "original_layout.pdf"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "export_format": "original-pdf",
+        "extensions": [
+          ".pdf"
+        ],
+        "fidelity_checked": false,
+        "id": "original-pdf",
+        "preserves": [
+          "image"
+        ],
+        "reports": [
+          "original_layout_report.json"
+        ],
+        "source_required": "pdf"
+      },
+      {
+        "assets": [],
+        "can_read": true,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table"
+        ],
+        "export_format": null,
+        "extensions": [
+          ".xlf",
+          ".xliff",
+          ".sdlxliff",
+          ".mqxliff"
+        ],
+        "fidelity_checked": false,
+        "id": "xliff",
+        "preserves": [
+          "emphasis",
+          "line_break"
+        ],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "memory.tmx"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "export_format": "tmx",
+        "extensions": [
+          ".tmx"
+        ],
+        "fidelity_checked": false,
+        "id": "tmx",
+        "preserves": [],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "terms.tbx"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "export_format": "tbx",
+        "extensions": [
+          ".tbx"
+        ],
+        "fidelity_checked": false,
+        "id": "tbx",
+        "preserves": [],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "terms.xlsx"
+        ],
+        "can_read": true,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "export_format": "terms-xlsx",
+        "extensions": [
+          ".xlsx"
+        ],
+        "fidelity_checked": false,
+        "id": "terms-xlsx",
+        "preserves": [],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "bilingual.jsonl"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "export_format": "jsonl",
+        "extensions": [
+          ".jsonl"
+        ],
+        "fidelity_checked": false,
+        "id": "jsonl",
+        "preserves": [],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "segment_evidence.jsonl"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "export_format": "evidence",
+        "extensions": [
+          ".jsonl"
+        ],
+        "fidelity_checked": false,
+        "id": "evidence",
+        "preserves": [],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "review_report.md"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "export_format": "review-report",
+        "extensions": [
+          ".md"
+        ],
+        "fidelity_checked": false,
+        "id": "review-report",
+        "preserves": [],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "report.md",
+          "report.docx"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "export_format": "report",
+        "extensions": [
+          ".md",
+          ".docx"
+        ],
+        "fidelity_checked": false,
+        "id": "report",
+        "preserves": [],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "selected_cases.json"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "export_format": "cases",
+        "extensions": [
+          ".json"
+        ],
+        "fidelity_checked": false,
+        "id": "cases",
+        "preserves": [],
+        "reports": [],
+        "source_required": null
+      },
+      {
+        "assets": [
+          "academic_workspace.zip"
+        ],
+        "can_read": false,
+        "can_write": true,
+        "does_not_preserve": [
+          "heading",
+          "toc",
+          "footnote",
+          "link",
+          "image",
+          "code_block",
+          "table",
+          "emphasis",
+          "line_break"
+        ],
+        "export_format": "academic-workspace",
+        "extensions": [
+          ".zip"
+        ],
+        "fidelity_checked": false,
+        "id": "academic-workspace",
+        "preserves": [],
+        "reports": [],
+        "source_required": null
+      }
+    ],
+    "schema_version": 1,
+    "data_dir": null
   }
 }

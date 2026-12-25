@@ -53,6 +53,12 @@ FORMAT_SPECS: Dict[str, Dict[str, Any]] = {
         "assets": ("bilingual.epub",),
         "reports": ("bilingual_epub_export_report.json",),
     },
+    "markdown": {
+        "key": "deliver_markdown",
+        "assets": ("translation.md",),
+        "reports": ("markdown_export_report.json",),
+        "source": "markdown",
+    },
     "terms-xlsx": {
         "key": "deliver_terms_xlsx",
         "assets": ("terms.xlsx",),
@@ -119,6 +125,9 @@ _ALIASES: Dict[str, str] = {
     "original-format-docx": "original-docx",
     "original-docx-format": "original-docx",
     "bilingual_epub": "bilingual-epub",
+    "md": "markdown",
+    "original-markdown": "markdown",
+    "translation-md": "markdown",
     "bilingual_epub_docx": "bilingual-docx",
     "terms_xlsx": "terms-xlsx",
     "xlsx": "terms-xlsx",
@@ -209,6 +218,8 @@ def _source_kind(state: Mapping[str, Any], job_id: str) -> tuple[str, bytes | No
         return "pdf", source
     if core.original_format_docx_applicable(filename, source) or ext == ".docx":
         return "docx", source
+    if ext in {".md", ".markdown"}:
+        return "markdown", source
     return ext.lstrip(".") or "unknown", source
 
 
@@ -224,7 +235,7 @@ def _check_source_compatibility(spec: Mapping[str, Any], token: str,
             str(state.get("filename") or ""),
             _core().load_source(job_id)) or kind == "docx"
     if not ok:
-        label = "PDF" if required == "pdf" else "DOCX"
+        label = {"pdf": "PDF", "docx": "DOCX", "markdown": "Markdown"}.get(required, required.upper())
         raise _fail(
             "invalid_arguments",
             f"格式 {token} 不适用于当前来源（仅支持 {label} 源文件）。",

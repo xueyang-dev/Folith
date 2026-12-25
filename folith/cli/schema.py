@@ -1345,6 +1345,41 @@ VALIDATE_FINDING_SCHEMA = {
     },
 }
 
+FIDELITY_ROW_SCHEMA = {
+    "type": "object",
+    "required": ["kind", "source_count", "exported_count", "delta", "status"],
+    "properties": {
+        "kind": _STR,
+        "source_count": _INT,
+        "exported_count": _INT,
+        "delta": _INT,
+        "status": _STR,
+        "reported_count": _INT,
+        "report_mismatch": _BOOL,
+    },
+}
+
+FIDELITY_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "status", "checked", "ok", "source_format", "exported_format",
+        "has_translated_content", "summary", "rows", "report_discrepancies",
+    ],
+    "properties": {
+        "status": _STR,
+        "checked": _BOOL,
+        "ok": _BOOL,
+        "source_format": _STR,
+        "exported_format": _STR,
+        "has_translated_content": _BOOL,
+        "translated_sample_matched": _INT,
+        "translated_sample_total": _INT,
+        "summary": {"type": "object"},
+        "rows": {"type": "array", "items": FIDELITY_ROW_SCHEMA},
+        "report_discrepancies": {"type": "array", "items": {"type": "object"}},
+    },
+}
+
 VALIDATE_RESULT_SCHEMA = {
     "type": "object",
     "required": ["schema_version", "command", "data_dir", "job_id", "status",
@@ -1380,6 +1415,7 @@ VALIDATE_RESULT_SCHEMA = {
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+        "fidelity": FIDELITY_RESULT_SCHEMA,
     },
 }
 
@@ -1972,9 +2008,13 @@ COMMANDS.update({
         "result_schema": NAMES_RESULT_SCHEMA,
     },
     "validate": {
-        "summary": "只读运行确定性检查与交付预检；返回发现项与 can_deliver（与 GUI 同一门禁）",
+        "summary": "只读运行确定性检查与交付预检；返回发现项与 can_deliver（与 GUI 同一门禁），可选 --fidelity 核验产物保真度",
         "arguments": [
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--fidelity", "type": "boolean", "required": False,
+             "description": "只读核验已导出产物的结构保真度（重新打开产物实数，不改任务状态）"},
+            {"name": "--artifact", "type": "string", "required": False,
+             "description": "配合 --fidelity 指定待核验的导出文件路径（省略时检查最新快照中的主产物）"},
             *_COMMON_ARGS,
         ],
         "result_schema": VALIDATE_RESULT_SCHEMA,
