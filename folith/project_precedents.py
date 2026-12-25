@@ -38,6 +38,7 @@ def normalize_precedents(raw: Any) -> List[dict]:
             continue
         card.pop("exceptions", None)
         card.pop("decided_at", None)
+        card.pop("adopted_from", None)
         for field in _SOURCE_FIELDS:
             card[field] = str(item.get(field) or "").strip()[:300]
         if card not in result:
@@ -58,7 +59,7 @@ def from_decisions(raw: Any, *, job_id: str, title: str) -> List[dict]:
     entries = []
     for card in decisions["cards"].values():
         if not (card["preferred_target"] or card["keep_variants"]) \
-                or not card["decided_at"]:
+                or not card["decided_at"] or card.get("adopted_from"):
             continue
         entries.append({**card, "status": card.get("status") or "confirmed",
                         "source_job_id": job_id, "source_title": title,

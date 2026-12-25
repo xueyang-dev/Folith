@@ -2826,7 +2826,8 @@ def select_glossary_for_segments(
     concept = _concept_input(concept_decisions, state)
     contextual_cards = {} if concept is None or concept.disabled else {
         key: card for key, card in concept.decisions["cards"].items()
-        if card.get("contextual_variants")}
+        if card.get("contextual_variants")
+        or (card.get("adopted_from") and card.get("preferred_target"))}
     if not glossary and not protection_on and not contextual_cards:
         return [], []
     selected: List[models.GlossaryEntry] = []

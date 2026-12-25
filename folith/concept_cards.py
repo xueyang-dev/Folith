@@ -256,6 +256,9 @@ def normalize_concept_decisions(raw: Any) -> Dict[str, Any]:
                 entry.get("evidence_anchors"))
         if "status" in entry:
             card["status"] = _strip_text(entry.get("status"))
+        if isinstance(entry.get("adopted_from"), dict):
+            card["adopted_from"] = {str(k): _strip_text(v)
+                                    for k, v in entry["adopted_from"].items()}
         decisions["cards"][str(key)] = card
     for entry in raw.get("log") or []:
         if isinstance(entry, dict):
@@ -267,7 +270,7 @@ def normalize_concept_decisions(raw: Any) -> Dict[str, Any]:
 # 整份保存时另存一份顶层副本，读盘时补回；副本只用于恢复，不参与任何判断。
 _BACKUP_KEY = "concept_decisions_backup"
 _BACKUP_FIELDS = ("contextual_variants", "rejected_alternatives", "related_terms",
-                  "scope_note", "evidence_anchors", "status")
+                  "scope_note", "evidence_anchors", "status", "adopted_from")
 
 
 def _normalized_backup(backup: Any) -> List[Dict[str, Any]]:
@@ -557,6 +560,7 @@ def record_concept_decision(
     scope_note: Any = _UNSET,
     evidence_anchors: Any = _UNSET,
     status: Any = _UNSET,
+    adopted_from: Optional[Dict[str, str]] = None,
     registry: Any = None,
 ) -> Dict[str, Any]:
     """记录一次人工概念决策（state 就地更新，返回归一化后的决策结构）。
@@ -638,6 +642,8 @@ def record_concept_decision(
         entry["evidence_anchors"] = anchors
     if has_status:
         entry["status"] = decision_status
+    if adopted_from:  # 只在沿用时写；之后自己改判就不再是沿用来的
+        entry["adopted_from"] = dict(adopted_from)
     if _existing_id and _existing_id != entry_id:
         decisions["cards"].pop(_existing_id, None)
     decisions["cards"][entry_id] = entry

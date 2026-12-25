@@ -68,11 +68,21 @@ def prompt_only_entries(cards: Dict[str, Any], segments: Sequence[str],
     added = []
     for card_id, decision in cards.items():
         keys = decision.get("member_keys") or []
-        if not decision.get("contextual_variants") or covered.intersection(keys):
+        variants = decision.get("contextual_variants")
+        adopted = "" if variants else (
+            decision.get("adopted_from") and decision.get("preferred_target"))
+        if not (variants or adopted) or covered.intersection(keys):
             continue
         for key in keys:
             hits = [(segment_ids[i], text) for i, text in enumerate(segments)
                     if terminology.term_matches(key, text)]
+            if hits and adopted:
+                # 沿用来的统一译名：术语表里没有这个词，也要让本任务用上。
+                added.append({
+                    "id": f"concept:{card_id}", "source": key, "source_aliases": [],
+                    "target": adopted, "preferred": adopted, "forbidden": [], "note": "",
+                    "status": "locked", "behavior": "translate", "scope": "document"})
+                break
             if hits:
                 added.append({
                     "id": f"concept:{card_id}", "source": key, "source_aliases": [],
@@ -93,7 +103,8 @@ def retranslate_block(render_plain: Callable, glossary: list, decisions: Any,
         return render_plain(glossary)
     selected, _ids = terminology.select_glossary_for_segments(
         [source], glossary, segment_ids=[index], concept_decisions=concept)
-    contextual = [e for e in selected if e.get("concept_contextual")]
+    contextual = [e for e in selected if e.get("concept_contextual")
+                  or str(e.get("id") or "").startswith("concept:")]
     if not contextual:
         return render_plain(glossary)
     keys = set().union(*(terminology._concept_keys(e) for e in contextual))
