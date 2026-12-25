@@ -302,3 +302,21 @@ def test_saved_banned_words_typed_with_commas_do_not_prompt(env, app, monkeypatc
         view.close()
         view.deleteLater()
         app.processEvents()
+
+
+def test_jump_to_another_projects_terms_stays_when_the_user_keeps_editing(
+        env, app, monkeypatch):
+    pid_a, pid_b = _projects(env, with_style=True)
+    view = _view(app, env, pid_a)
+    try:
+        view.tab_bar.button("style").click()
+        view.page_style.register_edit.setText("我改的语域")
+        _mock_confirm(monkeypatch, [False, True])
+        view.open_project_terms(pid_b)
+        assert (view.selected_key(), view._tab) == (pid_a, "style")
+        view.open_project_terms(pid_b)
+        assert (view.selected_key(), view._tab) == (pid_b, "terms")
+    finally:
+        view.close()
+        view.deleteLater()
+        app.processEvents()

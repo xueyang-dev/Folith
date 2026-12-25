@@ -878,7 +878,7 @@ class PrecedentsPanel(QWidget):
                 grid.addWidget(left, row, 0, Qt.AlignmentFlag.AlignTop)
                 lines = []
                 if cues:
-                    lines.append(i18n.tr('见到 {v0}', v0="、".join(cues)))
+                    lines.append(i18n.tr('见到 {v0}', v0=i18n.list_separator().join(cues)))
                 if sense and rationale:
                     lines.append(i18n.tr('{v0}，{v1}', v0=sense, v1=rationale))
                 elif sense or rationale:
@@ -915,7 +915,7 @@ class PrecedentsPanel(QWidget):
             for item in rejected:
                 target = str(item.get("target") or "").strip()
                 reason = str(item.get("reason") or "").strip()
-                text = f"{target}　{reason}" if reason else target
+                text = (f"{target}{i18n.pair_separator()}{reason}" if reason else target)
                 value = _text_label(text, "meta")
                 value.setAlignment(_LEFT_TOP)
                 holder_layout.addWidget(value)

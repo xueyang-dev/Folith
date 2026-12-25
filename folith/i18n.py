@@ -76,6 +76,26 @@ def is_rtl(code: str | None = None) -> bool:
     return normalize(code or _state["code"]) in RTL_LANGUAGES
 
 
+def list_separator() -> str:
+    """Join short inline lists (cues, names) with the interface language's mark."""
+    code = _state["code"]
+    if code == "zh-CN":
+        return "、"
+    if code == "ar":
+        return "، "
+    return ", "
+
+
+def pair_separator() -> str:
+    """Separate a compact target and its short reason in one visual cell."""
+    code = _state["code"]
+    if code == "zh-CN":
+        return "　"
+    if code == "ar":
+        return "، "
+    return " — "
+
+
 @lru_cache(maxsize=32)
 def _catalog(kind: str, code: str) -> dict[str, str]:
     path = LOCALES_DIR / f"{kind}-{code}.json" if kind == "qt" else \
