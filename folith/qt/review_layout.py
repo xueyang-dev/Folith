@@ -699,7 +699,7 @@ class ReviewTools(QObject):
         panel.consistency_repair_action = entry(
             tr('一致性回修…'), "swap", panel.consistencyRepairRequested,
             tr('逐段查看一致性回修建议；确认所选段落后才会改写译文。'))
-        panel.concept_action = entry(tr('概念决策'), "tag", panel.conceptRequested)
+        panel.concept_action = entry(tr('译名判断'), "tag", panel.conceptRequested)
         panel.triage_toggle = TriageModeRow()
         # clicked 只在用户操作时发出；刷新时同步勾选状态不会反过来写任务。
         panel.triage_toggle.toggled.connect(
