@@ -28,6 +28,7 @@ from typing import Any, Sequence
 from folith import concept_prompt as _concept_prompt
 from folith import i18n
 from folith import model_roles, usage_caps
+from folith import project_precedents as _project_precedents
 from folith import project_style as _project_style
 from folith import review_queues as _review_queues, role_events as _role_events
 from folith import snapshots as _snapshots
@@ -3220,6 +3221,14 @@ def project_detail(project_id: str, *, basis: str = "all",
     for record in reversed(project.get("promotion_log") or []):
         log.append({"what": _log_text(record), "when": str(record.get("at") or "")})
     direction = core.project_direction(project, jobs=job_list)
+    precedent_entries = _project_precedents.normalize_precedents(
+        project.get(_project_precedents.KEY))
+    precedent_job_exists = {
+        str(job_id): str(job_id) in rows_by_id
+        for job_id in sorted({str(entry.get("source_job_id") or "")
+                              for entry in precedent_entries})
+        if job_id
+    }
     detail = {
         "project": {**project_rows_by_id().get(str(project["project_id"]), {}),
                     "source_lang": direction["source_lang"],
@@ -3234,6 +3243,8 @@ def project_detail(project_id: str, *, basis: str = "all",
                         "all": len(terms) + review["total"]},
         "style_rule_count": len(project.get("style_rules") or []),
         "style_guide": project.get("style_guide") or {},
+        "precedents": precedent_entries,
+        "precedent_job_exists": precedent_job_exists,
         "conflict_count": len(conflicts),
         "review_tasks": len({r.get("job_id") for r in review["items"] if r.get("job_id")}),
     }

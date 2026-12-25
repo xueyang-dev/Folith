@@ -34,9 +34,10 @@ from . import style as style_module
 from . import theme as theme_module
 from . import transitions
 from .style_guide_panel import StyleGuidePanel
+from .precedents_panel import PrecedentsPanel
 
 TABS = (("overview", "概览"), ("terms", "术语库"), ("tm", "翻译记忆"),
-        ("style", "风格指南"))
+        ("precedents", "翻译判断"), ("style", "风格指南"))
 UNSORTED_TABS = (("terms", "各任务的术语"), ("tm", "共享翻译记忆"))
 #: 术语库里「待确认」的来源筛选。
 BASIS_FILTERS = (("all", "全部来源"), ("task", "任务术语表"), ("reviewed", "已审校译文"),
@@ -479,9 +480,13 @@ class ProjectsView(QWidget):
         self.page_style.saveRequested.connect(self._save_style_guide)
         self.page_style.importRequested.connect(self._import_style_guide)
         self.page_style.exportRequested.connect(self._export_style_guide)
+        self.page_precedents = PrecedentsPanel()
+        self.page_precedents.openJobRequested.connect(
+            lambda job_id: self.openJobRequested.emit(job_id, -1))
+        self.page_precedents.reloadRequested.connect(self.reloadRequested.emit)
         self.page_unsorted_terms = self._build_unsorted_terms()
         for page in (self.page_overview, self.page_terms, self.page_tm,
-                     self.page_style, self.page_unsorted_terms):
+                     self.page_precedents, self.page_style, self.page_unsorted_terms):
             self.pages.addWidget(page)
         box.addWidget(self.pages, 1)
         self.status = _text("", "meta", wrap=True)
@@ -530,6 +535,7 @@ class ProjectsView(QWidget):
             "terms": int((detail.get("term_counts") or {}).get("all") or 0) if not unsorted
             else int(detail.get("term_total") or 0),
             "tm": len(detail.get("tm") or []),
+            "precedents": len(detail.get("precedents") or []),
         }
         options = []
         for key, label in (UNSORTED_TABS if unsorted else TABS):
@@ -542,6 +548,7 @@ class ProjectsView(QWidget):
         unsorted = self._selected == "unsorted"
         target = {"overview": self.page_overview, "tm": self.page_tm,
                   "terms": self.page_unsorted_terms if unsorted else self.page_terms,
+                  "precedents": self.page_precedents,
                   "style": self.page_style}[self._tab]
         transitions.switch(self.pages, target)
 
@@ -589,6 +596,7 @@ class ProjectsView(QWidget):
             self._fill_overview()
             self._fill_terms()
             self._fill_tm()
+            self.page_precedents.load(self._detail)
             self.page_style.load(self._detail.get("style_guide") or {})
         self._show_tab()
 
