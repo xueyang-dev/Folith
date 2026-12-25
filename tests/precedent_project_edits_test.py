@@ -12,7 +12,9 @@ import pytest
 import core
 from folith import project as project_core
 from folith import project_precedents as precedents
-from folith.application.precedents import delete_precedent, edit_precedent
+from folith.application.precedents import (
+    delete_precedent, edit_precedent, precedent_key,
+)
 from folith.engine import projects
 
 
@@ -49,7 +51,6 @@ def _project(project_id):
 
 
 def _key(entry):
-    from folith.application.precedents import precedent_key
     return precedent_key(entry)
 
 
@@ -57,8 +58,8 @@ def test_edit_survives_original_book_saving_again(world):
     project_id, states, book = world
     book("book-1")
     entry = _project(project_id)[precedents.KEY][0]
-    edit_precedent(project_id, _key(entry), expected=entry,
-                   preferred_target="信标", note="项目里改过")
+    edit_precedent(project_id, entry,
+                   {"preferred_target": "信标", "note": "项目里改过"})
     saved = _project(project_id)
     edited = saved[precedents.KEY][0]
     assert edited["preferred_target"] == "信标"
@@ -80,7 +81,7 @@ def test_deleted_judgment_stays_deleted_and_keeps_a_minimal_record(world):
     project_id, states, book = world
     book("book-1")
     entry = _project(project_id)[precedents.KEY][0]
-    delete_precedent(project_id, _key(entry), expected=entry)
+    delete_precedent(project_id, entry)
     saved = _project(project_id)
     assert saved[precedents.KEY] == []
     records = saved[precedents.DELETIONS_KEY]
@@ -248,14 +249,14 @@ def test_stale_or_missing_entry_is_refused_without_writing(world):
     before_path, before_backup = path.read_bytes(), backup.read_bytes()
 
     with pytest.raises(ValueError):
-        edit_precedent(project_id, _key(entry), expected=entry,
-                       preferred_target="第三")
+        edit_precedent(project_id, entry, {"preferred_target": "第三"})
     with pytest.raises(ValueError):
-        delete_precedent(project_id, _key(entry), expected=entry)
+        delete_precedent(project_id, entry)
+    missing = {**entry, "source_job_id": "missing-book"}
     with pytest.raises(ValueError):
-        edit_precedent(project_id, "pj-missing", preferred_target="第三")
+        edit_precedent(project_id, missing, {"preferred_target": "第三"})
     with pytest.raises(ValueError):
-        delete_precedent(project_id, "pj-missing")
+        delete_precedent(project_id, missing)
     assert path.read_bytes() == before_path
     assert backup.read_bytes() == before_backup
 
@@ -278,7 +279,7 @@ def test_concurrent_edit_and_promotion_keep_both_sides(world, monkeypatch):
     def do_edit():
         try:
             barrier.wait(timeout=5)
-            edit_precedent(project_id, _key(entry),
+            edit_precedent(project_id, entry,
                            {"preferred_target": "信标"})
         except Exception as exc:  # pragma: no cover - asserted below
             errors.append(exc)
@@ -336,15 +337,56 @@ def test_result_message_reports_skipped_judgments(world):
     assert "在项目里改过或删掉" not in message
 
 
-def test_edit_accepts_expected_snapshot_and_a_full_updated_entry(world):
+def test_edit_and_delete_require_the_entry_snapshot(world):
     project_id, _states, book = world
     book("book-1")
     entry = _project(project_id)[precedents.KEY][0]
-    updated = {**entry, "preferred_target": "信标"}
-    edit_precedent(project_id, _key(entry), entry, updated)
+    path = project_core.project_path(core.OUTPUT_DIR, project_id)
+    backup = project_core.project_dir(core.OUTPUT_DIR, project_id) / precedents.BACKUP_FILE
+    before_path, before_backup = path.read_bytes(), backup.read_bytes()
+
+    with pytest.raises(TypeError):
+        edit_precedent(project_id, {"preferred_target": "信标"})
+    with pytest.raises(TypeError):
+        delete_precedent(project_id)
+    with pytest.raises(ValueError):
+        edit_precedent(project_id, _key(entry), {"preferred_target": "信标"})
+    with pytest.raises(ValueError):
+        delete_precedent(project_id, _key(entry))
+    assert path.read_bytes() == before_path
+    assert backup.read_bytes() == before_backup
+    assert _project(project_id)[precedents.KEY] == [entry]
+
+
+def test_member_keys_cannot_be_edited(world):
+    project_id, states, book = world
+    book("book-1")
+    entry = _project(project_id)[precedents.KEY][0]
+    path = project_core.project_path(core.OUTPUT_DIR, project_id)
+    backup = project_core.project_dir(core.OUTPUT_DIR, project_id) / precedents.BACKUP_FILE
+    before_path, before_backup = path.read_bytes(), backup.read_bytes()
+
+    with pytest.raises(ValueError):
+        edit_precedent(project_id, entry, {
+            "member_keys": ["beacon", "lighthouse"],
+            "preferred_target": "信标",
+        })
+    assert path.read_bytes() == before_path
+    assert backup.read_bytes() == before_backup
+    assert _project(project_id)[precedents.KEY] == [entry]
+
+    # Re-saving the original book must not duplicate the judgment either.
+    report = {}
+    project = projects.promote_job_to_project(
+        "book-1", state=states["book-1"], report=report)
+    assert project[precedents.KEY] == [entry]
+    assert report["judgments_skipped"] == 0
+
+    # A full updated entry whose forms are unchanged is still accepted.
+    edit_precedent(project_id, entry, {**entry, "preferred_target": "信标"})
     saved = _project(project_id)[precedents.KEY][0]
+    assert saved["member_keys"] == ["beacon"]
     assert saved["preferred_target"] == "信标"
-    assert saved["project_edited"] is True
 
 
 def test_merge_reports_skipped_count_directly():
