@@ -23,7 +23,8 @@ _log = logging.getLogger(__name__)
 
 KEY = "concept_precedents"
 BACKUP_FILE = "concept_precedents.backup.json"
-_SOURCE_FIELDS = ("source_job_id", "source_title", "confirmed_at")
+_SOURCE_FIELDS = ("source_job_id", "source_title", "confirmed_at",
+                  "source_lang", "target_lang")
 
 
 def normalize_precedents(raw: Any) -> List[dict]:
@@ -46,7 +47,8 @@ def normalize_precedents(raw: Any) -> List[dict]:
     return result
 
 
-def from_decisions(raw: Any, *, job_id: str, title: str) -> List[dict]:
+def from_decisions(raw: Any, *, job_id: str, title: str,
+                   source_lang: str = "", target_lang: str = "") -> List[dict]:
     """任务里可以带进项目的判断。
 
     ``concept_decisions`` 只由人工操作写入（概念卡、审批单），模型分析的建议不
@@ -63,7 +65,8 @@ def from_decisions(raw: Any, *, job_id: str, title: str) -> List[dict]:
             continue
         entries.append({**card, "status": card.get("status") or "confirmed",
                         "source_job_id": job_id, "source_title": title,
-                        "confirmed_at": card["decided_at"]})
+                        "confirmed_at": card["decided_at"],
+                        "source_lang": source_lang, "target_lang": target_lang})
     return normalize_precedents(entries)
 
 

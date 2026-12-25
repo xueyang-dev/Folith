@@ -635,6 +635,7 @@ def merge_confirmed_knowledge(
     style_rules: Iterable[Any] | None = None,
     human_decisions: Iterable[Any] | None = None,
     concept_decisions: Any = None,
+    concept_languages: tuple = ("", ""),
     source_job_id: str = "",
     source_job_name: str = "",
     actor: str = "",
@@ -710,7 +711,9 @@ def merge_confirmed_knowledge(
         judgments, changed = _precedents.merge(
             project.get(_precedents.KEY), _precedents.from_decisions(
                 concept_decisions, job_id=str(source_job_id or ""),
-                title=str(source_job_name or "")))
+                title=str(source_job_name or ""),
+                source_lang=str(concept_languages[0] or ""),
+                target_lang=str(concept_languages[1] or "")))
         if changed:  # 没有新判断时不建空列表：空列表表示用户清空过
             project[_precedents.KEY] = judgments
             added["judgments"] = changed

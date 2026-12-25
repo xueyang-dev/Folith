@@ -9,7 +9,9 @@ from __future__ import annotations
 import core
 from folith import concept_cards as cc
 from folith import models, project_precedents, terminology
+from folith import project as project_core
 from folith.engine import projects
+from folith.engine.locks import _serialized_job_mutation
 from folith.engine.segments import is_excluded
 from folith.entity_registry import EntityRegistry
 
@@ -18,45 +20,78 @@ def precedent_key(entry) -> str:
     return models.stable_id(entry["source_job_id"], *entry["member_keys"], prefix="pj")
 
 
-def _available(job_id, state):
-    """项目里能用在这个任务上的判断；未分类、方向不符时为空。"""
+def _same_direction(entry, state) -> bool:
+    """双方都记了语言且不同就不算同一方向；旧记录没有语言的照旧。"""
+    mine = project_core.direction_key(entry.get("source_lang"), entry.get("target_lang"))
+    theirs = project_core.direction_key(
+        state.get("source_lang"), projects.state_target_lang(state))
+    return all(not a or not b or a == b for a, b in zip(mine, theirs))
+
+
+def _locked_elsewhere(entry, terms):
+    """统一译名与任务生效术语表里锁定的译名对不上时，列出 ``(原词, 术语译名)``。"""
+    if entry["keep_variants"] or not entry["preferred_target"]:
+        return []
+    members, found = set(entry["member_keys"]), []
+    for term in models.normalize_glossary(terms):
+        target = str(term.get("preferred") or term.get("target") or "").strip()
+        if term["status"] != "locked" or term["behavior"] != "translate" or not target:
+            continue
+        if members & {form.casefold() for form in terminology.source_forms(term)} \
+                and target != entry["preferred_target"]:
+            found.append((term["source"], target))
+    return found
+
+
+def _matches(job_id, state):
     owner = projects.project_for_job(job_id, state)
     if owner is None or not projects._injection_allowed(
             owner, projects.state_target_lang(state), state.get("source_lang")):
         return []
-    return [entry for entry in owner.get(project_precedents.KEY) or []
-            if entry["source_job_id"] != job_id]
-
-
-def matches_for_task(job_id):
-    """``[{key, precedent, segments}]``；任务里已经决定过的概念不再列出。纯读取。"""
-    state = core.load_job_state(job_id)
-    if state is None:
-        raise ValueError("找不到任务")
+    # 任务还没有术语表时，开跑会注入项目术语，按那一份查冲突。
+    terms = projects._task_terms(state) or project_core.injection_for(owner)["glossary"]
     texts = [(i, str(pair.get("source") or ""))
              for i, pair in enumerate(state.get("pairs") or [])
              if isinstance(pair, dict) and not is_excluded(pair)]
     decisions = state.get("concept_decisions")
     found = []
-    for entry in _available(job_id, state):
-        if cc.decision_for_keys(decisions, entry["member_keys"]):
+    for entry in owner.get(project_precedents.KEY) or []:
+        if entry["source_job_id"] == job_id or not _same_direction(entry, state) \
+                or cc.decision_for_keys(decisions, entry["member_keys"]):
             continue
         hits = [i for i, text in texts
                 if any(terminology.term_matches(key, text) for key in entry["member_keys"])]
         if hits:
-            found.append({"key": precedent_key(entry), "precedent": entry, "segments": hits})
+            found.append({"key": precedent_key(entry), "precedent": entry, "segments": hits,
+                          "term_conflicts": _locked_elsewhere(entry, terms)})
     return found
 
 
+def _load(job_id):
+    state = core.load_job_state(job_id)
+    if state is None:
+        raise ValueError("找不到任务")
+    return state
+
+
+def matches_for_task(job_id):
+    """``[{key, precedent, segments, term_conflicts}]``；决定过的概念不列。纯读取。"""
+    return _matches(job_id, _load(job_id))
+
+
+@_serialized_job_mutation
 def adopt(job_id, key):
     """把一条判断写成本任务的概念决策。"""
     if core._job_execution_alive(job_id):
         raise ValueError("任务仍在执行，请等待后台处理结束")
-    match = next((m for m in matches_for_task(job_id) if m["key"] == key), None)
+    state = _load(job_id)
+    match = next((m for m in _matches(job_id, state) if m["key"] == key), None)
     if match is None:
         raise ValueError("这条判断已经不适用，请重新打开。")
+    if match["term_conflicts"]:
+        source, target = match["term_conflicts"][0]
+        raise ValueError(f"术语表已把 {source} 锁定为 {target}，请先改术语。")
     entry = match["precedent"]
-    state = core.load_job_state(job_id)
     decisions = cc.normalize_concept_decisions(state.get("concept_decisions"))
     registry = EntityRegistry(state.get("entity_registry") or [])
     optional = {name: entry[name] for name in (

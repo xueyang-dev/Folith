@@ -477,6 +477,7 @@ def promote_job_to_project(job_id, *, actor="user", state=None):
             style_rules=state.get("confirmed_style_rules") or [],
             human_decisions=human_actions,
             concept_decisions=state.get("concept_decisions"),
+            concept_languages=(state.get("source_lang"), state_target_lang(state)),
             source_job_id=job_id,
             source_job_name=str(state.get("filename") or ""),
             actor=actor,
