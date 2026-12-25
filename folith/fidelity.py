@@ -75,6 +75,7 @@ _MD_FN_REF_RE = re.compile(r"\[\^([^\]]+)\](?!:)")
 _MD_HTML_EMPH_RE = re.compile(r"<(?:strong|em|del)\b", re.IGNORECASE)
 _MD_PARSER = MarkdownIt("commonmark").enable("table").enable("strikethrough")
 _SAFE_EXTERNAL_SCHEMES = frozenset({"http", "https", "mailto"})
+_EXTERNAL_SCHEME_PREFIX_RE = re.compile(r"^(?:https?|mailto):", re.IGNORECASE)
 
 
 def _empty_counts() -> Dict[str, int]:
@@ -95,19 +96,48 @@ class _ArtifactDetails:
     images: List[_ImageFingerprint] = dataclasses.field(default_factory=list)
 
 
+def _safe_urlsplit(raw: str):
+    """Split a URL without ever raising ``ValueError`` on malformed input."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        return urlsplit(text)
+    except ValueError:
+        return None
+
+
+def _is_external_href(raw: str) -> bool:
+    text = str(raw or "").strip()
+    if not text:
+        return False
+    parts = _safe_urlsplit(text)
+    if parts is not None:
+        return parts.scheme.lower() in _SAFE_EXTERNAL_SCHEMES
+    return bool(_EXTERNAL_SCHEME_PREFIX_RE.match(text))
+
+
 def _normalize_external_url(raw: str) -> str:
     text = str(raw or "").strip()
     if not text:
         return ""
-    parts = urlsplit(text)
+    parts = _safe_urlsplit(text)
+    if parts is None:
+        return text
     scheme = parts.scheme.lower()
     if scheme == "mailto":
         return f"mailto:{parts.path.strip().lower()}"
+    try:
+        port = parts.port
+    except ValueError:
+        return text
     host = (parts.hostname or "").lower()
-    port = parts.port
+    if not host:
+        return text
     if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
         port = None
-    netloc = host if port is None else f"{host}:{port}"
+    host_fmt = f"[{host}]" if ":" in host else host
+    netloc = host_fmt if port is None else f"{host_fmt}:{port}"
     if parts.username:
         auth = parts.username if not parts.password else f"{parts.username}:{parts.password}"
         netloc = f"{auth}@{netloc}"
@@ -142,8 +172,7 @@ def _bytes_image_fp(data: bytes) -> _ImageFingerprint:
 
 def _url_image_fp(src: str) -> _ImageFingerprint:
     cleaned = str(src or "").strip()
-    parts = urlsplit(cleaned)
-    if parts.scheme.lower() in _SAFE_EXTERNAL_SCHEMES:
+    if _is_external_href(cleaned):
         return _ImageFingerprint(kind="url", key=_normalize_external_url(cleaned))
     return _ImageFingerprint(kind="url", key=cleaned)
 
@@ -451,9 +480,8 @@ def _count_docx(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]:
             if rid and rid in rel_targets:
                 target, mode = rel_targets[rid]
                 target = target.strip()
-                parts = urlsplit(target)
                 counts["link"] += 1
-                if mode.lower() == "external" or parts.scheme.lower() in _SAFE_EXTERNAL_SCHEMES:
+                if mode.lower() == "external" or _is_external_href(target):
                     details.external_links[_normalize_external_url(target)] += 1
                 elif target.startswith("#"):
                     frag = unquote(target[1:])
@@ -723,12 +751,12 @@ def _count_epub(
                     role = str(el.get("role") or "").lower()
                     is_noteref = "noteref" in et or "noteref" in classes or role == "doc-noteref"
                     is_backlink = "backlink" in et or "footnote-backlink" in classes or role == "doc-backlink"
-                    parts = urlsplit(href)
-                    if parts.scheme.lower() in _SAFE_EXTERNAL_SCHEMES:
+                    parts = _safe_urlsplit(href)
+                    if _is_external_href(href):
                         if not is_noteref and not is_backlink:
                             counts["link"] += 1
                             details.external_links[_normalize_external_url(href)] += 1
-                    elif not parts.scheme and not parts.netloc and not href.startswith("//"):
+                    elif parts is not None and not parts.scheme and not parts.netloc and not href.startswith("//"):
                         target_path = (
                             posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(parts.path)))
                             if parts.path else path
@@ -795,8 +823,7 @@ def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]
                     counts["link"] += 1
                     href = str(ch.attrGet("href") or "").strip()
                     if href:
-                        parts = urlsplit(href)
-                        if parts.scheme.lower() in _SAFE_EXTERNAL_SCHEMES:
+                        if _is_external_href(href):
                             details.external_links[_normalize_external_url(href)] += 1
                         else:
                             details.internal_links[("md", href)] += 1

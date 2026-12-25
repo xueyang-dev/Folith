@@ -621,3 +621,159 @@ def test_swapped_image_content_same_count_is_caught_and_transcoding_is_preserved
     assert tk["image"]["mismatched_count"] == 0
     assert tk["image"]["status"] == "preserved"
     assert res_trans["ok"] is True
+
+
+def test_malformed_urls_do_not_mark_corrupt_and_still_detect_target_swaps():
+    """Second-round review: malformed URLs must compare verbatim (stripped) without corrupt_source/output."""
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from epub_export_test import synthetic_epub
+
+    bad_url_a = "http://exa.com:abc/x"
+    bad_url_b = "http://exa.com:xyz/y"
+    bad_ipv6_a = "http://[bad"
+    bad_ipv6_b = "http://[other"
+    good_url = "https://example.com/good"
+
+    # 1. DOCX: one malformed URL + one good URL
+    doc = Document()
+    doc.add_heading("Link Check", level=1)
+    p = doc.add_paragraph("See ")
+    for label, url, suffix in (("bad", bad_url_a, " and "), ("good", good_url, ".")):
+        rid = p.part.relate_to(url, RT.HYPERLINK, is_external=True)
+        hl = OxmlElement("w:hyperlink")
+        hl.set(qn("r:id"), rid)
+        r = OxmlElement("w:r")
+        t = OxmlElement("w:t")
+        t.text = label
+        r.append(t)
+        hl.append(r)
+        p._p.append(hl)
+        p.add_run(suffix)
+    buf = io.BytesIO()
+    doc.save(buf)
+    docx_src = buf.getvalue()
+    docx_state = _identity_state("malformed.docx", docx_src)
+    docx_out, docx_rep = build_roundtrip_docx(docx_state, docx_src)
+    res_docx_ok = inspect_delivery_fidelity(
+        docx_state, docx_src, docx_out.getvalue(),
+        source_filename="malformed.docx", exported_filename="original_format.docx",
+        exporter_report=docx_rep,
+    )
+    assert res_docx_ok["status"] == "checked"
+    assert res_docx_ok["ok"] is True
+    assert {r["kind"]: r for r in res_docx_ok["rows"]}["link"]["status"] == "preserved"
+
+    swapped_docx = _tamper_zip_entry(
+        docx_out.getvalue(),
+        "word/_rels/document.xml.rels",
+        lambda b: b.replace(bad_url_a.encode("utf-8"), bad_url_b.encode("utf-8")),
+    )
+    res_docx_bad = inspect_delivery_fidelity(
+        docx_state, docx_src, swapped_docx,
+        source_filename="malformed.docx", exported_filename="original_format.docx",
+        exporter_report=docx_rep,
+    )
+    assert res_docx_bad["status"] == "checked"
+    assert res_docx_bad["ok"] is False
+    dk = {r["kind"]: r for r in res_docx_bad["rows"]}["link"]
+    assert dk["source_count"] == 2 and dk["exported_count"] == 2
+    assert dk["matched_count"] == 1 and dk["mismatched_count"] == 1
+    assert dk["status"] == "pending"
+
+    # 2. EPUB: one malformed URL + one good URL
+    epub_src = synthetic_epub(
+        [
+            {
+                "href": "ch1.xhtml",
+                "body": (
+                    "<h1>Chapter One</h1>"
+                    f'<p>See <a href="{bad_url_a}">bad</a> and <a href="{good_url}">good</a>.</p>'
+                ),
+            }
+        ],
+        title="Malformed Link Book",
+    )
+    epub_state = _identity_state("malformed.epub", epub_src)
+    epub_out, epub_rep = build_translation_epub(epub_state, epub_src)
+    res_epub_ok = inspect_delivery_fidelity(
+        epub_state, epub_src, epub_out,
+        source_filename="malformed.epub", exported_filename="translation.epub",
+        exporter_report=epub_rep,
+    )
+    assert res_epub_ok["status"] == "checked"
+    assert res_epub_ok["ok"] is True
+    assert {r["kind"]: r for r in res_epub_ok["rows"]}["link"]["status"] == "preserved"
+
+    swapped_epub = _tamper_zip_entry(
+        epub_out,
+        "EPUB/chapter-0001.xhtml",
+        lambda b: b.replace(bad_url_a.encode("utf-8"), bad_url_b.encode("utf-8")),
+    )
+    res_epub_bad = inspect_delivery_fidelity(
+        epub_state, epub_src, swapped_epub,
+        source_filename="malformed.epub", exported_filename="translation.epub",
+        exporter_report=epub_rep,
+    )
+    assert res_epub_bad["status"] == "checked"
+    assert res_epub_bad["ok"] is False
+    ek = {r["kind"]: r for r in res_epub_bad["rows"]}["link"]
+    assert ek["source_count"] == 2 and ek["exported_count"] == 2
+    assert ek["matched_count"] == 1 and ek["mismatched_count"] == 1
+    assert ek["status"] == "pending"
+
+    # 3. Markdown: one malformed URL (non-numeric port) + one good URL
+    md_src = f"# Title\n\nSee [a]({bad_url_a}) and [b]({good_url}).\n".encode("utf-8")
+    md_state = _identity_state("malformed.md", md_src, mode="paragraph")
+    md_out, md_rep = build_translation_markdown(md_state, md_src)
+    res_md_ok = inspect_delivery_fidelity(
+        md_state, md_src, md_out,
+        source_filename="malformed.md", exported_filename="translation.md",
+        exporter_report=md_rep,
+    )
+    assert res_md_ok["status"] == "checked"
+    assert res_md_ok["ok"] is True
+    assert {r["kind"]: r for r in res_md_ok["rows"]}["link"]["status"] == "preserved"
+
+    swapped_md = md_out.decode("utf-8").replace(bad_url_a, bad_url_b).encode("utf-8")
+    res_md_bad = inspect_delivery_fidelity(
+        md_state, md_src, swapped_md,
+        source_filename="malformed.md", exported_filename="translation.md",
+        exporter_report=md_rep,
+    )
+    assert res_md_bad["status"] == "checked"
+    assert res_md_bad["ok"] is False
+    mk = {r["kind"]: r for r in res_md_bad["rows"]}["link"]
+    assert mk["source_count"] == 2 and mk["exported_count"] == 2
+    assert mk["matched_count"] == 1 and mk["mismatched_count"] == 1
+    assert mk["status"] == "pending"
+
+    # 4. TXT: one malformed IPv6 URL (http://[bad) + one good URL
+    txt_src = f"Title\n\nCheck {bad_ipv6_a} and {good_url} today.\n".encode("utf-8")
+    txt_state = _identity_state("malformed.txt", txt_src, mode="paragraph")
+    txt_docx = core.translations_to_word(txt_state["pairs"], target_lang="English").getvalue()
+    res_txt_ok = inspect_delivery_fidelity(
+        txt_state, txt_src, txt_docx,
+        source_filename="malformed.txt", exported_filename="translation.docx",
+    )
+    assert res_txt_ok["status"] == "checked"
+    assert res_txt_ok["ok"] is True
+    assert {r["kind"]: r for r in res_txt_ok["rows"]}["link"]["status"] == "preserved"
+
+    swapped_txt = _tamper_zip_entry(
+        txt_docx,
+        "word/document.xml",
+        lambda b: b.replace(bad_ipv6_a.encode("utf-8"), bad_ipv6_b.encode("utf-8")),
+    )
+    res_txt_bad = inspect_delivery_fidelity(
+        txt_state, txt_src, swapped_txt,
+        source_filename="malformed.txt", exported_filename="translation.docx",
+    )
+    assert res_txt_bad["status"] == "checked"
+    assert res_txt_bad["ok"] is False
+    tk = {r["kind"]: r for r in res_txt_bad["rows"]}["link"]
+    assert tk["source_count"] == 2 and tk["exported_count"] == 2
+    assert tk["matched_count"] == 1 and tk["mismatched_count"] == 1
+    assert tk["status"] == "pending"
+    _assert_clean_schema(res_txt_bad, forbidden_snippets=(bad_ipv6_a, bad_ipv6_b, good_url))
