@@ -154,7 +154,10 @@ def _sorted_placeholder_templates(code: str, catalog: dict) -> tuple:
     cached = _PLACEHOLDER_ORDER_CACHE.get(code)
     if cached is None:
         import re as _re
-        templates = [key for key in catalog if "{v" in key]
+        # "{v0}，{v1}" or "《{v0}》" say nothing by themselves: they would match any
+        # sentence with that punctuation and rewrite text a model or user wrote.
+        templates = [key for key in catalog if "{v" in key
+                     and _re.search(r"[^\W_]", _re.sub(r"\{v\d\}", "", key))]
         cached = tuple(sorted(templates,
                               key=lambda key: len(_re.sub(r"\{v\d\}", "", key)),
                               reverse=True))
