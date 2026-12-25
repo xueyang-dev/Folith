@@ -98,11 +98,17 @@ QToolButton#conceptDelete {{
     min-width: 24px; max-width: 24px; min-height: 24px; max-height: 24px;
 }}
 QToolButton#conceptDelete:hover {{ background: {t['bg-hover']}; border-radius: 6px; }}
+QToolButton#conceptRejectedRemove {{
+    border: none; background: transparent; padding: 0px;
+}}
+QToolButton#conceptRejectedRemove:hover {{
+    background: {t['bg-hover']}; border-radius: 5px;
+}}
 QLabel#conceptRejectedTitle {{ font-size: 12px; color: {t['text-muted']}; }}
 QFrame#conceptRejectedRow {{ background: transparent; border: none; }}
 QLineEdit#conceptRejectedTarget, QLineEdit#conceptRejectedReason {{
-    background: transparent; border: none; padding: 1px 2px;
-    min-height: 24px; color: {t['text-secondary']}; font-size: 12px;
+    background: transparent; border: none; padding: 0px 2px;
+    min-height: 22px; color: {t['text-secondary']}; font-size: 12px;
 }}
 QLineEdit#conceptRejectedTarget:focus, QLineEdit#conceptRejectedReason:focus {{
     border: none; background: {t['bg-surface-sunken']}; border-radius: 5px;

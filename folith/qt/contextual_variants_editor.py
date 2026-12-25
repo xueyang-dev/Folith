@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 import re
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtGui import QFont, QTextOption
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QCursor, QFont, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QPlainTextEdit, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
@@ -22,7 +22,6 @@ from . import i18n, icons, style as style_module
 from .flow_layout import FlowRow
 
 _RTL_RE = re.compile(r"[\u0590-\u08ff\u202b-\u202e\ufb1d-\ufdff\ufe70-\ufefe]")
-_MIN_FIELD_HEIGHT = 32
 
 
 def looks_rtl(text: str) -> bool:
@@ -48,6 +47,7 @@ class AutoTextEdit(QPlainTextEdit):
         self.setTabChangesFocus(True)
         self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.document().setDocumentMargin(2)
+        self._min_height = 20
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
         if placeholder:
@@ -83,6 +83,13 @@ class AutoTextEdit(QPlainTextEdit):
         super().resizeEvent(event)
         self._fit_height()
 
+    def set_editing_appearance(self, editing: bool) -> None:
+        """Use equal padding and vertical centring while the row is edited."""
+        editing = bool(editing)
+        self._min_height = 26 if editing else 20
+        self.document().setDocumentMargin(5 if editing else 2)
+        self._fit_height()
+
     def _fit_height(self, *_args) -> None:
         if self._fitting:
             return
@@ -91,8 +98,9 @@ class AutoTextEdit(QPlainTextEdit):
             document = self.document()
             document.setTextWidth(max(20, self.viewport().width()))
             lines = max(1, int(math.ceil(document.size().height())))
-            wanted = max(_MIN_FIELD_HEIGHT,
-                         lines * self.fontMetrics().lineSpacing() + 10)
+            margin = int(document.documentMargin())
+            wanted = max(self._min_height,
+                         lines * self.fontMetrics().lineSpacing() + 2 * margin)
             if self.height() != wanted:
                 self.setFixedHeight(wanted)
         finally:
@@ -118,6 +126,7 @@ class CueChip(QFrame):
             label.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         row.addWidget(label)
         remove = QToolButton(self)
+        self.remove_button = remove
         remove.setObjectName("conceptCueRemove")
         remove.setIcon(icons.icon("x", 10, "text-muted"))
         remove.setIconSize(QSize(10, 10))
@@ -128,6 +137,12 @@ class CueChip(QFrame):
         remove.setCursor(Qt.CursorShape.PointingHandCursor)
         remove.clicked.connect(lambda _checked=False: self.removeRequested.emit(self.cue))
         row.addWidget(remove)
+        self._layout = row
+        self.set_editing(False)
+
+    def set_editing(self, editing: bool) -> None:
+        self.remove_button.setVisible(bool(editing))
+        self._layout.setContentsMargins(7, 1, 3 if editing else 7, 1)
 
 
 class CueEditor(QWidget):
@@ -153,6 +168,7 @@ class CueEditor(QWidget):
         style_module.set_button(self.add_button, "plain", small=True)
         self.add_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.add_button.clicked.connect(lambda _checked=False: self.commit())
+        self._editing = True
         self._rebuild()
 
     def cues(self) -> list[str]:
@@ -200,10 +216,23 @@ class CueEditor(QWidget):
                 widget.deleteLater()
         for cue in self._cues:
             chip = CueChip(cue, self)
+            chip.set_editing(self._editing)
             chip.removeRequested.connect(self._remove)
             self._flow.addWidget(chip)
         self._flow.addWidget(self.input)
         self._flow.addWidget(self.add_button)
+        self.input.setVisible(self._editing)
+        self.add_button.setVisible(self._editing)
+        self._flow.invalidate()
+        self.updateGeometry()
+
+    def set_editing(self, editing: bool) -> None:
+        editing = bool(editing)
+        self._editing = editing
+        self.input.setVisible(editing)
+        self.add_button.setVisible(editing)
+        for chip in self.findChildren(CueChip):
+            chip.set_editing(editing)
         self._flow.invalidate()
         self.updateGeometry()
 
@@ -215,11 +244,13 @@ class CueEditor(QWidget):
 
 
 class _FocusFrame(QFrame):
-    """QFrame that marks itself active while one of its fields has focus."""
+    """QFrame that is active while a field has focus or the pointer is on it."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._active = False
+        self._active = None
+        self._focused = False
+        self._hovered = False
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
     def _watch_focus(self) -> None:
@@ -228,24 +259,57 @@ class _FocusFrame(QFrame):
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
         if event.type() == QEvent.Type.FocusIn:
-            self.set_active(True)
+            self._focused = True
+            self._apply_active(True)
         elif event.type() == QEvent.Type.FocusOut:
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(0, self._refresh_active)
+            QTimer.singleShot(0, self._refresh_focus)
         return super().eventFilter(watched, event)
 
-    def _refresh_active(self) -> None:
+    def _refresh_focus(self) -> None:
         focus = QApplication.focusWidget()
-        if focus is None or not self.isAncestorOf(focus):
-            self.set_active(False)
+        self._focused = bool(focus is not None
+                             and (focus is self or self.isAncestorOf(focus)))
+        self._apply_active(self._focused or self._hovered)
+
+    def _under_mouse(self) -> bool:
+        widget = QApplication.widgetAt(QCursor.pos())
+        return bool(widget is not None
+                    and (widget is self or self.isAncestorOf(widget)))
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._hovered = True
+        self._apply_active(self._focused or self._hovered)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._hovered = self._under_mouse()
+        self._apply_active(self._focused or self._hovered)
+        QTimer.singleShot(0, self._recheck_hover)
+        super().leaveEvent(event)
+
+    def _recheck_hover(self) -> None:
+        hovered = self._under_mouse()
+        if hovered != self._hovered:
+            self._hovered = hovered
+            self._apply_active(self._focused or self._hovered)
 
     def set_active(self, active: bool) -> None:
+        active = bool(active)
+        self._focused = active
+        self._hovered = active
+        self._apply_active(active)
+
+    def _apply_active(self, active: bool) -> None:
         active = bool(active)
         if self._active == active:
             return
         self._active = active
         self.setProperty("active", "true" if active else "false")
         _repolish_tree(self)
+        self._on_active_changed(active)
+
+    def _on_active_changed(self, active: bool) -> None:
+        pass
 
 
 class RejectedRow(_FocusFrame):
@@ -258,7 +322,7 @@ class RejectedRow(_FocusFrame):
         data = data if isinstance(data, dict) else {}
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
+        row.setSpacing(3)
         self.target = QLineEdit(str(data.get("target") or ""), self)
         self.target.setObjectName("conceptRejectedTarget")
         self.target.setPlaceholderText(i18n.tr("不用的译名"))
@@ -273,22 +337,36 @@ class RejectedRow(_FocusFrame):
         self.reason.setAccessibleName(i18n.tr("原因"))
         self.reason.setMaxLength(240)
         remove = QToolButton(self)
-        remove.setObjectName("conceptDelete")
-        remove.setIcon(icons.icon("x", 12, "text-secondary"))
-        remove.setIconSize(QSize(12, 12))
-        name = i18n.tr("删除排除的译名「{v0}」", v0=str(data.get("target") or ""))
-        remove.setAccessibleName(name)
-        remove.setToolTip(name)
-        remove.clicked.connect(lambda _checked=False: self.removeRequested.emit(self))
         self.remove_button = remove
-        row.addWidget(self.target, 2)
-        row.addWidget(self.reason, 3)
-        row.addWidget(remove)
+        remove.setObjectName("conceptRejectedRemove")
+        remove.setIcon(icons.icon("x", 11, "text-secondary"))
+        remove.setIconSize(QSize(11, 11))
+        remove.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        remove.setFixedSize(18, 18)
+        remove.clicked.connect(lambda _checked=False: self.removeRequested.emit(self))
+        row.addWidget(self.target, 0)
+        row.addWidget(self.reason, 0)
+        row.addWidget(remove, 0)
         self.target.textChanged.connect(self._edited)
         self.reason.textChanged.connect(self._edited)
-        self._watch_focus()
+        self._fit_widths()
+        self._refresh_remove_name()
+
+    def _fit_widths(self) -> None:
+        for field, placeholder_min, maximum in (
+                (self.target, 76, 260), (self.reason, 60, 220)):
+            text = field.text() or field.placeholderText()
+            width = field.fontMetrics().horizontalAdvance(text) + 18
+            field.setFixedWidth(max(placeholder_min, min(maximum, width)))
+
+    def _refresh_remove_name(self) -> None:
+        name = i18n.tr("删除排除的译名「{v0}」", v0=self.target.text().strip())
+        self.remove_button.setAccessibleName(name)
+        self.remove_button.setToolTip(name)
 
     def _edited(self, *_args) -> None:
+        self._fit_widths()
+        self._refresh_remove_name()
         self.changed.emit()
 
     def data(self) -> dict:
@@ -297,56 +375,62 @@ class RejectedRow(_FocusFrame):
 
 
 class RejectedAlternativesEditor(QWidget):
-    """「不用的译名」列表：每条可编辑、可删除，也可以新添一条。"""
+    """「不用的译名」与「添加译名」同处一条可换行的流式行。"""
 
     changed = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *,
+                 leading_widget: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("conceptRejectedEditor")
-        column = QVBoxLayout(self)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(4)
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
+        self._leading = leading_widget
+        self._flow = FlowRow(self, spacing=14, fill=False)
+        self._flow.setContentsMargins(10, 6, 10, 0)
         self.title = QLabel(i18n.tr("不用的译名"), self)
         self.title.setObjectName("conceptRejectedTitle")
         self.add_button = QPushButton(i18n.tr("添加"), self)
         self.add_button.setObjectName("conceptAddText")
         style_module.set_button(self.add_button, "plain", small=True)
+        self.add_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.add_button.clicked.connect(lambda _checked=False: self.add_item())
-        head.addWidget(self.title)
-        head.addWidget(self.add_button)
-        head.addStretch(1)
-        column.addLayout(head)
-        self._rows_layout = QVBoxLayout()
-        self._rows_layout.setContentsMargins(0, 0, 0, 0)
-        self._rows_layout.setSpacing(4)
-        column.addLayout(self._rows_layout)
         self.rows: list[RejectedRow] = []
+        self._rebuild_flow()
+
+    def _rebuild_flow(self) -> None:
+        while self._flow.count():
+            self._flow.takeAt(0)
+        if self._leading is not None:
+            self._flow.addWidget(self._leading)
+        self._flow.addWidget(self.title)
+        for row in self.rows:
+            row._fit_widths()
+            self._flow.addWidget(row)
+        self._flow.addWidget(self.add_button)
+        self._flow.invalidate()
+        self.updateGeometry()
 
     def set_items(self, items, *, emit: bool = False) -> None:
-        for row in self.rows:
-            row.setParent(None)
-            row.deleteLater()
+        old_rows = list(self.rows)
         self.rows = []
         for item in items or []:
             if isinstance(item, dict) and str(item.get("target") or "").strip():
-                self._append(item)
+                row = RejectedRow(item, self)
+                row.removeRequested.connect(self._remove)
+                row.changed.connect(self.changed.emit)
+                self.rows.append(row)
+        self._rebuild_flow()
+        for row in old_rows:
+            row.setParent(None)
+            row.deleteLater()
         if emit:
             self.changed.emit()
 
-    def _append(self, data: dict | None = None) -> RejectedRow:
-        row = RejectedRow(data, self)
+    def add_item(self, data: dict | None = None) -> RejectedRow:
+        row = RejectedRow(data or {}, self)
         row.removeRequested.connect(self._remove)
         row.changed.connect(self.changed.emit)
-        self._rows_layout.addWidget(row)
         self.rows.append(row)
-        row._watch_focus()
-        return row
-
-    def add_item(self, data: dict | None = None) -> RejectedRow:
-        row = self._append(data or {})
+        self._rebuild_flow()
         row.target.setFocus()
         self.changed.emit()
         return row
@@ -354,6 +438,7 @@ class RejectedAlternativesEditor(QWidget):
     def _remove(self, row: RejectedRow) -> None:
         if row in self.rows:
             self.rows.remove(row)
+            self._rebuild_flow()
             row.setParent(None)
             row.deleteLater()
             self.changed.emit()
@@ -407,6 +492,7 @@ class VariantRow(_FocusFrame):
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("conceptVariantRow")
+        self.setMinimumHeight(44)
         data = data if isinstance(data, dict) else {}
         self._forms = [str(form).casefold() for form in (forms or []) if str(form).strip()]
         self._option_counts = dict(option_counts or {})
@@ -423,34 +509,36 @@ class VariantRow(_FocusFrame):
             layout.setSpacing(4)
             return frame, layout
 
-        self.target_cell, target_layout = cell()
+        self.target_cell, self._target_layout = cell()
         self.target = AutoTextEdit(str(data.get("target") or ""),
                                    i18n.tr("译名"), self.target_cell)
         self.target.setAccessibleName(i18n.tr("译名"))
         self.badge = QLabel(i18n.tr("建议"), self.target_cell)
         self.badge.setObjectName("conceptSuggestionBadge")
+        self.badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.badge.setVisible(bool(suggested))
-        target_layout.addWidget(self.target, 1)
-        target_layout.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignTop)
+        self._target_layout.addWidget(self.target, 1,
+                                      Qt.AlignmentFlag.AlignVCenter)
         self.target_cell.setFixedWidth(178)
 
-        self.cues_cell, cues_layout = cell()
+        self.cues_cell, self._cues_layout = cell()
         self.cues = CueEditor(self.cues_cell)
         self.cues.set_cues(data.get("context_cues") or [])
-        cues_layout.addWidget(self.cues)
+        self._cues_layout.addWidget(self.cues, 1, Qt.AlignmentFlag.AlignVCenter)
 
-        self.sense_cell, sense_layout = cell()
+        self.sense_cell, self._sense_layout = cell()
         self.sense = AutoTextEdit(str(data.get("sense_label") or ""),
                                   i18n.tr("可选"), self.sense_cell)
         self.sense.setAccessibleName(i18n.tr("含义"))
-        sense_layout.addWidget(self.sense)
+        self._sense_layout.addWidget(self.sense, 1, Qt.AlignmentFlag.AlignVCenter)
         self.sense_cell.setFixedWidth(132)
 
-        self.rationale_cell, rationale_layout = cell()
+        self.rationale_cell, self._rationale_layout = cell()
         self.rationale = AutoTextEdit(str(data.get("rationale") or ""),
                                       i18n.tr("可选"), self.rationale_cell)
         self.rationale.setAccessibleName(i18n.tr("理由"))
-        rationale_layout.addWidget(self.rationale)
+        self._rationale_layout.addWidget(self.rationale, 1,
+                                         Qt.AlignmentFlag.AlignVCenter)
 
         self.count_label = QLabel("", self)
         self.count_label.setObjectName("conceptCountLabel")
@@ -472,6 +560,10 @@ class VariantRow(_FocusFrame):
         row.addWidget(self.rationale_cell, 115)
         row.addWidget(self.count_label)
         row.addWidget(self.remove_button)
+        self._cell_layouts = (
+            self._target_layout, self._cues_layout,
+            self._sense_layout, self._rationale_layout,
+        )
         self._refresh_count()
         self._refresh_remove_name()
 
@@ -480,10 +572,59 @@ class VariantRow(_FocusFrame):
         self.sense.textChanged.connect(self._edited)
         self.rationale.textChanged.connect(self._edited)
         self._watch_focus()
+        self._apply_active(False)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
+        if (watched in (self.target, self.target.viewport())
+                and event.type() in (QEvent.Type.Resize,
+                                     QEvent.Type.LayoutRequest,
+                                     QEvent.Type.Move)):
+            QTimer.singleShot(0, self._place_badge)
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._place_badge)
+
+    def _on_active_changed(self, active: bool) -> None:
+        margins = (8, 5, 8, 5) if active else (0, 0, 0, 0)
+        for layout in self._cell_layouts:
+            layout.setContentsMargins(*margins)
+        for field in (self.target, self.sense, self.rationale):
+            field.set_editing_appearance(active)
+        self.cues.set_editing(active)
+        self.remove_button.setVisible(bool(active))
+        self._place_badge()
+        QTimer.singleShot(0, self._place_badge)
+
+    def _place_badge(self) -> None:
+        if self.badge.isHidden():
+            return
+        cell = self.target_cell
+        if cell.width() <= 0 or self.target.width() <= 0:
+            return
+        self.badge.adjustSize()
+        text = self.target.toPlainText()
+        first_line = text.splitlines()[0] if text.splitlines() else ""
+        metrics = self.target.fontMetrics()
+        margin = int(self.target.document().documentMargin())
+        available = max(10, self.target.viewport().width() - margin * 2)
+        natural = min(available, metrics.horizontalAdvance(first_line))
+        origin = self.target.viewport().mapTo(cell, QPoint(0, 0))
+        x = origin.x() + margin + natural + 4
+        max_x = cell.width() - self.badge.width() - 6
+        x = max(origin.x() + margin, min(x, max_x))
+        line_center = (origin.y() + margin
+                       + metrics.lineSpacing() / 2.0)
+        y = int(round(line_center - self.badge.height() / 2.0))
+        y = max(origin.y(), y)
+        self.badge.move(x, y)
+        self.badge.raise_()
 
     def _edited(self, *_args) -> None:
         self._refresh_count()
         self._refresh_remove_name()
+        self._place_badge()
         self.changed.emit()
 
     def _refresh_count(self) -> None:
@@ -499,6 +640,8 @@ class VariantRow(_FocusFrame):
 
     def set_suggested(self, suggested: bool) -> None:
         self.badge.setVisible(bool(suggested))
+        self._place_badge()
+        QTimer.singleShot(0, self._place_badge)
 
     def data(self) -> dict:
         return {
@@ -530,17 +673,13 @@ class VariantTable(QWidget):
         self._rows_layout.setContentsMargins(0, 0, 0, 0)
         self._rows_layout.setSpacing(0)
         column.addLayout(self._rows_layout)
-        footer = QHBoxLayout()
-        footer.setContentsMargins(10, 6, 10, 0)
         self.add_button = QPushButton(i18n.tr("添加译名"), self)
         self.add_button.setObjectName("conceptAddVariant")
         style_module.set_button(self.add_button, "plain")
         self.add_button.setIcon(icons.icon("plus", 14, "accent"))
         self.add_button.clicked.connect(lambda _checked=False: self.add_row())
-        footer.addWidget(self.add_button)
-        footer.addStretch(1)
-        column.addLayout(footer)
-        self.rejected = RejectedAlternativesEditor(self)
+        self.rejected = RejectedAlternativesEditor(
+            self, leading_widget=self.add_button)
         self.rejected.changed.connect(self.changed.emit)
         column.addWidget(self.rejected)
 

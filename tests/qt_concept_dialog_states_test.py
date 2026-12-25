@@ -575,3 +575,195 @@ def test_exception_and_split_menu_actions(app, analysis_job, monkeypatch):
     split_dialog._allow_close = True
     split_dialog.close()
 
+
+
+def _short_post_view():
+    card = {
+        'card_id': 'concept-short', 'members': ['post'], 'member_keys': ['post'],
+        'options': [
+            {'target': '邮件', 'count': 14, 'segment_indexes': [0, 1],
+             'evidence': [{'segment_index': 0, 'source': 'The morning post came late.',
+                           'target': '早上邮件来得很晚。'}]},
+            {'target': '岗位', 'count': 10, 'segment_indexes': [2],
+             'evidence': [{'segment_index': 2, 'source': 'The keeper left his post.',
+                           'target': '守塔人离开了岗位。'}]},
+        ],
+        'affected_segments': [0, 1, 2],
+        'decision': {
+            'contextual_variants': [
+                {'target': '邮件', 'context_cues': ['morning'],
+                 'sense_label': '信件', 'rationale': '送来的信', 'evidence_segments': [0]},
+                {'target': '岗位', 'context_cues': ['keeper'],
+                 'sense_label': '职守', 'rationale': '守着的位置', 'evidence_segments': [2]},
+            ],
+            'rejected_alternatives': [{'target': '哨所', 'reason': '太像军事用语'}],
+            'keep_variants': True, 'preferred_target': '', 'exceptions': [],
+            'note': '', 'status': 'confirmed',
+        },
+    }
+    detail = {
+        'kind': 'contextual', 'contextual': True, 'unified': False,
+        'examples': [
+            {'segment_index': 0, 'source': 'The morning post came late.',
+             'target': '早上邮件来得很晚。', 'status': 'conforms',
+             'status_label': '符合', 'reason_code': '', 'variant': '邮件',
+             'matched_targets': ['邮件'], 'unregistered': False, 'cues': ['morning'],
+             'blocked_reason': '', 'selectable': False, 'protected': []},
+        ],
+        'summary': {'segment_count': 3, 'variant_count': 2,
+                    'counts': {'conforms': 1, 'conflicts': 0, 'unclear': 0}},
+        'analysis_examples': 2,
+    }
+    return {'cards': [card], 'details': [detail], 'running': False,
+            'delivered': False}
+
+
+def _short_split_result():
+    return {
+        'ok': True, 'recommendation': 'split', 'reason': '两种语境。',
+        'variants': [
+            {'target': '邮件', 'context_cues': ['morning'], 'sense_label': '信件',
+             'rationale': '送来的信', 'evidence_segments': [0]},
+            {'target': '岗位', 'context_cues': ['keeper'], 'sense_label': '职守',
+             'rationale': '守着的位置', 'evidence_segments': [2]},
+        ],
+        'rejected_alternatives': [{'target': '哨所', 'reason': '太像军事用语'}],
+        'calls': 1, 'usage': {'calls': 1, 'total_tokens': 900},
+    }
+
+
+def test_inactive_rows_hide_editing_controls_but_keyboard_and_hover_reveal_them(app):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QToolButton
+
+    dialog = ConceptDecisionDialog(_short_post_view())
+    dialog.show()
+    app.processEvents()
+    rows = dialog.split_editor.rows
+
+    def cue_labels(row):
+        return [label for label in row.cues.findChildren(QLabel)
+                if label.objectName() == 'conceptCueLabel']
+
+    def cue_removes(row):
+        return [button for button in row.cues.findChildren(QToolButton)
+                if button.objectName() == 'conceptCueRemove']
+
+    for row in rows:
+        assert cue_labels(row)
+        assert all(label.isVisibleTo(row) for label in cue_labels(row))
+        assert not row.cues.input.isVisibleTo(row)
+        assert not row.cues.add_button.isVisibleTo(row)
+        assert not row.remove_button.isVisibleTo(row)
+        assert cue_removes(row)
+        assert all(not button.isVisibleTo(row) for button in cue_removes(row))
+
+    # Every row can be reached and edited from the keyboard (including via Tab).
+    rows[0].target.setFocus()
+    app.processEvents()
+    visited = {0}
+    for _ in range(60):
+        focus = QApplication.focusWidget()
+        if focus is None:
+            break
+        QTest.keyClick(focus, Qt.Key.Key_Tab)
+        app.processEvents()
+        focus = QApplication.focusWidget()
+        for index, row in enumerate(rows):
+            if focus is row.target:
+                visited.add(index)
+        if visited == set(range(len(rows))):
+            break
+    assert visited == set(range(len(rows)))
+    for row in rows:
+        row.target.setFocus()
+        app.processEvents()
+        assert row.property('active') == 'true'
+        assert row.cues.input.isVisibleTo(row)
+        assert row.cues.add_button.isVisibleTo(row)
+        assert row.remove_button.isVisibleTo(row)
+        assert all(button.isVisibleTo(row) for button in cue_removes(row))
+    dialog.analyze_button.setFocus()
+    app.processEvents()
+    assert rows[0].property('active') != 'true'
+    assert not rows[0].remove_button.isVisibleTo(rows[0])
+
+    # Hover reveals the controls on that row only.
+    QApplication.sendEvent(rows[1], QEvent(QEvent.Type.Enter))
+    app.processEvents()
+    assert rows[1].property('active') == 'true'
+    assert rows[1].cues.input.isVisibleTo(rows[1])
+    assert not rows[0].cues.input.isVisibleTo(rows[0])
+    QApplication.sendEvent(rows[1], QEvent(QEvent.Type.Leave))
+    app.processEvents()
+    assert rows[1].property('active') != 'true'
+    assert not rows[1].cues.input.isVisibleTo(rows[1])
+    dialog._allow_close = True
+    dialog.close()
+
+
+def test_suggestion_badge_follows_target_and_editing_padding_is_even(app):
+    dialog = ConceptDecisionDialog(_short_post_view())
+    dialog.show()
+    app.processEvents()
+    dialog.apply_analysis_result(_short_split_result())
+    app.processEvents()
+    row = dialog.split_editor.rows[0]
+    row.set_active(True)
+    app.processEvents()
+    assert not row.badge.isHidden()
+    target = row.target
+    cell = row.target_cell
+    metrics = target.fontMetrics()
+    text_width = metrics.horizontalAdvance(target.toPlainText())
+    left = target.mapTo(cell, target.rect().topLeft()).x()
+    margin = int(target.document().documentMargin())
+    expected_x = left + margin + text_width + 4
+    assert abs(row.badge.x() - expected_x) <= 10
+    assert row.badge.x() + row.badge.width() < cell.width() - 30
+    line_top = target.mapTo(cell, target.rect().topLeft()).y() + margin
+    line_center = line_top + metrics.lineSpacing() / 2
+    badge_center = row.badge.y() + row.badge.height() / 2
+    assert abs(badge_center - line_center) <= 3.5
+
+    margins = cell.layout().contentsMargins()
+    assert margins.left() == margins.right() and margins.left() >= 6
+    assert margins.top() == margins.bottom() and margins.top() >= 3
+    for widget, parent in ((row.target, row.target_cell),
+                           (row.sense, row.sense_cell),
+                           (row.rationale, row.rationale_cell)):
+        centre = widget.mapTo(parent, widget.rect().center()).y()
+        assert abs(centre - parent.rect().center().y()) <= 2
+        assert widget.document().documentMargin() >= 4
+    dialog._allow_close = True
+    dialog.close()
+
+
+def test_rejected_alternatives_and_add_variant_share_one_wrapping_line(app):
+    from folith.qt.flow_layout import FlowRow
+
+    dialog = ConceptDecisionDialog(_short_post_view())
+    dialog.show()
+    app.processEvents()
+    editor = dialog.split_editor
+    rejected = editor.rejected
+    assert isinstance(rejected.layout(), FlowRow)
+    assert len(rejected.rows) == 1
+    item = rejected.rows[0]
+    assert item.target.font().strikeOut()
+    assert item.target.text() == '哨所'
+    assert item.reason.text() == '太像军事用语'
+    widgets = (editor.add_button, rejected.title, item.target, item.reason,
+               item.remove_button)
+    centres = [widget.mapTo(editor, widget.rect().center()).y()
+               for widget in widgets]
+    assert max(centres) - min(centres) <= 4
+    gap = (item.remove_button.mapTo(item, item.remove_button.rect().topLeft()).x()
+           - item.reason.mapTo(item, item.reason.rect().topRight()).x())
+    assert 0 <= gap <= 14
+    rejected.add_item({'target': '码头', 'reason': '不是同一个词'})
+    app.processEvents()
+    assert len(rejected.rows) == 2
+    assert rejected.rows[1].isVisibleTo(editor)
+    dialog._allow_close = True
+    dialog.close()
