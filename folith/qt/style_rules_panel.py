@@ -75,14 +75,36 @@ def _highlight(base: str, token: str, markup: str) -> str:
             + html.escape(base[pos + len(token):]))
 
 
+def _theme_text_colors() -> tuple[str, str]:
+    """译文里的旧词用次要文字色、新词用正文色（跟随浅色/深色主题 token）。"""
+    return (
+        style_module.html_color("text-secondary", over="bg-page"),
+        style_module.html_color("text-primary", over="bg-page"),
+    )
+
+
+def _old_word_markup(text: str, secondary: str) -> str:
+    esc = html.escape(text)
+    return (f'<span style="color: {secondary}; text-decoration: line-through;">'
+            f"<s>{esc}</s></span>")
+
+
+def _new_word_markup(text: str, primary: str) -> str:
+    esc = html.escape(text)
+    return f'<b><span style="color: {primary};">{esc}</span></b>'
+
+
 def _preview_markup(preview: dict) -> str:
     before = str(preview.get("before") or "")
     after = str(preview.get("after") or "")
     current = str(preview.get("target") or "")
     old = str(preview.get("old_target") or "")
+    secondary, primary = _theme_text_colors()
     esc = html.escape
+    old_markup = _old_word_markup(before, secondary)
+    new_markup = _new_word_markup(after, primary)
     if before and after:
-        pair = f"<s>{esc(before)}</s><b>{esc(after)}</b>"
+        pair = old_markup + new_markup
         if after in current:
             return _highlight(current, after, pair)
         if before in old:
@@ -90,21 +112,35 @@ def _preview_markup(preview: dict) -> str:
         return esc(current or old)
     if before and not after:
         if before in old:
-            return _highlight(old, before, f"<s>{esc(before)}</s>")
+            return _highlight(old, before, old_markup)
         if before in current:
-            return _highlight(current, before, f"<s>{esc(before)}</s>")
+            return _highlight(current, before, old_markup)
         return esc(old or current)
     if after and not before:
         if after in current:
-            return _highlight(current, after, f"<b>{esc(after)}</b>")
+            return _highlight(current, after, new_markup)
         if after in old:
-            return _highlight(old, after, f"<b>{esc(after)}</b>")
+            return _highlight(old, after, new_markup)
         return esc(current or old)
     return esc(current or old)
 
 
 def _preview_plain(preview: dict) -> str:
     return str(preview.get("target") or preview.get("old_target") or "")
+
+
+def _preview_accessibility(preview: dict, candidate) -> str:
+    """读屏/悬停提示：用文字说明改前和改后，不只依赖颜色或删除线。"""
+    old_sentence = str(preview.get("old_target") or preview.get("target") or "")
+    new_sentence = str(preview.get("target") or preview.get("old_target") or "")
+    before = str(preview.get("before") or getattr(candidate, "before", "") or "")
+    after = str(preview.get("after") or getattr(candidate, "after", "") or "")
+    summary = i18n.tr('改前：{v0}；改后：{v1}', v0=old_sentence, v1=new_sentence)
+    if not before and not after:
+        return summary
+    return summary + ' · ' + i18n.tr(
+        '旧词：{v0}；新词：{v1}',
+        v0=before or i18n.tr('新增'), v1=after or i18n.tr('删去'))
 
 
 def _number_labels() -> Dict[str, str]:
@@ -127,9 +163,9 @@ def _candidate_heading(candidate) -> tuple[str, str, str]:
         after = labels.get(after, after)
     before_text = before or i18n.tr('新增')
     after_text = after or i18n.tr('删去')
-    esc = html.escape
-    markup = (f"<span style='text-decoration: line-through;'>{esc(before_text)}</span>"
-              f" &rarr; <b>{esc(after_text)}</b>")
+    secondary, primary = _theme_text_colors()
+    markup = (f"{_old_word_markup(before_text, secondary)} &rarr; "
+              f"{_new_word_markup(after_text, primary)}")
     return before_text, after_text, markup
 
 
@@ -383,6 +419,8 @@ class StyleCandidateCard(QFrame):
         self._fit = {"ok": False, "reason": "empty"}
         self._operation_error = ""
         self._busy = False
+        self._theme_refreshing = False
+        self.example_labels: List[QLabel] = []
         self.setObjectName("styleCandidateCard")
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -394,11 +432,17 @@ class StyleCandidateCard(QFrame):
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
         before_text, after_text, markup = _candidate_heading(self.candidate)
+        self._heading_before = before_text
+        self._heading_after = after_text
         self.heading = QLabel(markup)
         self.heading.setTextFormat(Qt.TextFormat.RichText)
         self.heading.setWordWrap(True)
         self.heading.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.heading.setMinimumWidth(0)
+        heading_tip = i18n.tr('改前：{v0}；改后：{v1}',
+                              v0=before_text, v1=after_text)
+        self.heading.setToolTip(heading_tip)
+        self.heading.setAccessibleName(heading_tip)
         _apply_content_direction(self.heading, f"{before_text}{after_text}",
                                  rtl=self.rtl)
         header.addWidget(self.heading, 1)
@@ -412,7 +456,6 @@ class StyleCandidateCard(QFrame):
         header.addWidget(self.meta, 0, Qt.AlignmentFlag.AlignTop)
         box.addLayout(header)
 
-        self.example_labels: List[QLabel] = []
         for preview in self.previews:
             example_row = QHBoxLayout()
             example_row.setContentsMargins(0, 0, 0, 0)
@@ -428,7 +471,9 @@ class StyleCandidateCard(QFrame):
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             label.setMinimumWidth(0)
             label.setFixedHeight(max(20, label.fontMetrics().height() + 4))
-            label.setToolTip(_preview_plain(preview))
+            accessible = _preview_accessibility(preview, self.candidate)
+            label.setToolTip(accessible)
+            label.setAccessibleName(accessible)
             _apply_content_direction(label, _preview_plain(preview), rtl=self.rtl)
             example_row.addWidget(label, 1)
             box.addLayout(example_row)
@@ -467,6 +512,22 @@ class StyleCandidateCard(QFrame):
         self.ignore_button.clicked.connect(
             lambda _checked=False: self.ignoreRequested.emit(self.key))
         QTimer.singleShot(0, self._fit_height)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().changeEvent(event)
+        if (event.type() in (QEvent.Type.StyleChange, QEvent.Type.PaletteChange)
+                and hasattr(self, "heading") and not self._theme_refreshing):
+            self._theme_refreshing = True
+            try:
+                self._refresh_theme_colors()
+            finally:
+                self._theme_refreshing = False
+
+    def _refresh_theme_colors(self) -> None:
+        _, _, heading_markup = _candidate_heading(self.candidate)
+        self.heading.setText(heading_markup)
+        for preview, label in zip(self.previews, self.example_labels):
+            label.setText(_preview_markup(preview))
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().paintEvent(event)

@@ -1,6 +1,7 @@
 """#478：项目页风格指南上方的「已确认的规则」与「候选」两组。"""
 from __future__ import annotations
 
+import html
 import os
 import threading
 import time
@@ -97,6 +98,12 @@ def _panel(app, env, *, updated_at=None):
 
 def _project(env):
     return env["core"].load_project(env["pid"])
+
+
+def _assert_old_new_markup(markup, old_word, new_word, secondary, primary):
+    assert f"color: {secondary}; text-decoration: line-through;" in markup
+    assert f"<s>{html.escape(old_word)}</s>" in markup
+    assert f"<b><span style=\"color: {primary};\">{html.escape(new_word)}</span></b>" in markup
 
 
 def _seed_rule(env, job_id, text="称呼读者用「你」。"):
@@ -326,6 +333,20 @@ def test_long_rule_long_book_and_rtl_candidate_are_accessible(env, app):
     assert card.edit.accessibleName() == "规则措辞"
     assert card.confirm_button.accessibleName() == "确认"
     assert card.ignore_button.accessibleName() == "忽略"
+    from folith.qt import style
+
+    light_secondary = style.html_color("text-secondary", over="bg-page")
+    light_primary = style.html_color("text-primary", over="bg-page")
+    _assert_old_new_markup(card.heading.text(), ",", "،", light_secondary,
+                           light_primary)
+    assert card.example_labels
+    first_example = card.example_labels[0]
+    _assert_old_new_markup(first_example.text(), ",", "،", light_secondary,
+                           light_primary)
+    assert first_example.accessibleName() == first_example.toolTip()
+    assert "改前：" in first_example.toolTip()
+    assert "改后：" in first_example.toolTip()
+    assert "," in first_example.toolTip() and "،" in first_example.toolTip()
     for button in (row.source_button, row.delete_button, card.confirm_button,
                    card.ignore_button):
         assert button.focusPolicy() == button.focusPolicy().StrongFocus
@@ -392,3 +413,49 @@ def test_long_rule_input_wraps_and_stays_bounded(app):
     assert edit.height() <= edit.MAX_HEIGHT
     edit.close()
     app.processEvents()
+
+
+def test_old_word_uses_secondary_color_and_strikethrough_follows_theme(env, app):
+    core = env["core"]
+    _add_job(core, env["pid"], "theme-book", "主题.docx", _pairs("您", "你"))
+    panel = _panel(app, env)
+    assert _wait(app, lambda: panel._candidates_loaded and panel.candidate_cards)
+    card = next(iter(panel.candidate_cards.values()))
+    example = card.example_labels[0]
+    from folith.qt import style
+
+    try:
+        style.apply_theme(app, "light")
+        app.processEvents()
+        light_secondary = style.html_color("text-secondary", over="bg-page")
+        light_primary = style.html_color("text-primary", over="bg-page")
+        assert light_secondary != light_primary
+        _assert_old_new_markup(card.heading.text(), "您", "你",
+                               light_secondary, light_primary)
+        _assert_old_new_markup(example.text(), "您", "你",
+                               light_secondary, light_primary)
+        assert card.heading.accessibleName() == card.heading.toolTip()
+        assert "改前：" in card.heading.toolTip() and "改后：" in card.heading.toolTip()
+        assert "您" in card.heading.toolTip() and "你" in card.heading.toolTip()
+        assert example.accessibleName() == example.toolTip()
+        assert "改前：" in example.toolTip() and "改后：" in example.toolTip()
+        assert "请问您来了吗？" in example.toolTip()
+        assert "请问你来了吗？" in example.toolTip()
+
+        style.apply_theme(app, "dark")
+        app.processEvents()
+        dark_secondary = style.html_color("text-secondary", over="bg-page")
+        dark_primary = style.html_color("text-primary", over="bg-page")
+        assert dark_secondary != light_secondary
+        assert dark_primary != light_primary
+        _assert_old_new_markup(card.heading.text(), "您", "你",
+                               dark_secondary, dark_primary)
+        _assert_old_new_markup(example.text(), "您", "你",
+                               dark_secondary, dark_primary)
+        assert light_secondary not in card.heading.text()
+        assert light_primary not in card.heading.text()
+        assert light_secondary not in example.text()
+        assert light_primary not in example.text()
+    finally:
+        style.apply_theme(app, "light")
+        app.processEvents()
