@@ -342,3 +342,294 @@ def test_50k_rows_csv_and_xlsx_full_cycle_under_30s_with_peak_memory():
         f"\n[document benchmark] 50k CSV={csv_elapsed:.3f}s (RSS={rss_after_csv:.1f} MiB), "
         f"50k XLSX={xlsx_elapsed:.3f}s (RSS={rss_after_xlsx:.1f} MiB)"
     )
+
+
+def test_overwrite_unit_ids_csv_and_xlsx_and_rejections():
+    # 1. CSV: selectively overwrite one edited existing translation while preserving another
+    csv_raw = (
+        "ID,Source,Target\n"
+        "k1,Hello,旧译一\n"
+        "k2,World,旧译二\n"
+        "k3,New item,\n"
+        "k4,12345,\n"
+    ).encode("utf-8")
+    doc_csv = document.open_document("edit.csv", csv_raw)
+    out_csv, rep_csv = document.write_document(
+        csv_raw,
+        doc_csv["mapping"],
+        {"r1": "译者改后的译文一", "r2": "未授权覆盖", "r3": "新增译文"},
+        filename="edit.csv",
+        overwrite_unit_ids={"r1"},
+    )
+    assert rep_csv["written_count"] == 2
+    assert rep_csv["skipped_count"] == 1
+    assert rep_csv["skipped"] == [{"unit_id": "r2", "reason": "existing_translation_preserved"}]
+    re_csv = {u.unit_id: u for u in document.open_document("edit.csv", out_csv, doc_csv["mapping"])["units"]}
+    assert re_csv["r1"].target == "译者改后的译文一"
+    assert re_csv["r2"].target == "旧译二"
+    assert re_csv["r3"].target == "新增译文"
+
+    # Unknown or locked unit_id in overwrite_unit_ids -> EditConflictError, nothing written
+    with pytest.raises(EditConflictError):
+        document.write_document(
+            csv_raw, doc_csv["mapping"], {"r1": "x"}, filename="edit.csv", overwrite_unit_ids={"r999"}
+        )
+    with pytest.raises(EditConflictError):
+        document.write_document(
+            csv_raw, doc_csv["mapping"], {"r1": "x"}, filename="edit.csv", overwrite_unit_ids={"r4"}
+        )
+    with pytest.raises(EditConflictError):
+        document.write_document(
+            csv_raw, doc_csv["mapping"], {"r1": "x"}, filename="edit.csv", overwrite_unit_ids="r1"
+        )
+
+    # 2. XLSX: selectively overwrite one edited existing translation while preserving another
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "UI"
+    ws.append(["ID", "Source", "Target"])
+    ws.append(["u1", "Play", "旧游玩"])
+    ws.append(["u2", "Quit", "旧退出"])
+    ws.append(["u3", "99999", ""])
+    xlsx_raw = _save_wb(wb)
+    doc_x = document.open_document("ui.xlsx", xlsx_raw)
+    out_x, rep_x = document.write_document(
+        xlsx_raw,
+        doc_x["mapping"],
+        {"UI!B2": "新开始", "UI!B3": "不应覆盖"},
+        filename="ui.xlsx",
+        overwrite_unit_ids=["UI!B2"],
+    )
+    assert rep_x["written_count"] == 1
+    assert rep_x["skipped"] == [{"unit_id": "UI!B3", "reason": "existing_translation_preserved"}]
+    re_x = {u.unit_id: u for u in document.open_document("ui.xlsx", out_x, doc_x["mapping"])["units"]}
+    assert re_x["UI!B2"].target == "新开始"
+    assert re_x["UI!B3"].target == "旧退出"
+
+    with pytest.raises(EditConflictError):
+        document.write_document(
+            xlsx_raw, doc_x["mapping"], {"UI!B2": "x"}, filename="ui.xlsx", overwrite_unit_ids=["UI!B4"]
+        )
+    with pytest.raises(EditConflictError):
+        document.write_document(
+            xlsx_raw, doc_x["mapping"], {"UI!B2": "x"}, filename="ui.xlsx", overwrite_unit_ids=["UI!Z99"]
+        )
+
+
+def test_xlsx_skip_sheet_and_all_skipped_rejection():
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Strings"
+    ws1.append(["ID", "Source", "Target"])
+    ws1.append(["s1", "Hello", ""])
+
+    ws2 = wb.create_sheet("Notes")
+    ws2.append(["AmbiguousCol1", "AmbiguousCol2"])
+    ws2.append(["Internal note", "Do not translate"])
+
+    xlsx_raw = _save_wb(wb)
+
+    # Auto-suggest must NEVER auto-skip a sheet
+    auto_doc = document.open_document("multi.xlsx", xlsx_raw)
+    assert auto_doc["needs_mapping"] is True
+
+    # Explicit skip on Notes (no columns required)
+    mapping_skip = {
+        "format": "xlsx",
+        "sheets": {
+            "Strings": {"has_header": True, "columns": {0: "id", 1: "source", 2: "target"}},
+            "Notes": {"skip": True},
+        },
+    }
+    opened = document.open_document("multi.xlsx", xlsx_raw, mapping_skip)
+    assert opened["status"] == "ready"
+    assert [u.unit_id for u in opened["units"]] == ["Strings!B2"]
+    assert opened["skipped_sheets"] == ["Notes"]
+    assert opened["mapping"]["sheets"]["Notes"] == {"skip": True}
+
+    out_bytes, rep = document.write_document(
+        xlsx_raw,
+        opened["mapping"],
+        {"Strings!B2": "你好"},
+        filename="multi.xlsx",
+    )
+    assert rep["written_count"] == 1
+    assert rep["skipped_sheets"] == ["Notes"]
+
+    # Skipped sheet XML must be byte-for-byte identical in the ZIP archive
+    with zipfile.ZipFile(io.BytesIO(xlsx_raw), "r") as zin, zipfile.ZipFile(io.BytesIO(out_bytes), "r") as zout:
+        assert zin.read("xl/worksheets/sheet2.xml") == zout.read("xl/worksheets/sheet2.xml")
+
+    # Skipping ALL worksheets must raise EditConflictError
+    all_skip = {
+        "format": "xlsx",
+        "sheets": {
+            "Strings": {"skip": True},
+            "Notes": {"skip": True},
+        },
+    }
+    with pytest.raises(EditConflictError):
+        document.open_document("multi.xlsx", xlsx_raw, all_skip)
+    with pytest.raises(EditConflictError):
+        document.write_document(xlsx_raw, all_skip, {}, filename="multi.xlsx")
+
+    # Non-bool skip must raise EditConflictError
+    bad_skip = {
+        "format": "xlsx",
+        "sheets": {
+            "Strings": {"has_header": True, "columns": {0: "id", 1: "source", 2: "target"}},
+            "Notes": {"skip": "yes"},
+        },
+    }
+    with pytest.raises(EditConflictError):
+        document.open_document("multi.xlsx", xlsx_raw, bad_skip)
+
+
+def test_seven_formats_whitespace_and_multiline_newline_preservation():
+    # 1. CSV: leading/trailing spaces + CRLF cell + LF cell + translator-supplied outer spaces not doubled
+    csv_raw = (
+        b"Source,Target\r\n"
+        b"\"  Line1\r\nLine2  \",\r\n"
+        b"\"  Alpha\nBeta  \",\r\n"
+        b"\"  KeepMe  \",\r\n"
+    )
+    csv_doc = document.open_document("ws.csv", csv_raw)
+    csv_out, _ = document.write_document(
+        csv_raw,
+        csv_doc["mapping"],
+        {
+            "r1": "第一行\n第二行",          # stripped outer spaces, LF -> restores "  " and CRLF
+            "r2": "甲\r\n乙",                # stripped outer spaces, CRLF -> restores "  " and LF
+            "r3": " 已有前后空格 ",            # already has outer spaces -> must NOT double
+        },
+        filename="ws.csv",
+    )
+    re_csv = {u.unit_id: u for u in document.open_document("ws.csv", csv_out, csv_doc["mapping"])["units"]}
+    assert re_csv["r1"].target == "  第一行\r\n第二行  "
+    assert re_csv["r2"].target == "  甲\n乙  "
+    assert re_csv["r3"].target == " 已有前后空格 "
+
+    # 2. TSV: leading/trailing spaces + CRLF & LF cells
+    tsv_raw = (
+        b"Source\tTarget\r\n"
+        b"\"  RowA\r\nRowB  \"\t\r\n"
+        b"\"  RowC\nRowD  \"\t\r\n"
+    )
+    tsv_doc = document.open_document("ws.tsv", tsv_raw)
+    tsv_out, _ = document.write_document(
+        tsv_raw,
+        tsv_doc["mapping"],
+        {"r1": "行甲\n行乙", "r2": "  行丙\r\n行丁  "},
+        filename="ws.tsv",
+    )
+    re_tsv = {u.unit_id: u for u in document.open_document("ws.tsv", tsv_out, tsv_doc["mapping"])["units"]}
+    assert re_tsv["r1"].target == "  行甲\r\n行乙  "
+    assert re_tsv["r2"].target == "  行丙\n行丁  "
+
+    # 3. JSON: leading/trailing spaces + CRLF & LF strings
+    json_raw = (
+        b'{\n'
+        b'  "crlf": "  Hello\\r\\nWorld  ",\n'
+        b'  "lf": "  Foo\\nBar  ",\n'
+        b'  "keep": "  Pad  "\n'
+        b'}\n'
+    )
+    json_doc = document.open_document("ws.json", json_raw)
+    json_out, _ = document.write_document(
+        json_raw,
+        json_doc["mapping"],
+        {"$/crlf": "你好\n世界", "$/lf": "甲\r\n乙", "$/keep": " 不重加 "},
+        filename="ws.json",
+    )
+    re_json = {u.unit_id: u for u in document.open_document("ws.json", json_out)["units"]}
+    assert re_json["$/crlf"].source == "  你好\r\n世界  "
+    assert re_json["$/lf"].source == "  甲\n乙  "
+    assert re_json["$/keep"].source == " 不重加 "
+
+    # 4. YAML: leading/trailing spaces + CRLF quoted + LF block scalar
+    yaml_raw = (
+        b'crlf: "  Hello\\r\\nWorld  "\n'
+        b'lf: |\n'
+        b'  Line one\n'
+        b'  Line two\n'
+        b'keep: "  Pad  "\n'
+    )
+    yaml_doc = document.open_document("ws.yaml", yaml_raw)
+    yaml_out, _ = document.write_document(
+        yaml_raw,
+        yaml_doc["mapping"],
+        {"crlf": "你好\n世界", "lf": "第一行\r\n第二行", "keep": " 保留 "},
+        filename="ws.yaml",
+    )
+    re_yaml = {u.unit_id: u for u in document.open_document("ws.yaml", yaml_out)["units"]}
+    assert re_yaml["crlf"].source == "  你好\r\n世界  "
+    assert re_yaml["lf"].source == "第一行\n第二行\n"
+    assert re_yaml["keep"].source == " 保留 "
+
+    # 5. PO: leading/trailing spaces & trailing newline + CRLF & LF
+    po_raw = (
+        b'msgid ""\n'
+        b'msgstr "Content-Type: text/plain; charset=UTF-8\\n"\n\n'
+        b'msgid "  First\\r\\nSecond  "\n'
+        b'msgstr ""\n\n'
+        b'msgid "  Third\\nFourth\\n"\n'
+        b'msgstr ""\n'
+    )
+    po_doc = document.open_document("ws.po", po_raw)
+    po_out, _ = document.write_document(
+        po_raw,
+        po_doc["mapping"],
+        {"po:0": "第一\n第二", "po:1": "第三\r\n第四"},
+        filename="ws.po",
+    )
+    re_po = {u.unit_id: u for u in document.open_document("ws.po", po_out)["units"]}
+    assert re_po["po:0"].target == "  第一\r\n第二  "
+    assert re_po["po:1"].target == "  第三\n第四\n"
+
+    # 6. RPY: leading/trailing spaces + CRLF & LF
+    rpy_raw = (
+        b'translate zh strings:\n'
+        b'    old "  Top\\r\\nBottom  "\n'
+        b'    new ""\n'
+        b'    old "  Left\\nRight  "\n'
+        b'    new ""\n'
+    )
+    rpy_doc = document.open_document("ws.rpy", rpy_raw)
+    rpy_out, _ = document.write_document(
+        rpy_raw,
+        rpy_doc["mapping"],
+        {"rpy:strings:zh:0": "上\n下", "rpy:strings:zh:1": " 左\r\n右 "},
+        filename="ws.rpy",
+    )
+    re_rpy = {u.unit_id: u for u in document.open_document("ws.rpy", rpy_out)["units"]}
+    assert re_rpy["rpy:strings:zh:0"].target == "  上\r\n下  "
+    assert re_rpy["rpy:strings:zh:1"].target == " 左\n右 "
+
+    # 7. XLSX: leading/trailing spaces + CRLF & LF cells (including openpyxl re-read)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "S1"
+    ws.append(["Source", "Target"])
+    ws.append(["  Cell1\r\nCell2  ", ""])
+    ws.append(["  Cell3\nCell4  ", ""])
+    ws.append(["  KeepPad  ", ""])
+    xlsx_raw = _save_wb(wb)
+    x_doc = document.open_document("ws.xlsx", xlsx_raw)
+    x_out, _ = document.write_document(
+        xlsx_raw,
+        x_doc["mapping"],
+        {
+            "S1!A2": "格一\n格二",
+            "S1!A3": "格三\r\n格四",
+            "S1!A4": " 自带空格 ",
+        },
+        filename="ws.xlsx",
+    )
+    re_x = {u.unit_id: u for u in document.open_document("ws.xlsx", x_out, x_doc["mapping"])["units"]}
+    assert re_x["S1!A2"].target == "  格一\r\n格二  "
+    assert re_x["S1!A3"].target == "  格三\n格四  "
+    assert re_x["S1!A4"].target == " 自带空格 "
+    wb2 = openpyxl.load_workbook(io.BytesIO(x_out))
+    assert wb2["S1"]["B2"].value == "  格一\r\n格二  "
+    assert wb2["S1"]["B3"].value == "  格三\n格四  "
+    assert wb2["S1"]["B4"].value == " 自带空格 "

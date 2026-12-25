@@ -27,7 +27,7 @@ import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from . import csv_tsv, json_kv, mapping as col_mapping, po_file, protect, rpy_file, xlsx, yaml_kv
 from .common import EditConflictError, Entry, ParseError, TabularError
@@ -103,6 +103,43 @@ def _parse_max_length(raw: Any) -> Optional[int]:
         return None
     val = int(m.group(1))
     return val if val >= 0 else None
+
+
+def _restore_whitespace_and_newlines(
+    source: str,
+    new_text: str,
+    existing_target: str = "",
+) -> str:
+    """Restore outer whitespace from *source* (unless already present) and match cell newlines."""
+    if not new_text:
+        return new_text
+
+    out = new_text
+    if source:
+        lead_len = len(source) - len(source.lstrip())
+        trail_len = len(source) - len(source.rstrip())
+        lead_ws = source[:lead_len]
+        trail_ws = source[len(source) - trail_len :] if trail_len else ""
+        if lead_ws and not out[0].isspace():
+            out = lead_ws + out
+        if trail_ws and not out[-1].isspace():
+            out = out + trail_ws
+
+    cell_nl: Optional[str] = None
+    if "\r\n" in existing_target:
+        cell_nl = "\r\n"
+    elif "\n" in existing_target:
+        cell_nl = "\n"
+    elif "\r\n" in source:
+        cell_nl = "\r\n"
+    elif "\n" in source:
+        cell_nl = "\n"
+
+    if cell_nl is not None:
+        out = out.replace("\r\n", "\n")
+        if cell_nl == "\r\n":
+            out = out.replace("\n", "\r\n")
+    return out
 
 
 def _normalize_column_roles(col_spec: Any) -> Dict[int, str]:
@@ -349,11 +386,13 @@ def _open_xlsx(
             "bilingual": False,
             "source_sha256": sha256,
             "mapping": {"format": "xlsx", "sheets": {}, "source_sha256": sha256},
+            "skipped_sheets": [],
             "units": [],
         }
 
     # Resolve per-sheet mappings
     per_sheet_cfg: Dict[str, Tuple[bool, Dict[int, str]]] = {}
+    skipped_sheets: List[str] = []
     if doc_mapping is None:
         suggestions_by_sheet: Dict[str, Any] = {}
         needs_map = False
@@ -391,11 +430,12 @@ def _open_xlsx(
                     "format": "xlsx",
                     "sheets": suggestions_by_sheet,
                 },
+                "skipped_sheets": [],
                 "units": [],
             }
     else:
         sheets_cfg = doc_mapping.get("sheets")
-        if sheets_cfg is None and "columns" in doc_mapping:
+        if sheets_cfg is None and ("columns" in doc_mapping or "skip" in doc_mapping):
             if len(sheet_order) != 1:
                 raise EditConflictError("Multi-sheet XLSX requires per-sheet mapping under 'sheets'.")
             sheets_cfg = {sheet_order[0]: doc_mapping}
@@ -407,13 +447,30 @@ def _open_xlsx(
         for s_name in sheet_order:
             if s_name not in sheets_cfg:
                 raise EditConflictError(f"Missing column mapping for worksheet: {s_name!r}")
-            per_sheet_cfg[s_name] = _extract_sheet_mapping(sheets_cfg[s_name], label=s_name)
+            sheet_cfg = sheets_cfg[s_name]
+            if not isinstance(sheet_cfg, Mapping):
+                raise EditConflictError(f"Mapping for {s_name!r} must be a dict.")
+            skip_flag = sheet_cfg.get("skip", False)
+            if not isinstance(skip_flag, bool):
+                raise EditConflictError(f"'skip' for {s_name!r} must be bool.")
+            if skip_flag:
+                skipped_sheets.append(s_name)
+            else:
+                per_sheet_cfg[s_name] = _extract_sheet_mapping(sheet_cfg, label=s_name)
+        if len(skipped_sheets) == len(sheet_order):
+            raise EditConflictError(
+                "Cannot skip all worksheets; at least one worksheet must remain active."
+            )
 
     units: List[DocumentUnit] = []
     any_bilingual = False
     resolved_sheets: Dict[str, Any] = {}
+    skipped_set: Set[str] = set(skipped_sheets)
 
     for s_name in sheet_order:
+        if s_name in skipped_set:
+            resolved_sheets[s_name] = {"skip": True}
+            continue
         has_header, col_roles = per_sheet_cfg[s_name]
         resolved_sheets[s_name] = {"has_header": has_header, "columns": dict(col_roles)}
         by_role = _roles_by_kind(col_roles)
@@ -522,6 +579,7 @@ def _open_xlsx(
         "bilingual": any_bilingual,
         "source_sha256": sha256,
         "mapping": {"format": "xlsx", "sheets": resolved_sheets, "source_sha256": sha256},
+        "skipped_sheets": skipped_sheets,
         "units": units,
     }
 
@@ -635,6 +693,7 @@ def write_document(
     *,
     filename: str = "",
     retranslate_existing: bool = False,
+    overwrite_unit_ids: Optional[Iterable[str]] = None,
     allow_broken_placeholders: bool = False,
     expected_sha256: Optional[str] = None,
 ) -> Tuple[bytes, Dict[str, Any]]:
@@ -643,7 +702,7 @@ def write_document(
     Raises :class:`EditConflictError` (writing nothing) when:
     - The file content digest does not match ``expected_sha256`` / ``mapping["source_sha256"]``.
     - The mapping is invalid or incomplete.
-    - Any translation targets an unknown or locked unit.
+    - Any translation or ``overwrite_unit_ids`` entry targets an unknown or locked unit.
     """
     if not isinstance(data, (bytes, bytearray)):
         raise ParseError("Document input must be bytes.")
@@ -687,6 +746,23 @@ def write_document(
     unit_by_id: Dict[str, DocumentUnit] = {u.unit_id: u for u in units}
     is_bilingual = bool(opened["bilingual"])
 
+    # Validate overwrite_unit_ids up front before writing anything
+    overwrite_set: Set[str] = set()
+    if overwrite_unit_ids is not None:
+        if isinstance(overwrite_unit_ids, (str, bytes)) or not isinstance(
+            overwrite_unit_ids, Iterable
+        ):
+            raise EditConflictError("overwrite_unit_ids must be an iterable of unit_id strings.")
+        for uid in overwrite_unit_ids:
+            if not isinstance(uid, str) or uid not in unit_by_id:
+                raise EditConflictError(f"Unknown unit_id in overwrite_unit_ids: {uid!r}")
+            unit = unit_by_id[uid]
+            if unit.locked:
+                raise EditConflictError(
+                    f"Cannot overwrite locked unit {uid!r} (reason: {unit.lock_reason})."
+                )
+            overwrite_set.add(uid)
+
     # Validate every requested translation target up front before writing anything
     if not isinstance(translations, Mapping):
         raise EditConflictError("translations must be a mapping of {unit_id: text}.")
@@ -711,13 +787,18 @@ def write_document(
         unit = unit_by_id[uid]
         unit_bilingual = bool(unit.meta.get("bilingual", is_bilingual))
 
-        # Preserve existing translation unless retranslate_existing=True
-        if unit_bilingual and unit.target.strip() and not retranslate_existing:
+        # Preserve existing translation unless retranslate_existing=True or explicitly authorized
+        allow_overwrite = retranslate_existing or (uid in overwrite_set)
+        if unit_bilingual and unit.target.strip() and not allow_overwrite:
             skipped.append({"unit_id": uid, "reason": "existing_translation_preserved"})
             continue
 
+        final_text = _restore_whitespace_and_newlines(
+            unit.source, new_text, unit.target if unit_bilingual else ""
+        )
+
         # Placeholder & tag protection check
-        cmp_res = protect.compare(unit.source, new_text, fmt)
+        cmp_res = protect.compare(unit.source, final_text, fmt)
         if not cmp_res["ok"]:
             placeholder_issues.append({
                 "unit_id": uid,
@@ -732,7 +813,7 @@ def write_document(
         # Length check (report-only, never modifies translation)
         if unit.max_length is not None:
             len_res = col_mapping.length_issues(
-                [{"entry_id": uid, "target": new_text}],
+                [{"entry_id": uid, "target": final_text}],
                 {uid: unit.max_length},
                 fmt=fmt,
             )
@@ -741,7 +822,7 @@ def write_document(
                 issue["unit_id"] = uid
                 length_issues_list.append(issue)
 
-        accepted[uid] = new_text
+        accepted[uid] = final_text
 
     if not accepted:
         out_bytes = raw
@@ -782,6 +863,7 @@ def write_document(
         "written_count": len(accepted),
         "skipped_count": len(skipped),
         "skipped": skipped,
+        "skipped_sheets": list(opened.get("skipped_sheets") or []),
         "placeholder_issues": placeholder_issues,
         "length_issues": length_issues_list,
         "formula_risks": formula_risks,
