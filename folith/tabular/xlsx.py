@@ -57,20 +57,21 @@ _TAG_TEXT = f"{{{_MAIN_NS}}}text"
 _ATTR_R_ID = f"{{{_REL_NS}}}id"
 
 _DTD_DECL_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_XML_ILLEGAL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _CELL_REF_RE = re.compile(r"^([A-Za-z]+)([0-9]+)$")
 _SHEET_DATA_SPAN_RE = re.compile(
     r"<(?P<pfx>[A-Za-z_][\w.-]*:)?sheetData\b[^>]*>(?P<inner>.*?)</(?P=pfx)?sheetData>",
     re.DOTALL,
 )
 _ROW_OPEN_OR_CELL_RE = re.compile(
-    r"<(?P<rpfx>[A-Za-z_][\w.-]*:)?row\b(?P<rattrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*)/?\s*>"
-    r"|<(?P<cpfx>[A-Za-z_][\w.-]*:)?c\b(?P<cattrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*)(?:/\s*>|>(?P<cbody>.*?)</(?P=cpfx)?c>)",
+    r"<(?P<rpfx>[A-Za-z_][\w.-]*:)?row\b(?P<rattrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*)/?\s*>"
+    r"|<(?P<cpfx>[A-Za-z_][\w.-]*:)?c\b(?P<cattrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*)(?:/\s*>|>(?P<cbody>.*?)</(?P=cpfx)?c>)",
     re.DOTALL,
 )
 _ATTR_R_RE = re.compile(r"""\br\s*=\s*(?:"([^"]+)"|'([^']+)')""")
-_SST_OPEN_RE = re.compile(r"<(?P<pfx>[A-Za-z_][\w.-]*:)?sst\b(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>", re.DOTALL)
+_SST_OPEN_RE = re.compile(r"<(?P<pfx>[A-Za-z_][\w.-]*:)?sst\b(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*)>", re.DOTALL)
 _SST_CLOSE_RE = re.compile(r"</(?:[A-Za-z_][\w.-]*:)?sst\s*>")
-_SST_SELF_CLOSE_RE = re.compile(r"<(?P<pfx>[A-Za-z_][\w.-]*:)?sst\b(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*)/\s*>", re.DOTALL)
+_SST_SELF_CLOSE_RE = re.compile(r"<(?P<pfx>[A-Za-z_][\w.-]*:)?sst\b(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*)/\s*>", re.DOTALL)
 _COUNT_ATTR_RE = re.compile(r"""(\bcount\s*=\s*)(?:"(\d+)"|'(\d+)')""")
 _UNIQUE_COUNT_ATTR_RE = re.compile(r"""(\buniqueCount\s*=\s*)(?:"(\d+)"|'(\d+)')""")
 _V_ELEM_RE = re.compile(
@@ -798,6 +799,12 @@ def _clone_zip_info(src: zipfile.ZipInfo) -> zipfile.ZipInfo:
 def write(data: bytes, edits: EditSpec) -> bytes:
     """Apply cell edits surgically to an XLSX archive without saving through openpyxl."""
     normalized = normalize_edits(edits)
+    for eid, new_val in normalized:
+        m_bad = _XML_ILLEGAL_CHAR_RE.search(new_val)
+        if m_bad is not None:
+            raise EditConflictError(
+                f"Replacement for {eid!r} contains illegal XML 1.0 control character U+{ord(m_bad.group(0)):04X}."
+            )
 
     with _BudgetedZip(data) as bz:
         _wb_path, sheets, sst_path = _load_workbook_structure(bz)

@@ -121,16 +121,23 @@ def _build_random_workbook(rng: random.Random, idx: int) -> bytes:
     if rng.random() < 0.5:
         ws1.merge_cells("D1:E2")
         ws1["D1"] = f"Merged {idx}"
+    # Add styled empty cells (before/between/at row start) so openpyxl emits self-closing <c .../>
+    ws1.cell(row=1, column=4).fill = PatternFill(start_color="FFEFEFEF", end_color="FFEFEFEF", fill_type="solid")
+    ws1.cell(row=rows + 1, column=1).fill = PatternFill(start_color="FFDDEEFF", end_color="FFDDEEFF", fill_type="solid")
+    ws1.cell(row=rows + 1, column=2).fill = PatternFill(start_color="FFDDEEFF", end_color="FFDDEEFF", fill_type="solid")
+    ws1.cell(row=rows + 1, column=3, value=f"After empty styled {idx}")
 
     # Second sheet (possibly hidden / veryHidden)
     ws2 = wb.create_sheet(title=f"Extra_{idx}")
-    ws2["A1"] = f"Sheet2 cell {idx}"
-    ws2["B1"] = 42.5
+    ws2["A1"].fill = PatternFill(start_color="FFEEFFEE", end_color="FFEEFFEE", fill_type="solid")
+    ws2["B1"] = f"Sheet2 cell {idx}"
+    ws2["C1"] = 42.5
     state = rng.choice(["visible", "hidden", "veryHidden"])
     ws2.sheet_state = state
 
     raw = _save_wb(wb)
-    if rng.random() < 0.5:
+    # Deterministic >= 50% true sharedStrings.xml samples
+    if idx % 2 == 0:
         raw = _convert_sheet1_inlines_to_shared_strings(raw)
     return raw
 
@@ -469,6 +476,8 @@ def test_50k_rows_by_3_cols_read_and_write_under_15s():
     wb = openpyxl.Workbook()
     ws = wb.active
     ws["A1"] = "seed"
+    ws["A2"].fill = PatternFill(start_color="FFEFEFEF", end_color="FFEFEFEF", fill_type="solid")
+    ws["A3"].fill = PatternFill(start_color="FFDDEEFF", end_color="FFDDEEFF", fill_type="solid")
     base_raw = _save_wb(wb)
 
     row_xml_parts = [
@@ -516,3 +525,101 @@ def test_50k_rows_by_3_cols_read_and_write_under_15s():
     assert after[24999 * 3 + 1].source == "译文中间行"
     assert after[49999 * 3 + 1].source == "译文最后一行"
     print(f"\n[xlsx benchmark] 50,000x3 XLSX read={read_sec:.3f}s, write={write_sec:.3f}s")
+
+
+def test_styled_empty_self_closing_cells_do_not_block_editing_following_cells():
+    """Director review: self-closing <c .../> cells (styled blanks) must not swallow following cells."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = "seed"
+    ws["A2"].fill = PatternFill(start_color="FFEFEFEF", end_color="FFEFEFEF", fill_type="solid")
+    ws["A3"].fill = PatternFill(start_color="FFDDEEFF", end_color="FFDDEEFF", fill_type="solid")
+    base_raw = _save_wb(wb)
+
+    # Test both sharedStrings (t="s") and inlineStr (t="inlineStr"), with:
+    # - self-closing empty cells at row start, before, between, consecutive multiple
+    # - both "/> and " /> forms
+    # - attribute values containing '/' and '>'
+    inline_sheet = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "<sheetData>"
+        '<row r="1">'
+        '<c r="A1" s="0"/>'
+        '<c r="B1" t="inlineStr"><is><t>First</t></is></c>'
+        '<c r="C1" s="1" />'
+        '<c r="D1" s="2"/>'
+        '<c r="E1" t="inlineStr"><is><t>Middle</t></is></c>'
+        '<c r="F1" vm="1" cm="0" />'
+        '<c r="G1" t="inlineStr"><is><t>Last</t></is></c>'
+        "</row>"
+        '<row r="2">'
+        '<c r="A2" s="0"/><c r="B2" s="1" />'
+        '<c r="C2" t="inlineStr"><is><t>AfterTwo</t></is></c>'
+        "</row>"
+        "</sheetData></worksheet>"
+    ).encode("utf-8")
+
+    # Also test attribute values containing '/' and '>' directly on _patch_sheet_xml
+    attr_edge_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "<sheetData>"
+        '<row r="1">'
+        '<c r="A1" custom="a/b>c"/>'
+        '<c r="B1" custom="x/y>z" t="inlineStr"><is><t>Keep</t></is></c>'
+        "</row></sheetData></worksheet>"
+    ).encode("utf-8")
+    patched_edge = xlsx._patch_sheet_xml(attr_edge_xml, {"B1": ("inlineStr", "Changed", "")})
+    assert b'<c r="A1" custom="a/b>c"/>' in patched_edge
+    assert b'<c r="B1" custom="x/y>z" t="inlineStr"><is><t>Changed</t></is></c>' in patched_edge
+
+    def _replace_sheet1(raw_bytes: bytes, sheet_bytes: bytes) -> bytes:
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zin, zipfile.ZipFile(out, "w") as zout:
+            for item in zin.infolist():
+                blob = sheet_bytes if item.filename == "xl/worksheets/sheet1.xml" else zin.read(item.filename)
+                zout.writestr(item, blob)
+        return out.getvalue()
+
+    inline_xlsx = _replace_sheet1(base_raw, inline_sheet)
+    shared_xlsx = _convert_sheet1_inlines_to_shared_strings(inline_xlsx)
+
+    for variant, raw in (("inline", inline_xlsx), ("shared", shared_xlsx)):
+        entries = xlsx.read(raw)
+        assert [e.entry_id for e in entries] == [
+            "Sheet!B1", "Sheet!E1", "Sheet!G1", "Sheet!C2"
+        ], variant
+        edited = xlsx.write(raw, {
+            "Sheet!B1": "一",
+            "Sheet!E1": "二",
+            "Sheet!G1": "三",
+            "Sheet!C2": "四",
+        })
+        reopened = openpyxl.load_workbook(io.BytesIO(edited))
+        s = reopened["Sheet"]
+        assert s["A1"].value is None
+        assert s["B1"].value == "一"
+        assert s["C1"].value is None and s["D1"].value is None
+        assert s["E1"].value == "二"
+        assert s["F1"].value is None
+        assert s["G1"].value == "三"
+        assert s["A2"].value is None and s["B2"].value is None
+        assert s["C2"].value == "四"
+
+
+def test_illegal_xml_control_characters_in_edit_raise_before_writing():
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = "Hello"
+    raw_inline = _save_wb(wb)
+    raw_shared = _convert_sheet1_inlines_to_shared_strings(raw_inline)
+
+    for raw in (raw_inline, raw_shared):
+        for bad in ("bad\x00char", "bad\x01char", "bad\x0bchar", "bad\x0cchar", "bad\x1fchar", "bad\ufffechar"):
+            with pytest.raises(EditConflictError):
+                xlsx.write(raw, {"Sheet!A1": bad})
+        # Legal XML whitespace (\t, \n, \r) still succeeds and reopens cleanly
+        ok = xlsx.write(raw, {"Sheet!A1": "ok\tline1\nline2\r\nline3"})
+        reopened = openpyxl.load_workbook(io.BytesIO(ok))
+        assert reopened.active["A1"].value == "ok\tline1\nline2\r\nline3"
