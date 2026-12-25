@@ -304,6 +304,136 @@ def test_docx_translated_line_breaks_aligned_mismatched_and_legacy_compat():
     assert Document(io.BytesIO(legacy_out.getvalue())) is not None
 
 
+def test_docx_partial_leading_bold_and_italic_do_not_bleed_into_whole_paragraph():
+    """Director review #1: partial leading bold/italic must not turn whole translated paragraph bold/italic."""
+    doc = Document()
+    p0 = doc.add_paragraph()
+    r0a = p0.add_run("Note:")
+    r0a.bold = True
+    r0a.font.name = "Courier New"
+    r0b = p0.add_run(" the server must be restarted.")
+    r0b.font.name = "Courier New"
+
+    p1 = doc.add_paragraph()
+    r1a = p1.add_run("Hamlet")
+    r1a.italic = True
+    p1.add_run(" is a tragedy.")
+
+    p2 = doc.add_paragraph()
+    r2a = p2.add_run("Entire line bold.")
+    r2a.bold = True
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    source = buf.getvalue()
+
+    for mode in ("paragraph", "sentence"):
+        raw, _w, rep = core.extract_document_paragraphs_with_report("styles.docx", source)
+        state = core.new_job_state("styles.docx")
+        state["extraction_report"] = rep
+        state["source_paras"] = raw
+        units, _ = core._apply_source_segmentation(state, raw, mode=mode)
+        targets = ["注意：必须重启服务器。", "《哈姆雷特》是一部悲剧。", "整行加粗。"]
+        assert len(units) == 3
+        state.update(
+            paras=units,
+            target_lang="简体中文",
+            p1_done=True,
+            p2_done=True,
+            pairs=[{"source": u, "target": t, "reviewed": True} for u, t in zip(units, targets)],
+        )
+        out_stream, _ = build_roundtrip_docx(state, source)
+        reopened = Document(io.BytesIO(out_stream.getvalue()))
+
+        assert reopened.paragraphs[0].text == "注意：必须重启服务器。"
+        assert all(not r.bold for r in reopened.paragraphs[0].runs if r.text)
+        assert any(r.font.name == "Courier New" for r in reopened.paragraphs[0].runs if r.text)
+
+        assert reopened.paragraphs[1].text == "《哈姆雷特》是一部悲剧。"
+        assert all(not r.italic for r in reopened.paragraphs[1].runs if r.text)
+
+        assert reopened.paragraphs[2].text == "整行加粗。"
+        assert all(r.bold for r in reopened.paragraphs[2].runs if r.text)
+
+
+def test_docx_double_br_blank_line_splits_on_import_and_restores_exact_breaks():
+    """Director review #2: 2+ consecutive <w:br/> split into separate paragraphs and restore exact break count."""
+    doc = Document()
+    doc.add_paragraph("First paragraph.\n\nSecond paragraph.")
+    doc.add_paragraph("Alpha block.\n\n\nBeta block.")
+    doc.add_paragraph("Single line one\nSingle line two")
+    buf = io.BytesIO()
+    doc.save(buf)
+    source = buf.getvalue()
+
+    raw, _w, rep = core.extract_document_paragraphs_with_report("double_br.docx", source)
+    assert raw == [
+        "First paragraph.",
+        "Second paragraph.",
+        "Alpha block.",
+        "Beta block.",
+        "Single line one\nSingle line two",
+    ]
+
+    for mode in ("paragraph", "sentence"):
+        state = core.new_job_state("double_br.docx")
+        state["extraction_report"] = rep
+        state["source_paras"] = raw
+        units, _ = core._apply_source_segmentation(state, raw, mode=mode)
+        mapping = {
+            "First paragraph.": "第一段。",
+            "Second paragraph.": "第二段。",
+            "Alpha block.": "甲块。",
+            "Beta block.": "乙块。",
+            "Single line one\nSingle line two": "单换行一\n单换行二",
+        }
+        state.update(
+            paras=units,
+            target_lang="简体中文",
+            p1_done=True,
+            p2_done=True,
+            pairs=[{"source": u, "target": mapping[u], "reviewed": True} for u in units],
+        )
+        out_stream, _ = build_roundtrip_docx(state, source)
+        reopened = Document(io.BytesIO(out_stream.getvalue()))
+        assert reopened.paragraphs[0].text == "第一段。\n\n第二段。"
+        assert reopened.paragraphs[1].text == "甲块。\n\n\n乙块。"
+        assert reopened.paragraphs[2].text == "单换行一\n单换行二"
+
+
+def test_docx_sentence_split_at_newline_restores_br_on_writeback():
+    """Director review #3: sentence boundary right at a newline puts back <w:br/> from segmentation separators."""
+    doc = Document()
+    doc.add_paragraph("Line one ends here.\nLine two ends here.")
+    buf = io.BytesIO()
+    doc.save(buf)
+    source = buf.getvalue()
+
+    raw, _w, rep = core.extract_document_paragraphs_with_report("sent_br.docx", source)
+    assert raw == ["Line one ends here.\nLine two ends here."]
+
+    state = core.new_job_state("sent_br.docx")
+    state["extraction_report"] = rep
+    state["source_paras"] = raw
+    units, seg = core._apply_source_segmentation(state, raw, mode="sentence")
+    assert units == ["Line one ends here.", "Line two ends here."]
+    assert seg["paragraph_ranges"][0]["separators"] == ["\n"]
+
+    state.update(
+        paras=units,
+        target_lang="简体中文",
+        p1_done=True,
+        p2_done=True,
+        pairs=[
+            {"source": units[0], "target": "第一行到此结束。", "reviewed": True},
+            {"source": units[1], "target": "第二行到此结束。", "reviewed": True},
+        ],
+    )
+    out_stream, _ = build_roundtrip_docx(state, source)
+    reopened = Document(io.BytesIO(out_stream.getvalue()))
+    assert reopened.paragraphs[0].text == "第一行到此结束。\n第二行到此结束。"
+
+
 # ---------------------------------------------------------------------------
 # 2. EPUB identity roundtrip (build_translation_epub)
 # ---------------------------------------------------------------------------
