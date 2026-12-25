@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import nullcontext
+from datetime import datetime, timezone
 
 import core
 from folith import concept_cards as cc
@@ -180,3 +182,159 @@ def adopt(job_id, key, *, target_lang=None, source_lang=None):
                 job_id, state, key,
                 target_lang=target_lang, source_lang=source_lang)
     raise ValueError("任务所属项目刚发生变化，请重新打开后再沿用。")
+
+
+_EDITABLE_FIELDS = (
+    "member_keys", "preferred_target", "keep_variants", "note",
+    "contextual_variants", "rejected_alternatives", "related_terms",
+    "scope_note", "evidence_anchors",
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _snapshot(value):
+    """把调用方手里的条目快照归一成与项目记录可比较的形式。"""
+    if not isinstance(value, Mapping):
+        return None
+    item = dict(value)
+    item.setdefault("status", "confirmed")
+    normalized = project_precedents.normalize_precedents([item])
+    return normalized[0] if normalized else None
+
+
+def _entry_key(value):
+    snapshot = _snapshot(value)
+    if snapshot is None:
+        raise ValueError("这条判断的内容不完整，请重新打开。")
+    return precedent_key(snapshot)
+
+
+def _looks_like_snapshot(value) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    if any(key in value for key in (
+            "source_job_id", "source_title", "status",
+            project_precedents.EDITED_FLAG, project_precedents.EDITED_AT)):
+        return True
+    return "member_keys" in value and not any(
+        key in value for key in _EDITABLE_FIELDS if key != "member_keys")
+
+
+def _edit_args(key, changes, extra, expected, fields):
+    snapshot = expected
+    if isinstance(key, Mapping):
+        if snapshot is None:
+            snapshot = key
+        key = _entry_key(key)
+    else:
+        key = str(key or "")
+    if extra:
+        rest = list(extra)
+        if changes is None:
+            changes = rest.pop(0)
+        elif isinstance(changes, Mapping) and snapshot is None \
+                and _looks_like_snapshot(changes) \
+                and isinstance(rest[0], Mapping):
+            snapshot, changes = changes, rest.pop(0)
+        elif isinstance(changes, Mapping) and snapshot is None \
+                and isinstance(rest[0], Mapping) \
+                and _looks_like_snapshot(rest[0]):
+            snapshot = rest.pop(0)
+    if changes is not None and snapshot is None \
+            and _looks_like_snapshot(changes):
+        snapshot, changes = changes, None
+    if changes is None:
+        change_map = dict(fields)
+    elif isinstance(changes, Mapping):
+        change_map = {**dict(changes), **fields}
+    else:
+        raise TypeError("changes 必须是字段字典")
+    return key, snapshot, change_map
+
+
+def _find_precedent(entries, key, expected):
+    matches = [entry for entry in entries if precedent_key(entry) == key]
+    if not matches:
+        raise ValueError("这条判断已经不在了，请重新打开。")
+    if expected is not None:
+        snapshot = _snapshot(expected)
+        if snapshot is None or snapshot not in matches:
+            raise ValueError("这条判断已经被别处改动或删除，请重新打开后再试。")
+        return matches[0] if len(matches) == 1 else next(
+            entry for entry in matches if entry == snapshot)
+    if len(matches) != 1:
+        raise ValueError("这条判断已经被别处改动或删除，请重新打开后再试。")
+    return matches[0]
+
+
+def _edited_entry(current, changes):
+    merged = dict(current)
+    for field in _EDITABLE_FIELDS:
+        if field in changes:
+            merged[field] = changes[field]
+    merged["status"] = "confirmed"
+    merged[project_precedents.EDITED_FLAG] = True
+    merged[project_precedents.EDITED_AT] = _now_iso()
+    normalized = project_precedents.normalize_precedents([merged])
+    if not normalized:
+        raise ValueError("这条判断的内容不完整，没有保存。")
+    return normalized[0]
+
+
+def edit_precedent(project_id, key, changes=None, *extra, expected=None,
+                   **fields):
+    """编辑项目里的一条翻译判断。
+
+    在 ``project_mutation_lock`` 内重新读取项目后写入；``expected``（或直接传
+    条目快照）与当前记录不一致、或条目已不存在时拒绝且不写。来源任务与书名
+    保留，并记下项目里改过的标记和时间。返回保存后的项目记录。
+    """
+    key, expected, change_map = _edit_args(
+        key, changes, extra, expected, fields)
+    with project_mutation_lock(project_id):
+        project = projects.require_project(project_id)
+        entries = project_precedents.normalize_precedents(
+            project.get(project_precedents.KEY))
+        current = _find_precedent(entries, key, expected)
+        index = entries.index(current)
+        entries[index] = _edited_entry(current, change_map)
+        project[project_precedents.KEY] = entries
+        return projects.save_project(project)
+
+
+def delete_precedent(project_id, key, *extra, expected=None):
+    """删除项目里的一条翻译判断，并留下最小删除记录。
+
+    在 ``project_mutation_lock`` 内重新读取项目后写入；``expected``（或直接传
+    条目快照）与当前记录不一致、或条目已不存在时拒绝且不写。返回保存后的项目
+    记录。
+    """
+    snapshot = expected
+    if isinstance(key, Mapping):
+        if snapshot is None:
+            snapshot = key
+        key = _entry_key(key)
+    else:
+        key = str(key or "")
+    if extra and snapshot is None:
+        snapshot = extra[0]
+    with project_mutation_lock(project_id):
+        project = projects.require_project(project_id)
+        entries = project_precedents.normalize_precedents(
+            project.get(project_precedents.KEY))
+        current = _find_precedent(entries, key, snapshot)
+        remaining = [entry for entry in entries if entry != current]
+        record = project_precedents.deletion_record(current, _now_iso())
+        deletions = project_precedents.normalize_deletions(
+            project.get(project_precedents.DELETIONS_KEY))
+        deletions = [
+            item for item in deletions
+            if not (item["source_job_id"] == record["source_job_id"]
+                    and item["member_keys"] == record["member_keys"])]
+        deletions.append(record)
+        project[project_precedents.KEY] = remaining
+        project[project_precedents.DELETIONS_KEY] = deletions
+        return projects.save_project(project)

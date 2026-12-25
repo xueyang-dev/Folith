@@ -446,7 +446,7 @@ def assign_jobs_to_project(job_ids, project_id_or_name, *,
             "tm_added": tm_added}
 
 
-def promote_job_to_project(job_id, *, actor="user", state=None):
+def promote_job_to_project(job_id, *, actor="user", state=None, report=None):
     """把任务中**已被人工确认**的知识提升进项目记忆（Memory gate）。
 
     只提升：locked 术语、confirmed 风格规则、human 决定与其授权记录。
@@ -454,6 +454,8 @@ def promote_job_to_project(job_id, *, actor="user", state=None):
 
     任务不属于任何项目时抛 `ValueError`：提升是把知识写进某个容器，静默落到
     默认项目会让用户在不知情的情况下污染另一个项目。
+    `report` 若传入，会写入判断的跳过/变更条数（``judgments_skipped`` /
+    ``judgments_changed``），供结果提示使用。
     """
     state = state if state is not None else _c.load_job_state(job_id)
     if state is None:
@@ -482,6 +484,7 @@ def promote_job_to_project(job_id, *, actor="user", state=None):
             source_job_id=job_id,
             source_job_name=str(state.get("filename") or ""),
             actor=actor,
+            report=report,
         )
         # `save_project` re-enters the lock and refuses to resurrect a project
         # that was deleted while this promotion was being prepared.

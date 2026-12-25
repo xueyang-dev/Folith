@@ -474,6 +474,9 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     # 键缺失与空列表含义不同（见 project_precedents），所以有才带上。
     if isinstance(raw.get(_precedents.KEY), list):
         project[_precedents.KEY] = _precedents.normalize_precedents(raw[_precedents.KEY])
+    if isinstance(raw.get(_precedents.DELETIONS_KEY), list):
+        project[_precedents.DELETIONS_KEY] = _precedents.normalize_deletions(
+            raw[_precedents.DELETIONS_KEY])
     if isinstance(raw.get(DISMISSED_STYLE_KEY), list):
         project[DISMISSED_STYLE_KEY] = [str(k) for k in raw[DISMISSED_STYLE_KEY] if k]
     return project
@@ -649,7 +652,8 @@ def merge_confirmed_knowledge(
 
     **不静默覆盖**：另一个任务给出的不同译名只登记为待审核冲突（见
     `plan_term_merge`）。显式的人工编辑走 `set_term`，不经过这里。
-    `report` 若传入，会被写入 {added, same, updated, conflicts} 的条数。
+    `report` 若传入，会被写入 {added, same, updated, conflicts} 的条数；
+    有概念判断时另写入 {judgments_changed, judgments_skipped} 的条数。
     """
     project = normalize_project(project)
     added = {"glossary": 0, "style_rules": 0, "human_decisions": 0}
@@ -708,15 +712,19 @@ def merge_confirmed_knowledge(
     project["human_decisions"] = decisions
 
     if concept_decisions and not is_system_project(project):
-        judgments, changed = _precedents.merge(
+        judgments, changed, skipped = _precedents.merge(
             project.get(_precedents.KEY), _precedents.from_decisions(
                 concept_decisions, job_id=str(source_job_id or ""),
                 title=str(source_job_name or ""),
                 source_lang=str(concept_languages[0] or ""),
-                target_lang=str(concept_languages[1] or "")))
+                target_lang=str(concept_languages[1] or "")),
+            deletions=project.get(_precedents.DELETIONS_KEY))
         if changed:  # 没有新判断时不建空列表：空列表表示用户清空过
             project[_precedents.KEY] = judgments
             added["judgments"] = changed
+        if report is not None:
+            report["judgments_skipped"] = skipped
+            report["judgments_changed"] = changed
 
     if any(added.values()):
         project["promotion_log"] = list(project["promotion_log"]) + [{
