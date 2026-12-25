@@ -8,8 +8,8 @@ _WINDOWS = os.name == "nt"
 
 # A reader can block ``os.replace`` even when it granted FILE_SHARE_DELETE:
 # MoveFileEx still refuses an open destination.  Readers opened through
-# ``shared_text_reader`` therefore pair with ``ReplaceFileW``, which is allowed
-# to swap an open file.  Antivirus and the search indexer can still hold a file
+# ``shared_text_reader`` therefore pair with a POSIX rename, which is allowed
+# to replace an open file.  Antivirus and the search indexer can still hold a file
 # without delete sharing for seconds, so keep the completed temp file and retry
 # only the replacement - never the surrounding operation (which can include
 # paid requests or state edits).
@@ -23,7 +23,6 @@ _RETRYABLE_WINERRORS = {5, 32, 33}
 _GENERIC_READ = 0x80000000
 _SHARE_ALL = 0x1 | 0x2 | 0x4
 _OPEN_EXISTING = 3
-_REPLACEFILE_IGNORE_MERGE_ERRORS = 0x2
 
 
 def _win_os_error(code: int) -> OSError:
@@ -34,24 +33,55 @@ def _win_os_error(code: int) -> OSError:
     return error
 
 
-def _replace_file_windows(source: Path, destination: Path) -> None:
-    import ctypes
+# CreateFileW / SetFileInformationByHandle constants for a POSIX rename.
+_DELETE_ACCESS = 0x00010000
+_OPEN_REPARSE_POINT = 0x00200000
+_FILE_RENAME_INFO_EX = 22
+# REPLACE_IF_EXISTS | POSIX_SEMANTICS (Windows 10 1607 and later)
+_POSIX_RENAME_FLAGS = 0x1 | 0x2
+# INVALID_FUNCTION, NOT_SUPPORTED, INVALID_PARAMETER, CALL_NOT_IMPLEMENTED:
+# the volume (FAT, some network shares) or Windows version has no POSIX rename.
+_RENAME_UNSUPPORTED = {1, 50, 87, 120}
 
+
+def _posix_rename_windows(source: Path, destination: Path) -> None:
+    """Replace *destination* in one step, even while readers hold it open.
+
+    ``ReplaceFileW`` moves the old file away before it moves the new one in; a
+    process ended in between leaves no file at all.  This rename has no such
+    moment.
+    """
+    import ctypes
+    import struct
+
+    import _winapi
+
+    name = os.path.abspath(destination).encode("utf-16-le")
+    # FILE_RENAME_INFO: DWORD flags, HANDLE root (aligned), DWORD length, name.
+    header = struct.pack("@IPI", _POSIX_RENAME_FLAGS, 0, len(name))
+    info = ctypes.create_string_buffer(header + name + b"\0\0")
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.ReplaceFileW.argtypes = [
-        ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
-        ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p,
-    ]
-    kernel32.ReplaceFileW.restype = ctypes.c_int
-    if kernel32.ReplaceFileW(
-            str(destination), str(source), None,
-            _REPLACEFILE_IGNORE_MERGE_ERRORS, None, None):
-        return
-    code = ctypes.get_last_error()
-    if code in (2, 3):  # destination does not exist yet: plain rename
+    kernel32.SetFileInformationByHandle.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.SetFileInformationByHandle.restype = ctypes.c_int
+    handle = _winapi.CreateFile(
+        str(source), _DELETE_ACCESS, _SHARE_ALL, 0, _OPEN_EXISTING,
+        _OPEN_REPARSE_POINT, 0)
+    try:
+        if not kernel32.SetFileInformationByHandle(
+                handle, _FILE_RENAME_INFO_EX, info, len(info)):
+            raise _win_os_error(ctypes.get_last_error())
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+def _replace_file_windows(source: Path, destination: Path) -> None:
+    try:
+        _posix_rename_windows(source, destination)
+    except OSError as error:
+        if getattr(error, "winerror", None) not in _RENAME_UNSUPPORTED:
+            raise
         source.replace(destination)
-        return
-    raise _win_os_error(code)
 
 
 def _replace_once(source: Path, destination: Path) -> None:
@@ -126,7 +156,7 @@ def unlink_file(path: Path) -> None:
 
 @contextmanager
 def _shared_reader(path, mode: str, encoding=None):
-    """Open a file for reading so a concurrent ``ReplaceFileW`` can proceed.
+    """Open a file for reading so a concurrent replacement can proceed.
 
     Python's regular ``open`` omits ``FILE_SHARE_DELETE`` on Windows, so the
     rename first fails and then waits for the poller.  The GUI reads the runtime
@@ -162,10 +192,9 @@ def shared_binary_reader(path):
     return _shared_reader(path, "rb")
 
 
-# ``ReplaceFileW`` is not atomic for a reader that opens the destination while
-# the swap is in progress: the open fails with a sharing violation, or with
-# "file not found" for a moment.  Treating that as "no state" made a running
-# task read as idle for one poll.  Readers retry those transient failures.
+# A reader that opens the destination during a replacement can be refused, and
+# versions up to 0.9.0 left "file not found" for a moment.  Treating that as "no
+# state" made a running task read as idle for one poll.  Readers retry both.
 _READ_RETRY_DELAYS = (0.005, 0.01, 0.02, 0.04, 0.08)
 _READ_RETRY_BUDGET_SECONDS = 1.0
 _READ_SEEN_LIMIT = 4096

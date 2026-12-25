@@ -672,7 +672,7 @@ class EngineSupervisor:
             # run and clears the user's cancel/exit request.
             #
             # Budget in *seconds*, not attempts: the write path itself waits for
-            # the runtime lock (2 s) and, on Windows, for ReplaceFileW (5 s), so an
+            # the runtime lock (2 s) and, on Windows, for the file replacement (5 s), so an
             # attempt count gave up while the inner work was still legitimate.
             while time.monotonic() - started < TERMINAL_EVIDENCE_BUDGET_SECONDS:
                 try:

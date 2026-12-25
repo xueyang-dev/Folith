@@ -4225,7 +4225,7 @@ def load_tm(project_id=None):
     `project_id=None` 表示默认项目（即历史的全局记忆）。
     """
     p = tm_path(project_id)
-    # Shared reader: Windows lets a concurrent ReplaceFileW swap the destination.
+    # Shared reader: Windows lets a concurrent save replace the destination.
     try:
         raw = _storage_json.loads(
             _atomic_file.read_shared_bytes(p), utf8_only=True)
