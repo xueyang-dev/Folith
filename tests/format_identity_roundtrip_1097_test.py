@@ -308,21 +308,16 @@ def test_epub_identity_preserves_paragraphs_headings_footnotes_images_and_code()
     assert pres == ["def hello():\n    return 42"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "folith/epub.py:2133 emits code blocks as <pre class='verbatim'> without a "
-        "<code> child, and 'verbatim' is not in folith/text_import.py:21 _CODE_HINTS; "
-        "re-importing the exported EPUB therefore misclassifies the code block as a "
-        "translatable literary <pre> paragraph instead of a verbatim code block."
-    ),
-)
 def test_epub_identity_reimport_keeps_code_block_out_of_translatable_paragraphs():
     source = _synthetic_epub()
     state = _identity_state("book.epub", source)
     out_bytes, _report = build_translation_epub(state, source)
-    re_raw, _w, _rep = core.extract_document_paragraphs_with_report("book.epub", out_bytes)
+    re_raw, _w, re_rep = core.extract_document_paragraphs_with_report("book.epub", out_bytes)
     assert re_raw == state["source_paras"]
+    assert [b["text"] for b in re_rep.get("verbatim_blocks") or []] == [
+        "def hello():\n    return 42"
+    ]
+    assert [b["kind"] for b in re_rep.get("verbatim_blocks") or []] == ["code"]
 
 
 @pytest.mark.xfail(
@@ -344,15 +339,6 @@ def test_epub_identity_preserves_inline_hyperlinks():
     assert any(h.startswith("chapter-0002.xhtml#") for h in hrefs)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "folith/epub.py:2127 overwrites original <img alt='Diagram'> with generic "
-        "'Original illustration 1', and folith/epub.py:1047-1051 always emits "
-        "verbatim blocks before images attached to the same paragraph, inverting "
-        "image-before-code source order."
-    ),
-)
 def test_epub_identity_preserves_image_alt_and_image_code_order():
     source = _synthetic_epub()
     state = _identity_state("book.epub", source)
@@ -363,6 +349,44 @@ def test_epub_identity_preserves_image_alt_and_image_code_order():
     imgs = list(ch1.iter(f"{XHTML}img"))
     assert imgs[0].get("alt") == "Diagram"
     assert ch1_xml.index("<figure>") < ch1_xml.index("<pre ")
+
+
+def test_epub_preserves_code_before_image_order_and_special_alt_text():
+    from epub_export_test import synthetic_epub
+
+    source = synthetic_epub(
+        [
+            {
+                "href": "ch1.xhtml",
+                "body": (
+                    "<h1>Code First</h1>"
+                    "<p>Intro paragraph.</p>"
+                    '<pre><code class="language-python">x = 1</code></pre>'
+                    '<p><img src="images/a.png" alt="Flow &amp; &quot;State&quot; &lt;1&gt;"/></p>'
+                    '<pre><code class="language-python">y = 2</code></pre>'
+                    '<p><img src="images/b.png"/></p>'
+                ),
+            },
+        ],
+        images={"images/a.png": _synthetic_png((0.1, 0.2, 0.3)), "images/b.png": _synthetic_png((0.7, 0.2, 0.1))},
+        title="Order Book",
+    )
+    state = _identity_state("order.epub", source)
+    out_bytes, _report = build_translation_epub(state, source)
+    with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
+        ch1_xml = zf.read("EPUB/chapter-0001.xhtml").decode("utf-8")
+        ch1 = ET.fromstring(ch1_xml)
+    imgs = list(ch1.iter(f"{XHTML}img"))
+    assert imgs[0].get("alt") == 'Flow & "State" <1>'
+    assert imgs[1].get("alt") == "Original illustration 2"
+    p1 = ch1_xml.index("x = 1")
+    f1 = ch1_xml.index("images/image-0001.png")
+    p2 = ch1_xml.index("y = 2")
+    f2 = ch1_xml.index("images/image-0002.png")
+    assert p1 < f1 < p2 < f2
+    re_raw, _w, re_rep = core.extract_document_paragraphs_with_report("order.epub", out_bytes)
+    assert re_raw == state["source_paras"]
+    assert [b["text"] for b in re_rep.get("verbatim_blocks") or []] == ["x = 1", "y = 2"]
 
 
 # ---------------------------------------------------------------------------

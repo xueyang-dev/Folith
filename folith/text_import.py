@@ -109,7 +109,11 @@ def _image_records(element, tag: str) -> list[dict]:
     decoded, so callers keep full control over resource handling.
     """
     if tag == "img":
-        return [{"tag": "img", "href": _href(element), "at": None}]
+        record = {"tag": "img", "href": _href(element), "at": None}
+        alt = str(element.get("alt") or "").strip()
+        if alt:
+            record["alt"] = alt
+        return [record]
     records = [{"tag": "svg-image", "href": _href(node), "at": None}
                for node in element.iter()
                if node is not element and _tag_name(node) == "image"]
@@ -249,6 +253,7 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     block_frames: list[dict] = []
     deferred: list[dict] = []
     suppress_images = [0]
+    attachment_seq = [0]
 
     def flush():
         text = re.sub(r"\s+", " ", "".join(pending)).strip()
@@ -315,6 +320,9 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     def add_image(record: dict) -> None:
         if not keep_images:
             return
+        if verbatim is not None:
+            attachment_seq[0] += 1
+            record["order"] = attachment_seq[0]
         images.append(record)
         if any(chunk.strip() for chunk in pending):
             # Inline image: after the paragraph that contains it.
@@ -357,6 +365,9 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                     omitted["code"] = omitted.get("code", 0) + 1
             elif text.strip():
                 record = {"kind": kind, "text": text, "at": len(paragraphs)}
+                if keep_images:
+                    attachment_seq[0] += 1
+                    record["order"] = attachment_seq[0]
                 if hidden is not None:
                     record["hidden"] = is_hidden
                 verbatim.append(record)

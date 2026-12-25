@@ -807,8 +807,8 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
     skipped = stats.setdefault("skipped_reasons", {})
     paragraphs: list[str] = []
     media: dict[str, tuple[bytes, str]] = {}
-    positions: dict[int, list[str]] = collections.defaultdict(list)
-    verbatim_at: dict[int, list[dict]] = collections.defaultdict(list)
+    attachments_at: dict[int, list[tuple[tuple[int, int, int], dict]]] = collections.defaultdict(list)
+    chapter_index = 0
     warnings: list[str] = []
     seen: dict[str, str] = {}
     heading_levels: dict[int, int] = {}
@@ -838,6 +838,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
                 book, package_path, manifest, spine, encrypted):
             if content is None:
                 continue
+            chapter_index += 1
             if isinstance(content, bytes):
                 content = decode_text(content)
             images: list[dict] = []
@@ -880,7 +881,10 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
             for block in verbatim_blocks:
                 if block.get("hidden"):
                     continue  # never re-show what the source hides (CX-47)
-                verbatim_at[offset + int(block["at"])].append(block)
+                attachments_at[offset + int(block["at"])].append((
+                    (chapter_index, int(block.get("order") or 0), 0),
+                    {"kind": "verbatim", "text": block["text"], "verbatim_kind": block["kind"]},
+                ))
             first_visible = None
             for local_ref, owners in enumerate(text_owners):
                 ref = offset + local_ref
@@ -959,7 +963,14 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
                         skip("unsupported")
                         continue
                     name = _register_media(media, seen, data, *kind)
-                    positions[offset + int(record["at"])].append(name)
+                    img_node: dict = {"kind": "image", "name": name}
+                    alt_text = str(record.get("alt") or "").strip()
+                    if alt_text:
+                        img_node["alt"] = alt_text
+                    attachments_at[offset + int(record["at"])].append((
+                        (chapter_index, int(record.get("order") or 0), 1),
+                        img_node,
+                    ))
                     continue
                 target = _zip_target(path, href)
                 if target is None:
@@ -1001,7 +1012,14 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
                     # EPUB media type. The DOCX rebuild rasterizes it and skips
                     # + reports the one it cannot convert.
                 name = _register_media(media, seen, data, *kind)
-                positions[offset + int(record["at"])].append(name)
+                img_node = {"kind": "image", "name": name}
+                alt_text = str(record.get("alt") or "").strip()
+                if alt_text:
+                    img_node["alt"] = alt_text
+                attachments_at[offset + int(record["at"])].append((
+                    (chapter_index, int(record.get("order") or 0), 1),
+                    img_node,
+                ))
                 used_targets.add(target)
         # A stylesheet is shared by every chapter it reaches, so "the picture
         # was not used" can only be decided once the whole book is read.
@@ -1044,11 +1062,10 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
 
     nodes: list[dict] = []
     for index in range(len(paragraphs) + 1):
-        for block in verbatim_at.get(index, ()):
-            nodes.append({"kind": "verbatim", "text": block["text"],
-                          "verbatim_kind": block["kind"]})
-        for name in positions.get(index, ()):
-            nodes.append({"kind": "image", "name": name})
+        for _order, attachment in sorted(
+            attachments_at.get(index, ()), key=lambda item: item[0]
+        ):
+            nodes.append(attachment)
         if index < len(paragraphs):
             level = heading_levels.get(index)
             entry = {"kind": "text", "ref": index,
@@ -1083,7 +1100,9 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
             nodes.append(entry)
     stats["heading_count"] = len(heading_levels)
     stats["document_count"] = len(document_starts)
-    stats["body_image_reference_count"] = sum(len(names) for names in positions.values())
+    stats["body_image_reference_count"] = sum(
+        1 for node in nodes if node["kind"] == "image"
+    )
     stats["skipped_image_count"] = skipped_count
     stats["unmapped_links"] = unmapped_links
     return paragraphs, nodes, media, warnings, cover
@@ -1723,6 +1742,7 @@ _BASE_EPUB_CSS = (
     'h1,h2 { line-height: 1.3; } '
     'pre.verbatim { white-space: pre-wrap; font-family: monospace; '
     'font-size: 0.9em; line-height: 1.4; margin: 0.8em 0; } '
+    'pre.verbatim code { font-family: inherit; } '
     'figure { margin: 1em 0; text-align: center; break-inside: avoid; } '
     'img { max-width: 100%; height: auto; } '
     '.caption { text-align: center; font-size: 0.9em; } '
@@ -2132,13 +2152,23 @@ def _build_epub(
                     current_parts.append(f'<{tag} id="unit-{index}">{markup}</{tag}>')
                 current_size += len(target)
         elif node["kind"] == "image":
-            alt = f"{words['image_alt']} {list(media).index(node['name']) + 1}"
+            source_alt = str(node.get("alt") or "").strip()
+            alt = (
+                escape(source_alt, quote=True)
+                if source_alt
+                else f"{words['image_alt']} {list(media).index(node['name']) + 1}"
+            )
             current_parts.append(f'<figure><img src="{node["name"]}" alt="{alt}"/></figure>')
         elif node["kind"] == "verbatim":
-            # #875: a code fence or a <pre> epigraph is carried byte-for-byte;
-            # pre-wrap keeps the newlines and indentation it was written with.
-            current_parts.append(
-                f'<pre class="verbatim">{escape(_text(node["text"]))}</pre>')
+            # #875 / #1097: code blocks carry <code> so re-importing the EPUB keeps
+            # them out of translatable paragraphs; pre-wrap preserves newlines/indentation.
+            escaped_verbatim = escape(_text(node["text"]))
+            if node.get("verbatim_kind") == "code":
+                current_parts.append(
+                    f'<pre class="verbatim"><code>{escaped_verbatim}</code></pre>')
+            else:
+                current_parts.append(
+                    f'<pre class="verbatim">{escaped_verbatim}</pre>')
             current_size += len(node["text"])
         else:
             caption_direction = text_direction(node["text"], source_lang_raw)
