@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -211,10 +212,9 @@ def test_docx_hyperlinks_fixture_plain_translation_preserves_links_rels_and_book
 
     # Delivery note counts only inferred (non-matched) links: 1 link, 0 footnotes
     manifest = json.loads(bundle["delivery_manifest.json"])
-    assert any(
-        "有 1 处链接、0 处脚注的位置是推定的，请核对" in str(note)
-        for note in manifest.get("renderer_notes") or []
-    )
+    assert {
+        "code": "original_format_docx.inferred", "params": {"links": 1, "footnotes": 0},
+    } in manifest["renderer_notes"]
 
 
 def test_docx_footnotes_fixture_plain_translation_preserves_all_footnote_references(data_env):
@@ -295,10 +295,9 @@ def test_docx_hyperlink_and_footnote_in_same_paragraph_both_preserved(data_env):
 
     manifest = json.loads(bundle["delivery_manifest.json"])
     # Spec Guide matched in-place (not counted); only sec_notes (1 link) + 1 footnote counted
-    assert any(
-        "有 1 处链接、1 处脚注的位置是推定的，请核对" in str(note)
-        for note in manifest.get("renderer_notes") or []
-    )
+    assert {
+        "code": "original_format_docx.inferred", "params": {"links": 1, "footnotes": 1},
+    } in manifest["renderer_notes"]
 
 
 def test_tagged_target_still_uses_strict_tag_qa():
@@ -365,9 +364,10 @@ def test_original_docx_failure_does_not_abort_other_delivery_formats(data_env):
     assert "原格式 DOCX 回写失败" in skipped_reason
     assert "未用重建文档代替" in skipped_reason
     assert "TagQAError" in skipped_reason  # technical class name stays in manifest report
-    ui_notes = [str(note) for note in manifest.get("renderer_notes") or []]
-    assert any("原格式 DOCX 没有生成" in note for note in ui_notes)
-    assert all("TagQAError" not in note for note in ui_notes)
+    assert {
+        "code": "original_format_docx.failed", "params": {"reason": "tags"},
+    } in manifest["renderer_notes"]
+    assert "TagQAError" not in str(manifest["renderer_notes"])
 
 
 def _whole_paragraph_toc_links_docx() -> bytes:
@@ -502,10 +502,9 @@ def test_unmatched_inline_links_use_arrow_markers_and_tooltips_without_source_te
     assert len(inferred) == 3
     assert all(item["inferred"] is True and item["placement"] == "appended_at_end" for item in inferred)
     manifest = json.loads(bundle["delivery_manifest.json"])
-    assert any(
-        "有 3 处链接、0 处脚注的位置是推定的，请核对" in str(note)
-        for note in manifest.get("renderer_notes") or []
-    )
+    assert {
+        "code": "original_format_docx.inferred", "params": {"links": 3, "footnotes": 0},
+    } in manifest["renderer_notes"]
 
 
 def test_toc_row_preserves_tab_page_number_and_existing_tooltip(data_env):
@@ -715,3 +714,30 @@ def test_delivery_ui_displays_plain_chinese_warning_and_non_done_status_on_origi
     finally:
         panel.close()
         panel.deleteLater()
+
+
+def test_export_notes_follow_the_interface_language():
+    from folith import docx_roundtrip
+    from folith.qt import i18n
+    from folith.qt.delivery_notes import render_notes
+
+    failures = [
+        docx_roundtrip.TrackChangesPendingError("x"), docx_roundtrip.TagQAError("x"),
+        docx_roundtrip.InvalidAnchorError("x"), zipfile.BadZipFile("x"), RuntimeError("x"),
+    ]
+    notes = [docx_roundtrip.failure_note(exc) for exc in failures]
+    notes.append(docx_roundtrip.inferred_placement_note({"inferred_placements": [
+        {"kind": "hyperlink", "placement": "appended_at_end"},
+        {"kind": "footnoteReference"},
+    ]}))
+    before = i18n.language()
+    try:
+        for lang in ("en", "de", "es", "fr", "ru", "ar"):
+            i18n.set_language(lang)
+            rendered = render_notes(notes)
+            assert len(set(rendered)) == len(notes)
+            assert not any(re.search(r"[\u4e00-\u9fff]", text) for text in rendered), lang
+        i18n.set_language("zh-CN")
+        assert len(set(render_notes(notes))) == len(notes)
+    finally:
+        i18n.set_language(before)

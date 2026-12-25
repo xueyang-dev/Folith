@@ -29,6 +29,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import lxml.etree as LET
 
+from . import delivery_notes as _delivery_notes
+
 CONTRACT_VERSION = "v1"
 
 # OOXML Namespaces
@@ -1210,35 +1212,33 @@ def _reattach_plain_target_markers(
     return _append_refs(rendered)
 
 
-def inferred_placement_note(report: Dict[str, Any]) -> str:
-    """Plain-Chinese delivery note for links/footnotes whose position was inferred."""
+def inferred_placement_note(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Delivery note for links/footnotes whose position was inferred, or ``None``."""
     placements = report.get("inferred_placements") or []
-    inferred_links = sum(
+    links = sum(
         1 for item in placements
         if item.get("kind") == "hyperlink" and item.get("placement") == "appended_at_end"
     )
-    inferred_footnotes = sum(
-        1 for item in placements if item.get("kind") == "footnoteReference"
-    )
-    if not inferred_links and not inferred_footnotes:
-        return ""
-    return (
-        f"原格式 DOCX：有 {inferred_links} 处链接、{inferred_footnotes} 处脚注的位置是推定的，请核对"
-        "（详见 original_format_report.json 的 inferred_placements）。"
-    )
+    footnotes = sum(1 for item in placements if item.get("kind") == "footnoteReference")
+    if not links and not footnotes:
+        return None
+    return _delivery_notes.note(
+        _delivery_notes.ORIGINAL_FORMAT_DOCX_INFERRED, links=links, footnotes=footnotes)
 
 
-def failure_ui_note(exc: Exception) -> str:
-    """Plain-Chinese UI failure notice without exposing Python exception class names."""
+def failure_note(exc: Exception) -> Dict[str, Any]:
+    """Delivery note for a failed write-back; the exception itself stays in the manifest."""
     if isinstance(exc, TrackChangesPendingError):
-        return "原格式 DOCX 没有生成：源文档包含未接受的修订，请先在 Word 中接受修订后再导出（未用重建文档代替）。"
-    if isinstance(exc, TagQAError):
-        return "原格式 DOCX 没有生成：译文中的格式标签不完整或与原文不匹配，请检查标记后重试（未用重建文档代替）。"
-    if isinstance(exc, InvalidAnchorError):
-        return "原格式 DOCX 没有生成：译文段落结构与原文档无法一一对应，无法按原格式写回（未用重建文档代替）。"
-    if isinstance(exc, (zipfile.BadZipFile, ValueError)):
-        return "原格式 DOCX 没有生成：原始 DOCX 文件损坏或无法读取，请重新导入源文件（未用重建文档代替）。"
-    return "原格式 DOCX 没有生成：回写过程出现异常，请查看技术附件中的交付清单了解详情（未用重建文档代替）。"
+        reason = "track_changes"
+    elif isinstance(exc, TagQAError):
+        reason = "tags"
+    elif isinstance(exc, InvalidAnchorError):
+        reason = "structure"
+    elif isinstance(exc, zipfile.BadZipFile):
+        reason = "source"
+    else:
+        reason = "other"
+    return _delivery_notes.note(_delivery_notes.ORIGINAL_FORMAT_DOCX_FAILED, reason=reason)
 
 
 def append_delivery_assets(
@@ -1258,7 +1258,7 @@ def append_delivery_assets(
         skipped_assets["original_format.docx"] = (
             f"原格式 DOCX 回写失败，未用重建文档代替：{type(exc).__name__}: {exc}"
         )
-        renderer_notes.append(failure_ui_note(exc))
+        renderer_notes.append(failure_note(exc))
         return
     bundle["original_format.docx"] = docx_bytes.getvalue()
     bundle["original_format_report.json"] = (
