@@ -2404,17 +2404,16 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                 warnings.append(
                     f"{empty_pages} 页没有文本层；如需翻译请重新导入并允许 OCR。")
         elif name.endswith(".docx"):
-            from folith.docx_roundtrip import inspect_docx_package, TrackChangesPendingError
+            from folith.docx_roundtrip import (
+                TrackChangesPendingError, extract_docx_paragraphs, inspect_docx_package,
+            )
             try:
                 inspect_docx_package(file_bytes)
             except TrackChangesPendingError as exc:
                 raise ValueError(str(exc)) from exc
             doc_word = _lazy("Document")(io.BytesIO(file_bytes))
-            for p in doc_word.paragraphs:
-                for sub_p in re.split(r"\n+", clean_xml_chars(p.text)):
-                    t = sub_p.strip()
-                    if len(t) > 1 and not _ORNAMENT_RE.match(t):
-                        paragraphs.append(t)
+            paragraphs = extract_docx_paragraphs(doc_word, preserve_line_breaks=True)
+            facts["docx_preserve_line_breaks"] = True
             unsupported = _docx_unsupported_parts(doc_word)
         elif name.endswith((".epub", ".txt", ".md", ".markdown")):
             from folith.text_import import extract_text_source

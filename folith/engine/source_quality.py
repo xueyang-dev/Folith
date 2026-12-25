@@ -155,6 +155,8 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
         ]
     if (facts or {}).get("txt_preserve_indent"):
         report["txt_preserve_indent"] = True
+    if (facts or {}).get("docx_preserve_line_breaks"):
+        report["docx_preserve_line_breaks"] = True
     return report
 
 
@@ -330,14 +332,16 @@ def _source_segmentation_mode(state=None, explicit=None):
 
 
 def normalise_source_paragraph(item, *, state=None) -> str:
-    """Normalise one source paragraph, preserving TXT leading indentation on new tasks."""
+    """Normalise one source paragraph, preserving TXT/DOCX line breaks & indent on new tasks."""
     text = str(item or "")
     if isinstance(state, dict):
         report = state.get("extraction_report")
         has_report = isinstance(report, dict) and bool(report)
-        preserve = bool(has_report and report.get("txt_preserve_indent")) or (
-            not has_report and str(state.get("filename") or "").lower().endswith(".txt")
-        )
+        filename = str(state.get("filename") or "").lower()
+        preserve = bool(
+            has_report
+            and (report.get("txt_preserve_indent") or report.get("docx_preserve_line_breaks"))
+        ) or (not has_report and filename.endswith((".txt", ".docx")))
         if preserve:
             return _segmentation._paragraph_text(text)
     return text.strip()

@@ -371,7 +371,12 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
         return translations_to_word(pairs, state.get("target_lang"), state=state), report
     try:
         if filename.endswith(".docx"):
-            paragraphs, nodes, media, warnings, cover = _docx_source(source)
+            paragraphs, nodes, media, warnings, cover = _docx_source(
+                source,
+                preserve_line_breaks=bool(
+                    (state.get("extraction_report") or {}).get("docx_preserve_line_breaks")
+                ),
+            )
         elif is_epub:
             paragraphs, nodes, media, warnings, cover = load_epub_source_for_state(
                 state, source, stats=stats)

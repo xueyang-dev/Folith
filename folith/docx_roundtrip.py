@@ -482,12 +482,17 @@ def _parse_paragraph_to_tagged_unit(p: LET._Element) -> Tuple[str, str, List[Dic
                 markers.append({"type": "drawing"})
                 continue
 
-            # Read text nodes
-            run_text = "".join(t.text or "" for t in child.findall(TAG_T))
-            if child.find(TAG_TAB) is not None:
-                run_text += "\t"
-            if child.find(TAG_BR) is not None or child.find(TAG_CR) is not None:
-                run_text += "\n"
+            # Read run children in exact document order so <w:br/>/<w:tab/> stay in place.
+            run_parts: List[str] = []
+            for sub in child:
+                if sub.tag == TAG_T:
+                    if sub.text:
+                        run_parts.append(sub.text)
+                elif sub.tag == TAG_TAB:
+                    run_parts.append("\t")
+                elif sub.tag in (TAG_BR, TAG_CR):
+                    run_parts.append("\n")
+            run_text = "".join(run_parts)
 
             if run_text:
                 fmt = _extract_run_formatting(child)
@@ -504,9 +509,16 @@ def _parse_paragraph_to_tagged_unit(p: LET._Element) -> Tuple[str, str, List[Dic
             link_tagged: List[str] = []
 
             for r in child.findall(TAG_R):
-                r_text = "".join(t.text or "" for t in r.findall(TAG_T))
-                if r.find(TAG_TAB) is not None:
-                    r_text += "\t"
+                r_parts: List[str] = []
+                for sub in r:
+                    if sub.tag == TAG_T:
+                        if sub.text:
+                            r_parts.append(sub.text)
+                    elif sub.tag == TAG_TAB:
+                        r_parts.append("\t")
+                    elif sub.tag in (TAG_BR, TAG_CR):
+                        r_parts.append("\n")
+                r_text = "".join(r_parts)
                 if r_text:
                     fmt = _extract_run_formatting(r)
                     link_plain.append(r_text)
@@ -800,13 +812,42 @@ def validate_target_tags(source_unit: DocxUnit, target_text: str) -> None:
         )
 
 
-def _render_tagged_target_to_runs(p: LET._Element, target_text: str,
-                                 target_lang: Optional[str] = None) -> None:
+def _extract_source_line_rprs(p: LET._Element) -> List[Optional[LET._Element]]:
+    """Capture the first template <w:rPr> for each <w:br/>-delimited line in *p*."""
+    line_rprs: List[Optional[LET._Element]] = [None]
+    for child in p:
+        if child.tag != TAG_R:
+            continue
+        if child.find(TAG_FOOTNOTE_REF) is not None or child.find(TAG_FOOTNOTE_REFERENCE) is not None:
+            continue
+        if child.find(TAG_DRAWING) is not None:
+            continue
+        rpr = child.find(TAG_RPR)
+        for sub in child:
+            if sub.tag == TAG_T and (sub.text or ""):
+                if line_rprs[-1] is None and rpr is not None:
+                    line_rprs[-1] = copy.deepcopy(rpr)
+            elif sub.tag in (TAG_BR, TAG_CR):
+                line_rprs.append(None)
+    return line_rprs
+
+
+def _render_tagged_target_to_runs(
+    p: LET._Element,
+    target_text: str,
+    target_lang: Optional[str] = None,
+    *,
+    unchanged: bool = False,
+) -> None:
     """Replace translatable runs inside a w:p element with new runs from target_text.
 
     Preserves paragraph properties w:pPr and non-translatable children like bookmarks,
-    footnote references, and drawings.
+    footnote references, and drawings.  When *unchanged* is True the original XML
+    paragraph is kept verbatim.
     """
+    if unchanged:
+        return
+    source_line_rprs = _extract_source_line_rprs(p)
     # 1. Preserve w:pPr and protected prefix/suffix nodes
     pPr = p.find(TAG_PPR)
 
@@ -850,46 +891,61 @@ def _render_tagged_target_to_runs(p: LET._Element, target_text: str,
     # 2. Parse target_text XML
     wrapped = f"<unit>{target_text}</unit>"
     tree = ET.fromstring(wrapped)
+    target_plain_breaks = "".join(tree.itertext()).count("\n")
+    source_breaks = max(0, len(source_line_rprs) - 1)
+    line_aligned = source_breaks > 0 and target_plain_breaks == source_breaks
+    fallback_rpr = next((item for item in source_line_rprs if item is not None), None)
+    current_line = [0]
 
-    def _append_run(parent: LET._Element, text: str, formats: Set[str], is_hyperlink: bool = False):
-        if not text:
+    def _make_run_rpr(r: LET._Element, formats: Set[str], is_hyperlink: bool, line_idx: int) -> None:
+        template = (
+            source_line_rprs[line_idx]
+            if line_aligned and 0 <= line_idx < len(source_line_rprs)
+            else fallback_rpr
+        )
+        if template is not None and not is_hyperlink and not formats:
+            r.append(copy.deepcopy(template))
             return
-        r = LET.SubElement(parent, TAG_R)
-        rPr = LET.SubElement(r, TAG_RPR)
-        has_rpr = False
+        rPr = copy.deepcopy(template) if (template is not None and not is_hyperlink) else LET.Element(TAG_RPR)
+        has_rpr = len(rPr) > 0
 
         if is_hyperlink:
             rStyle = LET.SubElement(rPr, f"{{{W_NS}}}rStyle")
             rStyle.set(f"{{{W_NS}}}val", "Hyperlink")
             has_rpr = True
 
-        if "b" in formats:
+        if "b" in formats and rPr.find(f"{{{W_NS}}}b") is None:
             LET.SubElement(rPr, f"{{{W_NS}}}b")
             has_rpr = True
-        if "i" in formats:
+        if "i" in formats and rPr.find(f"{{{W_NS}}}i") is None:
             LET.SubElement(rPr, f"{{{W_NS}}}i")
             has_rpr = True
-        if "u" in formats:
+        if "u" in formats and rPr.find(f"{{{W_NS}}}u") is None:
             u_elem = LET.SubElement(rPr, f"{{{W_NS}}}u")
             u_elem.set(f"{{{W_NS}}}val", "single")
             has_rpr = True
-        if "s" in formats:
+        if "s" in formats and rPr.find(f"{{{W_NS}}}strike") is None:
             LET.SubElement(rPr, f"{{{W_NS}}}strike")
             has_rpr = True
-        if "sup" in formats:
+        if "sup" in formats and rPr.find(f"{{{W_NS}}}vertAlign") is None:
             va = LET.SubElement(rPr, f"{{{W_NS}}}vertAlign")
             va.set(f"{{{W_NS}}}val", "superscript")
             has_rpr = True
-        elif "sub" in formats:
+        elif "sub" in formats and rPr.find(f"{{{W_NS}}}vertAlign") is None:
             va = LET.SubElement(rPr, f"{{{W_NS}}}vertAlign")
             va.set(f"{{{W_NS}}}val", "subscript")
             has_rpr = True
 
-        if not has_rpr:
-            r.remove(rPr)
+        if has_rpr:
+            r.append(rPr)
 
-        if "\t" in text:
-            segments = text.split("\t")
+    def _append_single_line_run(parent: LET._Element, line_text: str, formats: Set[str], is_hyperlink: bool, line_idx: int) -> None:
+        if not line_text:
+            return
+        r = LET.SubElement(parent, TAG_R)
+        _make_run_rpr(r, formats, is_hyperlink, line_idx)
+        if "\t" in line_text:
+            segments = line_text.split("\t")
             for seg_i, seg in enumerate(segments):
                 if seg:
                     t = LET.SubElement(r, TAG_T)
@@ -900,9 +956,24 @@ def _render_tagged_target_to_runs(p: LET._Element, target_text: str,
                     LET.SubElement(r, TAG_TAB)
         else:
             t = LET.SubElement(r, TAG_T)
-            t.text = text
-            if text.startswith(" ") or text.endswith(" "):
+            t.text = line_text
+            if line_text.startswith(" ") or line_text.endswith(" "):
                 t.set(TAG_XML_SPACE, "preserve")
+
+    def _append_run(parent: LET._Element, text: str, formats: Set[str], is_hyperlink: bool = False):
+        if not text:
+            return
+        if "\n" not in text:
+            _append_single_line_run(parent, text, formats, is_hyperlink, current_line[0])
+            return
+        lines = text.split("\n")
+        for line_i, line_text in enumerate(lines):
+            if line_text:
+                _append_single_line_run(parent, line_text, formats, is_hyperlink, current_line[0])
+            if line_i < len(lines) - 1:
+                br_run = LET.SubElement(parent, TAG_R)
+                LET.SubElement(br_run, TAG_BR)
+                current_line[0] += 1
 
     def _process_node(node: ET.Element, current_formats: Set[str], current_parent: LET._Element):
         # Text before children
@@ -964,27 +1035,69 @@ def _render_tagged_target_to_runs(p: LET._Element, target_text: str,
 
 
 
-def _body_paragraph_ordinals(source_bytes: bytes) -> Tuple[List[str], Dict[int, List[int]]]:
-    """The import's paragraph list, and which entries come from each body ``w:p``.
+def extract_docx_paragraph_entries(
+    paragraph_text: str,
+    *,
+    preserve_line_breaks: bool = True,
+) -> List[str]:
+    """Extract paragraph entry/entries from one ``python-docx`` paragraph's text.
 
-    Import (``core`` and ``epub._docx_source``) reads ``Document.paragraphs``,
-    splits on line breaks and drops one-character and ornament lines.  Repeating
-    that boundary here gives every raw paragraph ordinal its body paragraph
-    index, which is the ``index`` of a ``u:doc:p<N>`` unit anchor.
+    Legacy tasks (``preserve_line_breaks=False``) keep the historical ``\\n+`` split
+    and per-line ``strip()``.  New tasks preserve ``<w:br/>`` line breaks and
+    line-start indentation inside a single paragraph entry.
     """
-    from docx import Document as _Document
     from folith.epub import _text
     from folith.pdf_ingestion import ORNAMENT_RE
+
+    cleaned = _text(paragraph_text).replace("\r\n", "\n").replace("\r", "\n")
+    if not preserve_line_breaks:
+        parts = [part.strip() for part in re.split(r"\n+", cleaned)]
+        return [part for part in parts if len(part) > 1 and not ORNAMENT_RE.fullmatch(part)]
+    if "\n" not in cleaned:
+        t = cleaned.strip()
+        return [t] if (len(t) > 1 and not ORNAMENT_RE.fullmatch(t)) else []
+    lines = cleaned.split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return []
+    lines[-1] = lines[-1].rstrip()
+    block = "\n".join(lines)
+    if len(block.strip()) > 1 and not ORNAMENT_RE.fullmatch(block.strip()):
+        return [block]
+    return []
+
+
+def extract_docx_paragraphs(doc_word, *, preserve_line_breaks: bool = True) -> List[str]:
+    """Extract all translatable paragraphs from an open ``python-docx`` Document."""
+    paragraphs: List[str] = []
+    for p in doc_word.paragraphs:
+        paragraphs.extend(
+            extract_docx_paragraph_entries(p.text, preserve_line_breaks=preserve_line_breaks)
+        )
+    return paragraphs
+
+
+def _body_paragraph_ordinals(
+    source_bytes: bytes,
+    *,
+    preserve_line_breaks: bool = False,
+) -> Tuple[List[str], Dict[int, List[int]]]:
+    """The import's paragraph list, and which entries come from each body ``w:p``."""
+    from docx import Document as _Document
 
     paragraphs: List[str] = []
     by_body_index: Dict[int, List[int]] = {}
     document = _Document(io.BytesIO(source_bytes))
     for p_idx, paragraph in enumerate(document.paragraphs):
-        parts = [_text(part).strip() for part in re.split(r"\n+", paragraph.text)]
+        parts = extract_docx_paragraph_entries(
+            paragraph.text, preserve_line_breaks=preserve_line_breaks
+        )
         for part in parts:
-            if len(part) > 1 and not ORNAMENT_RE.fullmatch(part):
-                by_body_index.setdefault(p_idx, []).append(len(paragraphs))
-                paragraphs.append(part)
+            by_body_index.setdefault(p_idx, []).append(len(paragraphs))
+            paragraphs.append(part)
     return paragraphs, by_body_index
 
 
@@ -1273,7 +1386,8 @@ def append_delivery_assets(
 def _assign_targets_by_identity(state: Dict[str, Any], source_bytes: bytes,
                                 units: List[DocxUnit],
                                 untranslated: List[Dict[str, Any]],
-                                inferred_placements: Optional[List[Dict[str, Any]]] = None) -> None:
+                                inferred_placements: Optional[List[Dict[str, Any]]] = None,
+                                unchanged_ids: Optional[Set[str]] = None) -> None:
     """Give each unit the translation of *its own* source paragraph(s).
 
     Segments are sentence-level and CAT edits (range/manual exclusion, split,
@@ -1286,7 +1400,12 @@ def _assign_targets_by_identity(state: Dict[str, Any], source_bytes: bytes,
     """
     from folith.epub import EpubExportError, _join_targets, _translation_groups
 
-    paragraphs, by_body_index = _body_paragraph_ordinals(source_bytes)
+    preserve_line_breaks = bool(
+        (state.get("extraction_report") or {}).get("docx_preserve_line_breaks")
+    )
+    paragraphs, by_body_index = _body_paragraph_ordinals(
+        source_bytes, preserve_line_breaks=preserve_line_breaks
+    )
     try:
         groups, _by_ref = _translation_groups(state, paragraphs)
     except EpubExportError as exc:
@@ -1326,11 +1445,20 @@ def _assign_targets_by_identity(state: Dict[str, Any], source_bytes: bytes,
         else:
             target = _join_targets(covered[body_index])
             if target:
+                norm_target = target.replace("\r\n", "\n").replace("\r", "\n")
+                norm_source = u.source_plain.replace("\r\n", "\n").replace("\r", "\n")
+                if norm_target == norm_source or norm_target.strip() == norm_source.strip():
+                    u.target = u.source
+                    if unchanged_ids is not None:
+                        unchanged_ids.add(u.instance_id)
+                    continue
                 u.target = _reattach_plain_target_markers(
                     u, target, inferred_placements if inferred_placements is not None else [])
                 continue
             reason = "no_target"
         u.target = u.source
+        if unchanged_ids is not None:
+            unchanged_ids.add(u.instance_id)
         untranslated.append({"instance_id": u.instance_id, "reason": reason})
 
 
@@ -1350,13 +1478,14 @@ def write_roundtrip_docx(source_bytes: bytes,
     # 1. Resolve units
     untranslated_units: List[Dict[str, Any]] = []
     inferred_placements: List[Dict[str, Any]] = []
+    unchanged_ids: Set[str] = set()
     if isinstance(units_or_state, dict):
         # Called with Folith job state
         state = units_or_state
         target_lang = target_lang or state.get("target_lang")
         extracted_units, manifest = extract_roundtrip_units(source_bytes)
         _assign_targets_by_identity(state, source_bytes, extracted_units,
-                                    untranslated_units, inferred_placements)
+                                    untranslated_units, inferred_placements, unchanged_ids)
         units = extracted_units
     elif isinstance(units_or_state, list):
         if units_or_state and isinstance(units_or_state[0], dict):
@@ -1409,7 +1538,10 @@ def write_roundtrip_docx(source_bytes: bytes,
                             raise InvalidAnchorError(
                                 f"单元 {u.instance_id} 的正文段落索引 {idx} 超出范围（共 {len(p_nodes)} 段）"
                             )
-                        _render_tagged_target_to_runs(p_nodes[idx], target_text, target_lang)
+                        _render_tagged_target_to_runs(
+                            p_nodes[idx], target_text, target_lang,
+                            unchanged=(u.instance_id in unchanged_ids),
+                        )
 
                     elif anchor["kind"] == "table_cell":
                         tbl_idx = anchor["tbl_index"]
@@ -1429,7 +1561,10 @@ def write_roundtrip_docx(source_bytes: bytes,
                         cell_paras = cells[c_idx].findall(TAG_P)
                         if p_idx >= len(cell_paras):
                             raise InvalidAnchorError(f"单元 {u.instance_id} 单元格段落索引 {p_idx} 超出范围")
-                        _render_tagged_target_to_runs(cell_paras[p_idx], target_text, target_lang)
+                        _render_tagged_target_to_runs(
+                            cell_paras[p_idx], target_text, target_lang,
+                            unchanged=(u.instance_id in unchanged_ids),
+                        )
 
             elif part_name == "word/footnotes.xml":
                 fn_map = {}
@@ -1448,7 +1583,10 @@ def write_roundtrip_docx(source_bytes: bytes,
                     fn_paras = fn_map[fid].findall(TAG_P)
                     if p_idx >= len(fn_paras):
                         raise InvalidAnchorError(f"单元 {u.instance_id} 脚注段落索引 {p_idx} 超出范围")
-                    _render_tagged_target_to_runs(fn_paras[p_idx], target_text, target_lang)
+                    _render_tagged_target_to_runs(
+                        fn_paras[p_idx], target_text, target_lang,
+                        unchanged=(u.instance_id in unchanged_ids),
+                    )
 
             elif part_name.startswith("word/header") or part_name.startswith("word/footer"):
                 p_nodes = root.findall(TAG_P)
@@ -1460,7 +1598,10 @@ def write_roundtrip_docx(source_bytes: bytes,
                         raise InvalidAnchorError(
                             f"单元 {u.instance_id} 页眉/页脚段落索引 {p_idx} 超出范围"
                         )
-                    _render_tagged_target_to_runs(p_nodes[p_idx], target_text, target_lang)
+                    _render_tagged_target_to_runs(
+                        p_nodes[p_idx], target_text, target_lang,
+                        unchanged=(u.instance_id in unchanged_ids),
+                    )
 
             modified_parts_data[part_name] = _safe_xml_serialize(root)
 

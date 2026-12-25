@@ -12,7 +12,6 @@ import zipfile
 from xml.etree import ElementTree as ET
 
 import fitz
-import pytest
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
@@ -213,14 +212,6 @@ def test_docx_identity_preserves_paragraphs_headings_images_and_footnote_part():
         assert "DOCX footnote explanation." in zf.read("word/footnotes.xml").decode("utf-8")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "core.py:2412-2416 extracts plain p.text without <link id=...> tags, so "
-        "folith/docx_roundtrip.py:738-785 validate_target_tags raises TagQAError "
-        "on target == source when a DOCX paragraph contains <w:hyperlink>."
-    ),
-)
 def test_docx_identity_preserves_hyperlinks():
     source = _synthetic_docx(include_hyperlink=True, include_footnote=False)
     state = _identity_state("sample_link.docx", source)
@@ -232,14 +223,6 @@ def test_docx_identity_preserves_hyperlinks():
     assert "https://example.com/guide" in rels_xml
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "folith/docx_roundtrip.py:908-932 drops <w:footnoteReference> runs during "
-        "paragraph rewrite when target text lacks explicit <ref id=.../> markup "
-        "(plain extraction in core.py:2412-2416 strips footnote reference tags)."
-    ),
-)
 def test_docx_identity_preserves_body_footnote_reference():
     source = _synthetic_docx(include_hyperlink=False, include_footnote=True)
     state = _identity_state("sample_fn.docx", source)
@@ -249,20 +232,76 @@ def test_docx_identity_preserves_body_footnote_reference():
     assert "footnoteReference" in doc_xml
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "core.py:2413 and folith/docx_roundtrip.py:952 split <w:br/> on \\n+ and "
-        "strip leading spaces, collapsing multi-line indented code paragraphs into "
-        "one space-joined line on write-back."
-    ),
-)
 def test_docx_identity_preserves_multiline_code_breaks_and_indentation():
     source = _synthetic_docx(include_hyperlink=False, include_footnote=False)
     state = _identity_state("sample_code.docx", source)
+    assert state["extraction_report"].get("docx_preserve_line_breaks") is True
     out_stream, _report = build_roundtrip_docx(state, source)
     reopened = Document(io.BytesIO(out_stream.getvalue()))
     assert any(p.text == "def hello():\n    return 42" for p in reopened.paragraphs)
+
+
+def test_docx_translated_line_breaks_aligned_mismatched_and_legacy_compat():
+    """AG-18: aligned <w:br/> maps line-by-line, mismatched uses target's own breaks, legacy unchanged."""
+    doc = Document()
+    p_aligned = doc.add_paragraph()
+    r1 = p_aligned.add_run("First line")
+    r1.bold = True
+    r1.add_break()
+    r2 = p_aligned.add_run("    Second line")
+    r2.italic = True
+
+    doc.add_paragraph("Alpha line\nBeta line")
+    p_unchanged = doc.add_paragraph("def keep_me():\n    return 1")
+    for run in p_unchanged.runs:
+        run.font.name = "Courier New"
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    source = buf.getvalue()
+
+    state = _identity_state("breaks.docx", source, mode="paragraph")
+    # 1. Matching break count -> line-by-line with original per-line rPr preserved.
+    state["pairs"][0]["target"] = "第一行\n    第二行"
+    # 2. Mismatched break count -> no guessing, write target's own breaks (0 breaks here).
+    state["pairs"][1]["target"] = "合并为一行。"
+    # 3. Unchanged paragraph stays verbatim with original font/breaks/indent.
+
+    out_stream, _report = build_roundtrip_docx(state, source)
+    reopened = Document(io.BytesIO(out_stream.getvalue()))
+    assert reopened.paragraphs[0].text == "第一行\n    第二行"
+    assert any(r.bold and "第一行" in r.text for r in reopened.paragraphs[0].runs)
+    assert any(r.italic and "    第二行" in r.text for r in reopened.paragraphs[0].runs)
+    assert reopened.paragraphs[1].text == "合并为一行。"
+    assert reopened.paragraphs[2].text == "def keep_me():\n    return 1"
+    assert any(r.font.name == "Courier New" for r in reopened.paragraphs[2].runs)
+
+    # 4. Legacy task (extraction_report without docx_preserve_line_breaks) keeps exact old splitting.
+    from folith.docx_roundtrip import extract_docx_paragraphs
+
+    legacy_paras = extract_docx_paragraphs(Document(io.BytesIO(source)), preserve_line_breaks=False)
+    assert legacy_paras == [
+        "First line",
+        "Second line",
+        "Alpha line",
+        "Beta line",
+        "def keep_me():",
+        "return 1",
+    ]
+    legacy_state = core.new_job_state("breaks.docx")
+    legacy_state["extraction_report"] = {"version": 1, "format": "docx"}
+    legacy_state["source_paras"] = legacy_paras
+    legacy_units, _ = core._apply_source_segmentation(legacy_state, legacy_paras, mode="paragraph")
+    assert legacy_units == legacy_paras
+    legacy_state.update(
+        paras=legacy_units,
+        target_lang="English",
+        p1_done=True,
+        p2_done=True,
+        pairs=[{"source": u, "target": u, "reviewed": True} for u in legacy_units],
+    )
+    legacy_out, _ = build_roundtrip_docx(legacy_state, source)
+    assert Document(io.BytesIO(legacy_out.getvalue())) is not None
 
 
 # ---------------------------------------------------------------------------

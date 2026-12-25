@@ -238,14 +238,15 @@ def bind_source_references(state: dict) -> bool:
     return changed
 
 
-def _docx_source(source: bytes):
+def _docx_source(source: bytes, *, preserve_line_breaks: bool = False):
+    from .docx_roundtrip import extract_docx_paragraph_entries
+
     document = Document(io.BytesIO(source))
     nodes, paragraphs, media, warnings = [], [], {}, []
     for paragraph in document.paragraphs:
-        parts = [_text(part).strip() for part in re.split(r"\n+", paragraph.text)]
-        # Mirrors the documented extraction boundary. Empty image paragraphs
-        # still participate in the content stream below.
-        kept = [part for part in parts if len(part) > 1 and not pdf_ingestion.ORNAMENT_RE.fullmatch(part)]
+        kept = extract_docx_paragraph_entries(
+            paragraph.text, preserve_line_breaks=preserve_line_breaks
+        )
         for part in kept:
             ref = len(paragraphs)
             paragraphs.append(part)
@@ -1879,7 +1880,12 @@ def _build_epub(
     stats: dict = {}
     try:
         if filename.lower().endswith(".docx"):
-            paragraphs, nodes, media, warnings, cover = _docx_source(source)
+            paragraphs, nodes, media, warnings, cover = _docx_source(
+                source,
+                preserve_line_breaks=bool(
+                    (state.get("extraction_report") or {}).get("docx_preserve_line_breaks")
+                ),
+            )
         elif filename.lower().endswith(".pdf"):
             if (state.get("extraction_report") or {}).get("semantic_source") in {"vlm", "mixed"}:
                 paragraphs, nodes, media, warnings, cover = _visual_pdf_source(state, source)
