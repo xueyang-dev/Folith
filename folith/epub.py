@@ -1261,6 +1261,98 @@ def _pdf_source(source: bytes):
     return paragraphs, _merge_pdf_nodes(text_nodes, image_nodes), media, warnings, cover
 
 
+_GENERIC_FRONTMATTER_TITLES = frozenset({
+    "copyright", "copyright page", "dedication", "title page", "half title",
+    "half-title", "colophon", "contents", "table of contents", "cover",
+    "acknowledgments", "acknowledgements", "epigraph", "frontmatter", "landmarks",
+    "版权", "版权页", "版權", "版權頁", "献词", "獻詞", "题献", "扉页", "扉頁",
+    "半书名页", "目录", "目錄", "封面", "版本记录", "题词", "致谢",
+})
+_GENERIC_FRONTMATTER_TYPES = frozenset({
+    "titlepage", "halftitlepage", "copyright-page", "colophon",
+    "dedication", "epigraph", "toc", "landmarks",
+})
+
+
+def _toc_title_key(value: str) -> str:
+    cleaned = re.sub(r"(?:\s+[.·…]*\s*|[.·…]{2,})\d+\s*$", "", str(value or ""))
+    return _normal(cleaned).casefold()
+
+
+def _toc_title_loose_key(value: str) -> str:
+    cleaned = re.sub(r"(?:\s+[.·…]*\s*|[.·…]{2,})\d+\s*$", "", str(value or ""))
+    return re.sub(r"[\W_]+", " ", cleaned).strip().casefold()
+
+
+def _resolve_toc_label_overrides(
+    paragraphs: list[str],
+    nodes: list[dict],
+    groups: list[dict],
+    group_links: dict[int, int],
+    hidden_refs: set[int],
+    *,
+    chinese_target: bool,
+) -> dict[int, str]:
+    """Unify EPUB body TOC entry text with its unique target chapter heading (#862)."""
+    node_by_ref = {node["ref"]: node for node in nodes if node["kind"] == "text"}
+    visible_headings = [
+        node for node in nodes
+        if node["kind"] == "text" and node.get("role") == "heading" and not node.get("hidden")
+    ]
+    exact_heading_counts = collections.Counter(
+        _toc_title_key(paragraphs[node["ref"]]) for node in visible_headings
+    )
+    loose_heading_counts = collections.Counter(
+        _toc_title_loose_key(paragraphs[node["ref"]]) for node in visible_headings
+    )
+    incoming_counts = collections.Counter(group_links.values())
+    overrides: dict[int, str] = {}
+    for index, dest_group in group_links.items():
+        if dest_group == index or incoming_counts[dest_group] != 1:
+            continue
+        src_visible = [ref for ref in groups[index]["refs"] if ref not in hidden_refs]
+        dst_visible = [ref for ref in groups[dest_group]["refs"] if ref not in hidden_refs]
+        if len(src_visible) != 1 or len(dst_visible) != 1:
+            continue
+        src_ref, dst_ref = src_visible[0], dst_visible[0]
+        src_node = node_by_ref.get(src_ref) or {}
+        dst_node = node_by_ref.get(dst_ref) or {}
+        if src_node.get("role") == "heading" or dst_node.get("role") != "heading":
+            continue
+        if src_node.get("is_footnote") or src_node.get("noterefs") or src_node.get("backlinks"):
+            continue
+        dst_doc_type = str(dst_node.get("document_type") or "").strip().lower()
+        if dst_doc_type in _GENERIC_FRONTMATTER_TYPES:
+            continue
+        src_title = paragraphs[src_ref]
+        dst_title = paragraphs[dst_ref]
+        src_key = _toc_title_key(src_title)
+        dst_key = _toc_title_key(dst_title)
+        if not src_key or not dst_key:
+            continue
+        if src_key in _GENERIC_FRONTMATTER_TITLES or dst_key in _GENERIC_FRONTMATTER_TITLES:
+            continue
+        has_explicit_href = "href_ref" in src_node
+        if src_key == dst_key:
+            if exact_heading_counts[dst_key] != 1:
+                continue
+        else:
+            if not has_explicit_href:
+                continue
+            src_loose = _toc_title_loose_key(src_title)
+            dst_loose = _toc_title_loose_key(dst_title)
+            if not src_loose or src_loose != dst_loose or loose_heading_counts[dst_loose] != 1:
+                continue
+        dst_target, dst_faithful = _visible_group_target(groups[dest_group], hidden_refs)
+        src_target, src_faithful = _visible_group_target(groups[index], hidden_refs)
+        if not dst_faithful or not dst_target or not src_faithful:
+            continue
+        canonical = _normalize_title_dashes(dst_target, chinese=chinese_target)
+        if canonical and canonical != src_target:
+            overrides[index] = canonical
+    return overrides
+
+
 def _toc_links(paragraphs: list[str], nodes: list[dict]) -> dict[int, int]:
     """Link source contents entries only to an unambiguous later heading."""
     def key(value):
@@ -1809,6 +1901,14 @@ def _build_epub(
     mixed_unsplittable = 0
     emitted = {index for index, group in enumerate(groups) if hidden_refs.issuperset(group["refs"])}
     chinese_target = str(language).lower().startswith("zh")
+    toc_label_overrides = (
+        _resolve_toc_label_overrides(
+            paragraphs, nodes, groups, group_links, hidden_refs,
+            chinese_target=chinese_target,
+        )
+        if filename.lower().endswith(".epub")
+        else {}
+    )
     chapters = []
     words = _labels(target_lang_raw)
     current_title, current_parts, current_size = words["body"], [], 0
@@ -1873,14 +1973,17 @@ def _build_epub(
                 # the entry in the navigation / NCX (CX-126); body paragraphs
                 # are never touched.
                 shown = (_normalize_title_dashes(target, chinese=chinese_target)
-                         if heading else target)
+                         if heading else toc_label_overrides.get(index, target))
                 visible_refs = [ref for ref in groups[index]["refs"] if ref not in hidden_refs]
                 src_spans_for_group = [
                     sp for ref in visible_refs
                     for sp in (node_by_ref.get(ref, {}).get("source_inline_styles") or ())
                 ]
                 emphasis_source_count += len(src_spans_for_group)
-                group_emphasis, fb_reasons = _join_group_emphasis(groups[index], target)
+                if index in toc_label_overrides:
+                    group_emphasis, fb_reasons = [], []
+                else:
+                    group_emphasis, fb_reasons = _join_group_emphasis(groups[index], target)
                 if group_emphasis and shown != target:
                     group_emphasis = [
                         sp for sp in group_emphasis if sp["end"] <= len(shown)
@@ -2036,6 +2139,7 @@ def _build_epub(
                                         for key, value in (stats.get("skipped_reasons") or {}).items()},
               "has_cover": bool(cover), "original_caption_count": caption_count,
               "chapter_count": len(chapters), "linked_toc_count": len(group_links),
+              "synced_toc_label_count": len(toc_label_overrides),
               "footnote_ref_count": sum(len(items) for items in group_noterefs.values()),
               "footnote_backlink_count": sum(len(items) for items in group_backlinks.values()),
               "inline_emphasis_source_count": emphasis_source_count,
