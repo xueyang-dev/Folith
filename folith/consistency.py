@@ -299,6 +299,55 @@ def _safe_replace_with_spans(text, variants_to_replace, replacement, protected_f
     return result, spans
 
 
+def _literal_source_specs(sources):
+    """Cheap literal candidates for a source-term match (necessary condition only).
+
+    ``term_matches`` compiles and searches a morphology pattern per source and
+    segment.  Before paying for that, each source keeps the literal forms any
+    real match must contain: CJK terms are matched verbatim, while Latin terms
+    use the same controlled surface forms as the morphology pattern, folded for
+    case-insensitive comparison.  Characters whose case folding is not a simple
+    one-to-one mapping disable the shortcut for that source so the result cannot
+    drift from :func:`terminology.term_matches`.
+    """
+    specs = []
+    for source in sources:
+        term = str(source or "").strip()
+        if not term:
+            continue
+        if terminology._CJK_RE.search(term):
+            specs.append(("exact", term, ()))
+            continue
+        forms = terminology.morphological_source_forms(term)
+        if not forms or any(len(ch.casefold()) != 1 or ch.lower() != ch.casefold()
+                            for form in forms for ch in form):
+            specs.append(("any", term, ()))
+            continue
+        specs.append(("folded", term, tuple(dict.fromkeys(
+            form.casefold() for form in forms if form))))
+    return tuple(specs)
+
+
+def _literal_source_hit(specs, source_text):
+    """True when a source spec may match *source_text* (cheap literal prefilter)."""
+    if not specs or not source_text:
+        return False
+    folded = None
+    for mode, term, forms in specs:
+        if mode == "exact":
+            if term in source_text:
+                return True
+        elif mode == "any":
+            return True
+        else:
+            if folded is None:
+                folded = source_text.casefold()
+            for form in forms:
+                if form in folded:
+                    return True
+    return False
+
+
 def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(),
                         full_scan=True, usage=None):
     """Occurrences of known target spellings and the kept source form (#865).
@@ -340,17 +389,23 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
     usage_kind = terminology._usage_kind(usage)
     if usage_kind is None and work_title:
         usage_kind = terminology.USAGE_WORK_TITLE
+    active_sources = tuple(source for source in sources if source)
+    source_specs = _literal_source_specs(active_sources)
     for index in indexes:
         pair = pairs[index]
+        if pair.get('excluded'):
+            continue
         source_text = pair.get('source') or ''
+        if not _literal_source_hit(source_specs, source_text):
+            continue
         if usage_kind:
             source_hit = any(
                 term_matches(source, source_text, usage=usage_kind)
-                for source in sources if source)
+                for source in active_sources)
         else:
             source_hit = any(term_matches(source, source_text)
-                             for source in sources if source)
-        if pair.get('excluded') or not source_hit:
+                             for source in active_sources)
+        if not source_hit:
             continue
         target = pair.get('target') or ''
         protected_spans = entity_exceptions.spans(
