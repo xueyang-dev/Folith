@@ -20,6 +20,17 @@ from folith.engine.segments import is_excluded
 from folith.entity_registry import EntityRegistry
 
 
+class AdoptError(ValueError):
+    """一条选中的判断不能沿用；``key`` 指明是哪张卡片，``code`` 供界面写原因。"""
+
+    def __init__(self, message, *, key: str = "", code: str = "",
+                 params: dict | None = None) -> None:
+        super().__init__(message)
+        self.key = str(key or "")
+        self.code = str(code or "")
+        self.params = dict(params or {})
+
+
 def precedent_key(entry) -> str:
     return models.stable_id(entry["source_job_id"], *entry["member_keys"], prefix="pj")
 
@@ -77,8 +88,11 @@ def _locked_elsewhere(entry, terms):
     return found
 
 
-def _matches(job_id, state, *, target_lang=None, source_lang=None):
-    owner = projects.project_for_job(job_id, state)
+def _matches(job_id, state, *, target_lang=None, source_lang=None,
+             project_id=None):
+    owner_state = (state if project_id is None
+                   else {**state, "project_id": project_id})
+    owner = projects.project_for_job(job_id, owner_state)
     eff_source, eff_target = _task_direction(
         state, target_lang=target_lang, source_lang=source_lang)
     if owner is None or not projects._injection_allowed(
@@ -113,30 +127,21 @@ def _load(job_id):
     return state
 
 
-def matches_for_task(job_id, *, target_lang=None, source_lang=None):
+def matches_for_task(job_id, *, target_lang=None, source_lang=None,
+                     project_id=None):
     """``[{key, precedent, segments, term_conflicts}]``；决定过的概念不列。纯读取。"""
     return _matches(job_id, _load(job_id),
-                    target_lang=target_lang, source_lang=source_lang)
+                    target_lang=target_lang, source_lang=source_lang,
+                    project_id=project_id)
 
 
-def _adopt_locked(job_id, state, key, *, target_lang=None, source_lang=None):
-    match = next(
-        (m for m in _matches(job_id, state,
-                             target_lang=target_lang, source_lang=source_lang)
-         if m["key"] == key),
-        None,
-    )
-    if match is None:
-        raise ValueError("这条判断已经不适用，请重新打开。")
-    if match["term_conflicts"]:
-        source, target = match["term_conflicts"][0]
-        if match["precedent"].get("keep_variants"):
-            raise ValueError(
-                f"术语表已把 {source} 锁定为 {target}，与分译判断冲突，请先改术语。")
-        raise ValueError(f"术语表已把 {source} 锁定为 {target}，请先改术语。")
-    entry = match["precedent"]
-    decisions = cc.normalize_concept_decisions(state.get("concept_decisions"))
-    registry = EntityRegistry(state.get("entity_registry") or [])
+def _term_conflict_message(entry, source, target) -> str:
+    if entry.get("keep_variants"):
+        return f"术语表已把 {source} 锁定为 {target}，与分译判断冲突，请先改术语。"
+    return f"术语表已把 {source} 锁定为 {target}，请先改术语。"
+
+
+def _record_match(decisions, registry, entry) -> None:
     optional = {name: entry[name] for name in (
         "rejected_alternatives", "related_terms", "scope_note") if name in entry}
     if entry.get("contextual_variants"):
@@ -149,16 +154,42 @@ def _adopt_locked(job_id, state, key, *, target_lang=None, source_lang=None):
         note=entry["note"], status="confirmed",
         adopted_from={name: entry[name] for name in (
             "source_job_id", "source_title", "confirmed_at")}, **optional)
+
+
+def _save_decisions(state, job_id, decisions, registry) -> None:
     state["concept_decisions"] = decisions
     state["entity_registry"] = registry.to_list()
     from folith.engine.glossary_ops import _refresh_entity_consistency
     _refresh_entity_consistency(state, actor="user")
     core._invalidate_final_delivery_state(state)
     core.save_job_state(job_id, state)
+
+
+def _adopt_locked(job_id, state, key, *, target_lang=None, source_lang=None,
+                  project_id=None):
+    match = next(
+        (m for m in _matches(job_id, state,
+                             target_lang=target_lang, source_lang=source_lang,
+                             project_id=project_id)
+         if m["key"] == key),
+        None,
+    )
+    if match is None:
+        raise AdoptError("这条判断已经不适用，请重新打开。", key=key, code="missing")
+    if match["term_conflicts"]:
+        source, target = match["term_conflicts"][0]
+        raise AdoptError(_term_conflict_message(match["precedent"], source, target),
+                         key=key, code="term_conflict",
+                         params={"source": source, "target": target})
+    entry = match["precedent"]
+    decisions = cc.normalize_concept_decisions(state.get("concept_decisions"))
+    registry = EntityRegistry(state.get("entity_registry") or [])
+    _record_match(decisions, registry, entry)
+    _save_decisions(state, job_id, decisions, registry)
     return cc.decision_for_keys(decisions, entry["member_keys"])
 
 
-def adopt(job_id, key, *, target_lang=None, source_lang=None):
+def adopt(job_id, key, *, target_lang=None, source_lang=None, project_id=None):
     """把一条判断写成本任务的概念决策。
 
     加锁顺序与全仓一致：项目锁（project_mutation_lock）→ 任务锁（job_state_mutation_lock），
@@ -166,7 +197,8 @@ def adopt(job_id, key, *, target_lang=None, source_lang=None):
     """
     for _ in range(2):
         hint = _load(job_id)
-        owner_id = projects.resolved_project_id(hint)
+        lookup = hint if project_id is None else {**hint, "project_id": project_id}
+        owner_id = projects.resolved_project_id(lookup)
         project_lock = (
             nullcontext()
             if not owner_id or project_core.is_system_project_id(owner_id)
@@ -174,14 +206,93 @@ def adopt(job_id, key, *, target_lang=None, source_lang=None):
         )
         with project_lock, job_state_mutation_lock(job_id):
             if core._job_execution_alive(job_id):
-                raise ValueError("任务仍在执行，请等待后台处理结束")
+                raise AdoptError("任务仍在执行，请等待后台处理结束",
+                                 key=key, code="running")
             state = _load(job_id)
-            if projects.resolved_project_id(state) != owner_id:
+            current_owner = projects.resolved_project_id(
+                state if project_id is None else {**state, "project_id": project_id})
+            if current_owner != owner_id:
                 continue
             return _adopt_locked(
-                job_id, state, key,
-                target_lang=target_lang, source_lang=source_lang)
-    raise ValueError("任务所属项目刚发生变化，请重新打开后再沿用。")
+                job_id, state, key, target_lang=target_lang,
+                source_lang=source_lang, project_id=project_id)
+    raise AdoptError("任务所属项目刚发生变化，请重新打开后再沿用。",
+                     key=key, code="project_changed")
+
+
+def adopt_many(job_id, keys, *, target_lang=None, source_lang=None,
+               project_id=None):
+    """一次锁内沿用全部选中的判断；任何一条不行就一条都不写。
+
+    返回实际写入的 ``[key, ...]``。全部校验（仍适用、无锁定术语冲突、
+    同一词形只选一条）都在修改状态之前完成；状态只保存一次。
+    """
+    wanted = list(dict.fromkeys(str(key) for key in (keys or ()) if str(key)))
+    if not wanted:
+        return []
+    for _ in range(2):
+        hint = _load(job_id)
+        lookup = hint if project_id is None else {**hint, "project_id": project_id}
+        owner_id = projects.resolved_project_id(lookup)
+        project_lock = (
+            nullcontext()
+            if not owner_id or project_core.is_system_project_id(owner_id)
+            else project_mutation_lock(owner_id)
+        )
+        with project_lock, job_state_mutation_lock(job_id):
+            if core._job_execution_alive(job_id):
+                raise AdoptError("任务仍在执行，请等待后台处理结束",
+                                 key=wanted[0], code="running")
+            state = _load(job_id)
+            current_owner = projects.resolved_project_id(
+                state if project_id is None else {**state, "project_id": project_id})
+            if current_owner != owner_id:
+                continue
+            matches = {m["key"]: m for m in _matches(
+                job_id, state, target_lang=target_lang, source_lang=source_lang,
+                project_id=project_id)}
+            chosen = []
+            for key in wanted:
+                match = matches.get(key)
+                if match is None:
+                    raise AdoptError("这条判断已经不适用，请重新打开。",
+                                     key=key, code="missing")
+                if match["term_conflicts"]:
+                    source, target = match["term_conflicts"][0]
+                    raise AdoptError(
+                        _term_conflict_message(match["precedent"], source, target),
+                        key=key, code="term_conflict",
+                        params={"source": source, "target": target})
+                chosen.append((key, match))
+            claimed: dict[str, set[str]] = {}
+            for key, match in chosen:
+                forms = {str(form).casefold()
+                         for form in match["precedent"].get("member_keys") or []
+                         if str(form).strip()}
+                for other_key, other_forms in claimed.items():
+                    if forms & other_forms:
+                        raise AdoptError(
+                            "同一个词只能沿用一条判断，请取消其中一条。",
+                            key=key, code="duplicate_word",
+                            params={"other_key": other_key})
+                claimed[key] = forms
+            decisions = cc.normalize_concept_decisions(state.get("concept_decisions"))
+            registry = EntityRegistry(state.get("entity_registry") or [])
+            for key, match in chosen:
+                try:
+                    _record_match(decisions, registry, match["precedent"])
+                except Exception as exc:  # noqa: BLE001 - 标明是哪张卡片不合法
+                    raise AdoptError(str(exc) or "unable to adopt precedent",
+                                     key=key, code="invalid") from exc
+            try:
+                _save_decisions(state, job_id, decisions, registry)
+            except Exception as exc:  # noqa: BLE001 - 写盘失败交回界面显示原因
+                raise AdoptError(f"沿用判断保存失败：{exc}", key=wanted[0],
+                                 code="save_failed",
+                                 params={"detail": str(exc)}) from exc
+            return wanted
+    raise AdoptError("任务所属项目刚发生变化，请重新打开后再沿用。",
+                     key=wanted[0], code="project_changed")
 
 
 _EDITABLE_FIELDS = (

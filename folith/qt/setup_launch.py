@@ -77,6 +77,11 @@ def apply_setup_and_dismiss_prepare_tip(window, job_id: str, setup: dict) -> Non
         if callable(blocker) and blocker():
             return
     adapter.apply_task_setup(window.config, job_id, setup)
+    cards = getattr(panel, "precedent_cards", None)
+    if cards is not None and callable(getattr(cards, "adopt_selected", None)):
+        cards.adopt_selected(
+            job_id, target_lang=str(setup.get("target_lang") or ""),
+            source_lang=str(setup.get("source_lang") or ""))
     _dismiss_prepare_tip(window)
 
 

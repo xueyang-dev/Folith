@@ -47,6 +47,7 @@ from .delivery_summary import DeliverySummaryRow
 from .doc_overview import DocumentOverview
 from .mode_switch import MODE_STEPS, ModeSwitch, steps_text
 from .model_family_hint import ReviewFamilyHint
+from .precedent_cards import PrecedentCardsPanel
 from .setting_rows import DirectionArrow, RowPicker
 from .setup_footer import SetupFooter
 from folith import model_family
@@ -477,6 +478,8 @@ class TaskSetupPanel(QWidget):
         column.addWidget(self.delivery_card)
         # ④ 项目与资料：可以不管的都在这里，收起时右边写着现在的取值
         options.add_row(self.advanced_section)
+        self.precedent_cards = PrecedentCardsPanel(self)
+        options.add_row(self.precedent_cards)
         column.addWidget(options)
         column.addStretch(1)
 
@@ -1480,6 +1483,7 @@ class TaskSetupPanel(QWidget):
             self._sync_style_rules_note()
         finally:
             self._loading = False
+        self.precedent_cards.load(self._view)
         if "usage_caps" not in self._dirty:
             self._load_usage_caps()
         else:
