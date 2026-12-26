@@ -76,6 +76,21 @@ def _enable_privacy(data_dir: Path, enabled: bool = True) -> None:
     privacy_mode._CACHE["key"] = None
 
 
+def test_a_connection_named_on_the_command_line_brings_its_own_model():
+    """The saved role model belongs to the saved connection, not to the one named instead."""
+    names = {"translation": "rev", "reviewer": "main", "auxiliary": "vis", "vision": "aux"}
+    targets = role_resolution.resolve_targets(_profile(), overrides=names)
+    assert {role: targets[role]["model"] for role in names} == {
+        "translation": "rev-base", "reviewer": "main-base",
+        "auxiliary": "vis-base", "vision": "aux-base"}
+
+    # Naming the connection that is already saved for the role keeps its model.
+    same = {"translation": "main", "reviewer": "rev", "auxiliary": "aux", "vision": "vis"}
+    targets = role_resolution.resolve_targets(_profile(), overrides=same)
+    assert {role: targets[role]["model"] for role in same} == {
+        role: f"{name}-override" for role, name in same.items()}
+
+
 def test_role_resolution_honors_role_model_overrides_and_reports_all_roles():
     profile = _profile(remote_aux=True, remote_review=True, remote_vision=True)
     targets = role_resolution.resolve_targets(profile)
@@ -210,16 +225,16 @@ def test_cli_role_connection_overrides_scope(tmp_path, monkeypatch):
         # their saved roles unless their own role flag is given.
         assert roles["translation"]["connection"] == "alt"
         assert roles["translation"]["source"] == "cli:--connection"
-        assert roles["translation"]["model"] == "main-override"
+        assert roles["translation"]["model"] == "alt-base"
         assert roles["reviewer"]["connection"] == "aux"
         assert roles["reviewer"]["source"] == "cli:--reviewer-connection"
-        assert roles["reviewer"]["model"] == "rev-override"
+        assert roles["reviewer"]["model"] == "aux-base"
         assert roles["auxiliary"]["connection"] == "rev"
         assert roles["auxiliary"]["source"] == "cli:--auxiliary-connection"
-        assert roles["auxiliary"]["model"] == "aux-override"
+        assert roles["auxiliary"]["model"] == "rev-base"
         assert roles["vision"]["connection"] == "alt"
         assert roles["vision"]["source"] == "cli:--vision-connection"
-        assert roles["vision"]["model"] == "vis-override"
+        assert roles["vision"]["model"] == "alt-base"
     finally:
         privacy_mode.set_enabled(False)
         privacy_mode._CACHE["key"] = None
