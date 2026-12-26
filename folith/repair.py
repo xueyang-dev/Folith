@@ -8,7 +8,7 @@ import unicodedata
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence
 
-from . import copy_through, script_leak
+from . import copy_through, list_markers, script_leak
 
 
 _DIGITS_RE = re.compile(r"[0-9]+")
@@ -37,7 +37,17 @@ def content_loss(formal: str, candidate: str, target_lang: Any) -> bool:
     return any(after[token] < count for token, count in before.items())
 
 
+def _without_invented_marker(source: str, formal: str, target_lang: Any) -> str:
+    """Drop one leading "3." the source never had: removing it loses no content."""
+    text = str(formal or "").lstrip()
+    for marker in list_markers.added_markers(source, formal, str(target_lang or ""))[:1]:
+        if marker and text.startswith(marker):
+            return text[len(marker):]
+    return formal
+
+
 def adoptable_repaired(source, formal, candidate, target_lang, is_incomplete, glossary_entries=()):
+    formal = _without_invented_marker(source, formal, target_lang)
     return (not content_loss(formal, candidate, target_lang)
             or is_incomplete(source, formal)
             or copy_through.is_copy_through_pair(

@@ -893,12 +893,25 @@ def extract_preserved_tokens(text):
     return {m.group(0): m.lastgroup for m in _c.PRESERVE_RE.finditer(text or "")}
 
 
+# Keep accented names intact. The target offsets, not a rejoined bag of
+# letters, define what the reviewer actually sees.
+_RESIDUAL_WORD = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿĀ-ſ]{5,}")
+# Words are one fragment only when nothing but spaces and short Latin words
+# ("of", "in", "was") sits between them. Punctuation and target text split them.
+_RESIDUAL_GAP = re.compile(r"\s+(?:[A-Za-zÀ-ÖØ-öø-ÿĀ-ſ'’]{1,4}\s+)*")
+# "example.co.uk/page.html" printed without a scheme.
+_BARE_URL = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/[\w./?=&%#~+-]*", re.ASCII)
+# A translated term followed by its original in brackets: 怨恨（ressentiment）.
+_GLOSS_OPEN = re.compile(r"[\u3400-\u9fff”’』」》]\s*[（(]\s*$")
+
+
 def find_residuals(src, tgt, target_lang, document_profile=None):
     """检测目标语言中残留的源语言片段。
 
-    返回 [(片段, severity)]：连续 ≥2 个源语单词/较长汉字串 -> actionable；
-    单个全小写词（普通词，如 cafeteria）-> actionable；单个含大写的词（可能是
-    专有名词或品牌）-> informational。启发式，不替代审校。
+    返回 [(片段, severity)]，同一片段只报一次。只有中间没有中文和标点的词才算同一片段。
+    含小写普通词（如 cafeteria）、全大写词组或较长汉字串 -> actionable；
+    首字母都大写的词（多半是人名、乐队名）以及译名后括注的原文 -> informational。
+    启发式，不替代审校。
     """
     if is_no_translation_needed(src):
         return []
@@ -912,31 +925,40 @@ def find_residuals(src, tgt, target_lang, document_profile=None):
         return bool(folded) and any(
             _meta.preserved_form_present(item, folded, casefold=True)
             for item in protected)
-    tgt_clean = _c.PRESERVE_RE.sub(" ", tgt or "")
+    tgt_clean = _BARE_URL.sub("·", _c.PRESERVE_RE.sub("·", tgt or ""))
     if is_english_language(target_lang):
         source_runs = set(re.findall(r'[\u4e00-\u9fff]{2,}', src or ""))
         return [(c, "actionable" if len(c) >= 4 else "informational")
                 for c in re.findall(r'[\u4e00-\u9fff]{2,}', tgt_clean)
                 if any(c in run for run in source_runs) and not is_protected(c)]
-    src_words = set(w.lower() for w in re.findall(r'[A-Za-z]{5,}', src or ""))
-    allowed = {"mti"}  # 产品名等明确保留词白名单（审校负责语义判断）
-    words = re.findall(r'[A-Za-z]{5,}', tgt_clean)
-    hits = [w for w in words
-            if w.lower() in src_words and w.lower() not in allowed
-            and not is_protected(w)]
-    def severity(run):
-        return "actionable" if len(run) >= 2 or run[0].islower() else "informational"
+    src_words = {w.casefold() for w in _RESIDUAL_WORD.findall(src or "")}
+    result = []
+    run = []
 
-    result, run = [], []
-    for w in words:
-        if w in hits:
-            run.append(w)
-        else:
-            if run:
-                result.append((" ".join(run), severity(run)))
-                run = []
-    if run:
-        result.append((" ".join(run), severity(run)))
+    def emit():
+        if not run:
+            return
+        phrase = tgt_clean[run[0].start():run[-1].end()]
+        # A capitalized phrase is usually a kept name. Ordinary lowercase words
+        # and all-caps headings are the ones that still need translating.
+        likely_name = all(not m.group().islower() for m in run) and (
+            len(run) == 1 or not phrase.isupper())
+        glossed = (len(run) <= 3 and _GLOSS_OPEN.search(tgt_clean, 0, run[0].start())
+                   and tgt_clean[run[-1].end():].lstrip()[:1] in ("）", ")"))
+        item = (phrase, "informational" if likely_name or glossed else "actionable")
+        if item not in result:
+            result.append(item)
+        run.clear()
+
+    for match in _RESIDUAL_WORD.finditer(tgt_clean):
+        word = match.group()
+        if word.casefold() not in src_words or is_protected(word):
+            emit()
+            continue
+        if run and not _RESIDUAL_GAP.fullmatch(tgt_clean, run[-1].end(), match.start()):
+            emit()
+        run.append(match)
+    emit()
     return result
 
 
@@ -1763,6 +1785,13 @@ def _extract_target_decades(tgt: str) -> list[tuple[str, str]]:
     text = str(tgt or "").translate(_FULLWIDTH_DIGITS)
     if not text:
         return []
+    # Chinese coordinated decades share a final 年代, e.g. 60、70和80年代.
+    # Expand on the comparison copy only; pairing below remains one-to-one.
+    text = re.sub(
+        r"(?<!\d)(?:\d{2})?\d0(?:\s*[、和及与至]\s*(?:\d{2})?\d0)+\s*年代",
+        lambda m: re.sub(r"0(?=\s*[、和及与至])", "0年代", m.group()), text)
+    text = re.sub(r"(?<![一二三四五六七八九十])([二三四五六七八九])([二三四五六七八九])十年代",
+                  r"\1十年代\2十年代", text)  # 八九十年代
     tokens: list[tuple[str, str]] = []
     for match in _TARGET_DECADE_RE.finditer(text):
         cjk_cent = match.group("cjk_cent")
@@ -1854,8 +1883,9 @@ def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
     """Return ``("full"|"short", digits)`` if *match* has an English decade shape.
 
     Requires a solid ``s`` suffix (no whitespace before ``s``) and a decade
-    multiple of ten: a 4-digit century year (``1700s``–``2190s``), an
-    apostrophe-prefixed 2-digit decade (``'80s``/``'00s``), or bare ``00s``.
+    multiple of ten: a 4-digit century year (``1700s``–``2190s``) or a
+    two-digit form with or without an apostrophe (``'80s``, ``70s``). The
+    target must still name the same decade for the match to count.
     """
     number = _tight_s_suffix(src, match)
     if number is None:
@@ -1864,9 +1894,7 @@ def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
         return None
     if len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21"):
         return ("full", number)
-    start = match.start(1)
-    apostrophe = start > 0 and src[start - 1] in ("'", "\u2019")
-    if len(number) == 2 and (apostrophe or number == "00"):
+    if len(number) == 2 and not _DURATION_NOUN_RE.match(src, match.end()):
         return ("short", number)
     return None
 
@@ -1934,6 +1962,15 @@ def check_unit_structure(src, tgt, target_lang, segment_index=0):
     tgt_clean = _strip_preserved(tgt)
     all_source_matches = list(_UNIT_TOKEN_RE.finditer(src_clean))
     exempt_decades = _exempt_decade_indices(src_clean, tgt_clean, all_source_matches)
+    # A tight plural at the start of a translated title (808s and Heartbreak)
+    # can lose its English plural marker. Require the same number in title marks.
+    title_numbers = re.findall(r"《\s*(\d+)(?=[与和及、])", tgt_clean)
+    for idx, match in enumerate(all_source_matches):
+        number = _tight_s_suffix(src_clean, match)
+        if (number in title_numbers
+                and re.match(r"\s+(?:and|&)\s+[A-Z]", src_clean[match.end():])):
+            title_numbers.remove(number)
+            exempt_decades.add(idx)
     source_quantities = [
         match for idx, match in enumerate(all_source_matches)
         if idx not in exempt_decades
