@@ -65,6 +65,20 @@ def _docx_unread_texts(body):
     return found
 
 
+def _in_shadowed_mc_fallback(node) -> bool:
+    """True when *node* sits inside an ``mc:Fallback`` paired with an ``mc:Choice``."""
+    mc_ns = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+    mc_alt = f"{mc_ns}AlternateContent"
+    mc_choice = f"{mc_ns}Choice"
+    mc_fallback = f"{mc_ns}Fallback"
+    for anc in node.iterancestors():
+        if anc.tag == mc_fallback:
+            parent = anc.getparent()
+            if parent is not None and parent.tag == mc_alt and parent.find(mc_choice) is not None:
+                return True
+    return False
+
+
 def _docx_image_alt_texts(body):
     """Meaningful alt text on embedded Word drawings/VML images skipped by import."""
     from folith.text_import import is_meaningful_alt_text
@@ -72,18 +86,40 @@ def _docx_image_alt_texts(body):
     wp_ns = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
     adec_ns = "{http://schemas.microsoft.com/office/drawing/2017/decorative}"
     v_ns = "{urn:schemas-microsoft-com:vml}"
+    v_shape_tag = f"{v_ns}shape"
+    v_imagedata_tag = f"{v_ns}imagedata"
     found = []
     for doc_pr in body.iter(f"{wp_ns}docPr"):
+        if _in_shadowed_mc_fallback(doc_pr):
+            continue
         deco = doc_pr.find(f".//{adec_ns}decorative")
         if deco is not None and str(deco.get("val") or "").strip().lower() in {"1", "true"}:
             continue
         text = re.sub(r"\s+", " ", str(doc_pr.get("descr") or doc_pr.get("title") or "")).strip()
         if is_meaningful_alt_text(text):
             found.append(text)
-    for node in body.iter(f"{v_ns}shape", f"{v_ns}imagedata"):
-        text = re.sub(r"\s+", " ", str(node.get("alt") or "")).strip()
-        if is_meaningful_alt_text(text):
-            found.append(text)
+    seen_imagedata: set = set()
+    for shape in body.iter(v_shape_tag):
+        if _in_shadowed_mc_fallback(shape):
+            continue
+        shape_alt = re.sub(r"\s+", " ", str(shape.get("alt") or "")).strip()
+        if is_meaningful_alt_text(shape_alt):
+            found.append(shape_alt)
+        else:
+            shape_alt = ""
+        for img_data in shape.iter(v_imagedata_tag):
+            seen_imagedata.add(img_data)
+            if _in_shadowed_mc_fallback(img_data):
+                continue
+            img_alt = re.sub(r"\s+", " ", str(img_data.get("alt") or "")).strip()
+            if is_meaningful_alt_text(img_alt) and img_alt != shape_alt:
+                found.append(img_alt)
+    for img_data in body.iter(v_imagedata_tag):
+        if img_data in seen_imagedata or _in_shadowed_mc_fallback(img_data):
+            continue
+        img_alt = re.sub(r"\s+", " ", str(img_data.get("alt") or "")).strip()
+        if is_meaningful_alt_text(img_alt):
+            found.append(img_alt)
     return found
 
 

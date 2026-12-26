@@ -493,7 +493,9 @@ def _parse_paragraph_to_tagged_unit(p: LET._Element) -> Tuple[str, str, List[Dic
                         run_parts.append(sub.text)
                 elif sub.tag == TAG_TAB:
                     run_parts.append("\t")
-                elif sub.tag in (TAG_BR, TAG_CR):
+                elif sub.tag == TAG_CR or (
+                    sub.tag == TAG_BR and sub.get(f"{{{W_NS}}}type") not in ("page", "column")
+                ):
                     run_parts.append("\n")
             run_text = "".join(run_parts)
 
@@ -519,7 +521,9 @@ def _parse_paragraph_to_tagged_unit(p: LET._Element) -> Tuple[str, str, List[Dic
                             r_parts.append(sub.text)
                     elif sub.tag == TAG_TAB:
                         r_parts.append("\t")
-                    elif sub.tag in (TAG_BR, TAG_CR):
+                    elif sub.tag == TAG_CR or (
+                        sub.tag == TAG_BR and sub.get(f"{{{W_NS}}}type") not in ("page", "column")
+                    ):
                         r_parts.append("\n")
                 r_text = "".join(r_parts)
                 if r_text:

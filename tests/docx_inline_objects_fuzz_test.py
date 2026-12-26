@@ -291,3 +291,89 @@ def test_docx_inline_objects_and_styles_60_document_fuzz():
 
     elapsed = time.monotonic() - t0
     assert elapsed < 60.0, f"Fuzz test took {elapsed:.2f}s (limit 60s)"
+
+
+def test_docx_page_and_column_breaks_are_not_extracted_as_newlines_in_runs_or_links():
+    """<w:br w:type='page|column'/> must not become \\n in _parse_paragraph_to_tagged_unit,
+    neither in body runs nor inside hyperlinks, while plain <w:br/> stays \\n; direct-units
+    export, normal task export, and legacy task alignment must all stay clean.
+    """
+    from folith.docx_roundtrip import extract_roundtrip_units, write_roundtrip_docx
+
+    doc = Document()
+    p1 = doc.add_paragraph()
+    p1_xml = (
+        f"<w:p {NS}>"
+        '<w:r><w:t xml:space="preserve">Before page</w:t><w:br w:type="page"/>'
+        '<w:t xml:space="preserve"> after page</w:t><w:br w:type="column"/>'
+        '<w:t xml:space="preserve"> after col</w:t><w:br/>'
+        '<w:t xml:space="preserve">next line</w:t></w:r>'
+        "</w:p>"
+    )
+    for node in parse_xml(p1_xml):
+        p1._p.append(node)
+
+    p2 = doc.add_paragraph()
+    p2_xml = (
+        f"<w:p {NS}>"
+        '<w:hyperlink w:anchor="sec1">'
+        '<w:r><w:t xml:space="preserve">Link start</w:t><w:br w:type="page"/>'
+        '<w:t xml:space="preserve"> link end</w:t><w:br w:type="column"/>'
+        '<w:t xml:space="preserve"> tail</w:t><w:br w:type="textWrapping"/>'
+        '<w:t xml:space="preserve">wrapped</w:t></w:r>'
+        "</w:hyperlink>"
+        "</w:p>"
+    )
+    for node in parse_xml(p2_xml):
+        p2._p.append(node)
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    source = buf.getvalue()
+
+    units, _manifest = extract_roundtrip_units(source)
+    assert len(units) == 2
+    assert units[0].source_plain == "Before page after page after col\nnext line"
+    assert units[1].source_plain == "Link start link end tail\nwrapped"
+
+    # Direct units entry point: must NOT emit extra soft <w:br/> for page/column breaks
+    units[0].target = "分页前 分页后 分栏后\n下一行"
+    units[1].target = '<link anchor="sec1">链接起 链接止 尾\n折行</link>'
+    direct_out, _rep = write_roundtrip_docx(source, units)
+    exp_doc = Document(io.BytesIO(direct_out))
+    all_brs = exp_doc.element.findall(f".//{W}br")
+    page_brs = [br for br in all_brs if br.get(f"{W}type") == "page"]
+    col_brs = [br for br in all_brs if br.get(f"{W}type") == "column"]
+    soft_brs = [br for br in all_brs if br.get(f"{W}type") not in ("page", "column")]
+    assert len(page_brs) == 2
+    assert len(col_brs) == 2
+    assert len(soft_brs) == 2  # exactly the two real line breaks, no extra breaks
+
+    # Normal task entry point & legacy task (preserve_line_breaks=False) both align cleanly
+    for preserve_flag in (True, False):
+        if preserve_flag:
+            paras, _w, ext_rep = core.extract_document_paragraphs_with_report("br.docx", source)
+        else:
+            from folith.docx_roundtrip import extract_docx_paragraph_entries_with_separators
+
+            paras = []
+            for p in Document(io.BytesIO(source)).paragraphs:
+                entries, _seps = extract_docx_paragraph_entries_with_separators(
+                    p.text, preserve_line_breaks=False
+                )
+                paras.extend(entries)
+            ext_rep = {}
+        state = core.new_job_state("br.docx")
+        state.update(
+            target_lang="简体中文",
+            paras=list(paras),
+            source_paras=list(paras),
+            extraction_report=ext_rep,
+            pairs=[
+                {"source": s, "target": f"译文{i}", "epub_source_paragraphs": [i]}
+                for i, s in enumerate(paras)
+            ],
+        )
+        out_buf, rep = build_roundtrip_docx(state, source)
+        assert rep["untranslated_units"] == []
+        assert out_buf.getvalue()

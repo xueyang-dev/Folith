@@ -17,6 +17,8 @@ DOCX_NS = (
     'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
     'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
     'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" '
+    'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+    'xmlns:v="urn:schemas-microsoft-com:vml" '
     'xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative"'
 )
 
@@ -118,6 +120,56 @@ def test_docx_import_omits_image_alt_entry_when_all_alts_are_decorative_or_filen
     paragraphs, _warnings, report = core.extract_document_paragraphs_with_report("noise.docx", source)
     assert paragraphs == ["Plain paragraph."]
     assert not [item for item in report["unsupported"] if item["kind"] == "image_alt"]
+
+
+def test_docx_import_alt_dedup_mc_alternate_content_and_vml_shape_imagedata():
+    """mc:AlternateContent (Choice+Fallback) and v:shape+v:imagedata must count once;
+    fallback-only VML still counts; two distinct images with equal alt text still count as 2.
+    """
+    mc_choice_and_fallback = (
+        f"<w:r {DOCX_NS}><mc:AlternateContent>"
+        '<mc:Choice Requires="wps"><w:drawing><wp:inline>'
+        '<wp:extent cx="914400" cy="914400"/>'
+        '<wp:docPr id="1" name="Picture 1" descr="A harbour at dusk"/>'
+        "</wp:inline></w:drawing></mc:Choice>"
+        '<mc:Fallback><w:pict><v:shape id="s1" alt="A harbour at dusk">'
+        '<v:imagedata alt="A harbour at dusk"/>'
+        "</v:shape></w:pict></mc:Fallback>"
+        "</mc:AlternateContent></w:r>"
+    )
+    src_mc = _build_docx_with_drawings("Harbour paragraph.", [mc_choice_and_fallback])
+    rep_mc = core.extract_document_paragraphs_with_report("mc.docx", src_mc)[2]
+    found_mc = [item for item in rep_mc["unsupported"] if item["kind"] == "image_alt"]
+    assert [(item["count"], item["sample"]) for item in found_mc] == [(1, "A harbour at dusk")]
+
+    mc_fallback_only = (
+        f"<w:r {DOCX_NS}><mc:AlternateContent>"
+        '<mc:Fallback><w:pict><v:shape id="s2" alt="Legacy harbour view">'
+        '<v:imagedata alt="Legacy harbour view"/>'
+        "</v:shape></w:pict></mc:Fallback>"
+        "</mc:AlternateContent></w:r>"
+    )
+    standalone_vml_dup = (
+        f'<w:r {DOCX_NS}><w:pict><v:shape id="s3" alt="Standalone VML bridge">'
+        '<v:imagedata alt="Standalone VML bridge"/>'
+        "</v:shape></w:pict></w:r>"
+    )
+    src_vml = _build_docx_with_drawings("VML paragraph.", [mc_fallback_only, standalone_vml_dup])
+    rep_vml = core.extract_document_paragraphs_with_report("vml.docx", src_vml)[2]
+    found_vml = [item for item in rep_vml["unsupported"] if item["kind"] == "image_alt"]
+    assert [(item["count"], item["sample"]) for item in found_vml] == [(2, "Legacy harbour view")]
+
+    # Two distinct images sharing the exact same descriptive alt text still count as 2
+    src_two = _build_docx_with_drawings(
+        "Two identical captions.",
+        [
+            _docx_drawing("Same architectural facade", name="Picture 1"),
+            _docx_drawing("Same architectural facade", name="Picture 2"),
+        ],
+    )
+    rep_two = core.extract_document_paragraphs_with_report("two.docx", src_two)[2]
+    found_two = [item for item in rep_two["unsupported"] if item["kind"] == "image_alt"]
+    assert [(item["count"], item["sample"]) for item in found_two] == [(2, "Same architectural facade")]
 
 
 def test_epub_import_reports_meaningful_img_alt_and_svg_text_without_changing_paragraphs():
