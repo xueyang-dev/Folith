@@ -455,6 +455,41 @@ class SheetLayout:
     merged_rects: List[Tuple[int, int, int, int]]
     formula_refs: Set[str]
     non_text_refs: Set[str]
+    formula_rects: List[Tuple[int, int, int, int]] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.formula_rects is None:
+            self.formula_rects = []
+
+
+def _parse_formula_rect(f_el: Any) -> Optional[Tuple[int, int, int, int]]:
+    """Return inclusive ``(r1, c1, r2, c2)`` for ``<f t="array|dataTable" ref="...">``."""
+    f_type = str(f_el.get("t") or "").strip()
+    if f_type not in {"array", "dataTable"}:
+        return None
+    ref = str(f_el.get("ref") or "").strip()
+    if not ref:
+        return None
+    if ":" in ref:
+        tl, br = ref.split(":", 1)
+        try:
+            r1, c1 = _split_cell_ref(tl.strip())
+            r2, c2 = _split_cell_ref(br.strip())
+        except ParseError:
+            return None
+        return (min(r1, r2), min(c1, c2), max(r1, r2), max(c1, c2))
+    try:
+        r1, c1 = _split_cell_ref(ref)
+    except ParseError:
+        return None
+    return (r1, c1, r1, c1)
+
+
+def _in_rects(row_num: int, col_num: int, rects: Sequence[Tuple[int, int, int, int]]) -> bool:
+    for r1, c1, r2, c2 in rects:
+        if r1 <= row_num <= r2 and c1 <= col_num <= c2:
+            return True
+    return False
 
 
 def is_col_hidden(col_1based: int, hidden_col_ranges: Sequence[Tuple[int, int]]) -> bool:
@@ -492,6 +527,7 @@ def target_cell_lock_reason(
     formula_refs: Set[str],
     non_text_refs: Set[str],
     merged_rects: Sequence[Tuple[int, int, int, int]],
+    formula_rects: Sequence[Tuple[int, int, int, int]] = (),
 ) -> str:
     """Single source of truth for cell writeability shared by open_document and set_cells.
 
@@ -499,7 +535,7 @@ def target_cell_lock_reason(
     """
     if merged_rects and _is_non_top_left_merged(row_num, col_num, merged_rects):
         return "target_merged"
-    if cell_ref in formula_refs:
+    if cell_ref in formula_refs or (formula_rects and _in_rects(row_num, col_num, formula_rects)):
         return "target_formula"
     if cell_ref in non_text_refs:
         return "target_non_text"
@@ -565,6 +601,7 @@ def _parse_sheet_entries_and_layout(
     sheet_hidden = sheet.state in {"hidden", "veryHidden"}
     hidden_rows: Set[int] = set()
     formula_refs: Set[str] = set()
+    formula_rects: List[Tuple[int, int, int, int]] = []
     non_text_refs: Set[str] = set()
 
     sheet_data = root.find(_TAG_SHEET_DATA)
@@ -577,6 +614,7 @@ def _parse_sheet_entries_and_layout(
             merged_rects=merged_rects,
             formula_refs=formula_refs,
             non_text_refs=non_text_refs,
+            formula_rects=formula_rects,
         )
 
     entries: List[Entry] = []
@@ -610,8 +648,12 @@ def _parse_sheet_entries_and_layout(
                 c_ref = f"{_int_to_col_letters(col_num)}{row_num}"
 
             # Formulas and cached formula results are NEVER translatable or writable entries.
-            if c_el.find(_TAG_F) is not None:
+            f_el = c_el.find(_TAG_F)
+            if f_el is not None:
                 formula_refs.add(c_ref)
+                f_rect = _parse_formula_rect(f_el)
+                if f_rect is not None:
+                    formula_rects.append(f_rect)
                 continue
 
             cell_type = c_el.get("t")
@@ -698,6 +740,7 @@ def _parse_sheet_entries_and_layout(
         merged_rects=merged_rects,
         formula_refs=formula_refs,
         non_text_refs=non_text_refs,
+        formula_rects=formula_rects,
     )
 
 
@@ -1268,8 +1311,9 @@ def _inspect_sheet_for_set_cells(
     Set[str],
     Dict[str, Optional[int]],
     List[Tuple[int, int, int, int]],
+    List[Tuple[int, int, int, int]],
 ]:
-    """Return ``(string_entries_by_ref, empty_styled_cells, formula_refs, non_text_refs, all_style_by_ref, merged_rects)``."""
+    """Return ``(string_entries_by_ref, empty_styled_cells, formula_refs, non_text_refs, all_style_by_ref, merged_rects, formula_rects)``."""
     root = _xml_parse(sheet_xml, context=sheet.path)
 
     merged_rects: List[Tuple[int, int, int, int]] = []
@@ -1289,12 +1333,21 @@ def _inspect_sheet_for_set_cells(
     string_entries: Dict[str, Entry] = {}
     empty_cells: Dict[str, Optional[int]] = {}
     formula_refs: Set[str] = set()
+    formula_rects: List[Tuple[int, int, int, int]] = []
     non_text_refs: Set[str] = set()
     all_style_by_ref: Dict[str, Optional[int]] = {}
 
     sheet_data = root.find(_TAG_SHEET_DATA)
     if sheet_data is None:
-        return string_entries, empty_cells, formula_refs, non_text_refs, all_style_by_ref, merged_rects
+        return (
+            string_entries,
+            empty_cells,
+            formula_refs,
+            non_text_refs,
+            all_style_by_ref,
+            merged_rects,
+            formula_rects,
+        )
 
     implicit_row = 0
     for row_el in sheet_data.findall(_TAG_ROW):
@@ -1323,8 +1376,12 @@ def _inspect_sheet_for_set_cells(
             if style_index is not None:
                 all_style_by_ref[c_ref] = style_index
 
-            if c_el.find(_TAG_F) is not None:
+            f_el = c_el.find(_TAG_F)
+            if f_el is not None:
                 formula_refs.add(c_ref)
+                f_rect = _parse_formula_rect(f_el)
+                if f_rect is not None:
+                    formula_rects.append(f_rect)
                 continue
 
             cell_type = c_el.get("t")
@@ -1388,7 +1445,15 @@ def _inspect_sheet_for_set_cells(
                 else:
                     empty_cells[c_ref] = style_index
 
-    return string_entries, empty_cells, formula_refs, non_text_refs, all_style_by_ref, merged_rects
+    return (
+        string_entries,
+        empty_cells,
+        formula_refs,
+        non_text_refs,
+        all_style_by_ref,
+        merged_rects,
+        formula_rects,
+    )
 
 
 def _is_non_top_left_merged(row_num: int, col_num: int, merged_rects: Sequence[Tuple[int, int, int, int]]) -> bool:
@@ -1467,9 +1532,15 @@ def set_cells(
         for s_name, items in targets_by_sheet.items():
             sheet = sheet_by_name[s_name]
             sheet_xml = bz.read_entry(sheet.path)
-            str_entries, empty_cells, formula_refs, non_text_refs, all_styles, merged_rects = (
-                _inspect_sheet_for_set_cells(sheet, sheet_xml, shared_strings)
-            )
+            (
+                str_entries,
+                empty_cells,
+                formula_refs,
+                non_text_refs,
+                all_styles,
+                merged_rects,
+                formula_rects,
+            ) = _inspect_sheet_for_set_cells(sheet, sheet_xml, shared_strings)
 
             existing_updates: Dict[str, Tuple[str, str, str]] = {}
             empty_updates: Dict[str, str] = {}
@@ -1484,6 +1555,7 @@ def set_cells(
                     formula_refs=formula_refs,
                     non_text_refs=non_text_refs,
                     merged_rects=merged_rects,
+                    formula_rects=formula_rects,
                 )
                 if lock_reason == "target_merged":
                     raise EditConflictError(

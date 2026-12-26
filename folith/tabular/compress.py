@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import collections
 import json
+import logging
 import re
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+logger = logging.getLogger(__name__)
 
 from folith import (
     segment_locks,
@@ -476,7 +479,6 @@ def compress_overlong_segments(
             )
             try:
                 raw_reply = invoke_fn(provider, api_key, model, sys_prompt, user_prompt)
-                llm_calls += 1
             except Exception as exc:  # noqa: BLE001
                 if _workflow_errors.fatal_reason(exc):
                     stopped = exc
@@ -528,15 +530,11 @@ def compress_overlong_segments(
                     "usage": {"unknown": True},
                 })
 
-    if call_llm_fn is not None:
-        wrapped_call = _usage_caps.capped(call_llm_fn, job_id)
-        _run_batches(wrapped_call)
-    else:
-        with _usage_caps.direct_calls(job_id, "translation") as capped_call:
-            _run_batches(capped_call)
-
     created_views: List[Dict[str, Any]] = []
-    if drafts:
+
+    def _commit_drafts() -> None:
+        if not drafts:
+            return
         committed = _operations.submit_candidates(
             job_id,
             drafts,
@@ -563,6 +561,47 @@ def compress_overlong_segments(
                 "unit_id": "",
                 "reason": r_code,
             })
+
+    orig_exc: Optional[BaseException] = None
+    try:
+        if call_llm_fn is not None:
+            def _counted_custom_call(*args: Any, **kwargs: Any) -> Any:
+                nonlocal llm_calls
+                llm_calls += 1
+                return call_llm_fn(*args, **kwargs)
+
+            wrapped_call = _usage_caps.capped(_counted_custom_call, job_id)
+            _run_batches(wrapped_call)
+        else:
+            with _usage_caps.direct_calls(job_id, "translation") as capped_call:
+                def _counted_direct_call(*args: Any, **kwargs: Any) -> Any:
+                    nonlocal llm_calls
+                    try:
+                        reply = capped_call(*args, **kwargs)
+                    except BaseException as exc:
+                        if not _usage_caps.is_cap_stop(exc):
+                            llm_calls += 1
+                        raise
+                    llm_calls += 1
+                    return reply
+
+                _run_batches(_counted_direct_call)
+    except BaseException as exc:
+        orig_exc = exc
+        raise
+    finally:
+        if drafts:
+            if orig_exc is not None or stopped is not None:
+                try:
+                    _commit_drafts()
+                except Exception:  # noqa: BLE001 - never mask original interrupt/stop/error
+                    logger.warning(
+                        "Failed to flush compression drafts during abort for %s",
+                        job_id,
+                        exc_info=True,
+                    )
+            else:
+                _commit_drafts()
 
     if stopped is not None:
         _workflow_errors.raise_if_fatal(stopped, job_id)

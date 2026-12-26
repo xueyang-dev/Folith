@@ -539,6 +539,7 @@ def _open_xlsx(
         )
         col_is_hidden = src_col_hidden or write_col_hidden
         formula_refs = layout.formula_refs if layout is not None else set()
+        formula_rects = layout.formula_rects if layout is not None else ()
         non_text_refs = layout.non_text_refs if layout is not None else set()
         merged_rects = layout.merged_rects if layout is not None else ()
 
@@ -604,6 +605,7 @@ def _open_xlsx(
                     formula_refs=formula_refs,
                     non_text_refs=non_text_refs,
                     merged_rects=merged_rects,
+                    formula_rects=formula_rects,
                 )
                 if cell_lock:
                     locked = True

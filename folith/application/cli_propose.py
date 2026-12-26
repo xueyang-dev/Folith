@@ -832,28 +832,34 @@ def _resolve_compress_connection(
     resolved: Path,
     connection: Optional[str] = None,
 ) -> Tuple[str, str, str]:
-    from folith.application.cli_run import _connection_view, _resolve_role_targets  # noqa: PLC0415
+    from folith.application.cli_run import (  # noqa: PLC0415
+        DEFAULT_TARGET_LANG,
+        SettingsSources,
+        _connection_view,
+        _contract,
+        _resolve_role_targets,
+        connections_command,
+    )
 
-    provider = str(state.get("provider") or "").strip()
-    model = str(state.get("model") or "").strip()
-    api_key = ""
-    try:
-        targets = _resolve_role_targets(connection=connection, data_dir=resolved)
-        conn = _connection_view(targets)
-        vals = dict(conn.get("values") or {})
-        provider = str(vals.get("provider") or provider).strip()
-        api_key = str(vals.get("api_key") or "").strip()
-        model = str(vals.get("model") or model).strip()
-    except CliCommandError:
-        if not (provider and model):
-            raise
-    if not provider or not model:
+    targets = _resolve_role_targets(connection=connection, data_dir=resolved)
+    conn = _connection_view(targets)
+    vals = dict(conn.get("values") or {})
+    target_lang = str(state.get("target_lang") or DEFAULT_TARGET_LANG).strip() or DEFAULT_TARGET_LANG
+    sources = SettingsSources(
+        explicit={"target_lang": target_lang},
+        provider_profile=vals,
+    )
+    contract = _contract(sources)
+    if contract.connection_problem():
         raise _fail(
             "connection_missing",
-            "未配置可用模型连接，无法生成超长压缩候选。",
-            hint="先配置默认连接或用 --dry-run 预览超长条数与预计调用次数。",
-            next_command=schema_command("propose", resolved),
+            f"连接不可用：{contract.connection_problem()}",
+            hint="在桌面端补全连接后重试。",
+            next_command=connections_command(resolved),
         )
+    provider = str(vals.get("provider") or "").strip()
+    api_key = str(vals.get("api_key") or "").strip()
+    model = str(vals.get("model") or "").strip()
     return provider, api_key, model
 
 

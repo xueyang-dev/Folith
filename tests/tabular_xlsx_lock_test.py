@@ -337,3 +337,79 @@ def test_50k_row_xlsx_with_mixed_formulas_prep_stays_within_1_3x_baseline(monkey
     assert t_formula <= t_pure * 1.3, (
         f"50k mixed-formula prep ({t_formula:.3f}s) exceeded 1.3x of pure baseline ({t_pure:.3f}s)"
     )
+
+
+def test_xlsx_array_formula_and_datatable_lock_entire_range_while_adjacent_cell_stays_writable():
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "<sheetData>"
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c>'
+        '<c r="B1" t="inlineStr"><is><t>source</t></is></c>'
+        '<c r="C1" t="inlineStr"><is><t>target</t></is></c></row>'
+        # Multi-cell array formula C2:C4 (C3 has cached inlineStr, C4 is blank cell element)
+        '<row r="2"><c r="A2" t="inlineStr"><is><t>k1</t></is></c>'
+        '<c r="B2" t="inlineStr"><is><t>Array top</t></is></c>'
+        '<c r="C2"><f t="array" ref="C2:C4">B2:B4</f><v>Array top</v></c></row>'
+        '<row r="3"><c r="A3" t="inlineStr"><is><t>k2</t></is></c>'
+        '<c r="B3" t="inlineStr"><is><t>Array mid</t></is></c>'
+        '<c r="C3" t="inlineStr"><is><t>Cached spill</t></is></c></row>'
+        '<row r="4"><c r="A4" t="inlineStr"><is><t>k3</t></is></c>'
+        '<c r="B4" t="inlineStr"><is><t>Array end</t></is></c></row>'
+        # Adjacent normal cell right next to C2:C4 -> MUST be writable
+        '<row r="5"><c r="A5" t="inlineStr"><is><t>k4</t></is></c>'
+        '<c r="B5" t="inlineStr"><is><t>Adjacent normal</t></is></c></row>'
+        # Single-cell array formula C6
+        '<row r="6"><c r="A6" t="inlineStr"><is><t>k5</t></is></c>'
+        '<c r="B6" t="inlineStr"><is><t>Single array</t></is></c>'
+        '<c r="C6"><f t="array" ref="C6">SUM(1,2)</f><v>3</v></c></row>'
+        # Adjacent normal cell right next to C6 -> MUST be writable
+        '<row r="7"><c r="A7" t="inlineStr"><is><t>k6</t></is></c>'
+        '<c r="B7" t="inlineStr"><is><t>After single</t></is></c></row>'
+        # Multi-cell dataTable C8:C9
+        '<row r="8"><c r="A8" t="inlineStr"><is><t>k7</t></is></c>'
+        '<c r="B8" t="inlineStr"><is><t>Table top</t></is></c>'
+        '<c r="C8"><f t="dataTable" dt2D="0" ref="C8:C9" r1="A1"/><v>1</v></c></row>'
+        '<row r="9"><c r="A9" t="inlineStr"><is><t>k8</t></is></c>'
+        '<c r="B9" t="inlineStr"><is><t>Table second</t></is></c></row>'
+        # Adjacent normal cell after dataTable -> MUST be writable
+        '<row r="10"><c r="A10" t="inlineStr"><is><t>k9</t></is></c>'
+        '<c r="B10" t="inlineStr"><is><t>After table</t></is></c></row>'
+        "</sheetData>"
+        "</worksheet>"
+    ).encode("utf-8")
+    raw = _build_ooxml_xlsx(sheet_xml, sheet_name="Arr")
+    mapping = {
+        "format": "xlsx",
+        "sheets": {"Arr": {"has_header": True, "columns": {0: "id", 1: "source", 2: "target"}}},
+    }
+
+    opened = document.open_document("arr.xlsx", raw, mapping=mapping)
+    by_id = {u.unit_id: u for u in opened["units"]}
+
+    # Every cell in C2:C4, C6, and C8:C9 must be locked as target_formula
+    for ref in ("Arr!B2", "Arr!B3", "Arr!B4", "Arr!B6", "Arr!B8", "Arr!B9"):
+        assert by_id[ref].locked is True, ref
+        assert by_id[ref].lock_reason == "target_formula", (ref, by_id[ref].lock_reason)
+
+    # Adjacent normal cells C5, C7, C10 must remain writable
+    for ref in ("Arr!B5", "Arr!B7", "Arr!B10"):
+        assert by_id[ref].locked is False, ref
+
+    # Write-back (xlsx.set_cells) must share the exact same judgment
+    import pytest as _pytest
+    from folith.tabular.common import EditConflictError
+
+    for blocked_cell in ("Arr!C2", "Arr!C3", "Arr!C4", "Arr!C6", "Arr!C8", "Arr!C9"):
+        with _pytest.raises(EditConflictError):
+            xlsx.set_cells(raw, {blocked_cell: "SHOULD NOT WRITE"})
+
+    # Writing adjacent cells C5, C7, C10 succeeds cleanly
+    out = xlsx.set_cells(raw, {"Arr!C5": "可写5", "Arr!C7": "可写7", "Arr!C10": "可写10"})
+    wb_out = openpyxl.load_workbook(io.BytesIO(out), data_only=False)
+    ws_out = wb_out["Arr"]
+    assert ws_out["C5"].value == "可写5"
+    assert ws_out["C7"].value == "可写7"
+    assert ws_out["C10"].value == "可写10"
+    assert ws_out["C3"].value == "Cached spill"
+

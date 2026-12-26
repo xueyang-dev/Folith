@@ -402,3 +402,161 @@ def test_cli_propose_compress_overlong_dry_run_end_to_end(tmp_path, monkeypatch)
     assert payload["eligible_count"] == 2
     assert payload["estimated_calls"] == 1
     assert payload["llm_calls"] == 0
+
+
+@pytest.mark.parametrize("exc_factory", [
+    lambda: KeyboardInterrupt("ctrl-c"),
+    lambda: SystemExit(130),
+])
+def test_keyboard_interrupt_and_system_exit_persist_completed_batches_without_masking(
+    tmp_path, monkeypatch, exc_factory
+):
+    rows = [(f"k{i}", "Press button {0} now", "", "8") for i in range(50)]
+    job_id = f"job-int-{type(exc_factory()).__name__.lower()}"
+    _data_dir, _csv = _make_csv_job(tmp_path, monkeypatch, job_id, rows)
+    orig_targets = [p["target"] for p in core.load_job_state(job_id)["pairs"]]
+    calls = 0
+
+    def fake_llm(provider, api_key, model, sys_prompt, user_prompt, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise exc_factory()
+        req = json.loads(user_prompt)
+        return json.dumps(
+            {"items": [{"id": it["id"], "target": "按下 {0}"} for it in req["items"]]},
+            ensure_ascii=False,
+        )
+
+    expected_type = type(exc_factory())
+    with pytest.raises(expected_type):
+        tab_compress.compress_overlong_segments(
+            job_id,
+            provider="stub",
+            api_key="k",
+            model="m",
+            call_llm_fn=fake_llm,
+        )
+
+    assert calls == 3
+    state = core.load_job_state(job_id)
+    assert [p["target"] for p in state["pairs"]] == orig_targets
+    assert len(_candidates.pending_records(state)) == 30
+
+
+def test_commit_failure_during_interrupt_does_not_mask_original_exception(tmp_path, monkeypatch):
+    rows = [(f"k{i}", "Press button {0} now", "", "8") for i in range(40)]
+    _data_dir, _csv = _make_csv_job(tmp_path, monkeypatch, "job-mask", rows)
+    calls = 0
+
+    def fake_llm(provider, api_key, model, sys_prompt, user_prompt, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise KeyboardInterrupt("original-ctrl-c")
+        req = json.loads(user_prompt)
+        return json.dumps(
+            {"items": [{"id": it["id"], "target": "按下 {0}"} for it in req["items"]]},
+            ensure_ascii=False,
+        )
+
+    flush_attempted = 0
+
+    def _failing_submit(*a, **kw):
+        nonlocal flush_attempted
+        flush_attempted += 1
+        raise OSError("disk full during flush")
+
+    monkeypatch.setattr(_operations, "submit_candidates", _failing_submit)
+
+    with pytest.raises(KeyboardInterrupt, match="original-ctrl-c"):
+        tab_compress.compress_overlong_segments(
+            "job-mask",
+            provider="stub",
+            api_key="k",
+            model="m",
+            call_llm_fn=fake_llm,
+        )
+    assert flush_attempted == 1
+
+
+def test_propose_compress_overlong_raises_when_connection_missing_without_calling_model(tmp_path, monkeypatch):
+    from folith.application.cli_run import CliCommandError
+
+    rows = [(f"k{i}", "Save item {0} file", "", "8") for i in range(4)]
+    data_dir, _csv = _make_csv_job(tmp_path, monkeypatch, "job-noconn", rows)
+    # Persist provider & model on state (as a real finished job has) while NO connection exists
+    st = core.load_job_state("job-noconn")
+    st["provider"] = "OpenAI"
+    st["model"] = "gpt-4o"
+    core.save_job_state("job-noconn", st)
+
+    # Point settings/profiles to an empty isolated temp dir so no real host connection is loaded
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "empty_settings"))
+    monkeypatch.setattr(
+        "folith.application.cli_run._resolve_role_targets",
+        lambda **kw: (_ for _ in ()).throw(CliCommandError("connection_missing", "未配置可用连接")),
+    )
+    called = 0
+
+    def _forbidden_call(*a, **kw):
+        nonlocal called
+        called += 1
+        raise AssertionError("Model must not be called when connection is missing")
+
+    monkeypatch.setattr(core, "call_llm", _forbidden_call)
+
+    with pytest.raises(CliCommandError) as exc_info:
+        cli_propose.propose_compress_overlong("job-noconn", data_dir, dry_run=False)
+    assert exc_info.value.code == "connection_missing"
+    assert called == 0
+
+    # Keyless local connection ("Local Gateway") still passes through existing resolution
+    monkeypatch.setattr(
+        "folith.application.cli_run._resolve_role_targets",
+        lambda **kw: {},
+    )
+    monkeypatch.setattr(
+        "folith.application.cli_run._connection_view",
+        lambda targets: {
+            "values": {
+                "provider": "Local Gateway",
+                "api_key": "",
+                "model": "qwen2.5:7b",
+                "translator_base_url": "http://127.0.0.1:11434/v1",
+            }
+        },
+    )
+    prov, key, mdl = cli_propose._resolve_compress_connection(st, data_dir)
+    assert prov == "Local Gateway" and key == "" and mdl == "qwen2.5:7b"
+
+
+def test_llm_calls_counts_failed_attempt_but_not_cap_blocked_attempt(tmp_path, monkeypatch):
+    rows = [(f"k{i}", "Save item {0} file", "", "8") for i in range(50)]
+    _data_dir, _csv = _make_csv_job(tmp_path, monkeypatch, "job-count", rows)
+
+    actual_calls = 0
+
+    def flaky_llm(provider, api_key, model, sys_prompt, user_prompt, **kwargs):
+        nonlocal actual_calls
+        actual_calls += 1
+        if actual_calls == 2:
+            raise RuntimeError("transient 500 error")
+        req = json.loads(user_prompt)
+        return json.dumps(
+            {"items": [{"id": it["id"], "target": "保存 {0}"} for it in req["items"]]},
+            ensure_ascii=False,
+        )
+
+    res = tab_compress.compress_overlong_segments(
+        "job-count",
+        provider="stub",
+        api_key="k",
+        model="m",
+        call_llm_fn=flaky_llm,
+    )
+    assert actual_calls == 4
+    assert res["llm_calls"] == 4
+    assert res["created_count"] == 35  # 50 - 15 (failed batch 2)
+    assert res["rejected_by_reason"].get("llm_error") == 15
+
