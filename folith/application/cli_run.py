@@ -13,6 +13,7 @@ from folith.application.cli_export_formats import (
     finalize_selected_bundle, format_selection, parse_formats,
     snapshot_format_selection,
 )
+from folith.application import atomic_export as _atomic_export
 from folith.application import cli_reuse
 from folith.application.cli_state import worker_alive
 from folith.application.commands import (
@@ -1517,9 +1518,34 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
             "skipped_assets": skipped_assets,
         }
         destination.mkdir(parents=True, exist_ok=True)
+        planned_map = dict(planned)
+        written_names: List[str] = []
         for item in actual_files:
-            (destination / item["name"]).write_bytes(
-                dict(planned)[item["name"]] or b"")
+            name = item["name"]
+            try:
+                _atomic_export.write_bytes_atomically(
+                    destination / name,
+                    planned_map[name] or b"",
+                    overwrite=False,
+                )
+            except FileExistsError as exc:
+                raise _fail(
+                    "export_not_ready",
+                    f"目标文件夹已有同名文件，未覆盖：{name}",
+                    hint="换一个空文件夹，或先在桌面端确认覆盖。",
+                    details=_export_plan_details(
+                        plan, mapped, dry_run=False, conflicts=[name],
+                        extra={"written_files": list(written_names)},
+                    ),
+                ) from exc
+            except OSError as exc:
+                raise _fail(
+                    "execution_failed",
+                    _atomic_export.format_write_error(
+                        name, exc, written_names=written_names),
+                    details={"failed_file": name, "written_files": list(written_names)},
+                ) from exc
+            written_names.append(name)
         scope = page_scope_for_state(state)
         if scope:
             add_scope_fields(result, scope)
@@ -1562,13 +1588,30 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
         raise _fail("export_not_ready", "目标文件夹已有同名文件，未覆盖：" + "、".join(conflicts),
                     hint="换一个空文件夹，或先在桌面端确认覆盖。")
     files = []
+    written_names: List[str] = []
     if not dry_run:
         destination.mkdir(parents=True, exist_ok=True)
     for name, data in planned:
         data = data if isinstance(data, bytes) else b""
         target = (destination / name).resolve()
         if not dry_run:
-            target.write_bytes(data)
+            try:
+                _atomic_export.write_bytes_atomically(target, data, overwrite=False)
+            except FileExistsError as exc:
+                raise _fail(
+                    "export_not_ready",
+                    f"目标文件夹已有同名文件，未覆盖：{name}",
+                    hint="换一个空文件夹，或先在桌面端确认覆盖。",
+                    details={"conflicts": [name], "written_files": list(written_names)},
+                ) from exc
+            except OSError as exc:
+                raise _fail(
+                    "execution_failed",
+                    _atomic_export.format_write_error(
+                        name, exc, written_names=written_names),
+                    details={"failed_file": name, "written_files": list(written_names)},
+                ) from exc
+            written_names.append(name)
         files.append({"name": name, "path": str(target),
                       "size": None if dry_run else len(data),
                       "sha256": hashlib.sha256(data).hexdigest() if not dry_run else ""})

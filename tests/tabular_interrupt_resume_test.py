@@ -688,7 +688,10 @@ from folith.application import cli_run
 core.OUTPUT_DIR = Path(data_dir)
 
 orig_write_bytes = Path.write_bytes
+orig_open = os.open
+orig_fdopen = os.fdopen
 out_dir = Path(out_dir_s).resolve()
+temp_fds = set()
 
 def sigkill_halfway_write(self, data):
     resolved = self.resolve()
@@ -700,7 +703,34 @@ def sigkill_halfway_write(self, data):
         os.kill(os.getpid(), signal.SIGKILL)
     return orig_write_bytes(self, data)
 
+def track_open(path, flags, mode=0o777, *a, **kw):
+    fd = orig_open(path, flags, mode, *a, **kw)
+    if Path(path).resolve().parent == out_dir:
+        temp_fds.add(fd)
+    return fd
+
+def sigkill_halfway_fdopen(fd, mode="r", *a, **kw):
+    fh = orig_fdopen(fd, mode, *a, **kw)
+    if fd in temp_fds and "w" in mode:
+        temp_fds.discard(fd)
+        class _HalfKillStream:
+            def write(self, data):
+                raw = bytes(data)
+                if b"Hello {0}" in raw:
+                    fh.write(raw[: max(1, len(raw) // 2)])
+                    fh.flush()
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return fh.write(raw)
+            def flush(self): return fh.flush()
+            def fileno(self): return fh.fileno()
+            def __enter__(self): return self
+            def __exit__(self, *e): fh.close(); return False
+        return _HalfKillStream()
+    return fh
+
 Path.write_bytes = sigkill_halfway_write
+os.open = track_open
+os.fdopen = sigkill_halfway_fdopen
 cli_run.export_job(job_id, Path(data_dir), working=True, output_dir=str(out_dir), formats=["original-tabular"])
 """
     proc = subprocess.run(
@@ -785,6 +815,11 @@ core.OUTPUT_DIR = Path(data_dir)
 target_path = Path(target_s).resolve()
 
 orig_copy2 = shutil.copy2
+orig_open = os.open
+orig_fdopen = os.fdopen
+batch_dir = Path(batch_out_s).resolve()
+temp_fds = set()
+
 def sigkill_halfway_copy(src, dst, *a, **kw):
     if Path(dst).resolve() == target_path:
         data = Path(src).read_bytes()
@@ -794,7 +829,34 @@ def sigkill_halfway_copy(src, dst, *a, **kw):
         os.kill(os.getpid(), signal.SIGKILL)
     return orig_copy2(src, dst, *a, **kw)
 
+def track_open(path, flags, mode=0o777, *a, **kw):
+    fd = orig_open(path, flags, mode, *a, **kw)
+    if Path(path).resolve().parent == batch_dir:
+        temp_fds.add(fd)
+    return fd
+
+def sigkill_halfway_fdopen(fd, mode="r", *a, **kw):
+    fh = orig_fdopen(fd, mode, *a, **kw)
+    if fd in temp_fds and "w" in mode:
+        temp_fds.discard(fd)
+        class _HalfKillStream:
+            def write(self, data):
+                raw = bytes(data)
+                if b"Hello {0}" in raw:
+                    fh.write(raw[: max(1, len(raw) // 2)])
+                    fh.flush()
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return fh.write(raw)
+            def flush(self): return fh.flush()
+            def fileno(self): return fh.fileno()
+            def __enter__(self): return self
+            def __exit__(self, *e): fh.close(); return False
+        return _HalfKillStream()
+    return fh
+
 shutil.copy2 = sigkill_halfway_copy
+os.open = track_open
+os.fdopen = sigkill_halfway_fdopen
 operations.save_delivery_assets(
     job_id, int(version_s), batch_out_s,
     overwrite=True, confirmed=True, source=operations.SOURCE_GUI,

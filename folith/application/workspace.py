@@ -16,7 +16,6 @@ import json
 import math
 import os
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -38,6 +37,7 @@ from folith import translation_evidence
 from folith import workbench_rows as _workbench_rows
 from folith import retrospective as _retrospective
 from folith.application import ai_explain
+from folith.application import atomic_export as _atomic_export
 from folith.application import commands as _commands
 from folith.application import note_store as _note_store
 from folith.application import operations as _operations
@@ -3638,10 +3638,7 @@ def export_report(job_id: str, kind: str, path: str) -> str:
     else:
         raise AdapterError(f"不支持的导出格式：{kind}")
     target = Path(path)
-    try:
-        target.write_bytes(data)
-    except OSError as exc:
-        raise AdapterError(f"无法写入 {target}：{exc}") from exc
+    _write_bytes_atomically(target, data)
     return str(target)
 
 
@@ -4792,7 +4789,17 @@ def _copy_delivery_assets_impl(job_id: str, version: int,
     dest_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for _name, source, target in plan["planned"]:
-        shutil.copy2(source, target)
+        try:
+            payload = Path(source).read_bytes()
+        except OSError as exc:
+            raise AdapterError(
+                _atomic_export.format_write_error(
+                    target.name, exc, written_names=[p.name for p in written]
+                )
+            ) from exc
+        _write_bytes_atomically(
+            target, payload, overwrite=overwrite, written_names=[p.name for p in written]
+        )
         written.append(target)
     return written
 
@@ -4864,10 +4871,12 @@ def _export_current_assets_impl(job_id: str, destination: str | os.PathLike[str]
             "目标文件夹已有同名文件，未覆盖："
             + "、".join(conflicts) + "。请换一个文件夹，或确认覆盖。")
     dest_dir.mkdir(parents=True, exist_ok=True)
-    written = []
+    written: list[Path] = []
     for name, data in planned:
         target = dest_dir / name
-        target.write_bytes(data)
+        _write_bytes_atomically(
+            target, data, overwrite=overwrite, written_names=[p.name for p in written]
+        )
         written.append(target)
     return written
 
@@ -4904,25 +4913,26 @@ def _delivery_asset_record(manifest: dict, name: str) -> dict:
 
 
 
-def _write_bytes_atomically(target: Path, data: bytes) -> None:
-    """先写同目录临时文件再 ``os.replace``：中途失败不会留下半截文件。"""
+def _write_bytes_atomically(
+    target: Path,
+    data: bytes,
+    *,
+    overwrite: bool = True,
+    written_names: Sequence[str] = (),
+) -> None:
+    """先写同目录临时文件再原子提交：中途失败不会留下半截文件。"""
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        handle_fd, temp_name = tempfile.mkstemp(
-            prefix=f".{target.name}.", suffix=".part", dir=str(target.parent))
+        _atomic_export.write_bytes_atomically(target, data, overwrite=overwrite)
+    except FileExistsError as exc:
+        raise AdapterError(
+            f"目标文件已存在，未覆盖：{target.name}。请确认覆盖或另选位置。"
+        ) from exc
     except OSError as exc:
-        raise AdapterError(f"无法写入 {target.name}：{exc}") from exc
-    try:
-        with os.fdopen(handle_fd, "wb") as handle:
-            handle.write(data)
-        os.replace(temp_name, target)
-    except OSError as exc:
-        raise AdapterError(f"无法写入 {target.name}：{exc}") from exc
-    finally:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
+        raise AdapterError(
+            _atomic_export.format_write_error(
+                target.name, exc, written_names=written_names
+            )
+        ) from exc
 
 
 
@@ -5066,7 +5076,7 @@ def _save_delivery_asset_copy_impl(job_id: str, version: int, name: str,
     if target.exists() and not overwrite:
         raise AdapterError(
             f"目标文件已存在，未覆盖：{target.name}。请确认覆盖或另选位置。")
-    _write_bytes_atomically(target, data)
+    _write_bytes_atomically(target, data, overwrite=overwrite)
     return target
 
 
