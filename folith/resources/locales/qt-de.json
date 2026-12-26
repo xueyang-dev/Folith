@@ -60,6 +60,7 @@
   "Markdown 文件 (*.md)": "Markdown-Dateien (*.md)",
   "Markdown（原格式）": "Markdown (Originalformat)",
   "Markdown：{v0}，请核对。": "Markdown: {v0}; bitte prüfen.",
+  "Markdown：旧任务有 {v0} 条脚注当时未导入，导出时已保留原文、未翻译。": "Markdown: {v0} Fußnote(n) wurden in diesem älteren Auftrag nicht importiert und im Export unübersetzt beibehalten.",
   "OCR 与外部工具状态": "Status von OCR und externen Werkzeugen",
   "OCR 与外部工具状态…": "Status von OCR und externen Werkzeugen…",
   "OCR 与外部工具状态：{v0}": "Status von OCR und externen Werkzeugen: {v0}",

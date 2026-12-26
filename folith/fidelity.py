@@ -22,7 +22,8 @@ from typing import Any, Counter, Dict, List, Mapping, Tuple
 from urllib.parse import unquote, unquote_to_bytes, urlsplit
 
 from lxml import etree as LET
-from markdown_it import MarkdownIt
+
+from folith.markdown_source import markdown_parser
 
 STRUCTURE_KINDS: Tuple[str, ...] = (
     "heading",
@@ -87,10 +88,10 @@ _MONO_FONT_HINTS = (
 _URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.IGNORECASE)
 _TXT_FN_DEF_RE = re.compile(r"^\s*\[(\d+)\]\s+\S")
 _TXT_FN_REF_RE = re.compile(r"\[(\d+)\]")
-_MD_FN_DEF_RE = re.compile(r"(?m)^\[\^([^\]]+)\]:")
+_MD_FN_DEF_RE = re.compile(r"^ {0,3}\[\^([^\s\[\]]+)\]:")
 _MD_FN_REF_RE = re.compile(r"\[\^([^\]]+)\](?!:)")
 _MD_HTML_EMPH_RE = re.compile(r"<(?:strong|em|del)\b", re.IGNORECASE)
-_MD_PARSER = MarkdownIt("commonmark").enable("table").enable("strikethrough")
+_MD_PARSER = markdown_parser().enable("strikethrough")
 _SAFE_EXTERNAL_SCHEMES = frozenset({"http", "https", "mailto"})
 _EXTERNAL_SCHEME_PREFIX_RE = re.compile(r"^(?:https?|mailto):", re.IGNORECASE)
 
@@ -836,13 +837,21 @@ def _count_epub(
 # ---------------------------------------------------------------------------
 
 def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]:
+    from folith.markdown_export import _front_matter_span
     from folith.text_import import decode_text
 
     text = decode_text(data)
+    fm_span = _front_matter_span(text)
+    if fm_span is not None:
+        body = "".join(text.splitlines(keepends=True)[fm_span[1] :])
+    else:
+        body = text
     counts = _empty_counts()
     details = _ArtifactDetails()
-    tokens = _MD_PARSER.parse(text)
+    tokens = _MD_PARSER.parse(body)
     plain_parts: List[str] = []
+    fn_defs: set[str] = set()
+    fn_refs_all: List[str] = []
 
     for tok in tokens:
         if tok.type == "heading_open":
@@ -853,8 +862,10 @@ def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]
         elif tok.type == "table_open":
             counts["table"] += 1
         elif tok.type == "inline":
+            at_line_start = True
             for ch in getattr(tok, "children", None) or ():
                 if ch.type == "link_open":
+                    at_line_start = False
                     counts["link"] += 1
                     href = str(ch.attrGet("href") or "").strip()
                     if href:
@@ -865,6 +876,7 @@ def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]
                     else:
                         details.internal_links[("md", "")] += 1
                 elif ch.type == "image":
+                    at_line_start = False
                     counts["image"] += 1
                     src = str(ch.attrGet("src") or "").strip()
                     if src.lower().startswith("data:"):
@@ -876,17 +888,36 @@ def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]
                     else:
                         details.images.append(_url_image_fp(src))
                 elif ch.type in {"strong_open", "em_open", "s_open"}:
+                    at_line_start = False
                     counts["emphasis"] += 1
                 elif ch.type == "html_inline":
+                    at_line_start = False
                     counts["emphasis"] += len(_MD_HTML_EMPH_RE.findall(str(ch.content or "")))
                 elif ch.type == "hardbreak":
                     counts["line_break"] += 1
-                elif ch.type in {"text", "code_inline"}:
+                    at_line_start = True
+                elif ch.type == "softbreak":
+                    at_line_start = True
+                elif ch.type == "text":
+                    content = str(ch.content or "")
+                    plain_parts.append(content)
+                    if at_line_start:
+                        m_def = _MD_FN_DEF_RE.match(content)
+                        if m_def:
+                            fn_defs.add(m_def.group(1))
+                            fn_refs_all.extend(_MD_FN_REF_RE.findall(content[m_def.end() :]))
+                        else:
+                            fn_refs_all.extend(_MD_FN_REF_RE.findall(content))
+                        at_line_start = False
+                    else:
+                        fn_refs_all.extend(_MD_FN_REF_RE.findall(content))
+                elif ch.type == "code_inline":
+                    at_line_start = False
                     plain_parts.append(str(ch.content or ""))
+                else:
+                    at_line_start = False
 
-    fn_defs = set(_MD_FN_DEF_RE.findall(text))
-    fn_refs = [lbl for lbl in _MD_FN_REF_RE.findall(text) if lbl in fn_defs]
-    counts["footnote"] = len(fn_refs)
+    counts["footnote"] = sum(1 for lbl in fn_refs_all if lbl in fn_defs)
 
     return counts, " ".join(plain_parts), details
 

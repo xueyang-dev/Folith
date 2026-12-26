@@ -30,9 +30,8 @@ import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-from markdown_it import MarkdownIt
-
 from folith import text_import
+from folith.markdown_source import markdown_parser
 
 SUFFIXES = (".md", ".markdown")
 
@@ -184,10 +183,17 @@ def _html_block_paragraphs(content: str) -> list[str]:
     return [text for text in paragraphs if str(text).strip()]
 
 
-def _scan(source: str) -> _Scan:
+def _scan(
+    source: str,
+    *,
+    keep_footnotes: bool = True,
+    env: dict | None = None,
+) -> _Scan:
     """Walk the Markdown tokens and collect every block extraction sees as text."""
     scan = _Scan(front_matter=_front_matter_span(source))
-    tokens = MarkdownIt("commonmark").enable("table").enable("strikethrough").parse(source)
+    tokens = markdown_parser(keep_footnotes=keep_footnotes).enable("strikethrough").parse(
+        source, {} if env is None else env,
+    )
     stack: list[str] = []
     row: dict | None = None
 
@@ -255,13 +261,73 @@ def _scan(source: str) -> _Scan:
     return scan
 
 
-def _raw_paragraphs(state: dict, source: str) -> list[str]:
+def _task_markdown_reading(state: dict, filename: str, source: str) -> tuple[bool, list[str]]:
+    """Return ``(is_legacy_footnote_task, raw_paragraphs)`` for *state*.
+
+    Mirrors :func:`folith.epub._text_source_for_task`: Markdown tasks created
+    up to 0.9.0.1 read the file with ``keep_footnotes=False`` and therefore
+    lacked single-token footnote definitions.
+    """
+    name = filename or "source.md"
+    data = source.encode("utf-8")
+    current = [
+        str(item or "")
+        for item in text_import.extract_text_source(name, data, keep_footnotes=True)[0]
+    ]
+    before = [
+        str(item or "")
+        for item in text_import.extract_text_source(name, data, keep_footnotes=False)[0]
+    ]
+    differs = [_normalize(p) for p in current] != [_normalize(p) for p in before]
+
     stored = (state or {}).get("source_paras")
     if stored:
-        return [str(item or "") for item in stored]
-    paragraphs, _unsupported, _facts = text_import.extract_text_source(
-        (state or {}).get("filename") or "source.md", source.encode("utf-8"))
-    return [str(item or "") for item in paragraphs]
+        raw = [str(item or "") for item in stored]
+    elif differs:
+        pairs_src = [
+            str(pair.get("source") or "")
+            for pair in ((state or {}).get("pairs") or [])
+            if isinstance(pair, dict)
+        ]
+        state_paras = [str(item or "") for item in ((state or {}).get("paras") or [])]
+        norm_current = [_normalize(p) for p in current]
+        if (
+            [_normalize(p) for p in pairs_src] == norm_current
+            or [_normalize(p) for p in state_paras] == norm_current
+        ):
+            raw = current
+        else:
+            raw = before
+    else:
+        raw = current
+
+    is_legacy = differs and [_normalize(p) for p in raw] == [_normalize(p) for p in before]
+    return is_legacy, raw
+
+
+def _restore_legacy_footnote_refs(target: str, inline) -> str:
+    """Restore bare ``^label`` markers from pre-0.9.1 tasks back to ``[^label]``."""
+    info = _extract_source_inline(list(getattr(inline, "children", None) or ()))
+    source_refs = info["source_fn_refs"]
+    if not source_refs or not target:
+        return target
+    updated = str(target)
+    for fn_ref in sorted(source_refs, key=len, reverse=True):
+        if fn_ref in updated:
+            continue
+        bare = fn_ref[1:-1]  # e.g. "^1" from "[^1]"
+        if bare not in updated:
+            continue
+        tail_guard = r"(?![A-Za-z0-9_\]])" if bare[-1].isascii() and bare[-1].isalnum() else r"(?!\])"
+        updated = re.sub(r"(?<!\[)" + re.escape(bare) + tail_guard, fn_ref, updated)
+    return updated
+
+
+def _reparse_inline_with_footnotes(content: str, env: dict):
+    tokens = markdown_parser(keep_footnotes=True).enable("strikethrough").parseInline(
+        str(content or ""), env,
+    )
+    return tokens[0] if tokens else None
 
 
 def _align(blocks: list[_Block], raw: list[str]) -> tuple[dict[int, int], list[int], list[int]]:
@@ -331,7 +397,7 @@ def _paragraph_targets(state: dict, raw_count: int):
 
 
 
-_MD_VERIFY = MarkdownIt("commonmark").enable("strikethrough")
+_MD_VERIFY = markdown_parser().enable("strikethrough")
 _BALANCED_STYLE_RE: dict[str, re.Pattern] = {
     "strong": re.compile(
         r"(?<!\*)\*\*(?!\s)(.+?)(?<!\s)\*\*(?!\*)|(?<!_)__(?!\s)(.+?)(?<!\s)__(?!_)"
@@ -1204,13 +1270,33 @@ def build_translation_markdown(state: dict, source: bytes) -> tuple[bytes, dict]
     if filename and not str(filename).lower().endswith(SUFFIXES):
         raise MarkdownExportError("Markdown 原格式导出只适用于 Markdown 来源。")
 
-    scan = _scan(text)
+    is_legacy, raw = _task_markdown_reading(state or {}, filename, text)
+    env_new: dict = {}
+    scan_new = _scan(text, keep_footnotes=True, env=env_new)
+    if is_legacy:
+        env_old: dict = {}
+        scan = _scan(text, keep_footnotes=False, env=env_old)
+        omitted_refs = (
+            set((env_old.get("references") or {}).keys())
+            - set((env_new.get("references") or {}).keys())
+        )
+        legacy_footnote_count = len(omitted_refs)
+        scan_new_by_span = {
+            (blk.kind, tuple(blk.line_map)): blk
+            for blk in scan_new.blocks
+            if blk.line_map is not None
+        }
+    else:
+        scan = scan_new
+        legacy_footnote_count = 0
+        scan_new_by_span = {}
     offsets = _line_offsets(text)
-    raw = _raw_paragraphs(state or {}, text)
     mapping, unmapped_raw, unmapped_blocks = _align(scan.blocks, raw)
     targets, missing, merged = _paragraph_targets(state or {}, len(raw))
 
     notes: list[str] = []
+    if legacy_footnote_count > 0:
+        notes.append("legacy_footnotes_untranslated")
     stats: dict[str, int] = {
         "dropped_styles": 0,
         "dropped_strong": 0,
@@ -1252,11 +1338,29 @@ def build_translation_markdown(state: dict, source: bytes) -> tuple[bytes, dict]
             if not located:
                 notes.append("table_row_unlocated")
                 continue
+            new_blk = (
+                scan_new_by_span.get((block.kind, tuple(block.line_map)))
+                if (is_legacy and block.line_map is not None)
+                else None
+            )
+            render_cells = (
+                new_blk.cells
+                if (new_blk is not None and len(new_blk.cells) == len(located))
+                else None
+            )
             row_replacements = []
-            for (cell_start, cell_end, cell), part in zip(located, parts):
+            for cell_idx, ((cell_start, cell_end, cell), part) in enumerate(zip(located, parts)):
                 if _normalize(part) == _normalize(_inline_text(cell)):
                     continue
-                replacement = _render_inline(cell, part, notes, stats=stats)
+                render_cell = cell
+                render_part = part
+                if is_legacy:
+                    if render_cells is not None:
+                        render_cell = render_cells[cell_idx]
+                    else:
+                        render_cell = _reparse_inline_with_footnotes(cell.content, env_new) or cell
+                    render_part = _restore_legacy_footnote_refs(part, render_cell)
+                replacement = _render_inline(render_cell, render_part, notes, stats=stats)
                 if replacement is None:
                     notes.append("table_cell_without_text")
                     continue
@@ -1271,7 +1375,23 @@ def build_translation_markdown(state: dict, source: bytes) -> tuple[bytes, dict]
         if located is None:
             notes.append("block_unlocated")
             continue
-        replacement = _render_inline(block.inline, target, notes, stats=stats)
+        render_inline_tok = block.inline
+        render_target = target
+        if is_legacy:
+            new_blk = (
+                scan_new_by_span.get((block.kind, tuple(block.line_map)))
+                if block.line_map is not None
+                else None
+            )
+            if new_blk is not None and new_blk.inline is not None:
+                render_inline_tok = new_blk.inline
+            else:
+                render_inline_tok = (
+                    _reparse_inline_with_footnotes(block.inline.content, env_new)
+                    or block.inline
+                )
+            render_target = _restore_legacy_footnote_refs(target, render_inline_tok)
+        replacement = _render_inline(render_inline_tok, render_target, notes, stats=stats)
         if replacement is None:
             notes.append("inline_untranslated")
             continue
@@ -1304,6 +1424,7 @@ def build_translation_markdown(state: dict, source: bytes) -> tuple[bytes, dict]
         "appended_link_count": stats["appended_links"],
         "dropped_inline_code_count": stats["dropped_code"],
         "dropped_hardbreak_count": stats["dropped_hardbreaks"],
+        "legacy_untranslated_footnote_count": legacy_footnote_count,
         "mapping": "index" if not unmapped_raw and not unmapped_blocks else "partial",
         "unmapped_source_paragraphs": [index + 1 for index in unmapped_raw],
         "unmapped_blocks": [block.text[:120] for block in
@@ -1367,4 +1488,10 @@ def append_delivery_assets(
             appended_links=int(report.get("appended_link_count") or 0),
             dropped_code=int(report.get("dropped_inline_code_count") or 0),
             dropped_hardbreaks=int(report.get("dropped_hardbreak_count") or 0),
+        ))
+    legacy_fn_count = int(report.get("legacy_untranslated_footnote_count") or 0)
+    if renderer_notes is not None and legacy_fn_count > 0:
+        renderer_notes.append(_delivery_notes.note(
+            _delivery_notes.MARKDOWN_LEGACY_FOOTNOTES_UNTRANSLATED,
+            count=legacy_fn_count,
         ))

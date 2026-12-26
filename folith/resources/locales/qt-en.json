@@ -60,6 +60,7 @@
   "Markdown 文件 (*.md)": "Markdown files (*.md)",
   "Markdown（原格式）": "Markdown (original format)",
   "Markdown：{v0}，请核对。": "Markdown: {v0}; please review.",
+  "Markdown：旧任务有 {v0} 条脚注当时未导入，导出时已保留原文、未翻译。": "Markdown: {v0} footnote(s) were not imported in this older task and were kept untranslated in the export.",
   "OCR 与外部工具状态": "OCR and external tool status",
   "OCR 与外部工具状态…": "OCR and external tool status…",
   "OCR 与外部工具状态：{v0}": "OCR and external tool status: {v0}",

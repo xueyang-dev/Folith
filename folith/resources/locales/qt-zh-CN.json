@@ -60,6 +60,7 @@
   "Markdown 文件 (*.md)": "Markdown 文件 (*.md)",
   "Markdown（原格式）": "Markdown（原格式）",
   "Markdown：{v0}，请核对。": "Markdown：{v0}，请核对。",
+  "Markdown：旧任务有 {v0} 条脚注当时未导入，导出时已保留原文、未翻译。": "Markdown：旧任务有 {v0} 条脚注当时未导入，导出时已保留原文、未翻译。",
   "OCR 与外部工具状态": "OCR 与外部工具状态",
   "OCR 与外部工具状态…": "OCR 与外部工具状态…",
   "OCR 与外部工具状态：{v0}": "OCR 与外部工具状态：{v0}",

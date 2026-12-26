@@ -21,6 +21,7 @@ ORIGINAL_FORMAT_DOCX_UNTRANSLATED = "original_format_docx.untranslated"
 ORIGINAL_FORMAT_DOCX_REJECTED = "original_format_docx.rejected"
 EPUB_INFERRED_LINKS = "epub_export.inferred_links"
 MARKDOWN_EXPORT_FALLBACK = "markdown_export.fallback"
+MARKDOWN_LEGACY_FOOTNOTES_UNTRANSLATED = "markdown_export.legacy_footnotes_untranslated"
 ORIGINAL_FORMAT_DOCX_INFERRED = "original_format_docx.inferred"
 ORIGINAL_FORMAT_DOCX_FAILED = "original_format_docx.failed"
 ORIGINAL_TABULAR_UNTRANSLATED = "original_tabular.untranslated"
@@ -34,6 +35,7 @@ def note(code: str, **params: Any) -> Dict[str, Any]:
 __all__ = [
     "EPUB_INFERRED_LINKS",
     "MARKDOWN_EXPORT_FALLBACK",
+    "MARKDOWN_LEGACY_FOOTNOTES_UNTRANSLATED",
     "ORIGINAL_FORMAT_DOCX_FAILED",
     "ORIGINAL_FORMAT_DOCX_INFERRED",
     "ORIGINAL_FORMAT_DOCX_PRESERVED",
