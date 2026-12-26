@@ -78,6 +78,40 @@ def test_settings_rows_put_the_name_left_of_the_control(app):
         dialog.close()
 
 
+def test_workspace_previews_select_and_restore_the_saved_mode(app, tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtTest import QTest
+
+    from folith.qt import preferences
+
+    store = QSettings(str(tmp_path / "prefs.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(preferences, "settings", lambda: store)
+    store.setValue(preferences.WORKSPACE_KEY, "studio")
+    dialog = _dialog(app)
+    try:
+        dialog.show_page("general")
+        app.processEvents()
+        picker = dialog.workspace_picker
+        cat, studio = picker.workbench, picker.studio
+        assert cat.text() == "传统 CAT" and studio.text() == "译社"
+        assert cat.geometry().right() < studio.x()
+        assert abs(cat.width() - studio.width()) <= 1
+        for card in (cat, studio):
+            assert card.isVisible() and not card.preview.isNull()
+            assert card.height() >= card.heightForWidth(card.width())
+            assert card.accessibleName() and card.accessibleDescription()
+        assert studio.isChecked() and not cat.isChecked()
+        QTest.mouseClick(cat, Qt.MouseButton.LeftButton, pos=QPoint(24, 24))
+        assert cat.isChecked() and not studio.isChecked()
+        assert store.value(preferences.WORKSPACE_KEY) == "workbench"
+        cat.setFocus()
+        QTest.keyClick(cat, Qt.Key.Key_Right)
+        assert studio.isChecked() and not cat.isChecked()
+        assert store.value(preferences.WORKSPACE_KEY) == "studio"
+    finally:
+        dialog.close()
+
+
 def test_every_checkbox_uses_the_painted_checkmark_widget(app):
     dialog = _dialog(app)
     try:

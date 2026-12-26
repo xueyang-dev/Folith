@@ -263,7 +263,7 @@ class WelcomeDialog(QDialog):
         choices = components.FormGroup()
         choices.add_row(components.FormRow(i18n.tr('默认目标语言'), self.form.target_box))
         choices.add_row(components.FormRow(i18n.tr('外观'), self.form._build_appearance_picker()))
-        choices.add_row(components.FormRow(i18n.tr('工作界面'), self.form.workspace_box))
+        choices.add_row(self.form.workspace_picker)
         column.addWidget(choices)
         more = QLabel(i18n.tr('交付格式、审校与术语等默认值在 设置 › 任务默认值 里。'))
         more.setObjectName("hint")

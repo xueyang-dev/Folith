@@ -56,13 +56,13 @@ def test_workspace_changes_on_reopen_only(client):
     b = window.workbench
     assert b.studio is None and b.stage_bar.track.isVisible()
     form = window._settings_form()
-    assert form.workspace_box.currentData() == "workbench"
-    form.workspace_box.setCurrentIndex(form.workspace_box.findData("studio"))
+    assert form.workspace_picker.workbench.isChecked()
+    form.workspace_picker.studio.click()
     assert b.studio is None
     window.show_home()
     open_job_and_wait(window, job)
     assert b.studio.isVisible() and b.stage_bar.track.isHidden()
-    form.workspace_box.setCurrentIndex(form.workspace_box.findData("workbench"))
+    form.workspace_picker.workbench.click()
     assert b.studio.isVisible()
     window.show_home()
     open_job_and_wait(window, job)
