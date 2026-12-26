@@ -11030,6 +11030,15 @@
                     "unit_order_match": {
                       "type": "boolean"
                     },
+                    "untranslated_count": {
+                      "type": "integer"
+                    },
+                    "untranslated_unit_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "unwritten_target_units": {
                       "type": "integer"
                     }
@@ -11042,6 +11051,8 @@
                     "matched_target_units",
                     "mismatched_target_units",
                     "unwritten_target_units",
+                    "untranslated_count",
+                    "untranslated_unit_ids",
                     "non_target_mismatch_count",
                     "skipped_sheets_checked",
                     "skipped_sheets_mismatch_count"
@@ -12181,6 +12192,15 @@
                         "unit_order_match": {
                           "type": "boolean"
                         },
+                        "untranslated_count": {
+                          "type": "integer"
+                        },
+                        "untranslated_unit_ids": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
                         "unwritten_target_units": {
                           "type": "integer"
                         }
@@ -12193,6 +12213,8 @@
                         "matched_target_units",
                         "mismatched_target_units",
                         "unwritten_target_units",
+                        "untranslated_count",
+                        "untranslated_unit_ids",
                         "non_target_mismatch_count",
                         "skipped_sheets_checked",
                         "skipped_sheets_mismatch_count"

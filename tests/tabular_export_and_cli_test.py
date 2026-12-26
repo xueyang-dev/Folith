@@ -384,18 +384,18 @@ def test_cli_run_tabular_mapping_undecided_stops_and_decided_prints_mapping(tmp_
     assert llm_called == []
 
 
-def test_gui_defers_csv_tsv_xlsx_while_opening_json_po_rpy_yaml(tmp_path):
-    for ext in (".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx"):
+def test_gui_defers_all_7_tabular_formats_while_cli_keeps_them(tmp_path):
+    all_tabular_suffixes = (".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx")
+    for ext in all_tabular_suffixes:
         assert ext in job_config.SOURCE_SUFFIXES
 
-    for deferred in (".csv", ".tsv", ".xlsx"):
+    assert adapter.SOURCE_SUFFIXES == (".pdf", ".docx", ".epub", ".txt", ".md", ".markdown")
+    for deferred in all_tabular_suffixes:
+        assert deferred in job_config.GUI_DEFERRED_TABULAR_SUFFIXES
         assert deferred not in adapter.SOURCE_SUFFIXES
         assert adapter.is_supported_source(f"table{deferred}") is False
         p = tmp_path / f"table{deferred}"
         p.write_bytes(b"dummy")
-        with pytest.raises(adapter.AdapterError, match="列映射界面"):
+        with pytest.raises(adapter.AdapterError) as exc_info:
             adapter.read_source_file(p)
-
-    for open_ext in (".json", ".po", ".rpy", ".yaml", ".yml"):
-        assert open_ext in adapter.SOURCE_SUFFIXES
-        assert adapter.is_supported_source(f"strings{open_ext}") is True
+        assert str(exc_info.value) == job_config.GUI_DEFERRED_TABULAR_MESSAGE

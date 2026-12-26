@@ -225,3 +225,113 @@ def test_cli_created_tabular_job_opens_edits_and_guides_cli_export_in_gui(qapp, 
         assert "原格式文件请用命令行导出" in notice_text, repr(notice_text)
     finally:
         _close_window(qapp, win)
+
+
+def _wait_for_notice_containing(qapp, win, needle: str, timeout: float = 5.0) -> str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        qapp.processEvents()
+        msg = win.last_notice()
+        if needle in msg:
+            return msg
+        time.sleep(0.02)
+    return win.last_notice()
+
+
+def _assert_mixed_notice(msg: str, *, created_name: str, skipped_name: str) -> None:
+    assert "已创建 1 个新任务" in msg, msg
+    assert created_name in msg, msg
+    assert skipped_name in msg, msg
+    assert job_config.GUI_DEFERRED_TABULAR_MESSAGE in msg, msg
+
+
+def test_mixed_file_picker_combines_created_and_deferred_notice(qapp, tmp_path, monkeypatch):
+    win, _data = _build_window(qapp, tmp_path, monkeypatch)
+    try:
+        good = tmp_path / "chapter.txt"
+        good.write_text("Hello world.\n", encoding="utf-8")
+        bad = tmp_path / "strings.json"
+        bad.write_text('{"a": "Hello"}\n', encoding="utf-8")
+        monkeypatch.setattr(window_module, "_automation", lambda: False)
+        monkeypatch.setattr(
+            QFileDialog,
+            "getOpenFileNames",
+            staticmethod(lambda *a, **kw: ([str(good), str(bad)], "")),
+        )
+        win.choose_import()
+        msg = _wait_for_notice_containing(qapp, win, "已创建 1 个新任务")
+        _assert_mixed_notice(msg, created_name="chapter.txt", skipped_name="strings.json")
+    finally:
+        _close_window(qapp, win)
+
+
+def test_mixed_drag_and_drop_combines_created_and_deferred_notice(qapp, tmp_path, monkeypatch):
+    win, _data = _build_window(qapp, tmp_path, monkeypatch)
+    try:
+        good = tmp_path / "story.txt"
+        good.write_text("Once upon a time.\n", encoding="utf-8")
+        bad = tmp_path / "dialog.rpy"
+        bad.write_text('translate zh strings:\n    old "Hi"\n    new ""\n', encoding="utf-8")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(good)), QUrl.fromLocalFile(str(bad))])
+        event = QDropEvent(
+            QPointF(win.home.rect().center()),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        win.home.dropEvent(event)
+        msg = _wait_for_notice_containing(qapp, win, "已创建 1 个新任务")
+        _assert_mixed_notice(msg, created_name="story.txt", skipped_name="dialog.rpy")
+    finally:
+        _close_window(qapp, win)
+
+
+def test_mixed_batch_import_combines_created_and_deferred_notice(qapp, tmp_path, monkeypatch):
+    win, _data = _build_window(qapp, tmp_path, monkeypatch)
+    try:
+        good = tmp_path / "notes.txt"
+        good.write_text("Some notes.\n", encoding="utf-8")
+        bad = tmp_path / "messages.po"
+        bad.write_text('msgid "Hi"\nmsgstr ""\n', encoding="utf-8")
+        win.import_paths([str(good), str(bad)], open_result=False)
+        msg = _wait_for_notice_containing(qapp, win, "已创建 1 个新任务")
+        _assert_mixed_notice(msg, created_name="notes.txt", skipped_name="messages.po")
+    finally:
+        _close_window(qapp, win)
+
+
+def test_mixed_finder_open_combines_created_and_deferred_notice(qapp, tmp_path, monkeypatch):
+    win, _data = _build_window(qapp, tmp_path, monkeypatch)
+    try:
+        good = tmp_path / "essay.txt"
+        good.write_text("An essay paragraph.\n", encoding="utf-8")
+        bad = tmp_path / "table.csv"
+        bad.write_text("id,source,target\n1,Hello,\n", encoding="utf-8")
+        win.open_external_files([str(good), str(bad)])
+        msg = _wait_for_notice_containing(qapp, win, "已创建 1 个新任务")
+        _assert_mixed_notice(msg, created_name="essay.txt", skipped_name="table.csv")
+    finally:
+        _close_window(qapp, win)
+
+
+def test_mixed_import_notice_localized_in_all_7_languages():
+    from folith.qt import i18n, import_completion
+
+    prev = i18n.language()
+    try:
+        rendered = {}
+        for lang in ("zh-CN", "en", "de", "es", "fr", "ru", "ar"):
+            i18n.set_language(lang)
+            text = import_completion.format_mixed_deferred_notice(
+                created_count=1,
+                created_names=["book.txt"],
+                deferred_names=["strings.json"],
+            )
+            assert "book.txt" in text and "strings.json" in text and "1" in text, (lang, text)
+            rendered[lang] = text
+        for lang in ("en", "de", "es", "fr", "ru", "ar"):
+            assert rendered[lang] != rendered["zh-CN"], lang
+    finally:
+        i18n.set_language(prev)

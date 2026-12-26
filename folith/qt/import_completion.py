@@ -8,27 +8,93 @@ small and makes the required order explicit and testable.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Sequence
 
 from ..application.job_config import (
-    GUI_DEFERRED_TABULAR_MESSAGE,
     GUI_DEFERRED_TABULAR_SUFFIXES,
+    GUI_SOURCE_SUFFIXES,
 )
-from . import i18n
+from . import i18n, xliff_io
 from .outline_loader import outline_loader
 
 
+def _list_sep() -> str:
+    return "、" if i18n.language().startswith("zh") else ", "
+
+
+def deferred_tabular_notice() -> str:
+    """Localized refusal message shared by every desktop GUI import entry point."""
+    return i18n.tr(
+        "图形界面暂不支持导入表格与键值文件（.csv、.tsv、.json、.po、.rpy、.yaml、.yml、.xlsx），"
+        "请改用命令行处理（folith run）。"
+    )
+
+
+def format_mixed_deferred_notice(
+    *,
+    created_count: int,
+    created_names: Sequence[str],
+    deferred_names: Sequence[str],
+) -> str:
+    """Single combined notice when a selection mixes supported docs and deferred tabular files."""
+    sep = _list_sep()
+    created_text = sep.join(str(name) for name in list(created_names)[:3])
+    deferred_list = [str(name) for name in deferred_names]
+    skipped_text = sep.join(deferred_list[:3])
+    if len(deferred_list) > 3:
+        skipped_text += i18n.tr(" 等 {v0} 个", v0=len(deferred_list))
+    return i18n.tr(
+        "已创建 {v0} 个新任务（{v1}）；未导入 {v2}：{v3}",
+        v0=int(created_count),
+        v1=created_text,
+        v2=skipped_text,
+        v3=deferred_tabular_notice(),
+    )
+
+
+def _is_gui_importable(path: str) -> bool:
+    suffix = Path(path).suffix.lower()
+    return suffix in GUI_SOURCE_SUFFIXES or suffix in xliff_io.BILINGUAL_SUFFIXES
+
+
 def refuse_deferred_tabular_paths(window, paths: list[str]) -> list[str]:
-    """Filter out GUI-deferred tabular/KV paths and emit one unified notice when any are present."""
+    """Filter out GUI-deferred tabular/KV paths and emit or stage one unified notice."""
     kept: list[str] = []
-    deferred: list[str] = []
+    deferred_names: list[str] = []
     for item in paths or ():
         if Path(item).suffix.lower() in GUI_DEFERRED_TABULAR_SUFFIXES:
-            deferred.append(item)
+            deferred_names.append(Path(item).name)
         else:
             kept.append(item)
-    if deferred:
-        window._notice(GUI_DEFERRED_TABULAR_MESSAGE, error=True, task=False)
+    if not deferred_names:
+        return kept
+    if any(_is_gui_importable(item) for item in kept):
+        existing = list(getattr(window, "_pending_deferred_tabular_names", None) or ())
+        for name in deferred_names:
+            if name not in existing:
+                existing.append(name)
+        window._pending_deferred_tabular_names = existing
+    else:
+        window._pending_deferred_tabular_names = []
+        window._notice(deferred_tabular_notice(), error=True, task=False)
     return kept
+
+
+def _consume_pending_deferred_names(window) -> list[str]:
+    names: list[str] = []
+    for src in (
+        getattr(window, "_pending_deferred_tabular_names", None) or (),
+        getattr(getattr(window, "home", None), "_dropped_deferred_tabular", None) or (),
+    ):
+        for item in src:
+            text = str(item)
+            if text and text not in names:
+                names.append(text)
+    window._pending_deferred_tabular_names = []
+    home = getattr(window, "home", None)
+    if home is not None and hasattr(home, "_dropped_deferred_tabular"):
+        home._dropped_deferred_tabular = []
+    return names
 
 
 def invalidate_reimports(results) -> None:
@@ -74,6 +140,7 @@ def after_import_refresh(window, results, *, timing, decision: bool,
     """Run the user-visible import follow-up in its historical order."""
     created = [item for item in results if item.created]
     failed = [item for item in results if not item.ok]
+    deferred_names = _consume_pending_deferred_names(window)
     if on_result is not None:
         on_result(results)
     if failed and on_result is None:
@@ -82,9 +149,20 @@ def after_import_refresh(window, results, *, timing, decision: bool,
                                   for item in failed), task=False)
     if results:
         window.home.select_job(results[0].job_id)
-        names = "、".join(item.filename for item in results[:3])
-        window._notice(i18n.tr('已创建 {v0} 个新任务（{v1}）',
-                               v0=len(created), v1=names), task=False)
+        if deferred_names:
+            window._notice(
+                format_mixed_deferred_notice(
+                    created_count=len(created),
+                    created_names=[item.filename for item in results[:3]],
+                    deferred_names=deferred_names,
+                ),
+                error=True,
+                task=False,
+            )
+        else:
+            names = "、".join(item.filename for item in results[:3])
+            window._notice(i18n.tr('已创建 {v0} 个新任务（{v1}）',
+                                   v0=len(created), v1=names), task=False)
         # 已经在看这个任务时不要重复 open_job：完成回调是异步的，重复载入会把
         # 工作台已有的选择与编辑器内容再重置一次。
         if open_result and window._current_job_id != results[0].job_id:
@@ -94,4 +172,6 @@ def after_import_refresh(window, results, *, timing, decision: bool,
                     after_open=window.start_or_resume if decision else None)
         elif decision:
             window.start_or_resume()
+    elif deferred_names:
+        window._notice(deferred_tabular_notice(), error=True, task=False)
     timing.flush()

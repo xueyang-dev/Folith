@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from lxml import etree as LET
+
 from . import common, csv_tsv, document, json_kv, pipeline as tab_pipe, po_file, rpy_file, xlsx, yaml_kv
 
 TABULAR_FIDELITY_FORMATS: Tuple[str, ...] = (
@@ -23,6 +25,38 @@ TABULAR_FIDELITY_FORMATS: Tuple[str, ...] = (
     "yaml",
     "xlsx",
 )
+
+#: Explicit allowlist of XLSX archive parts & worksheet XML regions that
+#: surgical write-back (``folith.tabular.xlsx.set_cells``) is permitted to
+#: modify.  Every other ZIP entry (styles, workbook/definedNames, comments,
+#: charts, drawings, themes, skipped worksheets, rels, content types, etc.)
+#: MUST match byte-for-byte, and every other region of an active worksheet XML
+#: (column widths/hidden flags, row hidden/height attributes, non-target cells,
+#: mergeCells, dataValidations, conditionalFormatting, sheetViews, pageSetup,
+#: etc.) MUST remain identical to the source.
+XLSX_ALLOWED_MUTATIONS: Tuple[Tuple[str, str], ...] = (
+    (
+        "active_worksheet_target_cells",
+        "Target <c> elements on active worksheets whose unit was translated: "
+        "value (<v>/<is>) and string type (t='s'|'inlineStr') are updated, or a "
+        "missing target <c>/<row> is inserted in row/column order while preserving "
+        "existing style attribute s (or cloning s from the source cell when newly inserted).",
+    ),
+    (
+        "active_worksheet_dimension",
+        "The <dimension ref='...'/> element on an active worksheet may expand "
+        "its bounding rectangle when newly inserted target cells extend beyond "
+        "the source worksheet's original range.",
+    ),
+    (
+        "shared_strings_append",
+        "xl/sharedStrings.xml may append new <si> items at the end (and update "
+        "sst count/uniqueCount) when existing shared-string target cells are "
+        "updated; all pre-existing <si> items at indices 0..N-1 MUST stay identical.",
+    ),
+)
+
+_TAG_DIMENSION = f"{{{xlsx._MAIN_NS}}}dimension"
 
 _ROW_STATUSES: Tuple[str, ...] = ("preserved", "locked", "pending", "unsupported")
 
@@ -175,50 +209,151 @@ def _check_csv_tsv_non_target(
     return mismatches
 
 
-def _xlsx_cell_signature(
-    c_el: Any,
-    sst: Sequence[xlsx._SharedStringItem],
-) -> Tuple[str, str, str, str]:
-    c_type = str(c_el.get("t") or "")
-    c_style = str(c_el.get("s") or "")
-    f_el = c_el.find(xlsx._TAG_F)
-    formula_txt = (f_el.text or "") if f_el is not None else ""
-    if c_type == "s":
-        v_el = c_el.find(xlsx._TAG_V)
-        raw_idx = (v_el.text or "").strip() if v_el is not None else ""
-        try:
-            idx = int(raw_idx)
-            val_txt = sst[idx].text if 0 <= idx < len(sst) else f"__bad_sst:{raw_idx}"
-        except ValueError:
-            val_txt = f"__bad_sst:{raw_idx}"
-    elif c_type == "inlineStr":
-        is_el = c_el.find(xlsx._TAG_IS)
-        if is_el is not None:
-            val_txt, _rich, _rpr = xlsx._extract_rich_container(is_el)
-        else:
-            val_txt = ""
+def _canonical_xml(el: Any) -> bytes:
+    """Canonical XML serialization (attribute-order invariant) for strict structural comparison."""
+    try:
+        return LET.tostring(el, method="c14n2")
+    except Exception:  # noqa: BLE001
+        return LET.tostring(el, method="c14n")
+
+
+def _row_number(row_el: Any, fallback: int) -> int:
+    raw = str(row_el.get("r") or "").strip()
+    return int(raw) if raw.isdigit() else fallback
+
+
+def _check_xlsx_active_sheet_xml(
+    src_xml: bytes,
+    exp_xml: bytes,
+    sheet_path: str,
+    writable_refs: Set[str],
+    source_cell_by_target_ref: Mapping[str, str],
+) -> int:
+    """Verify every non-target region of an active worksheet XML matches source strictly.
+
+    Permits ONLY the mutations listed in :data:`XLSX_ALLOWED_MUTATIONS`:
+    - target ``<c>`` value/type updates (while preserving style ``s``),
+    - insertion of missing target ``<c>`` / ``<row>`` elements (cloning ``s`` from source cell),
+    - ``<dimension>`` range expansion.
+    Everything else (``<cols>`` widths/hidden, ``<row>`` attributes like ``hidden``/``ht``,
+    ``<mergeCells>``, ``<dataValidations>``, ``<conditionalFormatting>``, non-target ``<c>``
+    elements and styles, etc.) must match the source identically.
+    """
+    mismatches = 0
+    src_root = xlsx._xml_parse(src_xml, context=f"source:{sheet_path}")
+    exp_root = xlsx._xml_parse(exp_xml, context=f"exported:{sheet_path}")
+
+    if src_root.tag != exp_root.tag or dict(src_root.attrib) != dict(exp_root.attrib):
+        mismatches += 1
+
+    # 1. Compare every non-<sheetData>, non-<dimension> child in exact order
+    src_other = [
+        ch for ch in src_root
+        if ch.tag not in (xlsx._TAG_SHEET_DATA, _TAG_DIMENSION)
+    ]
+    exp_other = [
+        ch for ch in exp_root
+        if ch.tag not in (xlsx._TAG_SHEET_DATA, _TAG_DIMENSION)
+    ]
+    if len(src_other) != len(exp_other):
+        mismatches += 1
     else:
-        v_el = c_el.find(xlsx._TAG_V)
-        val_txt = (v_el.text or "") if v_el is not None else ""
-    return (c_type, c_style, formula_txt, val_txt)
+        for sc, ec in zip(src_other, exp_other):
+            if _canonical_xml(sc) != _canonical_xml(ec):
+                mismatches += 1
 
+    # 2. Compare <sheetData> attributes, rows, row attributes, non-target cells, and target styles
+    src_sd = src_root.find(xlsx._TAG_SHEET_DATA)
+    exp_sd = exp_root.find(xlsx._TAG_SHEET_DATA)
+    if src_sd is None or exp_sd is None:
+        if src_sd is not exp_sd:
+            mismatches += 1
+        return mismatches
+    if dict(src_sd.attrib) != dict(exp_sd.attrib):
+        mismatches += 1
 
-def _xlsx_sheet_cells(
-    sheet_xml: bytes,
-    sst: Sequence[xlsx._SharedStringItem],
-    context: str,
-) -> Dict[str, Tuple[str, str, str, str]]:
-    root = xlsx._xml_parse(sheet_xml, context=context)
-    sheet_data = root.find(xlsx._TAG_SHEET_DATA)
-    if sheet_data is None:
-        return {}
-    cells: Dict[str, Tuple[str, str, str, str]] = {}
-    for row_el in sheet_data.findall(xlsx._TAG_ROW):
+    src_rows: Dict[int, Any] = {}
+    src_row_order: List[int] = []
+    src_styles_by_ref: Dict[str, Optional[str]] = {}
+    implicit = 0
+    for row_el in src_sd.findall(xlsx._TAG_ROW):
+        r_num = _row_number(row_el, implicit + 1)
+        implicit = r_num
+        src_rows[r_num] = row_el
+        src_row_order.append(r_num)
         for c_el in row_el.findall(xlsx._TAG_C):
             ref = str(c_el.get("r") or "").upper()
             if ref:
-                cells[ref] = _xlsx_cell_signature(c_el, sst)
-    return cells
+                src_styles_by_ref[ref] = c_el.get("s")
+
+    exp_rows: Dict[int, Any] = {}
+    exp_row_order: List[int] = []
+    implicit = 0
+    for row_el in exp_sd.findall(xlsx._TAG_ROW):
+        r_num = _row_number(row_el, implicit + 1)
+        implicit = r_num
+        exp_rows[r_num] = row_el
+        exp_row_order.append(r_num)
+
+    # Row order must stay strictly ascending and preserve every source row
+    if exp_row_order != sorted(exp_row_order):
+        mismatches += 1
+
+    for r_num in sorted(set(src_rows) | set(exp_rows)):
+        s_row = src_rows.get(r_num)
+        e_row = exp_rows.get(r_num)
+        if s_row is not None and e_row is None:
+            mismatches += 1
+            continue
+        if s_row is None and e_row is not None:
+            # Newly inserted row allowed ONLY when every cell in it is a writable target cell
+            e_cells = list(e_row.findall(xlsx._TAG_C))
+            if not e_cells or any(str(c.get("r") or "").upper() not in writable_refs for c in e_cells):
+                mismatches += 1
+            continue
+
+        # Both source and exported have this row: all row attributes (hidden, ht, s, etc.) must match
+        if dict(s_row.attrib) != dict(e_row.attrib):
+            mismatches += 1
+
+        s_cells = {str(c.get("r") or "").upper(): c for c in s_row.findall(xlsx._TAG_C)}
+        e_cells = {str(c.get("r") or "").upper(): c for c in e_row.findall(xlsx._TAG_C)}
+        for ref in set(s_cells) | set(e_cells):
+            sc = s_cells.get(ref)
+            ec = e_cells.get(ref)
+            if ref in writable_refs:
+                if ec is None:
+                    mismatches += 1
+                    continue
+                # Preserve existing style attribute s (or cloned source-cell style if newly inserted)
+                if sc is not None:
+                    if ec.get("s") != sc.get("s"):
+                        mismatches += 1
+                else:
+                    src_ref = source_cell_by_target_ref.get(ref, "")
+                    expected_s = src_styles_by_ref.get(src_ref) if src_ref else None
+                    if expected_s is not None and ec.get("s") != expected_s:
+                        mismatches += 1
+            else:
+                if sc is None or ec is None or _canonical_xml(sc) != _canonical_xml(ec):
+                    mismatches += 1
+
+    return mismatches
+
+
+def _check_xlsx_shared_strings_append_only(src_sst_xml: bytes, exp_sst_xml: bytes, sst_path: str) -> int:
+    """Verify xl/sharedStrings.xml only appended new <si> items and kept 0..N-1 identical."""
+    src_root = xlsx._xml_parse(src_sst_xml, context=f"source:{sst_path}")
+    exp_root = xlsx._xml_parse(exp_sst_xml, context=f"exported:{sst_path}")
+    src_sis = list(src_root.findall(xlsx._TAG_SI))
+    exp_sis = list(exp_root.findall(xlsx._TAG_SI))
+    if len(exp_sis) < len(src_sis):
+        return 1
+    mismatches = 0
+    for sc, ec in zip(src_sis, exp_sis):
+        if _canonical_xml(sc) != _canonical_xml(ec):
+            mismatches += 1
+    return mismatches
 
 
 def _check_xlsx_non_target_and_skipped(
@@ -234,11 +369,15 @@ def _check_xlsx_non_target_and_skipped(
     skipped_mismatches = 0
 
     writable_by_sheet: Dict[str, Set[str]] = {}
+    src_cell_map_by_sheet: Dict[str, Dict[str, str]] = {}
     for u in src_units:
         if u.unit_id in writable_ids:
             s_name = str(u.meta["sheet"])
             tgt_ref = str(u.meta["target_cell"]).upper()
+            src_ref = str(u.meta.get("source_cell") or "").upper()
             writable_by_sheet.setdefault(s_name, set()).add(tgt_ref)
+            if src_ref:
+                src_cell_map_by_sheet.setdefault(s_name, {})[tgt_ref] = src_ref
 
     sheets_cfg = norm_mapping.get("sheets") if isinstance(norm_mapping.get("sheets"), Mapping) else {}
     skipped_sheet_names = [
@@ -257,6 +396,7 @@ def _check_xlsx_non_target_and_skipped(
 
         src_sheet_map = {s.name: s for s in src_sheets}
         exp_sheet_map = {s.name: s for s in exp_sheets}
+        skipped_paths: Set[str] = set()
 
         # 1. Skipped sheets MUST match byte-for-byte at the ZIP part level
         for s_name in skipped_sheet_names:
@@ -266,32 +406,64 @@ def _check_xlsx_non_target_and_skipped(
             if src_info is None or exp_info is None:
                 skipped_mismatches += 1
                 continue
+            skipped_paths.add(src_info.path)
             if src_bz.read_entry(src_info.path) != exp_bz.read_entry(exp_info.path):
                 skipped_mismatches += 1
 
-        # 2. Active sheets: compare EVERY non-target cell (strings, numbers, formulas, styles) & comments
-        src_sst = xlsx._load_shared_strings(src_bz, src_sst_path)
-        exp_sst = xlsx._load_shared_strings(exp_bz, exp_sst_path)
+        # 2. Identify the exact set of ZIP parts allowed to mutate (per XLSX_ALLOWED_MUTATIONS)
+        active_written_by_path: Dict[str, Tuple[str, Set[str]]] = {}
         for s_info in src_sheets:
             if s_info.name in skipped_set:
                 continue
-            exp_info = exp_sheet_map.get(s_info.name)
-            if exp_info is None:
+            refs = writable_by_sheet.get(s_info.name)
+            if refs:
+                active_written_by_path[s_info.path] = (s_info.name, refs)
+
+        allowed_mutated_paths: Set[str] = set(active_written_by_path.keys())
+        if active_written_by_path and src_sst_path is not None:
+            allowed_mutated_paths.add(src_sst_path)
+
+        # 3. ZIP member set and byte-for-byte check for EVERY non-allowed part
+        # (styles.xml, workbook.xml / definedNames, comments, charts, drawings,
+        #  themes, rels, content types, untouched active worksheets, etc.)
+        src_part_names = [info.filename for info in src_bz.infolist]
+        exp_part_names = [info.filename for info in exp_bz.infolist]
+        if set(src_part_names) != set(exp_part_names):
+            non_target_mismatches += 1
+
+        for part_name in set(src_part_names) & set(exp_part_names):
+            if part_name in skipped_paths:
+                continue  # Already counted under skipped_sheets_mismatch_count
+            if part_name in allowed_mutated_paths:
+                continue
+            if src_bz.read_entry(part_name) != exp_bz.read_entry(part_name):
+                non_target_mismatches += 1
+
+        # 4. sharedStrings.xml: only append allowed; existing 0..N-1 entries must be identical
+        if src_sst_path is not None and src_sst_path in allowed_mutated_paths:
+            if exp_sst_path != src_sst_path or not exp_bz.has(src_sst_path):
+                non_target_mismatches += 1
+            else:
+                src_sst_bytes = src_bz.read_entry(src_sst_path)
+                exp_sst_bytes = exp_bz.read_entry(src_sst_path)
+                if src_sst_bytes != exp_sst_bytes:
+                    non_target_mismatches += _check_xlsx_shared_strings_append_only(
+                        src_sst_bytes, exp_sst_bytes, src_sst_path
+                    )
+
+        # 5. Active written worksheets: strict XML structural check outside target cells
+        for s_path, (s_name, writable_refs) in active_written_by_path.items():
+            exp_info = exp_sheet_map.get(s_name)
+            if exp_info is None or not exp_bz.has(exp_info.path):
                 non_target_mismatches += 1
                 continue
-            writable_refs = writable_by_sheet.get(s_info.name, set())
-            src_cells = _xlsx_sheet_cells(src_bz.read_entry(s_info.path), src_sst, s_info.path)
-            exp_cells = _xlsx_sheet_cells(exp_bz.read_entry(exp_info.path), exp_sst, exp_info.path)
-            for ref in set(src_cells) | set(exp_cells):
-                if ref in writable_refs:
-                    continue
-                if src_cells.get(ref) != exp_cells.get(ref):
-                    non_target_mismatches += 1
-
-            src_comments = xlsx._load_sheet_comments(src_bz, s_info.path)
-            exp_comments = xlsx._load_sheet_comments(exp_bz, exp_info.path)
-            if src_comments != exp_comments:
-                non_target_mismatches += 1
+            non_target_mismatches += _check_xlsx_active_sheet_xml(
+                src_bz.read_entry(s_path),
+                exp_bz.read_entry(exp_info.path),
+                s_path,
+                writable_refs,
+                src_cell_map_by_sheet.get(s_name, {}),
+            )
 
     return non_target_mismatches, skipped_checked, skipped_mismatches
 
@@ -400,6 +572,7 @@ def inspect_tabular_delivery_fidelity(
     matched_target_units = 0
     mismatched_target_units = 0
     unwritten_target_units = 0
+    untranslated_ids: List[str] = []
     non_target_mismatch_count = 0
     distinct_written_targets = 0
 
@@ -410,9 +583,12 @@ def inspect_tabular_delivery_fidelity(
 
         will_write = False
         expected_val = src_cell_val
-        if not u.locked and not (pair is not None and pair.get("readonly")):
+        is_locked = bool(u.locked) or (pair is not None and bool(pair.get("readonly")))
+        if not is_locked:
             tgt = str((pair or {}).get("target") or "")
-            if tgt.strip():
+            if not tgt.strip():
+                untranslated_ids.append(u.unit_id)
+            else:
                 has_existing = unit_bilingual and bool(u.target.strip())
                 if (
                     has_existing
@@ -479,6 +655,7 @@ def inspect_tabular_delivery_fidelity(
     except Exception:  # noqa: BLE001
         return _not_checked(fmt, fmt, status="corrupt_output", reason="corrupt_output")
 
+    untranslated_count = len(untranslated_ids)
     has_translated = bool(
         checked_target_units > 0
         and matched_target_units > 0
@@ -486,13 +663,19 @@ def inspect_tabular_delivery_fidelity(
     )
     all_checks_pass = bool(
         has_translated
+        and untranslated_count == 0
         and unit_order_match
         and mismatched_target_units == 0
         and unwritten_target_units == 0
         and non_target_mismatch_count == 0
         and skipped_sheets_mismatch_count == 0
     )
-    top_status = "checked" if has_translated else "missing_translation"
+    if not has_translated:
+        top_status = "missing_translation"
+    elif untranslated_count > 0:
+        top_status = "untranslated"
+    else:
+        top_status = "checked"
 
     return {
         "status": top_status,
@@ -514,6 +697,8 @@ def inspect_tabular_delivery_fidelity(
             "matched_target_units": matched_target_units,
             "mismatched_target_units": mismatched_target_units,
             "unwritten_target_units": unwritten_target_units,
+            "untranslated_count": untranslated_count,
+            "untranslated_unit_ids": untranslated_ids[:20],
             "non_target_mismatch_count": non_target_mismatch_count,
             "skipped_sheets_checked": skipped_sheets_checked,
             "skipped_sheets_mismatch_count": skipped_sheets_mismatch_count,
@@ -523,5 +708,6 @@ def inspect_tabular_delivery_fidelity(
 
 __all__ = [
     "TABULAR_FIDELITY_FORMATS",
+    "XLSX_ALLOWED_MUTATIONS",
     "inspect_tabular_delivery_fidelity",
 ]
