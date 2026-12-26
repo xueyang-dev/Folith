@@ -46,7 +46,7 @@ folith run "./book.pdf" --pages 69-163 --target "中文" --connection "译者" -
 - `may_forward` 为真表示请求可能经本机端点转发到外部；`forwards_to_cloud` 表示连接已明确标记转发到云端。
 - `egress` / `egress_note` 给出外发结论：`external`（外部地址）、`local_declared_forwarding`（已标记转发的本机网关）、`local_endpoint_unconfirmed`（本机端点但无法确认是否转发）、`unknown`。看到 `local_endpoint_unconfirmed` 或 `local_declared_forwarding` 时，**不要**向用户报告「书稿没有发到外部服务」或「不会外发」；只能说明这是本机端点、是否转发未确认/已标记转发。`online: false` 不能作为不会外发的证据，兼容字段 `online` 对可能外发的连接为真。
 - `roles` 按角色披露 `translation`（翻译）、`reviewer`（审校）、`auxiliary`（辅助）、`vision`（视觉/OCR）的 `enabled`/`condition`（启用条件）、`provider`、`model`（实际模型及连接/模型覆盖值）、`base_url`（脱敏目标）、`source`（配置来源）、`online`/`network_required` 与 `egress`；`enabled_roles`、`online_roles` 列出当前任务实际启用/可能需要联网的角色。`blocked_roles` / `privacy_blocked_roles` 列出隐私模式下受阻的必需角色；`privacy_reason` 给出说明。被阻止的必需角色会以 `privacy_blocked` 退出码 3 结束，且不发起外部请求、不创建任务。
-- 角色连接选择：`--connection` **只覆盖翻译角色**；审校/辅助/视觉 OCR 分别用 `--reviewer-connection`、`--auxiliary-connection`、`--vision-connection`（`--ocr-connection` 为别名）或桌面端已保存的角色连接/角色模型覆盖值。省略时沿用已保存的 `connection_roles` / `connection_models`；翻译、审校、辅助、视觉角色未单独选择审校/辅助/OCR 时按回退规则使用翻译连接，但未启用的条件角色（如普通文本任务的视觉/OCR、standard 的独立审校）不会误阻。
+- 角色连接选择：`--connection` **只覆盖翻译角色**；审校/辅助/视觉 OCR 分别用 `--reviewer-connection`、`--auxiliary-connection`、`--vision-connection`（`--ocr-connection` 为别名）或桌面端已保存的角色连接/角色模型覆盖值。用参数换成别的连接时，使用该连接自己的模型。省略时沿用已保存的 `connection_roles` / `connection_models`；翻译、审校、辅助、视觉角色未单独选择审校/辅助/OCR 时按回退规则使用翻译连接，但未启用的条件角色（如普通文本任务的视觉/OCR、standard 的独立审校）不会误阻。
 - `resume` 同样按当前保存的角色解析并核对隐私模式；`--connection` 等角色覆盖参数对恢复同样生效。
 - 若 `privacy_blocked` 为真或 `resolution.action` 为 `conflict`，停下并向用户说明原因和 `differences`；不要静默用新模型或新预设重译旧结果。用户选择复用旧结果时用 `--reuse-existing`，选择另建任务时用 `--new-task`。若需要把书稿发往未经授权的服务，先停下说明。确认符合用户授权后再运行。
 
