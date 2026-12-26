@@ -695,7 +695,10 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
             if pre_quote_paragraphs:
                 facts["pre_quote_paragraphs"] = pre_quote_paragraphs
     elif lower.endswith((".md", ".markdown")):
-        markup = MarkdownIt("commonmark").enable("table").render(decode_text(data))
+        from folith.markdown_footnotes import protect_markdown_footnote_definitions
+
+        markup = MarkdownIt("commonmark").enable("table").render(
+            protect_markdown_footnote_definitions(decode_text(data)))
         verbatim_blocks: list[dict] = []
         paragraphs, omitted = (_html_paragraphs(markup, verbatim=verbatim_blocks)
                                if markup.strip() else ([], {}))
