@@ -801,6 +801,7 @@ class WorkbenchView(QWidget):
         panel.deliverRequested.connect(self.deliverRequested.emit)
         panel.deliverWithRiskRequested.connect(self.deliverWithRiskRequested.emit)
         panel.fixBlockingRequested.connect(self._go_fix_blocking)
+        panel.locate_missing.clicked.connect(self._go_missing)
         panel.exportCopyRequested.connect(self.exportRequested.emit)
         panel.savePackageRequested.connect(self._save_snapshot)
         panel.downloadZipRequested.connect(self._download_snapshot)
@@ -2662,7 +2663,7 @@ class WorkbenchView(QWidget):
         blocking_version = None if loading else getattr(
             self, "_blocking_state_version", None)
         self.word_pending_label.setText(
-            i18n.tr("还有 {v0} 个问题待处理", v0=blocking) if blocking else "")
+            i18n.tr("交付阻断 {n} 项", n=blocking) if blocking else "")
         view = stage_model.stage_view(
             started=self._task_started(), runtime=self._last_runtime,
             state=self._state,
@@ -3840,16 +3841,13 @@ class WorkbenchView(QWidget):
         self._delivery_key = key
         self._delivery_state = self._state
         status = i18n.tr_dynamic(preview.get("status_label")) or "—"
-        issues = preview.get("issues") or []
-        detail = (i18n.tr("；还需处理：{v0}",
-                          v0=_elide("；".join(i18n.tr_dynamic(str(i)) for i in issues), 200))
+        blocking = self.blocking_items()
+        issues = delivery_panel.gate_messages(preview, self._state, len(blocking))
+        missing = list(self._missing_translations())
+        detail = (i18n.tr("；还需处理：{v0}", v0=_elide(" · ".join(issues), 200))
                   if issues else "")
-        missing = [index for index, pair in enumerate(self._state.get("pairs") or [])
-                   if not pair.get("excluded") and not str(pair.get("target") or "").strip()]
         if missing:
-            numbers = "、".join(str(index + 1) for index in missing[:20])
-            detail += i18n.tr("\n有 {v0} 段尚无译文：第 {v1}{v2} 段。", v0=len(missing), v1=numbers,
-                              v2=i18n.tr(' 等') if len(missing) > 20 else "")
+            detail = "\n".join(filter(None, (detail, delivery_panel.missing_summary(missing))))
         if (preview.get("snapshot") or {}).get("current"):
             delivery_tone = "done"
         elif issues or missing:
@@ -3859,11 +3857,10 @@ class WorkbenchView(QWidget):
         else:
             delivery_tone = "idle"
         # F2/F3：阻断项只数一次（与页头、审校步骤条同一个数），门禁页的主位给「去处理」。
-        blocking = self.blocking_items()
         snapshot = preview.get("snapshot") or {}
         already_frozen = bool(snapshot.get("current"))
         show_fix = bool(blocking) and not already_frozen
-        fix_label = (i18n.tr('去处理 {v0} 个必须处理的问题', v0=len(blocking))
+        fix_label = (i18n.tr('处理 {n} 个交付阻断项', n=len(blocking))
                      if blocking else i18n.tr('去处理必须处理的问题'))
         if snapshot.get("current"):
             deliver_label = i18n.tr(
@@ -3890,6 +3887,7 @@ class WorkbenchView(QWidget):
         diverged = bool(snapshot.get("diverged")) or (
             frozen and bool(self._state.get("p2_done"))
             and not snapshot.get("current"))
+        panel.locate_missing.setVisible(bool(missing) and (not frozen or diverged))
         panel.set_gate(
             frozen=frozen, diverged=diverged,
             status=status, tone=delivery_tone,
@@ -3920,6 +3918,16 @@ class WorkbenchView(QWidget):
                 self.job_id, version, name)
 
         return resolve
+
+    def _missing_translations(self):
+        return (index for index, pair in enumerate(self._state.get("pairs") or [])
+                if not pair.get("excluded") and str(pair.get("source") or "").strip()
+                and not str(pair.get("target") or "").strip())
+
+    def _go_missing(self) -> None:
+        index = next(self._missing_translations(), None)
+        if index is not None:
+            self.show_segment_for_edit(index)
 
     def _go_fix_blocking(self) -> None:
         """F3：从门禁页一步跳到第一处必须处理的段落（并留在审校/翻译页上处理）。"""

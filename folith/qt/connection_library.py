@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QCheckBox, QGridLayout, QHBoxLayout, QLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea,
                                QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 from . import adapter, components, connection_status, i18n, icons, style
@@ -11,7 +11,7 @@ from . import theme as theme_module
 from folith import model_family
 from folith.model_connections import effective_config
 from .model_family_hint import ReviewFamilyHint
-from .setting_rows import PickerLine, RowPicker, WrappingRow
+from .setting_rows import RowPicker, WrappingRow
 
 
 class ConnectionLibrary(QWidget):
@@ -127,8 +127,33 @@ class ConnectionLibrary(QWidget):
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
-        pickers = PickerLine(*controls)
-        column.addWidget(components.FormRow(title, value=pickers))
+        grid = QGridLayout()
+        column.addLayout(grid)
+        sp = theme_module.SPACE
+        grid.setContentsMargins(0, sp["sm"], 0, sp["sm"])
+        grid.setHorizontalSpacing(sp["sm"])
+        grid.setVerticalSpacing(sp["sm"])
+        name = QLabel(title)
+        name.setObjectName("rowTitle")
+        name.setWordWrap(True)
+        grid.addWidget(name, 1, 0)
+        # Keep the same column boundaries when a model inherits its connection.
+        for index, stretch in enumerate((20, 26, 26, 28)):
+            grid.setColumnStretch(index, stretch)
+        headings = (i18n.tr("连接"), i18n.tr("模型"), i18n.tr("思考强度"))
+        for col, (box, heading) in enumerate(zip(controls, headings), 1):
+            if role == "translation":
+                label = QLabel(heading)
+                label.setObjectName("rowHint")
+                label.setAlignment(Qt.AlignmentFlag.AlignTrailing | Qt.AlignmentFlag.AlignVCenter)
+                label.setWordWrap(True)
+                label.setBuddy(box)
+                grid.addWidget(label, 0, col)
+            # Leave the last column its natural width. A shared connection
+            # can use the vacant model column for a longer inherited level.
+            policy = QSizePolicy.Policy.Minimum if col == 3 else QSizePolicy.Policy.Ignored
+            box.setSizePolicy(policy, QSizePolicy.Policy.Fixed)
+            grid.addWidget(box, 1, col)
         notes = []
         if role == "vision":
             # #48 / #258：所选视觉模型的能力提示——OCR 专用、仅文本或未知，如实显示。
@@ -753,6 +778,9 @@ class ConnectionLibrary(QWidget):
             box.setToolTip(i18n.tr('这个模型无法关闭思考；可在这里调整推理强度。'))
         else:
             box.setToolTip(i18n.tr('只列这个模型已验证的思考档位。'))
+        # A disabled inherited default adds no choice. Keep overrides and
+        # adjustable reasoning levels visible even on a shared connection.
+        box.setVisible(bool(profile or current or box.isEnabled() or role == "translation"))
 
     def make_model_selector(self, role):
         box = RowPicker(floor=self.NAME_ROOM)

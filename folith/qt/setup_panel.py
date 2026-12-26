@@ -449,9 +449,13 @@ class TaskSetupPanel(QWidget):
         column.setContentsMargins(0, theme_module.SPACE["sm"], 0, 0)
         column.setSpacing(theme_module.SPACE["xl"])
 
+        self.target_box = style_module.ComboBox()
+        self.target_box.setEditable(True)
+        self.target_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.target_box.setAccessibleName(i18n.tr('目标语言'))
         options = self._build_context_card()
         # ① 语言：原文默认「自动识别」；智能画像识别出来后先填上，用户看到不对再改。
-        self.source_box = RowPicker()
+        self.source_box = style_module.ComboBox()
         self.source_box.setAccessibleName(i18n.tr('原文语言'))
         self.source_box.setToolTip(i18n.tr(
             '读扫描页时会告诉视觉模型这是哪种语言；共用一套字母的语言'
@@ -460,17 +464,26 @@ class TaskSetupPanel(QWidget):
         self.source_box.activated.connect(lambda _index: self._source_picked_by_user())
         self.source_box.currentIndexChanged.connect(lambda _index: self._source_changed())
         self._source_user_set = False
-        pair = QWidget()
-        pair_row = QHBoxLayout(pair)
-        pair_row.setContentsMargins(0, 0, 0, 0)
-        pair_row.setSpacing(theme_module.SPACE["sm"])
-        pair_row.addWidget(self.source_box)
-        pair_row.addWidget(DirectionArrow())
-        pair_row.addWidget(self.target_box)
-        languages = components.FormRow(i18n.tr('语言'), pair, hint=i18n.tr('由智能画像识别，可修改'))
-        self.source_hint = languages.hint_label
-        self.source_hint.setVisible(False)
-        column.addWidget(languages)
+        pair = QGridLayout()
+        column.addLayout(pair)
+        pair.setHorizontalSpacing(theme_module.SPACE["md"])
+        pair.setVerticalSpacing(theme_module.SPACE["xs"])
+        for col, box in ((0, self.source_box), (2, self.target_box)):
+            caption = QLabel(box.accessibleName())
+            caption.setObjectName("groupHeader")
+            caption.setBuddy(box)
+            pair.addWidget(caption, 0, col)
+            box.setObjectName("languagePicker")
+            box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            pair.addWidget(box, 1, col)
+            pair.setColumnStretch(col, 1)
+        pair.addWidget(DirectionArrow(), 1, 1, Qt.AlignmentFlag.AlignCenter)
+        self.source_hint = QLabel(i18n.tr('由智能画像识别，可修改'))
+        self.source_hint.setObjectName("rowHint")
+        self.source_hint.setWordWrap(True)
+        self.source_hint.hide()
+        pair.addWidget(self.source_hint, 2, 0)
         # ② 翻译模式：快速 / 标准 / 精细
         column.addWidget(self._build_strategy_card())
         # ③ 交付内容（#836 常驻展开，不藏进二级折叠）
@@ -499,6 +512,8 @@ class TaskSetupPanel(QWidget):
         self.footer_bar = SetupFooter()
         self.start_button = self.footer_bar.start_button
         self.start_button.clicked.connect(self._start_clicked)
+        self.approval_box.toggled.connect(lambda on: self.start_button.setText(
+            i18n.tr('开始并等待审批') if on else i18n.tr('开始翻译')))
         self.connection_note = self.footer_bar.connection_note
         self.connection_button = self.footer_bar.connection_button
         self.connection_button.clicked.connect(self.connectionSettingsRequested.emit)
@@ -531,8 +546,6 @@ class TaskSetupPanel(QWidget):
 
         解释文字收进 tooltip；要展开的行收起时也写着现在的答案。
         """
-        self.target_box = RowPicker(editable=True)
-        self.target_box.setAccessibleName(i18n.tr('目标语言'))
         self.project_box = RowPicker()
         self.project_box.setAccessibleName(i18n.tr('归入项目'))
         self.project_box.currentIndexChanged.connect(self._on_project_changed)
@@ -550,13 +563,6 @@ class TaskSetupPanel(QWidget):
         group.add_row(self.source_section)
         self.doc_section = self._build_document_section()
         group.add_row(self.doc_section)
-        self.approval_box = components.Switch()
-        self.approval_row = SwitchRow(
-            i18n.tr('开工前先审批全书设定集'),
-            i18n.tr('只对这个任务生效。抽完术语后先停下，等你批准全书设定集再开始翻译。'),
-            self.approval_box)
-        self.approval_box.stateChanged.connect(self._on_approval_changed)
-        group.add_row(self.approval_row)
         self.options_group = group
         return group
 
@@ -783,6 +789,9 @@ class TaskSetupPanel(QWidget):
         self.mode_selector.setAccessibleName(i18n.tr('翻译模式'))
         self.mode_selector.changed.connect(self._on_strategy_preset)
         body.addWidget(self.mode_selector)
+        self.mode_captions = QHBoxLayout()
+        body.addLayout(self.mode_captions)
+        self.mode_captions.setSpacing(2)
         self.mode_summary = QLabel("")
         self.estimate_label = QLabel("")
         for label in (self.mode_summary, self.estimate_label):
@@ -809,6 +818,14 @@ class TaskSetupPanel(QWidget):
         body.addWidget(status_row)
         # 默认配置时这一行不出现；只在"已自定义 / 对应不上预设"时出现（见 _sync_strategy_note）。
         self.strategy_status_row = status_row
+
+        self.approval_box = components.Switch()
+        self.approval_row = SwitchRow(
+            i18n.tr('开工前先审批全书设定集'),
+            i18n.tr('只对这个任务生效。抽完术语后先停下，等你批准全书设定集再开始翻译。'),
+            self.approval_box)
+        self.approval_box.stateChanged.connect(self._on_approval_changed)
+        body.addWidget(self.approval_row)
 
         # ---- 高级设置（默认收起）：内容处理 + 审校与执行参数 ------------------------
         # 与「文档识别」同一个组件：折叠头、摘要位、警示位、展开体都由它提供，
@@ -1290,6 +1307,20 @@ class TaskSetupPanel(QWidget):
             for label, value in _THEORY_CHOICES:
                 self.theory_box.addItem(i18n.tr(label), value)
             self.mode_selector.set_options(self._mode_options())
+            while self.mode_captions.count():
+                label = self.mode_captions.takeAt(0).widget()
+                label.hide()
+                label.deleteLater()
+            for key in self.mode_selector.options():
+                config = self._preset_config(key)
+                text = (i18n.tr('译后自动审校') if config.get("enable_review") else
+                        i18n.tr('画像与术语') if config.get("enable_understanding") else
+                        i18n.tr('直接翻译'))
+                label = QLabel(text)
+                label.setObjectName("rowHint")
+                label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                label.setWordWrap(True)
+                self.mode_captions.addWidget(label, 1)
             self.batch_seg.set_options([
                 (str(profile["key"]),
                  i18n.tr(str(profile.get("label") or profile["key"])))
@@ -1717,6 +1748,9 @@ class TaskSetupPanel(QWidget):
             return
         text = steps_text({i18n.tr(label): bool(self._strategy_value(flag))
                            for label, flag in MODE_STEPS})
+        if self.review_box.isChecked():
+            text += " · " + (i18n.tr('每段都送独立审校') if self.full_review_box.isChecked()
+                             else i18n.tr('仅送审有风险的批次'))
         # 成本数字**只写一次**：选中某一档时单独占一行；当前配置不对应任何一档时，
         # 接在步骤后面。偏离「标准」时再补一句倍数。
         mode = self.mode_selector.value()

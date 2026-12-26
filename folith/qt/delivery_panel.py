@@ -35,6 +35,40 @@ def _list_separator() -> str:
     return "、" if i18n.language().startswith("zh") else ", "
 
 
+def missing_summary(missing: list[int]) -> str:
+    """One-based ranges of consecutive untranslated segments, bounded for long books."""
+    runs = []
+    start = end = missing[0] + 1
+    for index in missing[1:]:
+        if index != end:
+            runs.append(str(start) if start == end else f"{start}–{end}")
+            if len(runs) == 5:
+                runs.append("…")
+                break
+            start = index + 1
+        end = index + 1
+    else:
+        runs.append(str(start) if start == end else f"{start}–{end}")
+    return i18n.tr("第 {ranges} 段尚未翻译", ranges=_list_separator().join(runs))
+
+
+def gate_messages(preview: dict, state: dict, blockers: int) -> list[str]:
+    """Only collapse empty-target diagnostics covered by the separate range list."""
+    from folith import delivery
+
+    report = preview.get("validation") or {}
+    redundant = {item.get("message") for item in report.get("issues") or []
+                 if delivery.is_untranslated_target_blocker(state, item)}
+    findings = [item for item in report.get("blocking_findings") or []
+                if delivery.is_untranslated_target_blocker(state, item)]
+    redundant.update(delivery.blocking_finding_messages({"blocking_findings": findings}))
+    legacy = i18n.tr_n("必须处理的问题 {v0} 个", blockers, v0=blockers)
+    return list(dict.fromkeys(
+        i18n.tr("交付阻断 {n} 项", n=blockers) if blockers and item == legacy
+        else i18n.tr_dynamic(str(item))
+        for item in preview.get("issues") or [] if item not in redundant))
+
+
 class DisclosureButton(QPushButton):
     """展开 / 收起下面一块的安静按钮。回车和空格都能切换，读屏听得到当前是开是合。"""
 
@@ -205,6 +239,10 @@ class DeliveryWorkspace(QWidget):
         block.addWidget(self.title_label)
         self.status_label = StatusLine(self.identity_column)
         block.addWidget(self.status_label)
+        self.locate_missing = QPushButton(i18n.tr("定位首个未译段落"))
+        style_module.set_button(self.locate_missing, "plain")
+        self.locate_missing.hide()
+        block.addWidget(self.locate_missing, 0, Qt.AlignmentFlag.AlignLeading)
 
         notices = self._text_block(top=theme_module.SPACE["sm"])
         notices.setSpacing(theme_module.SPACE["sm"])

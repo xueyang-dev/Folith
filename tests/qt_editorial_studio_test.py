@@ -107,6 +107,27 @@ def test_member_navigation_and_draft_veto(client, monkeypatch):
     assert b.current_index() == 2 and not commands
 
 
+def test_review_breakdown_and_missing_delivery_link(client):
+    b = _open(client, translation_core_review_required=True, findings=[
+        {"finding_id": "f1", "segment_index": 5, "severity": "blocking",
+         "reason": "请核对译名", "resolved": False},
+    ])
+    b.studio.enter_workbench("review")
+    client["app"].processEvents()
+    assert "待审校 6 段" in b.review_panel.queue_summary.text()
+    assert "交付阻断 1 项" in b.review_panel.queue_summary.text()
+    b.studio.members["deliver"].click()
+    client["app"].processEvents()
+    assert "第 7–12 段尚未翻译" in b.delivery._status[2]
+    assert "交付阻断 1 项" in b.delivery._status[2]
+    assert b.delivery.fix_button.text() == "处理 1 个交付阻断项"
+    assert "译文为空" not in b.delivery._status[2]
+    assert "正文段落译文不能为空" not in b.delivery._status[2]
+    assert b.delivery.locate_missing.isVisible()
+    b.delivery.locate_missing.click()
+    assert b.current_page_id() == "translate" and b.current_index() == 6
+
+
 def test_queue_and_gate_stay_visible_while_browsing(client):
     b = _open(client, findings=[
         {"finding_id": "f1", "segment_index": 2, "severity": "blocking",
@@ -946,14 +967,24 @@ def test_studio_six_translators_four_reviewers_and_overflow_badge(client, monkey
     )
     stage = b.studio.stage
     assert stage._trans_count == 6 and stage._rev_count == 4
-    assert stage._overflow_badge == "+2 席" and stage._overflow_seats == 2
+    assert stage._overflow_badge == "折叠 2 席" and stage._overflow_seats == 2
     assert all(not stage._seats[f"translate-{i}"].isHidden() for i in range(6))
     assert all(not stage._seats[f"review-{i}"].isHidden() for i in range(4))
     _apply_runtime_translation(b, in_flight=(1, 2, 3, 4, 5, 6, 7, 8))
     assert all(stage._seats[f"translate-{i}"].state.activity == "working"
                for i in range(6))
-    assert "6/6 路在途" in stage._zone_labels["translate"]
-    assert "+2 席" in stage.accessibleDescription()
+    assert "8/8 路在途" in stage._zone_labels["translate"]
+    client["window"].resize(980, 720)
+    client["app"].processEvents()
+    for role, prefix, count in (("translate", "译", 6), ("review", "审", 4)):
+        for i in range(count):
+            assert stage._seats[f"{role}-{i}"]._pill_text.startswith(prefix)
+    for seat_id in ("translate-0", "review-3"):
+        stage.select_seat(seat_id)
+        visible = [seat._pill_rect for seat in stage._seats.values() if seat.isVisible()]
+        for i, label in enumerate(visible):
+            assert not any(label.intersects(other) for other in visible[i + 1:])
+    assert "折叠 2 席" in stage.accessibleDescription()
     assert not stage.grab().isNull()
     stage.select_seat("translate-5")
     assert b.studio.inspector.title.fullText() == "译员 6"
@@ -1109,7 +1140,7 @@ def test_studio_keyboard_focus_order_and_screen_reader(client, monkeypatch):
     assert translate.state.title in translate.accessibleName()
     assert translate.state.progress_text in translate.accessibleName()
     assert translate.state.scope in translate.accessibleDescription()
-    assert "待核" in stage._seats["review-0"].state.pill
+    assert "第 6 段" in stage._seats["review-0"].state.pill
     assert "待核" in stage.chief_tray.accessibleDescription()
     assert "待核" in stage._seats["review-0"].accessibleName()
     # Arrow navigation mirrors in RTL.
@@ -1534,7 +1565,7 @@ def test_english_reviewer_seats_keep_full_labels_at_1440(client):
             seat = stage._seats[seat_id]
             assert seat.state.title == expected
             if sys.platform == "darwin":  # wider fonts elsewhere may abbreviate
-                assert seat._pill_text == expected, (seat_id, seat._pill_text)
+                assert seat._pill_text.startswith(expected), (seat_id, seat._pill_text)
     finally:
         i18n.set_language(previous)
 

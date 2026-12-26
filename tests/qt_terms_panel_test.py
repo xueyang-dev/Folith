@@ -194,6 +194,28 @@ def test_panel_warns_when_candidates_block_the_start(panel):
     assert not panel.unfreeze_button.isVisibleTo(panel)
 
 
+def test_empty_sidebar_keeps_book_actions_in_view(panel, qapp):
+    panel.set_compact(True)
+    panel.apply("j", _view([], blocks_start=False))
+    panel.resize(332, 700)
+    panel.show()
+    qapp.processEvents()
+    assert panel.empty_state.isVisible()
+    assert panel.width() <= 332
+    for action in (panel.book_bible_button, panel.consistency_report_button):
+        assert action.isVisible() and panel.rect().contains(action.geometry())
+    panel.close()
+
+
+def test_compact_apply_names_the_actual_save_scope(panel):
+    panel.set_compact(True)
+    rows = [_row(1, "Skopos", "目的论")]
+    panel.apply("j", _view(rows))
+    assert panel.apply_row_button.text() == "应用到列表"
+    panel.apply("j", _view(rows, started=True, can_stage=False, blocks_start=False))
+    assert panel.apply_row_button.text() == "保存译名"
+
+
 def test_staged_edits_are_kept_across_background_refreshes(panel):
     panel.apply("j", _view([_row(1, "Skopos", "目的论")]))
     panel.table.selectRow(0)

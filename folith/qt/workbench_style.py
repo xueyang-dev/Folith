@@ -51,7 +51,7 @@ def _table(t: dict, box, reading_family: str) -> str:
 QWidget#gridCard, QWidget#workbenchToolbar {{ background: {t['bg-library']}; border: none; }}
 QToolButton#workbenchTool {{
     background: transparent; border: 1px solid transparent; border-radius: {r['sm']}px;
-    min-width: {box('sm', pad_y=0)}px; max-width: {box('sm', pad_y=0)}px;
+    min-width: {box('sm', pad_y=0)}px;
     min-height: {box('sm', pad_y=0)}px; max-height: {box('sm', pad_y=0)}px; padding: 0;
 }}
 QToolButton#workbenchTool:hover {{ background: {t['library-hover']}; }}

@@ -1,7 +1,7 @@
-"""翻译页表格上方的一行：搜索、「全部段落」菜单、三个图标和「···」。
+"""翻译页表格上方的一行：搜索、「全部段落」菜单、常用工具和「···」。
 
 状态（待审校、已审校、已锁定）和筛选条件在同一个菜单里，按钮上写着当前看的是哪些段落；
-查找替换、语料检索、术语、文档结构只放图标，名称和快捷键在悬停提示里。翻译范围作用于整份
+查找替换、语料检索、术语、文档结构在窄栏只放图标，名称和快捷键在悬停提示里。翻译范围作用于整份
 文档、很少用，收在「···」里。
 
 这里只建控件并挂到工作台上（``bench.search_edit`` 等属性名不变），点了做什么仍由
@@ -248,9 +248,30 @@ def _drafts_banner(bench) -> QWidget:
     return banner
 
 
+class _Toolbar(QWidget):
+    """Keep search usable when a sidebar takes space from the bilingual grid."""
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        row = self.layout()
+        # Reserve the full search prompt, filter, More, spacing and margins.
+        tools = self.actions_with_labels
+        remaining = (self.width() - SEARCH_WIDTH - self.filter.sizeHint().width()
+                     - MARGIN - theme_module.SPACE["lg"] - 3 * row.spacing()
+                     - 5 * theme_module.CONTROL["sm"] - 4 * theme_module.SPACE["xs"])
+        for button in tools:
+            extra = button.fontMetrics().horizontalAdvance(button.text()) + 16
+            show = remaining >= extra
+            if show:
+                remaining -= extra
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon if show
+                                      else Qt.ToolButtonStyle.ToolButtonIconOnly)
+
+
 def build(bench) -> QWidget:
     """建好工具栏，把控件挂到 ``bench`` 上，返回这一行。"""
-    bar = QWidget()
+    bar = _Toolbar()
+    bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
     bar.setObjectName("workbenchToolbar")
     bar.setFixedHeight(HEIGHT)
     row = QHBoxLayout(bar)
@@ -302,6 +323,9 @@ def build(bench) -> QWidget:
     for button in (bench.find_replace_button, bench.concordance_button, bench.terms_button,
                    bench.outline_button, bench.toolbar_more_button):
         tools.addWidget(button)
+    bar.filter = bench.filter_button
+    bar.actions_with_labels = (bench.terms_button, bench.outline_button,
+                               bench.concordance_button, bench.find_replace_button)
     bench.toolbar_bar = bar
     bench.drafts_banner = _drafts_banner(bench)
     return bar

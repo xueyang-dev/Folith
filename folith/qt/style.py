@@ -780,6 +780,10 @@ QComboBox {{
     padding: {sp['xs']}px {sp['sm']}px;
     min-height: {box('md', pad_y=sp['xs'])}px;
 }}
+QComboBox#languagePicker, QComboBox#languagePicker QLineEdit {{
+    font-size: {f['reading']}px; font-weight: 600;
+}}
+QComboBox#languagePicker {{ min-height: {box('lg', pad_y=sp['xs'])}px; }}
 QComboBox:hover {{ border-color: {t['border-strong']}; }}
 QComboBox:focus {{ border-color: {t['accent']}; }}
 /* #540：禁用的档位下拉（目录里没有的模型）用灰字 + 极淡轮廓，
@@ -2306,10 +2310,10 @@ class EmptyState(QFrame):
             # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
             line = QHBoxLayout()
             column.addLayout(line)
-            line.addStretch(1)
-            self.hint_label.setFixedWidth(420)
-            line.addWidget(self.hint_label)
-            line.addStretch(1)
+            line.addStretch(0)
+            self.hint_label.setMaximumWidth(420)
+            line.addWidget(self.hint_label, 1)
+            line.addStretch(0)
         else:
             column.addWidget(self.hint_label)
         column.addSpacing(theme_module.SPACE["sm"])

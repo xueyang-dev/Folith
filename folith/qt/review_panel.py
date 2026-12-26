@@ -638,6 +638,17 @@ class ReviewPanel(QWidget):
         self.risk_hint.setToolTip(_risk_tooltip(self._view))
         self.risk_hint.setAccessibleName(risk_text)
         self.risk_hint.setVisible(bool(risk_text))
+        pending = {item["segment_index"] for item in self._items
+                   if item.get("kind") in _REVIEW_TASK_KINDS and not item.get("handled")
+                   and isinstance(item.get("segment_index"), int) and self._group_of(item) == "must"}
+        blockers = self._view.get("delivery_blockers")
+        parts = []
+        if pending:
+            parts.append(i18n.tr("待审校 {n} 段", n=len(pending)))
+        if blockers:
+            parts.append(i18n.tr("交付阻断 {n} 项", n=blockers))
+        self.queue_summary.setText(" · ".join(parts))
+        self.queue_summary.setVisible(bool(parts))
         counts = self._group_counts()
         if not self._initialised:
             # 第一次打开：有「必须处理」就看它；没有就看第一个有内容的组。
