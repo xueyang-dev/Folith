@@ -825,6 +825,7 @@
   "原格式 DOCX：{v0} 处{v1}原样保留、未翻译（详见 original_format_report.json 的 preserved）。": "Original-format DOCX: {v0} {v1}(s) preserved unchanged and untranslated (see preserved in original_format_report.json).",
   "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对（详见 original_format_report.json 的 inferred_placements）。": "Original-format DOCX: the positions of {v0} link(s) and {v1} footnote(s) were estimated. Please check them (see inferred_placements in original_format_report.json).",
   "原格式 DOCX：{v0}未处理（详见 original_format_report.json 的 rejected）。": "Original-format DOCX: {v0} was not processed (see rejected in original_format_report.json).",
+  "原格式表格：{v0} 个单元没有译文，保留了原文（详见 tabular_export_report.json 的 untranslated_unit_ids）。": "Original-format table: {v0} unit(s) have no translation and keep the source text (see untranslated_unit_ids in tabular_export_report.json).",
   "原格式译文": "Original-format translation",
   "原格式译文 DOCX": "Original-format translation DOCX",
   "原版式译文": "Original-layout translation",

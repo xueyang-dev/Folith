@@ -821,6 +821,7 @@
   "原格式 DOCX：{v0} 处{v1}原样保留、未翻译（详见 original_format_report.json 的 preserved）。": "原格式 DOCX：{v0} 处{v1}原样保留、未翻译（详见 original_format_report.json 的 preserved）。",
   "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对（详见 original_format_report.json 的 inferred_placements）。": "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对（详见 original_format_report.json 的 inferred_placements）。",
   "原格式 DOCX：{v0}未处理（详见 original_format_report.json 的 rejected）。": "原格式 DOCX：{v0}未处理（详见 original_format_report.json 的 rejected）。",
+  "原格式表格：{v0} 个单元没有译文，保留了原文（详见 tabular_export_report.json 的 untranslated_unit_ids）。": "原格式表格：{v0} 个单元没有译文，保留了原文（详见 tabular_export_report.json 的 untranslated_unit_ids）。",
   "原格式译文": "原格式译文",
   "原格式译文 DOCX": "原格式译文 DOCX",
   "原版式译文": "原版式译文",

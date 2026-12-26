@@ -44,12 +44,37 @@ def _unit_id_for_pair(
     return f"#{idx + 1}"
 
 
+def is_untouched_imported_existing(
+    pair: Mapping[str, Any],
+    *,
+    unit: Optional[document.DocumentUnit] = None,
+    retranslate_existing: bool = False,
+) -> bool:
+    """Return True when *pair* is an unmodified pre-existing translation from the source file."""
+    if not isinstance(pair, Mapping) or retranslate_existing:
+        return False
+    if pair.get("target_provenance") != "imported_existing":
+        return False
+    if pair.get("human_edited"):
+        return False
+    tgt = str(pair.get("target") or "")
+    if not tgt.strip():
+        return False
+    if unit is not None:
+        return tgt == unit.target
+    if "initial_target" in pair:
+        return tgt == str(pair.get("initial_target") or "")
+    return True
+
+
 def _broken_placeholder_finding(
     idx: int,
     uid: str,
     source: str,
     target: str,
     cmp_res: Mapping[str, Any],
+    *,
+    untouched_existing: bool = False,
 ) -> Dict[str, Any]:
     missing = list(cmp_res.get("missing") or [])
     extra = list(cmp_res.get("extra") or [])
@@ -62,6 +87,30 @@ def _broken_placeholder_finding(
     if malformed:
         parts.append(f"语法异常={malformed}")
     detail = "；".join(parts) or "变量/标签不匹配"
+    if untouched_existing:
+        return {
+            "segment_id": idx,
+            "segment_index": idx,
+            "type": "check",
+            "severity": "actionable",
+            "category": "placeholder_integrity",
+            "summary": "源文件里的已有译文变量不一致，未改动",
+            "source_span": source,
+            "target_span": target,
+            "explanation": f"单元 {uid} 源文件里的已有译文变量不一致，未改动（{detail}）。",
+            "recommendation": "当前导出不会改写该单元格；如需修正请手动编辑译文或开启重译已有译文。",
+            "confidence": None,
+            "detector": "Tabular Protection QA",
+            "diagnostic_version": 1,
+            "reason": "tabular_broken_placeholders",
+            "unit_id": uid,
+            "untouched_existing": True,
+            "placeholder_diff": {
+                "missing": missing,
+                "extra": extra,
+                "malformed": malformed,
+            },
+        }
     return {
         "segment_id": idx,
         "segment_index": idx,
@@ -118,18 +167,105 @@ def _over_length_finding(
     }
 
 
+def check_tabular_pair(
+    idx: int,
+    pair: Mapping[str, Any],
+    *,
+    fmt: str,
+    unit: Optional[document.DocumentUnit] = None,
+    unit_ids: Sequence[str] = (),
+    retranslate_existing: bool = False,
+) -> List[Dict[str, Any]]:
+    """Run deterministic tabular QA for a single pair (shared by full & incremental checks)."""
+    if not isinstance(pair, Mapping) or pair.get("readonly") or pair.get("excluded"):
+        return []
+    tgt = str(pair.get("target") or "")
+    if not tgt.strip():
+        return []
+    uid = _unit_id_for_pair(pair, idx, unit_ids)
+    src = unit.source if unit is not None else str(pair.get("source") or "")
+    findings: List[Dict[str, Any]] = []
+
+    cmp_res = protect.compare(src, tgt, fmt)
+    if not cmp_res["ok"]:
+        untouched = is_untouched_imported_existing(
+            pair, unit=unit, retranslate_existing=retranslate_existing
+        )
+        findings.append(
+            _broken_placeholder_finding(
+                idx, uid, src, tgt, cmp_res, untouched_existing=untouched
+            )
+        )
+
+    if unit is not None and unit.max_length is not None:
+        len_issues = col_mapping.length_issues(
+            [{"entry_id": uid, "target": tgt}],
+            {uid: unit.max_length},
+            fmt=fmt,
+        )
+        if len_issues:
+            findings.append(_over_length_finding(idx, uid, src, tgt, len_issues[0]))
+    return findings
+
+
+def apply_tabular_segment_qa(
+    idx: int,
+    pair: Mapping[str, Any],
+    det_qa_findings: Sequence[Mapping[str, Any]],
+    *,
+    fmt: str,
+    unit: Optional[document.DocumentUnit] = None,
+    unit_ids: Sequence[str] = (),
+    retranslate_existing: bool = False,
+) -> List[Dict[str, Any]]:
+    """Combine generic deterministic QA and tabular QA for one segment consistently."""
+    findings: List[Dict[str, Any]] = [
+        dict(f) for f in det_qa_findings if isinstance(f, Mapping)
+    ]
+    if tab_pipe.is_tabular_locked_pair(pair) and not str(pair.get("target") or "").strip():
+        return [f for f in findings if f.get("category") != "completeness"]
+
+    if is_untouched_imported_existing(
+        pair, unit=unit, retranslate_existing=retranslate_existing
+    ):
+        for finding in findings:
+            if (
+                finding.get("severity") == "blocking"
+                and finding.get("category") == "format_integrity"
+                and finding.get("kind") == "placeholder"
+            ):
+                finding["severity"] = "actionable"
+                finding["explanation"] = (
+                    "源文件里的已有译文变量不一致，未改动。"
+                    + str(finding.get("explanation") or "")
+                )
+
+    findings.extend(
+        check_tabular_pair(
+            idx,
+            pair,
+            fmt=fmt,
+            unit=unit,
+            unit_ids=unit_ids,
+            retranslate_existing=retranslate_existing,
+        )
+    )
+    return findings
+
+
 def check_tabular_pairs(
     state: Mapping[str, Any],
     file_bytes: Optional[bytes] = None,
     *,
     pairs: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Run deterministic tabular QA: broken vars/tags -> blocking, over-length -> actionable."""
+    """Run deterministic tabular QA: broken vars/tags -> blocking (or actionable if untouched existing), over-length -> actionable."""
     if not isinstance(state, Mapping) or not isinstance(state.get("tabular"), Mapping):
         return []
     tab = state["tabular"]
     fmt = str(tab.get("format") or "")
     unit_ids = list(tab.get("unit_ids") or [])
+    retranslate = bool(tab.get("retranslate_existing", False))
     target_pairs = list(pairs if pairs is not None else (state.get("pairs") or []))
     if not target_pairs:
         return []
@@ -145,27 +281,19 @@ def check_tabular_pairs(
 
     findings: List[Dict[str, Any]] = []
     for idx, pair in enumerate(target_pairs):
-        if not isinstance(pair, Mapping) or pair.get("readonly") or pair.get("excluded"):
-            continue
-        tgt = str(pair.get("target") or "")
-        if not tgt.strip():
+        if not isinstance(pair, Mapping):
             continue
         uid = _unit_id_for_pair(pair, idx, unit_ids)
-        unit = unit_by_id.get(uid)
-        src = unit.source if unit is not None else str(pair.get("source") or "")
-
-        cmp_res = protect.compare(src, tgt, fmt)
-        if not cmp_res["ok"]:
-            findings.append(_broken_placeholder_finding(idx, uid, src, tgt, cmp_res))
-
-        if unit is not None and unit.max_length is not None:
-            len_issues = col_mapping.length_issues(
-                [{"entry_id": uid, "target": tgt}],
-                {uid: unit.max_length},
+        findings.extend(
+            check_tabular_pair(
+                idx,
+                pair,
                 fmt=fmt,
+                unit=unit_by_id.get(uid),
+                unit_ids=unit_ids,
+                retranslate_existing=retranslate,
             )
-            if len_issues:
-                findings.append(_over_length_finding(idx, uid, src, tgt, len_issues[0]))
+        )
     return findings
 
 
@@ -187,6 +315,7 @@ def export_tabular_bytes(
     translations: Dict[str, str] = {}
     overwrite_unit_ids: Set[str] = set()
     locked_empty_count = 0
+    untranslated_ids: List[str] = []
     broken_items: List[Dict[str, Any]] = []
 
     for idx, pair in enumerate(pairs):
@@ -222,6 +351,7 @@ def export_tabular_bytes(
 
         tgt = str(pair.get("target") or "")
         if not tgt.strip():
+            untranslated_ids.append(uid)
             continue
 
         unit_bilingual = bool(unit.meta.get("bilingual", is_bilingual))
@@ -261,6 +391,8 @@ def export_tabular_bytes(
     )
     report["asset_name"] = asset_name
     report["locked_empty_count"] = locked_empty_count
+    report["untranslated_count"] = len(untranslated_ids)
+    report["untranslated_unit_ids"] = untranslated_ids[:20]
     report["overwritten_existing_ids"] = sorted(overwrite_unit_ids)
     return out_bytes, report, asset_name
 
@@ -271,7 +403,7 @@ def append_delivery_assets(
     config: Mapping[str, Any],
     state: Mapping[str, Any],
     source: Optional[bytes],
-    renderer_notes: Optional[List[str]] = None,
+    renderer_notes: Optional[List[Any]] = None,
 ) -> None:
     """Attach the lossless tabular translation file when ``deliver_original_tabular`` is enabled."""
     if not config.get("deliver_original_tabular"):
@@ -298,6 +430,15 @@ def append_delivery_assets(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     ).encode("utf-8")
     if renderer_notes is not None:
+        if report.get("untranslated_count"):
+            from folith import delivery_notes as _delivery_notes  # noqa: PLC0415
+
+            renderer_notes.append(
+                _delivery_notes.note(
+                    _delivery_notes.ORIGINAL_TABULAR_UNTRANSLATED,
+                    count=int(report["untranslated_count"]),
+                )
+            )
         if report.get("locked_empty_count"):
             renderer_notes.append(
                 f"原格式表格导出：{int(report['locked_empty_count'])} 条锁定单元格保持空白未改写。"
@@ -314,7 +455,10 @@ def append_delivery_assets(
 __all__ = [
     "TabularBrokenPlaceholderError",
     "append_delivery_assets",
+    "apply_tabular_segment_qa",
+    "check_tabular_pair",
     "check_tabular_pairs",
     "export_tabular_bytes",
+    "is_untouched_imported_existing",
     "tabular_asset_name",
 ]

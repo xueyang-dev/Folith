@@ -219,8 +219,12 @@ def test_setup_deliverables_say_why_a_format_is_unavailable(qapp, source):
                 "is_docx": source == "docx"})
     selector = panel.delivery_selector
 
-    # Every backend output still has a control somewhere.
-    assert set(selector.buttons) == set(DELIVERY_OUTPUT_KEYS)
+    # Every GUI-exposed backend output still has a control somewhere.
+    # deliver_original_tabular is CLI-only for now and never appears on ordinary PDF/DOCX/TXT tasks.
+    cli_only_delivery_keys = frozenset({"deliver_original_tabular"})
+    assert set(selector.buttons) == set(DELIVERY_OUTPUT_KEYS) - cli_only_delivery_keys
+    assert panel.payload()["delivery"].get("deliver_original_tabular", False) is False
+    assert "tabular" not in panel.delivery_summary_row.detail.text().lower()
     # Formats without a backend capability have no chip; the row title says why.
     for cell_key in (("bilingual", "PDF"),
                      ("annotate", "PDF"), ("annotate", "EPUB"),

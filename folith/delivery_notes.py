@@ -23,6 +23,7 @@ EPUB_INFERRED_LINKS = "epub_export.inferred_links"
 MARKDOWN_EXPORT_FALLBACK = "markdown_export.fallback"
 ORIGINAL_FORMAT_DOCX_INFERRED = "original_format_docx.inferred"
 ORIGINAL_FORMAT_DOCX_FAILED = "original_format_docx.failed"
+ORIGINAL_TABULAR_UNTRANSLATED = "original_tabular.untranslated"
 
 
 def note(code: str, **params: Any) -> Dict[str, Any]:
@@ -43,5 +44,6 @@ __all__ = [
     "ORIGINAL_LAYOUT_OVERFLOW",
     "ORIGINAL_LAYOUT_PARTIAL",
     "ORIGINAL_LAYOUT_UNFINISHED",
+    "ORIGINAL_TABULAR_UNTRANSLATED",
     "note",
 ]

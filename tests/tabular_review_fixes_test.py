@@ -48,7 +48,7 @@ def test_xliff_readonly_empty_still_blocks_and_review_readiness_unchanged():
     t_rep = translation_target.validate_translation_pairs(xliff_pairs)
     assert t_rep["blocking"] is True
     assert any(i["code"] == "empty_target" for i in t_rep["issues"])
-    assert t_rep["locked_empty_count"] == 0
+    assert t_rep.get("locked_empty_count", 0) == 0
 
     xliff_state = core.new_job_state("sample.sdlxliff")
     xliff_state["paras"] = ["Hello SDLXLIFF"]

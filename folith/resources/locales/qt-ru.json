@@ -824,6 +824,7 @@
   "原格式 DOCX：{v0} 处{v1}原样保留、未翻译（详见 original_format_report.json 的 preserved）。": "DOCX в исходном формате: {v0} {v1} сохранено без изменений и перевода (см. preserved в original_format_report.json).",
   "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对（详见 original_format_report.json 的 inferred_placements）。": "DOCX в исходном формате: положение ссылок ({v0}) и сносок ({v1}) определено приблизительно. Проверьте их (см. inferred_placements в original_format_report.json).",
   "原格式 DOCX：{v0}未处理（详见 original_format_report.json 的 rejected）。": "DOCX в исходном формате: {v0} не обработано (см. rejected в original_format_report.json).",
+  "原格式表格：{v0} 个单元没有译文，保留了原文（详见 tabular_export_report.json 的 untranslated_unit_ids）。": "Таблица в исходном формате: {v0} единиц(ы) без перевода сохраняют исходный текст (см. untranslated_unit_ids в tabular_export_report.json).",
   "原格式译文": "Перевод в исходном формате",
   "原格式译文 DOCX": "DOCX перевода в исходном формате",
   "原版式译文": "Перевод с исходной вёрсткой",

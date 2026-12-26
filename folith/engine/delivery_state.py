@@ -343,13 +343,40 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
     report["source_quality_gate"] = source_quality_gate
     report["source_quality_findings"] = source_quality_findings
     report["blocking_findings"] = list(report.get("blocking_findings") or [])
-    if isinstance(state.get("tabular"), dict):
+    if pairs_report is None and isinstance(state.get("tabular"), dict):
         from folith.tabular import export as _tabular_export
-        tab_findings = _tabular_export.check_tabular_pairs(state, pairs=pairs)
-        report["qa_findings"] = list(report.get("qa_findings") or []) + tab_findings
-        report["blocking_findings"].extend(
-            f for f in tab_findings if f.get("severity") == "blocking"
-        )
+        tab = state["tabular"]
+        tab_fmt = str(tab.get("format") or "")
+        tab_unit_ids = list(tab.get("unit_ids") or [])
+        tab_retranslate = bool(tab.get("retranslate_existing", False))
+        det_by_idx: dict[int, list[dict]] = {}
+        det_other: list[dict] = []
+        for finding in report.get("qa_findings") or []:
+            idx = finding.get("segment_index") if isinstance(finding, dict) else None
+            if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < len(pairs):
+                det_by_idx.setdefault(idx, []).append(finding)
+            else:
+                det_other.append(finding)
+        combined_qa: list[dict] = []
+        for idx, pair in enumerate(pairs):
+            if isinstance(pair, dict):
+                combined_qa.extend(
+                    _tabular_export.apply_tabular_segment_qa(
+                        idx,
+                        pair,
+                        det_by_idx.get(idx, ()),
+                        fmt=tab_fmt,
+                        unit_ids=tab_unit_ids,
+                        retranslate_existing=tab_retranslate,
+                    )
+                )
+            else:
+                combined_qa.extend(det_by_idx.get(idx, ()))
+        combined_qa.extend(det_other)
+        report["qa_findings"] = combined_qa
+        report["blocking_findings"] = [
+            f for f in combined_qa if isinstance(f, dict) and f.get("severity") == "blocking"
+        ]
     report["blocking_findings"].extend(
         finding for finding in source_quality_findings if finding.get("severity") == "blocking")
     existing_keys = {_gate_problem_key(finding) for finding in report["blocking_findings"]}

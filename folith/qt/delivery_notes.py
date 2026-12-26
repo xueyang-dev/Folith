@@ -120,6 +120,15 @@ def _render_record(record: Dict[str, Any]) -> str:
     if code == _notes.ORIGINAL_FORMAT_DOCX_FAILED:
         reason = str(params.get("reason") or "")
         return i18n.tr(_DOCX_FAILED_KEYS.get(reason, _DOCX_FAILED_KEYS["other"]))
+    if code == _notes.ORIGINAL_TABULAR_UNTRANSLATED:
+        count = int(params.get("count") or 0)
+        if count <= 0:
+            return ""
+        return i18n.tr(
+            "原格式表格：{v0} 个单元没有译文，保留了原文"
+            "（详见 tabular_export_report.json 的 untranslated_unit_ids）。",
+            v0=count,
+        )
     # New unknown codes are not shown: the default producer only emits known
     # codes.  Legacy plain text is handled separately below.
     return ""

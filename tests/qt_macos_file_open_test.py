@@ -280,7 +280,13 @@ def test_bundle_declares_every_supported_document_type():
         ".md": "net.daringfireball.markdown",
         ".markdown": "net.daringfireball.markdown",
     }
-    assert set(ingestible) <= set(adapter.SUPPORTED_SUFFIXES), adapter.SUPPORTED_SUFFIXES
+    # 暂不登记为 macOS Finder 可打开类型的表格/键值格式清单；新增其它格式若漏登记，下面的精确相等断言会立刻报错。
+    macos_unregistered_gui_suffixes = frozenset({
+        ".json", ".po", ".rpy", ".yaml", ".yml",
+    })
+    assert set(adapter.SUPPORTED_SUFFIXES) - macos_unregistered_gui_suffixes == set(ingestible), (
+        adapter.SUPPORTED_SUFFIXES
+    )
     assert utis == set(ingestible.values()), utis
     for unsupported in ("com.microsoft.word.doc",):
         assert unsupported not in utis, f"{unsupported} 会被声明成可打开，但导入层拒绝它"

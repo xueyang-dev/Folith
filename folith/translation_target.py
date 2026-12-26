@@ -116,13 +116,15 @@ def validate_translation_pairs(
             allow_json=allow_json or bool(pair.get("target_is_json")),
             allow_empty=allow_empty)
         issues.extend(report["issues"])
-    return {
+    result: Dict[str, Any] = {
         "ok": not any(issue["severity"] == "blocking" for issue in issues),
         "blocking": any(issue["severity"] == "blocking" for issue in issues),
         "issues": issues,
         "checked_pairs": len(pairs or []),
-        "locked_empty_count": locked_empty_count,
     }
+    if locked_empty_count:
+        result["locked_empty_count"] = locked_empty_count
+    return result
 
 
 def target_invariant_findings(report: Dict[str, Any]) -> List[Dict[str, Any]]:
