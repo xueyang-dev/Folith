@@ -33,6 +33,10 @@ from difflib import SequenceMatcher
 from markdown_it import MarkdownIt
 
 from folith import text_import
+from folith.markdown_footnotes import (
+    protect_markdown_footnote_definitions,
+    unprotect_markdown_footnote_definitions,
+)
 
 SUFFIXES = (".md", ".markdown")
 
@@ -187,7 +191,9 @@ def _html_block_paragraphs(content: str) -> list[str]:
 def _scan(source: str) -> _Scan:
     """Walk the Markdown tokens and collect every block extraction sees as text."""
     scan = _Scan(front_matter=_front_matter_span(source))
-    tokens = MarkdownIt("commonmark").enable("table").enable("strikethrough").parse(source)
+    tokens = MarkdownIt("commonmark").enable("table").enable("strikethrough").parse(
+        protect_markdown_footnote_definitions(source)
+    )
     stack: list[str] = []
     row: dict | None = None
 
@@ -719,7 +725,7 @@ def _extract_source_inline(children) -> dict:
 
 
 def _md_style_token_counts(markdown_line: str) -> dict[str, int]:
-    tokens = _MD_VERIFY.parseInline(markdown_line, {})
+    tokens = _MD_VERIFY.parseInline(protect_markdown_footnote_definitions(markdown_line), {})
     counts = {"strong": 0, "emph": 0, "s": 0}
     if not tokens:
         return counts
@@ -734,7 +740,7 @@ def _md_style_token_counts(markdown_line: str) -> dict[str, int]:
 
 
 def _inline_plain_for_verify(markdown_fragment: str) -> str:
-    tokens = _MD_VERIFY.parseInline(markdown_fragment, {})
+    tokens = _MD_VERIFY.parseInline(protect_markdown_footnote_definitions(markdown_fragment), {})
     if not tokens:
         return ""
     parts: list[str] = []
@@ -761,7 +767,7 @@ def _verify_style_or_html(
     probe = f"{prefix_text}{candidate}{suffix_text}"
     target_open = _MD_OPEN_TYPE[kind]
     target_close = target_open.replace("_open", "_close")
-    tokens = _MD_VERIFY.parseInline(probe, {})
+    tokens = _MD_VERIFY.parseInline(protect_markdown_footnote_definitions(probe), {})
     children = getattr(tokens[0], "children", None) or () if tokens else ()
     open_tag, close_tag = _HTML_STYLE_TAGS[kind]
     expected_plain = _inline_plain_for_verify(inner_escaped)
@@ -1112,9 +1118,14 @@ def _locate(source: str, offsets: list[int], block: _Block) -> tuple[int, int] |
         return None
     start, end = span
     position = source.find(content, start, end)
-    if position < 0:
-        return None
-    return position, position + len(content)
+    if position >= 0:
+        return position, position + len(content)
+    unprotected = unprotect_markdown_footnote_definitions(content)
+    if unprotected != content:
+        position = source.find(unprotected, start, end)
+        if position >= 0:
+            return position, position + len(unprotected)
+    return None
 
 
 def _cell_locations(source: str, offsets: list[int], block: _Block) -> list[tuple[int, int, object]]:
