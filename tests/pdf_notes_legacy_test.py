@@ -5,7 +5,6 @@ import fitz
 
 import core
 from folith import assets
-from folith.qt import adapter
 
 
 def _old_pdf() -> bytes:
@@ -106,42 +105,3 @@ def test_old_pdf_task_resume_and_reexport_do_not_resegment(tmp_path, monkeypatch
     after = core.load_job_state(job_id)
     assert after["paras"] == state["paras"]
     assert after["pairs"] == before_pairs
-
-
-def test_old_pdf_task_source_update_keeps_old_translations_aligned(tmp_path, monkeypatch):
-    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
-    job_id = "old-pdf-update"
-    old = _old_pdf()
-    state = _paragraph_state()
-    state.update(p1_done=True, p2_done=True, delivery_status="delivered")
-    core.save_source(job_id, old)
-    core.save_job_state(job_id, state)
-
-    revised = fitz.open()
-    page = revised.new_page(width=400, height=600)
-    page.insert_text((50, 80), "Old body paragraph before the caption.", fontsize=11)
-    page.insert_text((50, 100), "Revised continuation after the caption.", fontsize=11)
-    revised_path = tmp_path / "revised.pdf"
-    revised_path.write_bytes(revised.tobytes())
-    revised.close()
-
-    payload = adapter.prepare_source_update(job_id, str(revised_path))
-    assert payload["context"]["paragraphs"] == [
-        "Old body paragraph before the caption.",
-        "Revised continuation after the caption.",
-    ]
-    from folith.source_update import Classification, Resolution
-
-    for entry in payload["plan"].entries:
-        if entry.classification == Classification.SUSPECTED_CHANGED:
-            payload["plan"].resolve(entry.entry_id, Resolution.CONFIRM_RETRANSLATE)
-    assert not payload["plan"].has_unresolved_suspected
-    updated = adapter.execute_source_update(job_id, payload)
-    assert updated["pairs"][0]["source"] == "Old body paragraph before the caption."
-    assert updated["pairs"][0]["target"] == "旧译文1。"
-    assert updated["pairs"][0]["reviewed"] is True
-    assert updated["pairs"][1]["source"] == "Revised continuation after the caption."
-    assert updated["pairs"][1]["target"] == "旧译文2。"
-    assert updated["pairs"][1]["human_accepted"] is True
-    assert updated["pairs"][1]["retranslation_required"] is True
-    assert updated["pairs"][1]["previous_source"] == "Old continuation after the caption."

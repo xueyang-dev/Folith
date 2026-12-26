@@ -2727,7 +2727,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             self._notice(i18n.tr('请先保存或放弃当前草稿。'), error=True)
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, i18n.tr('选择更新后的源文件'), "", "Documents (*.txt *.md *.docx *.epub *.pdf)")
+            self, i18n.tr('选择更新后的源文件'), "", "Documents (*.txt *.md *.docx *.epub)")
         if not path:
             return
 

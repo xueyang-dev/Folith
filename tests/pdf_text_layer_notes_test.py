@@ -251,3 +251,240 @@ def test_new_note_marker_variants_start_a_new_footnote(marker):
         )
     paragraphs, _document = assembler.finish()
     assert paragraphs == ["Body text.", "1. Previous footnote continues", marker]
+
+
+# ---------------------------------------------------------------------------
+# OC-462 rework: reference-page continuation and split captions
+# ---------------------------------------------------------------------------
+
+
+def _refs_probe_pdf(rf: float, gap: int, n: int, head_prev: bool = False) -> bytes:
+    doc = fitz.open()
+    cited = 0
+    for pg in range(5):
+        page = doc.new_page(width=400, height=600)
+        y = 60.0
+        for i in range(30 if not (head_prev and pg == 4) else 20):
+            line = "Ordinary body text runs along this line of the page"
+            page.insert_text((50, y), line, fontsize=11)
+            if i % 7 == 3:
+                cited += 1
+                x = 50 + fitz.get_text_length(line, fontsize=11)
+                page.insert_text((x, y - 4), str(cited), fontsize=6)
+            y += 15
+        if head_prev and pg == 4:
+            page.insert_text((50, y + 20), "References", fontsize=13)
+    page = doc.new_page(width=400, height=600)
+    for i in range(n):
+        page.insert_text(
+            (50, 60 + i * gap),
+            f"{i + 1}. Smith, J. A History of the Harbour. Press, {1900 + i}.",
+            fontsize=rf,
+        )
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _all_text(blocks) -> str:
+    return "\n".join(record["text"] for record in pi.reconstruct_paragraph_records(blocks))
+
+
+@pytest.mark.parametrize("rf", [9.5, 9.0])
+def test_reference_series_on_following_page_is_never_dropped(rf):
+    blocks = pi.classify_blocks(pi.extract_layout_blocks(
+        _refs_probe_pdf(rf, 21, 24, False)))
+    entries = [b for b in blocks if b.get("page_number") == 6]
+    assert len(entries) == 24
+    assert all(block["role"] == "bibliography" for block in entries)
+    joined = _all_text(blocks)
+    assert all(f"Press, {1900 + i}." in joined for i in range(24))
+
+
+def test_reference_heading_on_previous_page_keeps_continuation_entries():
+    blocks = pi.classify_blocks(pi.extract_layout_blocks(
+        _refs_probe_pdf(9.0, 21, 24, True)))
+    entries = [b for b in blocks if b.get("page_number") == 6]
+    assert all(block["role"] == "bibliography" for block in entries)
+    joined = _all_text(blocks)
+    assert all(f"Press, {1900 + i}." in joined for i in range(24))
+
+
+def test_reference_headings_numbered_and_named_variants():
+    for heading in ("References and Notes", "7. References", "Literature Cited"):
+        doc = fitz.open()
+        page = doc.new_page(width=400, height=600)
+        for i in range(8):
+            page.insert_text(
+                (50, 60 + i * 15),
+                "Ordinary body text runs along this line of the page without ending",
+                fontsize=11,
+            )
+        page.insert_text((50, 200), heading, fontsize=13)
+        page.draw_line((50, 470), (130, 470), width=0.5)
+        for i in range(4):
+            page.insert_text(
+                (50, 490 + i * 22),
+                f"{i + 1}. Smith, J. A History of the Harbour. Press, {1980 + i}.",
+                fontsize=9,
+            )
+        data = doc.tobytes()
+        doc.close()
+        blocks = pi.classify_blocks(pi.extract_layout_blocks(data))
+        head = next(b for b in blocks if b.get("text") == heading)
+        assert head["role"] == "heading", heading
+        joined = _all_text(blocks)
+        assert all(f"Press, {1980 + i}." in joined for i in range(4)), heading
+
+
+def test_probe_b_b2_reference_entries_remain_translatable():
+    def make(pages):
+        doc = fitz.open()
+        for pg_i, items in enumerate(pages):
+            page = doc.new_page(width=400, height=600)
+            if pg_i == 1 and items is None:
+                items = [(60 + i * 22,
+                          f"{12 + i}. Smith, J. A History of the Harbour. Press, {1980 + 12 + i}.",
+                          9) for i in range(23)]
+            for it in items:
+                if it[0] == "rule":
+                    page.draw_line((50, it[1]), (130, it[1]), width=0.5)
+                    continue
+                y, text, fs = it[:3]
+                x = it[3] if len(it) > 3 else 50
+                page.insert_text((x, y), text, fontsize=fs)
+        data = doc.tobytes()
+        doc.close()
+        return data
+
+    # B-like page 1 references start before the bottom region and continue.
+    page1 = [(60 + i * 15, "Ordinary body text runs along this line of the page without ending", 11)
+             for i in range(4)]
+    page1 += [(150, "was reported earlier", 11), (146, "12", 6, 160),
+              (170, "and again in the second survey", 11), (166, "13", 6, 215),
+              (300, "References", 13)]
+    page1 += [(330 + i * 22, f"{1 + i}. Smith, J. A History of the Harbour. Press, {1980 + i}.", 9)
+              for i in range(11)]
+    page2 = [(60 + i * 22,
+              f"{12 + i}. Smith, J. A History of the Harbour. Press, {1980 + 12 + i}.", 9)
+             for i in range(23)]
+    blocks = pi.classify_blocks(pi.extract_layout_blocks(make([page1, page2])))
+    joined = _all_text(blocks)
+    expected_years = [1980 + i for i in range(11)] + [1980 + 12 + i for i in range(23)]
+    assert all(f"Press, {year}." in joined for year in expected_years)
+
+    # B2-like: references page after a body page whose superscript marks match.
+    body = [(60 + i * 15, "Ordinary body text runs along this line of the page without ending", 11)
+            for i in range(20)]
+    body += [(400, "was reported", 11), (396, "12", 6, 115),
+             (420, "and later", 11), (416, "13", 6, 100)]
+    refs = [(60 + i * 22,
+             f"{1 + i}. Smith, J. A History of the Harbour. Press, {1980 + i}.", 9)
+            for i in range(24)]
+    blocks = pi.classify_blocks(pi.extract_layout_blocks(make([body, refs])))
+    joined = _all_text(blocks)
+    assert all(f"Press, {1980 + i}." in joined for i in range(24))
+
+
+def test_numbered_body_list_at_page_bottom_stays_translatable():
+    items = [
+        (60 + i * 15, "Ordinary body text runs along this line of the page without ending", 11)
+        for i in range(20)
+    ]
+    items += [(450, "1. Check the harbour gate before dawn.", 11),
+              (480, "2. Close the valve and note the time.", 11)]
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=600)
+    for y, text, fs in items:
+        page.insert_text((50, y), text, fontsize=fs)
+    data = doc.tobytes()
+    doc.close()
+    blocks = pi.classify_blocks(pi.extract_layout_blocks(data))
+    joined = _all_text(blocks)
+    assert "Check the harbour gate before dawn." in joined
+    assert "Close the valve and note the time." in joined
+
+
+def _caption_probe_pdf(pages) -> bytes:
+    doc = fitz.open()
+    for items in pages:
+        page = doc.new_page(width=400, height=600)
+        for it in items:
+            if it[0] == "rule":
+                page.draw_line((50, it[1]), (130, it[1]), width=0.5)
+                continue
+            y, text, fs = it[:3]
+            x = it[3] if len(it) > 3 else 50
+            page.insert_text((x, y), text, fontsize=fs)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_split_caption_second_block_joins_caption_and_body_rejoins():
+    body1 = "The model reads the conditional text embedding before inference and"
+    body2 = "then steers the hidden states toward the answer."
+    cap1 = "Figure 1: An example of the conditional text embedding task with"
+    cap2 = "a second caption line that sits in its own block."
+    data = _caption_probe_pdf([[
+        (80, body1, 11), (120, cap1, 8), (140, cap2, 8), (180, body2, 11),
+    ]])
+    blocks = pi.classify_blocks(pi.extract_layout_blocks(data))
+    records = pi.reconstruct_paragraph_records(blocks)
+    caption_records = [r for r in records if r["role"] == "caption"]
+    body_records = [r for r in records if r["role"] == "body"]
+    assert len(caption_records) == 1
+    assert cap1 in caption_records[0]["text"] and cap2 in caption_records[0]["text"]
+    assert len(body_records) == 1
+    assert body1 in body_records[0]["text"] and body2 in body_records[0]["text"]
+    assert cap2 not in body_records[0]["text"]
+    assert [r["role"] for r in records] == ["body", "caption"]
+
+
+def test_caption_single_block_tight_and_page_end_body_bridge_still_work():
+    body1 = "The model reads the conditional text embedding before inference and"
+    body2 = "then steers the hidden states toward the answer."
+    data = _caption_probe_pdf([[
+        (80, body1, 11),
+        (120, "Figure 1: An example of the conditional text embedding task with", 8),
+        (130, "a second caption line that follows directly.", 8),
+        (170, body2, 11),
+    ]])
+    blocks = pi.classify_blocks(pi.extract_layout_blocks(data))
+    records = pi.reconstruct_paragraph_records(blocks)
+    body_records = [r for r in records if r["role"] == "body"]
+    caption_records = [r for r in records if r["role"] == "caption"]
+    assert len(body_records) == 1
+    assert body1 in body_records[0]["text"] and body2 in body_records[0]["text"]
+    assert len(caption_records) == 1
+    assert "Figure 1:" in caption_records[0]["text"]
+    assert "a second caption line that follows directly." in caption_records[0]["text"]
+    assert [r["role"] for r in records] == ["body", "caption"]
+
+    data = _caption_probe_pdf([
+        [(80, body1, 11), (520, "Table 2: Sizes of the harbour cranes", 8)],
+        [(80, body2, 11)],
+    ])
+    blocks = pi.classify_blocks(pi.extract_layout_blocks(data))
+    records = pi.reconstruct_paragraph_records(blocks)
+    assert len([r for r in records if r["role"] == "body"]) == 1
+    assert body1 in records[0]["text"] and body2 in records[0]["text"]
+    assert any(r["role"] == "caption" and "Table 2:" in r["text"] for r in records)
+
+
+def test_caption_same_font_as_body_does_not_bridge_blocks():
+    body1 = "The model reads the conditional text task with"
+    body2 = "a second caption line in its own block."
+    tail = "then steers the hidden states toward the answer."
+    data = _caption_probe_pdf([
+        [(80, body1, 11), (120, "Figure 1: An example of the conditional text task with", 11),
+         (150, body2, 11), (190, tail, 11)],
+    ])
+    blocks = pi.classify_blocks(pi.extract_layout_blocks(data))
+    records = pi.reconstruct_paragraph_records(blocks)
+    assert [r["text"] for r in records] == [
+        body1,
+        "Figure 1: An example of the conditional text task with",
+        body2,
+        tail,
+    ]
