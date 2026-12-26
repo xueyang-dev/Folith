@@ -46,7 +46,8 @@ def _docx_unread_texts(body):
     """Text the paragraph reader skips: content controls, smart tags, simple fields.
 
     Tables and text boxes have their own entry, and a table of contents is not
-    prose, so none of them is counted here.
+    prose, so none of them is counted here.  Neither are page numbers and check
+    boxes: only values with letters can be missing from a translation.
     """
     w = _c._W_NS
     wrappers = {f"{w}{name}" for name in ("sdt", "smartTag", "fldSimple", "customXml")}
@@ -59,7 +60,7 @@ def _docx_unread_texts(body):
         if gallery is not None and gallery.get(f"{w}val") == "Table of Contents":
             continue
         text = "".join(str(part.text or "") for part in node.iter(f"{w}t")).strip()
-        if text:
+        if any(char.isalpha() for char in text):
             found.append(text)
     return found
 

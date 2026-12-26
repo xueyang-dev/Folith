@@ -236,5 +236,7 @@ def test_import_says_which_control_text_it_did_not_read():
         "a.docx", word(text("Signed by ") + inline, prepare=prepare))
     found = [item for item in report["unsupported"] if item["kind"] == "content_control"]
     assert [(item["count"], item["sample"]) for item in found] == [(3, "Clause in a control")]
-    plain = core.extract_document_paragraphs_with_report("a.docx", word(text("Only text.")))[2]
+    number = '<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>'
+    plain = core.extract_document_paragraphs_with_report(
+        "a.docx", word(text("Only text on page ") + number))[2]
     assert not [item for item in plain["unsupported"] if item["kind"] == "content_control"]
