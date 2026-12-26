@@ -13,7 +13,8 @@ from docx.oxml import parse_xml
 from docx.shared import RGBColor
 
 import core
-from folith.docx_roundtrip import build_roundtrip_docx, inline_object_notes
+from folith.docx_roundtrip import (
+    build_roundtrip_docx, extract_roundtrip_units, inline_object_notes)
 from folith.qt import i18n
 from folith.qt.delivery_notes import render_notes
 
@@ -115,10 +116,13 @@ def test_an_object_at_either_end_keeps_its_place_without_a_notice(name):
     assert report["inline_changes"] == []
 
 
-def test_a_run_with_both_text_and_a_picture_keeps_the_picture_once():
-    data, _ = export(word("<w:r><w:t>Text here</w:t><w:drawing/></w:r>" + text(" more.")),
-                     lambda _: "译文。")
-    assert layout(data).replace("[drawing]", "", 1) == "译文。"
+def test_a_run_with_both_text_and_a_picture_keeps_both_once():
+    source = word(text("A ") + '<w:r><w:t xml:space="preserve">inside </w:t><w:drawing/>'
+                  "<w:t>tail</w:t></w:r>" + text(" B"))
+    data, _ = export(source, lambda item: f"译：{item}")
+    assert layout(data) == "译：A inside tail B[drawing]"
+    units, _manifest = extract_roundtrip_units(source)
+    assert units[0].source_plain == "A inside tail B"
 
 
 def test_a_linked_picture_and_a_comment_range_survive():
@@ -155,12 +159,36 @@ def test_a_cross_reference_is_restored_where_its_value_is_unambiguous():
     assert report["inline_changes"] == []
 
 
-def test_equal_values_are_matched_in_order_only_when_the_counts_agree():
-    source = word(field("SEQ a", "3") + text(" of ") + field("SEQ b", "3") + text(" done."))
-    assert layout(export(source, lambda _: "3 之 3 完成。")[0]) == "<SEQ a|3> 之 <SEQ b|3> 完成。"
-    data, report = export(source, lambda _: "3 之三完成，共 13 项。")
-    assert layout(data) == "3 之三完成，共 13 项。"
-    assert report["inline_changes"][0]["static_fields"] == ["SEQ a", "SEQ b"]
+def test_equal_values_of_one_field_are_matched_only_when_the_counts_agree():
+    source = word(field("REF a", "3") + text(" and again ") + field("REF a", "3") + text("."))
+    assert layout(export(source, lambda _: "3，再次 3。")[0]) == "<REF a|3>，再次 <REF a|3>。"
+    data, report = export(source, lambda _: "3，再次三，共 13 项。")
+    assert layout(data) == "3，再次三，共 13 项。"
+    assert report["inline_changes"][0]["static_fields"] == ["REF a", "REF a"]
+
+
+def test_equal_values_of_different_fields_are_never_swapped():
+    source = word(text("See Figure ") + field("REF a", "2") + text(" on page ")
+                  + field("PAGEREF a", "2") + text("."))
+    data, report = export(source, lambda _: "见第 2 页的图 2。")
+    assert layout(data) == "见第 2 页的图 2。"
+    assert [note["params"] for note in inline_object_notes(report)] == [{"count": 2}]
+
+
+def test_a_page_reference_outside_a_table_of_contents_is_reported():
+    direct = word(text("See page ") + field("PAGEREF a", "5") + text("."))
+    linked = word(text("See ") + '<w:hyperlink w:anchor="a">' + text("page ")
+                  + field("PAGEREF a", "5") + "</w:hyperlink>")
+    for source, target in ((direct, "见第五页。"), (linked, "见 page 5")):
+        report = export(source, lambda _, target=target: target)[1]
+        assert [note["params"] for note in inline_object_notes(report)] == [{"count": 1}]
+
+
+def test_text_after_the_end_of_an_earlier_field_stays_outside_it():
+    source = word(field(r"TOC \o", end=False) + text("One"),
+                  text("Two") + '<w:r><w:fldChar w:fldCharType="end"/></w:r>' + text(" Body."))
+    data, _ = export(source, lambda item: "一" if item == "One" else "二 正文。")
+    assert [layout(data, 0), layout(data, 1)] == [r"<TOC \o|一", ">二 正文。"]
 
 
 def test_a_value_that_also_occurs_as_plain_text_is_not_guessed():
@@ -210,7 +238,8 @@ def test_paragraphs_without_a_translation_are_left_exactly_as_they_were():
 
 def test_moved_objects_and_static_fields_are_told_in_every_language():
     notes = inline_object_notes({"inline_changes": [
-        {"objects_moved": 2, "static_fields": ["REF a", "PAGEREF _Toc1"]}]})
+        {"objects_moved": 2, "static_fields": ["REF a"]},
+        {"static_fields": ["PAGEREF _Toc1"], "in_table_of_contents": True}]})
     assert [note["params"]["count"] for note in notes] == [2, 1]
     before = i18n.language()
     try:

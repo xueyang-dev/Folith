@@ -38,7 +38,7 @@
 - 已交付的版本和文件不变；要给它补生成其他格式，得先改好被指出的段落。
 
 ### 已知限制
-- **按原格式导出 Word**：译文段落沿用原来的段落样式，但直接加在文字上的字体、字号和颜色不会带过来；夹在句子中间的图片和公式会移到段末；表格、脚注、页眉页脚和内容控件里的文字仍不翻译。
+- **按原格式导出 Word**：译文段落沿用原来的段落样式，但直接加在文字上的字体、字号和颜色不会带过来；夹在句子中间的图片、公式和内容控件会移到段末；表格、脚注、页眉页脚和内容控件里的文字仍不翻译。
 - **真实客户端未验收**：MCP 只用本机脚本验证过，尚未在 Claude Desktop、Cursor、Cherry Studio 里实测。
 - **Windows 黑窗闪现没法确认**：自动检查无法判断客户端启动 `folith` 时屏幕上是否闪过控制台窗口。
 - **用量估算只在英译中任务上核对过**，其他语言方向可能偏差较大。
@@ -86,7 +86,7 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - Delivered versions and files are unchanged; to add another format to one, fix the named segment first.
 
 ### Known limitations
-- **Word export in the original format**: fonts, sizes and colours set directly on text (rather than through a style) are not carried over to translated paragraphs; pictures and formulas inside a sentence move to the end of the paragraph; text in tables, footnotes, headers, footers and content controls is still not translated.
+- **Word export in the original format**: fonts, sizes and colours set directly on text (rather than through a style) are not carried over to translated paragraphs; pictures, formulas and content controls inside a sentence move to the end of the paragraph; text in tables, footnotes, headers, footers and content controls is still not translated.
 - **Not yet tried with real clients**: MCP was verified with a local script only, not in Claude Desktop, Cursor or Cherry Studio.
 - **Console flash on Windows not confirmed**: automated checks cannot tell whether a console window flashes when a client starts `folith`.
 - **The usage estimate has only been checked on English to Chinese**; other directions may differ considerably.

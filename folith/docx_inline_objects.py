@@ -8,8 +8,8 @@ codes live between those runs, so they are collected first and put back after:
 * a field that starts or ends in another paragraph (a table of contents) keeps
   its half, otherwise Word is left with a broken field;
 * a field inside the paragraph is put around its value again when that value can
-  be found without guessing.  Otherwise the value stays as ordinary text and is
-  counted, so the delivery notes can say so.
+  be found without guessing.  Otherwise, and inside links, the value stays as
+  ordinary text and is counted, so the delivery notes can say so.
 """
 from __future__ import annotations
 
@@ -35,6 +35,11 @@ _SILENT = {f"{_W}{name}" for name in (
     "permStart", "permEnd", "annotationRef")}
 
 
+def _instruction(runs) -> str:
+    return " ".join("".join(
+        node.text or "" for run in runs for node in run.iter(_INSTR)).split())
+
+
 @dataclass
 class _Field:
     head: List = field(default_factory=list)   # begin … separate
@@ -43,8 +48,7 @@ class _Field:
 
     @property
     def instruction(self) -> str:
-        return " ".join("".join(
-            node.text or "" for run in self.head for node in run.iter(_INSTR)).split())
+        return _instruction(self.head)
 
 
 @dataclass
@@ -52,6 +56,8 @@ class InlineObjects:
     leading: List = field(default_factory=list)
     trailing: List = field(default_factory=list)
     fields: List[_Field] = field(default_factory=list)
+    #: Codes of fields inside links; the link is rebuilt around plain text.
+    flattened: List[str] = field(default_factory=list)
     source_text: str = ""
     #: Visible objects that had text on both sides and now follow the text.
     moved: int = 0
@@ -193,19 +199,22 @@ def collect(paragraph, *, kept_refs: Set[str], kept_fields: Set[str]) -> InlineO
     nodes = _children(paragraph)
     spans, halves = _field_spans(nodes)
     by_begin = {span[0]: span for span in spans}
-    pending: List[Tuple[object, bool]] = []
+    pending: List[Tuple[object, bool, int]] = []
     text: List[str] = []
+    half_ends: List = []
 
     def keep(node, *, visible: bool) -> None:
         if any(part.strip() for part in text):
             found.trailing.append(node)
-            pending.append((visible, len(text)))
+            pending.append((node, visible, len(text)))
         else:
             found.leading.append(node)
 
-    def keep_object(node) -> None:
+    def keep_object(node, *, half: bool = False) -> None:
         rest = _object_in(node, kept_refs, kept_fields)
         if rest is not None:
+            if half:
+                half_ends.append(rest)
             keep(rest, visible=_is_visible(rest))
 
     index = 0
@@ -234,14 +243,24 @@ def collect(paragraph, *, kept_refs: Set[str], kept_fields: Set[str]) -> InlineO
             continue
         # The codes of a complete field were handled above; half fields stay.
         if node.tag != _RUN or index - 1 in halves or not _has_field_code(node):
-            keep_object(node)
+            keep_object(node, half=index - 1 in halves)
         if node.tag == _RUN:
             text.append(_text_of(node))
         elif node.tag == _LINK:
             text.append("".join(_text_of(run) for run in node.iter(_RUN)))
+            if node.find(f".//{_FLD_CHAR}") is not None:
+                found.flattened.append(_instruction([node]))
     found.source_text = "".join(text)
-    found.moved = sum(1 for visible, position in pending
-                      if visible and any(part.strip() for part in text[position:]))
+    for node, visible, position in pending:
+        if not any(part.strip() for part in text[position:]):
+            continue
+        found.moved += visible
+        code = node.find(_FLD_CHAR) if node.tag == _RUN else None
+        if code is not None and code.get(_FLD_TYPE) == "end" and node in half_ends:
+            # The end of a field from an earlier paragraph.  Behind the text it
+            # would pull later words into that field, and Word would erase them.
+            found.trailing.remove(node)
+            found.leading.append(node)
     return found
 
 
@@ -287,9 +306,27 @@ def _wrap_value(paragraph, body: List, item: _Field, place) -> bool:
     return True
 
 
+def table_of_contents_rows(body) -> Set:
+    """Paragraphs whose text Word replaces when it updates a table of contents."""
+    rows, open_codes, paragraph = set(), [], None
+    for node in body.iter(f"{_W}p", _FLD_CHAR, _INSTR):
+        if node.tag == f"{_W}p":
+            paragraph = node
+        elif node.tag == _INSTR and open_codes:
+            open_codes[-1] += node.text or ""
+        elif node.tag == _FLD_CHAR and node.get(_FLD_TYPE) == "begin":
+            open_codes.append("")
+        elif node.tag == _FLD_CHAR and node.get(_FLD_TYPE) == "end" and open_codes:
+            open_codes.pop()
+        if paragraph is not None and any(
+                code.split()[:1] == ["TOC"] for code in open_codes):
+            rows.add(paragraph)
+    return rows
+
+
 def restore_fields(paragraph, body: List, found: InlineObjects) -> List[str]:
     """Put fields around their values in ``body``; return those now plain text."""
-    lost: List[str] = []
+    lost: List[str] = list(found.flattened)
     if len(found.fields) == 1 and body and \
             found.fields[0].result.strip() == found.source_text.strip():
         only = found.fields[0]
@@ -304,9 +341,12 @@ def restore_fields(paragraph, body: List, found: InlineObjects) -> List[str]:
     for value, items in by_value.items():
         pattern = _value_pattern(value)
         expected = len(pattern.findall(found.source_text))
+        # A translation may change the order, so equal values of different
+        # fields cannot be told apart: page 2 is not figure 2.
+        same = len({item.instruction for item in items}) == 1
         for order, item in enumerate(items):
             places = _occurrences(body, pattern)
-            if not (len(items) == expected == len(places)
+            if not (same and len(items) == expected == len(places)
                     and _wrap_value(paragraph, body, item, places[order])):
                 lost.append(item.instruction)
     return lost

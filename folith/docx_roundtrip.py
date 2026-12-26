@@ -482,8 +482,8 @@ def _parse_paragraph_to_tagged_unit(p: LET._Element) -> Tuple[str, str, List[Dic
                 tagged_chunks.append(f'<ref type="footnote" id="{fn_id}"/>')
                 continue
             if child.find(TAG_DRAWING) is not None:
+                # A run may hold text next to its picture; import reads that text.
                 markers.append({"type": "drawing"})
-                continue
 
             # Read text nodes
             run_text = "".join(t.text or "" for t in child.findall(TAG_T))
@@ -1236,9 +1236,9 @@ def inline_object_notes(report: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Delivery notes for objects that changed place and fields that are now text."""
     changes = report.get("inline_changes") or []
     moved = sum(int(item.get("objects_moved") or 0) for item in changes)
-    # Page numbers inside a table of contents come back when Word updates it.
-    static = sum(1 for item in changes for code in item.get("static_fields") or []
-                 if not code.upper().startswith("PAGEREF"))
+    # Rows of a table of contents are rebuilt when Word updates the table.
+    static = sum(len(item.get("static_fields") or []) for item in changes
+                 if not item.get("in_table_of_contents"))
     notes = []
     if moved:
         notes.append(_delivery_notes.note(
@@ -1405,13 +1405,16 @@ def write_roundtrip_docx(source_bytes: bytes,
     # rebuilt at all, so page numbers, fonts and colours stay exactly as they were.
     units_by_part: Dict[str, List[DocxUnit]] = {}
     inline_changes: List[Dict[str, Any]] = []
+    contents_rows: Set[LET._Element] = set()
 
     def _write(unit: DocxUnit, paragraph: LET._Element, text: str) -> None:
         if not _has_translation(unit):
             return
         change = _render_tagged_target_to_runs(paragraph, text, target_lang)
         if change["objects_moved"] or change["static_fields"]:
-            inline_changes.append({"instance_id": unit.instance_id, **change})
+            inline_changes.append({
+                "instance_id": unit.instance_id, **change,
+                "in_table_of_contents": paragraph in contents_rows})
 
     for u in units:
         part = u.source_anchor["part"]
@@ -1433,6 +1436,8 @@ def write_roundtrip_docx(source_bytes: bytes,
                 body = root.find(TAG_BODY)
                 if body is None:
                     raise InvalidAnchorError("word/document.xml 缺失 w:body 节点")
+
+                contents_rows.update(_inline_objects.table_of_contents_rows(body))
 
                 # Map paragraphs
                 p_nodes = [c for c in body if c.tag == TAG_P]
