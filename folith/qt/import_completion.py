@@ -62,7 +62,9 @@ def append_deferred_suffix(base_message: str, deferred_names: Sequence[str]) -> 
     tail = format_deferred_only_notice(deferred_names)
     if not base_message:
         return tail
-    return f"{base_message}{_clause_sep()}{tail}"
+    sep = _clause_sep()
+    clean_base = base_message.rstrip("。") if sep == "；" else base_message.rstrip(".")
+    return f"{clean_base}{sep}{tail}"
 
 
 def format_mixed_deferred_notice(

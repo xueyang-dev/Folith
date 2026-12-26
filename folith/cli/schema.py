@@ -605,6 +605,7 @@ _PLAN_SCHEMA = {
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
         "tabular_mapping": {"type": ["object", "null"]},
+        "tabular_locked_summary": {"type": ["object", "null"]},
     },
 }
 
@@ -616,6 +617,7 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA,
              "resolution": _RESOLUTION_SCHEMA,
              "tabular_mapping": {"type": ["object", "null"]},
+             "tabular_locked_summary": {"type": ["object", "null"]},
              "worker_alive": _BOOL, "detached": _BOOL, "pid": _INT_NULL}
     for name in ("missing_review_segments", "review_hint", "page_range",
                  "source_total_pages", "omitted_page_ranges",

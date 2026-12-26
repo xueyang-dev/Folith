@@ -5,9 +5,9 @@ APIs; never freezes a version, accepts a risk, or imports Qt.
 """
 from __future__ import annotations
 
-import hashlib, json, math, os, re, time, uuid
+import hashlib, json, math, os, re, sys, time, uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from folith.application.cli_export_formats import (
     finalize_selected_bundle, format_selection, parse_formats,
@@ -978,6 +978,63 @@ def _prepare_tabular_mapping(
     return opened
 
 
+def _tabular_locked_summary(tab_opened: Mapping[str, Any]) -> Dict[str, Any]:
+    """Build structured pre-translation locked-unit summary from *tab_opened*."""
+    locked_by_reason = {
+        str(k): int(v)
+        for k, v in sorted((tab_opened.get("locked_by_reason") or {}).items())
+        if int(v) > 0
+    }
+    fully_locked = [
+        {
+            "sheet": str(item.get("sheet") or ""),
+            "unit_count": int(item.get("unit_count") or 0),
+            "reasons": {
+                str(rk): int(rv)
+                for rk, rv in sorted((item.get("reasons") or {}).items())
+                if int(rv) > 0
+            },
+        }
+        for item in (tab_opened.get("fully_locked_sheets") or ())
+        if isinstance(item, Mapping)
+    ]
+    return {
+        "locked_count": sum(locked_by_reason.values()),
+        "locked_by_reason": locked_by_reason,
+        "fully_locked_sheets": fully_locked,
+    }
+
+
+def _format_tabular_locked_notices(summary: Mapping[str, Any]) -> List[str]:
+    """Render concise human notices for locked rows and fully-locked worksheets."""
+    lines: List[str] = []
+    locked_count = int(summary.get("locked_count") or 0)
+    by_reason = summary.get("locked_by_reason") or {}
+    if locked_count > 0 and isinstance(by_reason, Mapping):
+        parts = "、".join(f"{k}: {int(v)}" for k, v in sorted(by_reason.items()) if int(v) > 0)
+        lines.append(f"锁定行统计（不送模型、原样保留）：共 {locked_count} 条（{parts}）")
+    for item in summary.get("fully_locked_sheets") or ():
+        if not isinstance(item, Mapping):
+            continue
+        sheet = str(item.get("sheet") or "")
+        cnt = int(item.get("unit_count") or 0)
+        reasons = item.get("reasons") or {}
+        r_text = "、".join(f"{k}: {int(v)}" for k, v in sorted(reasons.items()) if int(v) > 0)
+        lines.append(
+            f"提示：工作表「{sheet}」全部 {cnt} 行均已锁定（原因：{r_text}），不会调用模型翻译该表。"
+        )
+    return lines
+
+
+def _emit_pre_translation_tabular_notices(tab_opened: Optional[Mapping[str, Any]]) -> None:
+    """Print locked-row counts and fully-locked sheet warnings to stderr before any model call."""
+    if not isinstance(tab_opened, Mapping):
+        return
+    notices = _format_tabular_locked_notices(_tabular_locked_summary(tab_opened))
+    for line in notices:
+        print(line, file=sys.stderr, flush=True)
+
+
 def _record_tabular_mapping(core: Any, job_id: str, tab_opened: Mapping[str, Any]) -> None:
     """Persist confirmed tabular mapping and enable original-tabular delivery before start."""
     with core.job_state_mutation_lock(job_id):
@@ -1077,10 +1134,13 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                          page_range=page_range, page_scope=page_scope,
                          resolution=resolution)
         if tab_opened is not None:
+            locked_sum = _tabular_locked_summary(tab_opened)
             plan_obj["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+            plan_obj["tabular_locked_summary"] = locked_sum
         dry_res = _dry_result(job_id, plan_obj, resolution.get("action") in {"reuse", "continue"})
         if tab_opened is not None:
             dry_res["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+            dry_res["tabular_locked_summary"] = _tabular_locked_summary(tab_opened)
         return dry_res
     if reason:
         raise _fail("privacy_blocked", reason,
@@ -1115,7 +1175,9 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                                resolution=resolution)
         if tab_opened is not None:
             res_done["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+            res_done["tabular_locked_summary"] = _tabular_locked_summary(tab_opened)
         return res_done
+    _emit_pre_translation_tabular_notices(tab_opened)
     try:
         start_job(job_id, sources, filename=path.name, file_bytes=file_bytes,
                   project_id=proj, target_lang=target)
@@ -1127,6 +1189,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                       resolution=resolution)
     if tab_opened is not None:
         final_res["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+        final_res["tabular_locked_summary"] = _tabular_locked_summary(tab_opened)
     return final_res
 
 

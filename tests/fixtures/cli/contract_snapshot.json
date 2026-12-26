@@ -5285,6 +5285,12 @@
                 "style": {
                   "type": "string"
                 },
+                "tabular_locked_summary": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
                 "tabular_mapping": {
                   "type": [
                     "object",
@@ -5444,6 +5450,12 @@
             },
             "status_label": {
               "type": "string"
+            },
+            "tabular_locked_summary": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "tabular_mapping": {
               "type": [
@@ -6215,6 +6227,12 @@
                 "style": {
                   "type": "string"
                 },
+                "tabular_locked_summary": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
                 "tabular_mapping": {
                   "type": [
                     "object",
@@ -6374,6 +6392,12 @@
             },
             "status_label": {
               "type": "string"
+            },
+            "tabular_locked_summary": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "tabular_mapping": {
               "type": [
@@ -13701,6 +13725,12 @@
                 "style": {
                   "type": "string"
                 },
+                "tabular_locked_summary": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
                 "tabular_mapping": {
                   "type": [
                     "object",
@@ -13860,6 +13890,12 @@
             },
             "status_label": {
               "type": "string"
+            },
+            "tabular_locked_summary": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "tabular_mapping": {
               "type": [

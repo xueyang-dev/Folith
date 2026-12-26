@@ -444,15 +444,77 @@ def _load_sheet_comments(bz: _BudgetedZip, sheet_path: str) -> Dict[str, str]:
     return comments
 
 
-def _parse_sheet_entries(
+@dataclass(slots=True)
+class SheetLayout:
+    """Per-sheet visibility, merged ranges, and non-writable cell classification."""
+
+    name: str
+    sheet_hidden: bool
+    hidden_col_ranges: List[Tuple[int, int]]
+    hidden_rows: Set[int]
+    merged_rects: List[Tuple[int, int, int, int]]
+    formula_refs: Set[str]
+    non_text_refs: Set[str]
+
+
+def is_col_hidden(col_1based: int, hidden_col_ranges: Sequence[Tuple[int, int]]) -> bool:
+    """Return True when 1-based *col_1based* falls inside any hidden ``<col>`` range."""
+    for lo, hi in hidden_col_ranges:
+        if lo <= col_1based <= hi:
+            return True
+    return False
+
+
+def _classify_non_string_cell_lock(c_el: Any, cell_type: Optional[str]) -> str:
+    """Shared cell-element writeability classifier used by BOTH open and set_cells.
+
+    Returns ``"target_formula"`` for formula cells, ``"target_non_text"`` for
+    numbers/dates/booleans/errors/cached-formula-strings/unknown types, or ``""``
+    for empty cells (``<c/>``, ``<c s="1"/>``, empty ``t="n"``).
+    """
+    if c_el.find(_TAG_F) is not None:
+        return "target_formula"
+    if cell_type in {"b", "e", "d", "str"}:
+        return "target_non_text"
+    if cell_type in (None, "n"):
+        v_el = c_el.find(_TAG_V)
+        if v_el is not None and (v_el.text or "").strip() != "":
+            return "target_non_text"
+        return ""
+    return "target_non_text"
+
+
+def target_cell_lock_reason(
+    row_num: int,
+    col_num: int,
+    cell_ref: str,
+    *,
+    formula_refs: Set[str],
+    non_text_refs: Set[str],
+    merged_rects: Sequence[Tuple[int, int, int, int]],
+) -> str:
+    """Single source of truth for cell writeability shared by open_document and set_cells.
+
+    Returns ``"target_merged"``, ``"target_formula"``, ``"target_non_text"``, or ``""``.
+    """
+    if merged_rects and _is_non_top_left_merged(row_num, col_num, merged_rects):
+        return "target_merged"
+    if cell_ref in formula_refs:
+        return "target_formula"
+    if cell_ref in non_text_refs:
+        return "target_non_text"
+    return ""
+
+
+def _parse_sheet_entries_and_layout(
     sheet: _SheetInfo,
     sheet_xml: bytes,
     shared_strings: Sequence[_SharedStringItem],
     comments: Mapping[str, str],
-) -> List[Entry]:
+) -> Tuple[List[Entry], SheetLayout]:
     root = _xml_parse(sheet_xml, context=sheet.path)
 
-    # Hidden columns
+    # Hidden columns (from <cols><col ... hidden="1|true"/> — independent of whether cells are populated)
     hidden_col_ranges: List[Tuple[int, int]] = []
     cols_el = root.find(_TAG_COLS)
     if cols_el is not None:
@@ -466,15 +528,10 @@ def _parse_sheet_entries(
                 except ValueError:
                     pass
 
-    def _is_col_hidden(col_idx: int) -> bool:
-        for lo, hi in hidden_col_ranges:
-            if lo <= col_idx <= hi:
-                return True
-        return False
-
     # Merged cells
     merged_top_lefts: Dict[str, str] = {}
-    merged_rects: List[Tuple[int, int, int, int, str]] = []
+    merged_rects_with_ref: List[Tuple[int, int, int, int, str]] = []
+    merged_rects: List[Tuple[int, int, int, int]] = []
     mc_el = root.find(_TAG_MERGE_CELLS)
     if mc_el is not None:
         for mc in mc_el.findall(_TAG_MERGE_CELL):
@@ -488,7 +545,8 @@ def _parse_sheet_entries(
                     continue
                 tl_upper = tl.strip().upper()
                 merged_top_lefts[tl_upper] = ref
-                merged_rects.append((r1, c1, r2, c2, ref))
+                merged_rects_with_ref.append((r1, c1, r2, c2, ref))
+                merged_rects.append((r1, c1, r2, c2))
             elif ref:
                 try:
                     r1, c1 = _split_cell_ref(ref)
@@ -496,19 +554,31 @@ def _parse_sheet_entries(
                     continue
                 ref_upper = ref.upper()
                 merged_top_lefts[ref_upper] = ref
-                merged_rects.append((r1, c1, r1, c1, ref))
+                merged_rects_with_ref.append((r1, c1, r1, c1, ref))
 
     def _merged_range_for(row_idx: int, col_idx: int) -> Optional[str]:
-        for r1, c1, r2, c2, rng in merged_rects:
+        for r1, c1, r2, c2, rng in merged_rects_with_ref:
             if r1 <= row_idx <= r2 and c1 <= col_idx <= c2:
                 return rng
         return None
 
+    sheet_hidden = sheet.state in {"hidden", "veryHidden"}
+    hidden_rows: Set[int] = set()
+    formula_refs: Set[str] = set()
+    non_text_refs: Set[str] = set()
+
     sheet_data = root.find(_TAG_SHEET_DATA)
     if sheet_data is None:
-        return []
+        return [], SheetLayout(
+            name=sheet.name,
+            sheet_hidden=sheet_hidden,
+            hidden_col_ranges=hidden_col_ranges,
+            hidden_rows=hidden_rows,
+            merged_rects=merged_rects,
+            formula_refs=formula_refs,
+            non_text_refs=non_text_refs,
+        )
 
-    sheet_hidden = sheet.state in {"hidden", "veryHidden"}
     entries: List[Entry] = []
     implicit_row = 0
 
@@ -523,6 +593,8 @@ def _parse_sheet_entries(
             row_idx = implicit_row + 1
         implicit_row = row_idx
         row_hidden = str(row_el.get("hidden") or "").lower() in {"1", "true"}
+        if row_hidden:
+            hidden_rows.add(row_idx)
         implicit_col = 0
 
         for c_el in row_el.findall(_TAG_C):
@@ -537,8 +609,9 @@ def _parse_sheet_entries(
                 col_num = implicit_col
                 c_ref = f"{_int_to_col_letters(col_num)}{row_num}"
 
-            # Formulas and cached formula results are NEVER translatable entries.
+            # Formulas and cached formula results are NEVER translatable or writable entries.
             if c_el.find(_TAG_F) is not None:
+                formula_refs.add(c_ref)
                 continue
 
             cell_type = c_el.get("t")
@@ -568,14 +641,18 @@ def _parse_sheet_entries(
                 text, rich_text, first_rpr_xml = _extract_rich_container(is_el)
                 extra_ss_idx = None
             else:
-                # Numbers (n / None), dates (d), booleans (b), errors (e), formula cached strings (str)
+                lock_kind = _classify_non_string_cell_lock(c_el, cell_type)
+                if lock_kind == "target_formula":
+                    formula_refs.add(c_ref)
+                elif lock_kind == "target_non_text":
+                    non_text_refs.add(c_ref)
                 continue
 
             s_attr = c_el.get("s")
             style_index = int(s_attr) if s_attr is not None and s_attr.isdigit() else None
             is_tl = c_ref in merged_top_lefts
             m_range = merged_top_lefts.get(c_ref) if is_tl else (
-                _merged_range_for(row_num, col_num) if merged_rects else None
+                _merged_range_for(row_num, col_num) if merged_rects_with_ref else None
             )
 
             meta: Dict[str, Any] = {
@@ -588,7 +665,7 @@ def _parse_sheet_entries(
                 "sheet_state": sheet.state,
                 "sheet_hidden": sheet_hidden,
                 "row_hidden": row_hidden,
-                "col_hidden": _is_col_hidden(col_num) if hidden_col_ranges else False,
+                "col_hidden": is_col_hidden(col_num, hidden_col_ranges) if hidden_col_ranges else False,
                 "merged_top_left": is_tl,
                 "merged_range": m_range,
                 "cell_type": cell_type,
@@ -613,20 +690,39 @@ def _parse_sheet_entries(
                     meta=meta,
                 )
             )
-    return entries
+    return entries, SheetLayout(
+        name=sheet.name,
+        sheet_hidden=sheet_hidden,
+        hidden_col_ranges=hidden_col_ranges,
+        hidden_rows=hidden_rows,
+        merged_rects=merged_rects,
+        formula_refs=formula_refs,
+        non_text_refs=non_text_refs,
+    )
 
 
-def read(data: bytes) -> List[Entry]:
-    """Read all translatable string cells from an XLSX workbook without openpyxl."""
+def read_with_layout(data: bytes) -> Tuple[List[Entry], Dict[str, SheetLayout]]:
+    """Read string entries AND per-sheet layout/lock metadata in a single XML pass."""
     with _BudgetedZip(data) as bz:
         _wb_path, sheets, sst_path = _load_workbook_structure(bz)
         shared_strings = _load_shared_strings(bz, sst_path)
         entries: List[Entry] = []
+        layouts: Dict[str, SheetLayout] = {}
         for sheet in sheets:
             comments = _load_sheet_comments(bz, sheet.path)
             sheet_xml = bz.read_entry(sheet.path)
-            entries.extend(_parse_sheet_entries(sheet, sheet_xml, shared_strings, comments))
+            sheet_entries, layout = _parse_sheet_entries_and_layout(
+                sheet, sheet_xml, shared_strings, comments
+            )
+            entries.extend(sheet_entries)
+            layouts[sheet.name] = layout
         bz.verify_all_entries_within_budget()
+    return entries, layouts
+
+
+def read(data: bytes) -> List[Entry]:
+    """Read all translatable string cells from an XLSX workbook without openpyxl."""
+    entries, _layouts = read_with_layout(data)
     return entries
 
 
@@ -846,7 +942,7 @@ def write(data: bytes, edits: EditSpec) -> bytes:
         for s_name, sheet_edits in edits_by_sheet.items():
             sheet = sheet_by_name[s_name]
             sheet_xml = bz.read_entry(sheet.path)
-            entries = _parse_sheet_entries(sheet, sheet_xml, shared_strings, {})
+            entries, _layout = _parse_sheet_entries_and_layout(sheet, sheet_xml, shared_strings, {})
             by_id = {e.entry_id: e for e in entries}
             updates: Dict[str, Tuple[str, str, str]] = {}
             for eid, _c_ref, new_val in sheet_edits:
@@ -1169,10 +1265,11 @@ def _inspect_sheet_for_set_cells(
     Dict[str, Entry],
     Dict[str, Optional[int]],
     Set[str],
+    Set[str],
     Dict[str, Optional[int]],
     List[Tuple[int, int, int, int]],
 ]:
-    """Return ``(string_entries_by_ref, empty_styled_cells, forbidden_refs, all_style_by_ref, merged_rects)``."""
+    """Return ``(string_entries_by_ref, empty_styled_cells, formula_refs, non_text_refs, all_style_by_ref, merged_rects)``."""
     root = _xml_parse(sheet_xml, context=sheet.path)
 
     merged_rects: List[Tuple[int, int, int, int]] = []
@@ -1191,12 +1288,13 @@ def _inspect_sheet_for_set_cells(
 
     string_entries: Dict[str, Entry] = {}
     empty_cells: Dict[str, Optional[int]] = {}
-    forbidden_refs: Set[str] = set()
+    formula_refs: Set[str] = set()
+    non_text_refs: Set[str] = set()
     all_style_by_ref: Dict[str, Optional[int]] = {}
 
     sheet_data = root.find(_TAG_SHEET_DATA)
     if sheet_data is None:
-        return string_entries, empty_cells, forbidden_refs, all_style_by_ref, merged_rects
+        return string_entries, empty_cells, formula_refs, non_text_refs, all_style_by_ref, merged_rects
 
     implicit_row = 0
     for row_el in sheet_data.findall(_TAG_ROW):
@@ -1226,7 +1324,7 @@ def _inspect_sheet_for_set_cells(
                 all_style_by_ref[c_ref] = style_index
 
             if c_el.find(_TAG_F) is not None:
-                forbidden_refs.add(c_ref)
+                formula_refs.add(c_ref)
                 continue
 
             cell_type = c_el.get("t")
@@ -1281,19 +1379,16 @@ def _inspect_sheet_for_set_cells(
                     line=row_num,
                     meta=meta,
                 )
-            elif cell_type in {"b", "e", "d", "str"}:
-                forbidden_refs.add(c_ref)
-            elif cell_type in (None, "n"):
-                if v_el is not None and (v_el.text or "").strip() != "":
-                    # Numeric / date value
-                    forbidden_refs.add(c_ref)
-                else:
-                    # Empty styled or unstyled cell (<c r="A1" s="1"/> or <c r="A1" s="1" t="n"/>)
-                    empty_cells[c_ref] = style_index
             else:
-                forbidden_refs.add(c_ref)
+                lock_kind = _classify_non_string_cell_lock(c_el, cell_type)
+                if lock_kind == "target_formula":
+                    formula_refs.add(c_ref)
+                elif lock_kind == "target_non_text":
+                    non_text_refs.add(c_ref)
+                else:
+                    empty_cells[c_ref] = style_index
 
-    return string_entries, empty_cells, forbidden_refs, all_style_by_ref, merged_rects
+    return string_entries, empty_cells, formula_refs, non_text_refs, all_style_by_ref, merged_rects
 
 
 def _is_non_top_left_merged(row_num: int, col_num: int, merged_rects: Sequence[Tuple[int, int, int, int]]) -> bool:
@@ -1372,8 +1467,8 @@ def set_cells(
         for s_name, items in targets_by_sheet.items():
             sheet = sheet_by_name[s_name]
             sheet_xml = bz.read_entry(sheet.path)
-            str_entries, empty_cells, forbidden_refs, all_styles, merged_rects = _inspect_sheet_for_set_cells(
-                sheet, sheet_xml, shared_strings
+            str_entries, empty_cells, formula_refs, non_text_refs, all_styles, merged_rects = (
+                _inspect_sheet_for_set_cells(sheet, sheet_xml, shared_strings)
             )
 
             existing_updates: Dict[str, Tuple[str, str, str]] = {}
@@ -1382,11 +1477,19 @@ def set_cells(
             written_coords: List[Tuple[int, int]] = []
 
             for eid, c_ref, r_num, c_num, new_val in items:
-                if _is_non_top_left_merged(r_num, c_num, merged_rects):
+                lock_reason = target_cell_lock_reason(
+                    r_num,
+                    c_num,
+                    c_ref,
+                    formula_refs=formula_refs,
+                    non_text_refs=non_text_refs,
+                    merged_rects=merged_rects,
+                )
+                if lock_reason == "target_merged":
                     raise EditConflictError(
                         f"Cannot write to non-top-left merged cell: {eid!r}"
                     )
-                if c_ref in forbidden_refs:
+                if lock_reason in ("target_formula", "target_non_text"):
                     raise EditConflictError(
                         f"Cannot overwrite non-string/formula cell: {eid!r}"
                     )
@@ -1445,7 +1548,11 @@ def set_cells(
 
 __all__ = [
     "MAX_DECOMPRESSED_BYTES",
+    "SheetLayout",
+    "is_col_hidden",
     "read",
+    "read_with_layout",
     "set_cells",
+    "target_cell_lock_reason",
     "write",
 ]

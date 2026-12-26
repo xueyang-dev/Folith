@@ -123,6 +123,8 @@ def extract_tabular_source(
         "tabular_skipped_sheets": list(opened.get("skipped_sheets") or []),
         "tabular_unit_count": len(units),
         "tabular_locked_count": sum(1 for u in units if u.locked),
+        "tabular_locked_by_reason": dict(opened.get("locked_by_reason") or {}),
+        "tabular_fully_locked_sheets": list(opened.get("fully_locked_sheets") or []),
         "tabular_existing_target_count": sum(
             1 for u in units if (not u.locked) and bool(u.target.strip())
         ),

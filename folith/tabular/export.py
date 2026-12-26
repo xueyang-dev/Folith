@@ -315,6 +315,7 @@ def export_tabular_bytes(
     translations: Dict[str, str] = {}
     overwrite_unit_ids: Set[str] = set()
     locked_empty_count = 0
+    locked_by_reason: Dict[str, int] = {}
     untranslated_ids: List[str] = []
     broken_items: List[Dict[str, Any]] = []
 
@@ -322,6 +323,15 @@ def export_tabular_bytes(
         if not isinstance(pair, Mapping):
             continue
         if pair.get("readonly"):
+            ext_ro = pair.get("external_segment")
+            ro_uid = str(ext_ro["external_id"]) if isinstance(ext_ro, Mapping) and ext_ro.get("external_id") else ""
+            ro_unit = unit_by_id.get(ro_uid) if ro_uid else None
+            ro_reason = str(
+                (ro_unit.lock_reason if ro_unit is not None and ro_unit.lock_reason else "")
+                or pair.get("readonly_reason")
+                or "locked"
+            )
+            locked_by_reason[ro_reason] = locked_by_reason.get(ro_reason, 0) + 1
             if not str(pair.get("target") or "").strip():
                 locked_empty_count += 1
             continue
@@ -345,6 +355,8 @@ def export_tabular_bytes(
                 "message": f"第 {idx + 1} 条译文编号 {uid!r} 在源文件中不存在，拒绝导出。",
             })
         if unit.locked:
+            u_reason = str(unit.lock_reason or "locked")
+            locked_by_reason[u_reason] = locked_by_reason.get(u_reason, 0) + 1
             if not str(pair.get("target") or "").strip():
                 locked_empty_count += 1
             continue
@@ -390,6 +402,8 @@ def export_tabular_bytes(
         expected_sha256=recomputed["source_sha256"],
     )
     report["asset_name"] = asset_name
+    report["locked_count"] = sum(locked_by_reason.values())
+    report["locked_by_reason"] = dict(sorted(locked_by_reason.items()))
     report["locked_empty_count"] = locked_empty_count
     report["untranslated_count"] = len(untranslated_ids)
     report["untranslated_unit_ids"] = untranslated_ids[:20]
@@ -439,7 +453,14 @@ def append_delivery_assets(
                     count=int(report["untranslated_count"]),
                 )
             )
-        if report.get("locked_empty_count"):
+        if report.get("locked_by_reason"):
+            reason_parts = "、".join(
+                f"{reason}: {int(cnt)}" for reason, cnt in sorted((report["locked_by_reason"] or {}).items())
+            )
+            renderer_notes.append(
+                f"原格式表格导出：共 {int(report.get('locked_count') or 0)} 条锁定单元格保持原样未改写（{reason_parts}）。"
+            )
+        elif report.get("locked_empty_count"):
             renderer_notes.append(
                 f"原格式表格导出：{int(report['locked_empty_count'])} 条锁定单元格保持空白未改写。"
             )

@@ -362,6 +362,7 @@ def test_mixed_tabular_plus_bilingual_shows_refusal_and_does_not_leak_to_next_tx
         win.import_paths([str(csv_file), str(xlf_file)], open_result=False)
         msg1 = _wait_for_notice_containing(qapp, win, "已导入 1 个双语文件")
         assert "已导入 1 个双语文件" in msg1, msg1
+        assert "。；" not in msg1, msg1
         assert "x.csv" in msg1, msg1
         assert job_config.GUI_DEFERRED_TABULAR_MESSAGE in msg1, msg1
 

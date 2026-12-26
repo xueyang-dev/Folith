@@ -335,6 +335,7 @@ def _open_csv_or_tsv(
         "columns": dict(col_roles),
         "source_sha256": sha256,
     }
+    lock_summary = summarize_locked_units(units)
     return {
         "status": "ready",
         "needs_mapping": False,
@@ -343,6 +344,47 @@ def _open_csv_or_tsv(
         "source_sha256": sha256,
         "mapping": resolved_mapping,
         "units": units,
+        "locked_by_reason": lock_summary["locked_by_reason"],
+        "fully_locked_sheets": lock_summary["fully_locked_sheets"],
+    }
+
+
+def summarize_locked_units(units: Sequence[DocumentUnit]) -> Dict[str, Any]:
+    """Summarize locked units by reason and detect worksheets where every unit is locked."""
+    by_reason: Dict[str, int] = {}
+    sheet_totals: Dict[str, int] = {}
+    sheet_locked: Dict[str, Dict[str, int]] = {}
+    sheet_order: List[str] = []
+
+    for u in units:
+        s_name = str((u.meta or {}).get("sheet") or "")
+        if s_name:
+            if s_name not in sheet_totals:
+                sheet_order.append(s_name)
+                sheet_totals[s_name] = 0
+                sheet_locked[s_name] = {}
+            sheet_totals[s_name] += 1
+        if u.locked:
+            reason = str(u.lock_reason or "locked")
+            by_reason[reason] = by_reason.get(reason, 0) + 1
+            if s_name:
+                sheet_locked[s_name][reason] = sheet_locked[s_name].get(reason, 0) + 1
+
+    fully_locked_sheets: List[Dict[str, Any]] = []
+    for s_name in sheet_order:
+        total = sheet_totals[s_name]
+        locked_map = sheet_locked[s_name]
+        if total > 0 and sum(locked_map.values()) == total:
+            fully_locked_sheets.append({
+                "sheet": s_name,
+                "unit_count": total,
+                "reasons": dict(sorted(locked_map.items())),
+            })
+
+    return {
+        "locked_count": sum(by_reason.values()),
+        "locked_by_reason": dict(sorted(by_reason.items())),
+        "fully_locked_sheets": fully_locked_sheets,
     }
 
 
@@ -353,14 +395,12 @@ def _open_xlsx(
     sha256: str,
     retranslate_existing: bool,
 ) -> Dict[str, Any]:
-    entries = xlsx.read(data)
+    entries, sheet_layouts = xlsx.read_with_layout(data)
 
     # Group entries by sheet in workbook sheet order -> rows -> 0-based col index
     sheet_order: List[str] = []
     sheet_rows: Dict[str, Dict[int, Dict[int, Entry]]] = {}
     sheet_max_col: Dict[str, int] = {}
-    sheet_hidden_flag: Dict[str, bool] = {}
-    hidden_cols_by_sheet: Dict[str, set[int]] = {}
 
     for e in entries:
         s_name = str(e.meta["sheet"])
@@ -368,15 +408,11 @@ def _open_xlsx(
             sheet_order.append(s_name)
             sheet_rows[s_name] = {}
             sheet_max_col[s_name] = -1
-            sheet_hidden_flag[s_name] = bool(e.meta.get("sheet_hidden"))
-            hidden_cols_by_sheet[s_name] = set()
         r_num = int(e.meta["row"])
         c_zero = int(e.meta["col"]) - 1
         sheet_rows[s_name].setdefault(r_num, {})[c_zero] = e
         if c_zero > sheet_max_col[s_name]:
             sheet_max_col[s_name] = c_zero
-        if e.meta.get("col_hidden"):
-            hidden_cols_by_sheet[s_name].add(c_zero)
 
     if not sheet_order:
         return {
@@ -388,6 +424,8 @@ def _open_xlsx(
             "mapping": {"format": "xlsx", "sheets": {}, "source_sha256": sha256},
             "skipped_sheets": [],
             "units": [],
+            "locked_by_reason": {},
+            "fully_locked_sheets": [],
         }
 
     # Resolve per-sheet mappings
@@ -488,6 +526,21 @@ def _open_xlsx(
         s_rows = sheet_rows[s_name]
         sorted_r = sorted(s_rows.keys())
         data_rows = sorted_r[1:] if has_header else sorted_r
+        layout = sheet_layouts.get(s_name)
+        write_col_1based = (tgt_col + 1) if tgt_col is not None else (src_col + 1)
+        write_col_letters = xlsx._int_to_col_letters(write_col_1based)
+
+        sheet_is_hidden = bool(layout.sheet_hidden) if layout is not None else False
+        hidden_rows = layout.hidden_rows if layout is not None else set()
+        hidden_col_ranges = layout.hidden_col_ranges if layout is not None else ()
+        src_col_hidden = xlsx.is_col_hidden(src_col + 1, hidden_col_ranges) if hidden_col_ranges else False
+        write_col_hidden = (
+            xlsx.is_col_hidden(write_col_1based, hidden_col_ranges) if hidden_col_ranges else False
+        )
+        col_is_hidden = src_col_hidden or write_col_hidden
+        formula_refs = layout.formula_refs if layout is not None else set()
+        non_text_refs = layout.non_text_refs if layout is not None else set()
+        merged_rects = layout.merged_rects if layout is not None else ()
 
         for r_num in data_rows:
             row_cells = s_rows[r_num]
@@ -523,32 +576,44 @@ def _open_xlsx(
                         break
             row_key = row_cells[id_cols[0]].source.strip() if (id_cols and id_cols[0] in row_cells) else ""
 
-            # Locking priority: hidden sheet -> hidden row -> hidden col -> non-translatable only
+            src_cell_ref = str(src_entry.meta["cell"])
+            write_cell_ref = f"{write_col_letters}{r_num}"
+
+            # Locking priority:
+            # hidden sheet -> hidden row -> hidden col (from <col> settings) ->
+            # unwritable target cell (shared with set_cells, incl. monolingual write-back) ->
+            # non-translatable only
             locked = False
             lock_reason = ""
-            if src_entry.meta.get("sheet_hidden"):
+            if sheet_is_hidden or src_entry.meta.get("sheet_hidden"):
                 locked = True
                 lock_reason = "hidden_sheet"
-            elif src_entry.meta.get("row_hidden"):
+            elif r_num in hidden_rows or src_entry.meta.get("row_hidden"):
                 locked = True
                 lock_reason = "hidden_row"
-            elif (
-                src_entry.meta.get("col_hidden")
-                or (tgt_entry is not None and tgt_entry.meta.get("col_hidden"))
-                or (tgt_col is not None and tgt_col in hidden_cols_by_sheet[s_name])
+            elif col_is_hidden or src_entry.meta.get("col_hidden") or (
+                tgt_entry is not None and tgt_entry.meta.get("col_hidden")
             ):
                 locked = True
                 lock_reason = "hidden_column"
-            elif _is_non_translatable_only(src_text, "xlsx"):
-                locked = True
-                lock_reason = "non_translatable_only"
+            else:
+                cell_lock = xlsx.target_cell_lock_reason(
+                    r_num,
+                    write_col_1based,
+                    write_cell_ref,
+                    formula_refs=formula_refs,
+                    non_text_refs=non_text_refs,
+                    merged_rects=merged_rects,
+                )
+                if cell_lock:
+                    locked = True
+                    lock_reason = cell_lock
+                elif _is_non_translatable_only(src_text, "xlsx"):
+                    locked = True
+                    lock_reason = "non_translatable_only"
 
             has_existing = is_bilingual and bool(tgt_text.strip())
             translatable = (not locked) and (retranslate_existing or not has_existing)
-
-            src_cell_ref = str(src_entry.meta["cell"])
-            write_col_1based = (tgt_col + 1) if tgt_col is not None else (src_col + 1)
-            write_cell_ref = f"{xlsx._int_to_col_letters(write_col_1based)}{r_num}"
 
             units.append(
                 DocumentUnit(
@@ -572,6 +637,7 @@ def _open_xlsx(
                 )
             )
 
+    lock_summary = summarize_locked_units(units)
     return {
         "status": "ready",
         "needs_mapping": False,
@@ -581,6 +647,8 @@ def _open_xlsx(
         "mapping": {"format": "xlsx", "sheets": resolved_sheets, "source_sha256": sha256},
         "skipped_sheets": skipped_sheets,
         "units": units,
+        "locked_by_reason": lock_summary["locked_by_reason"],
+        "fully_locked_sheets": lock_summary["fully_locked_sheets"],
     }
 
 
@@ -645,6 +713,7 @@ def _open_key_value_or_bilingual(
             )
         )
 
+    lock_summary = summarize_locked_units(units)
     return {
         "status": "ready",
         "needs_mapping": False,
@@ -653,6 +722,8 @@ def _open_key_value_or_bilingual(
         "source_sha256": sha256,
         "mapping": {"format": fmt, "source_sha256": sha256},
         "units": units,
+        "locked_by_reason": lock_summary["locked_by_reason"],
+        "fully_locked_sheets": lock_summary["fully_locked_sheets"],
     }
 
 

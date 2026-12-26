@@ -406,7 +406,12 @@ def detached_run_job(
     proj = _run_project_id(core, project_id)
     path, data = _read_source(source, resolved)
     data, page_scope = _select_pdf_pages(path, data, pages, resolved)
-    from folith.application.cli_run import _prepare_tabular_mapping, _record_tabular_mapping  # noqa: PLC0415
+    from folith.application.cli_run import (  # noqa: PLC0415
+        _emit_pre_translation_tabular_notices,
+        _prepare_tabular_mapping,
+        _record_tabular_mapping,
+        _tabular_locked_summary,
+    )
     tab_opened = _prepare_tabular_mapping(path, data, mapping, resolved)
     from folith import role_resolution  # noqa: PLC0415
     targets = _resolve_role_targets(
@@ -477,6 +482,7 @@ def detached_run_job(
                              resolution=resolution)
         result.update({"detached": False, "pid": None, "worker_alive": False})
         return result
+    _emit_pre_translation_tabular_notices(tab_opened)
     proc, _ready = _spawn_worker(
         job_id, resolved, connection,
         reviewer_connection=reviewer_connection,
@@ -490,6 +496,7 @@ def detached_run_job(
                    "worker_alive": worker_alive(job_id)})
     if tab_opened is not None:
         result["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+        result["tabular_locked_summary"] = _tabular_locked_summary(tab_opened)
     return result
 
 

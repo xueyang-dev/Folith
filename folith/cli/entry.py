@@ -1395,11 +1395,23 @@ def _render_run(result: Dict[str, Any]) -> str:
         tab_map = result.get("tabular_mapping") or plan.get("tabular_mapping")
         if isinstance(tab_map, Mapping):
             lines.append("表格列映射：" + json.dumps(tab_map, ensure_ascii=False))
+        tab_lock = result.get("tabular_locked_summary") or plan.get("tabular_locked_summary")
+        if isinstance(tab_lock, Mapping):
+            from folith.application.cli_run import _format_tabular_locked_notices  # noqa: PLC0415
+
+            lines.extend(_format_tabular_locked_notices(tab_lock))
         return "\n".join(lines)
     rendered = _render_status(result)
     tab_map = result.get("tabular_mapping")
     if isinstance(tab_map, Mapping):
         rendered += "\n表格列映射：" + json.dumps(tab_map, ensure_ascii=False)
+    tab_lock = result.get("tabular_locked_summary")
+    if isinstance(tab_lock, Mapping):
+        from folith.application.cli_run import _format_tabular_locked_notices  # noqa: PLC0415
+
+        lock_lines = _format_tabular_locked_notices(tab_lock)
+        if lock_lines:
+            rendered += "\n" + "\n".join(lock_lines)
     return rendered
 
 
