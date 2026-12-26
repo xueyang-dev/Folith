@@ -72,6 +72,8 @@ FOOTNOTE_RULE_MAX_WIDTH = 0.5
 FOOTNOTE_RULE_MAX_HEIGHT = 2.0
 FOOTNOTE_RULE_REACH_EM = 2.0
 FOOTNOTE_GAP_EM = 1.0
+#: Numbered list entries may skip a number whose block lost its own number.
+SERIES_MAX_STEP = 3
 #: 夹层记录：B 路径只愿意跨过这样的页底小字号记录。
 BRIDGE_SIZE_RATIO = 0.95
 BRIDGE_MAX_RECORDS = 3
@@ -930,6 +932,9 @@ CONTINUATION_MAX_PREV_CHARS = 180
 #: 这条容忍度就是"排版一致"与"标题不同"之间的分界线。取 6% 是为了覆盖前者、
 #: 拦住后者（实测真标题 13pt vs 正文 9.5pt，差值 37%）。
 CONTINUATION_SIZE_TOLERANCE = 0.06
+#: A split caption's next line starts within this reach (in em) of the previous
+#: one; table rows and separate notes sit further away.
+CAPTION_LINE_REACH_EM = 3.0
 
 
 def _page_left_edges(
@@ -1072,61 +1077,47 @@ def _footnote_evidence(block: Dict[str, Any], body_size: float,
 def _bibliography_series_blocks(
     by_page: Mapping[int, Sequence[Dict[str, Any]]],
 ) -> set[int]:
-    """Ids of numbered reference entries that form a bibliography series.
+    """Ids of numbered entries that belong to a list rather than to footnotes.
 
-    A run of consecutively numbered entries starting above the bottom-footnote
-    region is a bibliography even when later entries fall into that region and
-    their numbers happen to match superscript citations on the previous page.
-    A heading on the previous page followed by a numbered run at the top of the
-    next page is a continuation of the same bibliography.
+    A run of numbered blocks in one type size that starts above the bottom
+    footnote region is a list, and so is every numbered run on a page with a
+    bibliography heading.  Its later entries stay list entries inside the
+    footnote region, even when their numbers match superscript citations.
+    Unnumbered blocks do not end a run, because long entries are often split;
+    a different type size does, so a body list never claims a footnote.
     """
     marked: set[int] = set()
-    previous_heading = False
-    carry_number = 0
-    for page in sorted(by_page):
+    for page_blocks in by_page.values():
         blocks = sorted(
-            by_page.get(page) or (),
+            page_blocks,
             key=lambda item: (item.get("reading_order", 0), item.get("y0", 0)),
         )
-        height = max((float(item.get("page_height") or 0) for item in blocks), default=0.0)
-        heading = any(
-            BIBLIOGRAPHY_HEADING_RE.match(_normalise_line(item.get("text")) or "")
-            for item in blocks
-        )
-        runs: list[list[tuple[Dict[str, Any], int]]] = []
-        current_run: list[tuple[Dict[str, Any], int]] = []
-        previous_number = 0
+        heading = False
+        # Each run: [last number, type size, starts above the region, block ids]
+        runs: List[List[Any]] = []
         for block in blocks:
             text = _normalise_line(block.get("text")) or ""
+            if BIBLIOGRAPHY_HEADING_RE.match(text):
+                heading = True
+                continue
             match = BIBLIOGRAPHY_NUMBER_RE.match(text)
             if not match:
-                if current_run:
-                    runs.append(current_run)
-                    current_run = []
                 continue
             number = int(match.group(1) or match.group(2))
-            if current_run and number != previous_number + 1:
-                runs.append(current_run)
-                current_run = []
-            current_run.append((block, number))
-            previous_number = number
-        if current_run:
-            runs.append(current_run)
-        for index, run in enumerate(runs):
-            first_block, first_number = run[0]
-            last_number = run[-1][1]
-            y0 = float(first_block.get("y0") or 0.0)
-            starts_above = not height or y0 <= height * FOOTNOTE_REGION_MIN
-            top_start = not height or y0 <= height * 0.35
-            continues_heading = bool(previous_heading and index == 0 and top_start)
-            continues_numbering = bool(
-                carry_number > 0 and first_number == carry_number + 1)
-            if heading or starts_above or continues_heading or continues_numbering:
-                marked.update(id(block) for block, _number in run)
-                carry_number = last_number
-        if not runs and not heading:
-            carry_number = 0
-        previous_heading = heading
+            size = float(block.get("font_size") or 0)
+            for run in reversed(runs):
+                if 0 < number - run[0] <= SERIES_MAX_STEP and _same_size(run[1], size):
+                    run[0] = number
+                    run[3].append(id(block))
+                    break
+            else:
+                height = float(block.get("page_height") or 0)
+                above = not height or float(
+                    block.get("y0") or 0) <= height * FOOTNOTE_REGION_MIN
+                runs.append([number, size, above, [id(block)]])
+        for _number, _size, above, ids in runs:
+            if heading or above:
+                marked.update(ids)
     return marked
 
 
@@ -1156,9 +1147,11 @@ def _is_bottom_footnote(block, by_page, body_size, markers, page_height) -> bool
             for other in peers
         ):
             return False
-        if not block.get("rule_above"):
-            # A number matching a superscript citation alone is ambiguous with
-            # a bibliography entry; keep the readable bibliography role.
+        lead = FOOTNOTE_LEAD_RE.match(block.get("text") or "")
+        cited_here = bool(lead and lead.group(1) in markers.get(page, set()))
+        if not (block.get("rule_above") or cited_here):
+            # A number cited only on the previous page is ambiguous with a
+            # bibliography entry; keep the readable bibliography role.
             return False
     return True
 
@@ -1220,10 +1213,6 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             or block["y1"] > page_height * 0.88
         ):
             role = "page_number"
-        elif bool(BIBLIOGRAPHY_HEADING_RE.match(text)) and (
-            len(text) <= 220 and not _is_sentence_terminal(text)
-        ):
-            role = "heading"
         elif bool(CAPTION_CUE_RE.match(text)) and (
             font_size <= body_size * 1.05 and len(text) <= 420
         ):
@@ -1252,6 +1241,8 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                  or block["y1"] > page_height * 0.88)
         ):
             role = "header" if block["y0"] < page_height * 0.2 else "footer"
+        elif BIBLIOGRAPHY_HEADING_RE.match(text):
+            role = "heading"
         elif _is_bottom_footnote(block, by_page, body_size, markers, page_height):
             role = "footnote"
         elif BIBLIOGRAPHY_CUE_RE.match(text) and len(text) <= 700:
@@ -1484,12 +1475,24 @@ def _same_size(left: float, right: float) -> bool:
 
 
 def _caption_continues(
-    previous: Dict[str, Any], current: Dict[str, Any]
+    previous: Dict[str, Any], current: Dict[str, Any], top: float
 ) -> bool:
-    """Whether ``current`` is the continuation of a split caption block."""
-    if previous.get("role") != "caption":
+    """Whether ``current`` is the continuation of a split caption block.
+
+    ``top`` is the upper edge of the current block.
+    """
+    if (previous.get("role") != "caption"
+            or current.get("role") not in {"body", "quote", "caption"}):
         return False
-    if _is_sentence_terminal(previous.get("text") or ""):
+    text = current.get("text") or ""
+    if (_is_sentence_terminal(previous.get("text") or "")
+            or CAPTION_CUE_RE.match(text) or BIBLIOGRAPHY_CUE_RE.match(text)):
+        return False
+    size = float(current.get("font_size") or 0)
+    if (previous["page_numbers"][-1] != current["page_numbers"][0]
+            or abs(current["first_line_x0"] - previous["first_line_x0"])
+            > max(COLUMN_JUMP_MIN, size * COLUMN_JUMP_EM)
+            or not 0 <= top - previous["last_y1"] + size <= size * CAPTION_LINE_REACH_EM):
         return False
     previous_size = float(previous.get("font_size") or 0)
     current_size = float(current.get("font_size") or 0)
@@ -1519,6 +1522,8 @@ def _open_caption_behind(
     body_size = float(
         current.get("body_font_size") or target.get("body_font_size")
         or current.get("font_size") or target.get("font_size") or 0)
+    if not _same_size(float(current.get("font_size") or 0), body_size):
+        return None  # a table row or a note, not the rest of the body sentence
     for record in records[index + 1:]:
         if _same_size(float(record.get("font_size") or 0), body_size):
             return None
@@ -1600,7 +1605,8 @@ def reconstruct_paragraph_records(
                 records
                 and not overlay
                 and not records[-1].get("ocr_overlay")
-                and _caption_continues(records[-1], current)
+                and _caption_continues(
+                    records[-1], current, float(block.get("y0") or 0))
             ):
                 previous = records[-1]
                 previous["text"] = _join_text(previous["text"], current["text"])

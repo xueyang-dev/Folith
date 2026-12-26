@@ -488,3 +488,132 @@ def test_caption_same_font_as_body_does_not_bridge_blocks():
         body2,
         tail,
     ]
+
+
+# ---------------------------------------------------------------------------
+# Boundaries between numbered lists, references, footnotes and captions
+# ---------------------------------------------------------------------------
+
+_LINE = "Ordinary body text runs along this line of the page"
+
+
+def _body_lines(y0, count):
+    return [(y0 + i * 15, _LINE, 11) for i in range(count)]
+
+
+def _superscript(y, number):
+    return (y - 4, str(number), 6, 50 + fitz.get_text_length(_LINE, fontsize=11))
+
+
+def _reference_lines(y0, first, count):
+    return [
+        (y0 + i * 21,
+         f"{first + i}. Smith, J. A History of the Harbour. Press, {1900 + first + i}.", 9)
+        for i in range(count)
+    ]
+
+
+def _classified(pages):
+    return pi.classify_blocks(pi.extract_layout_blocks(_caption_probe_pdf(pages)))
+
+
+def _texts(blocks):
+    return [record["text"] for record in pi.reconstruct_paragraph_records(blocks)]
+
+
+def test_footnote_after_a_numbered_list_page_stays_out_of_the_body():
+    body_list = [
+        (170 + i * 20, f"{i + 1}. Check the harbour gate before dawn.", 11)
+        for i in range(3)
+    ]
+    blocks = _classified([
+        _body_lines(60, 6) + body_list + _body_lines(250, 15),
+        _body_lines(60, 25)
+        + [("rule", 500), (515, "4. The gate was rebuilt after the storm.", 8)],
+    ])
+    note = next(b for b in blocks if b["text"].startswith("4. The gate"))
+    assert note["role"] == "footnote"
+    assert "The gate was rebuilt" not in "\n".join(_texts(blocks))
+    assert "\n".join(_texts(blocks)).count("Check the harbour gate") == 3
+
+
+def test_numbered_footnote_with_a_same_page_marker_needs_no_rule():
+    pages = []
+    for page in range(5):
+        first = page * 2 + 1
+        pages.append(
+            _body_lines(60, 8) + _body_lines(210, 8) + _body_lines(360, 8)
+            + [_superscript(105, first), _superscript(240, first + 1)]
+            + [(530, f"{first}. The harbour master kept two separate logs.", 8.8),
+               (548, f"{first + 1}. The second log was lost in the fire.", 8.8)]
+        )
+    blocks = _classified(pages)
+    joined = "\n".join(_texts(blocks))
+    assert "harbour master" not in joined and "second log" not in joined
+    assert sum(b.get("role") == "footnote" for b in blocks) == 10
+    assert joined.count(_LINE) == 24 * 5
+
+
+def test_number_matching_only_the_previous_page_is_not_a_footnote():
+    cited = [
+        _body_lines(60, 28) + [_superscript(105, k * 2 + 1), _superscript(240, k * 2 + 2)]
+        for k in range(5)
+    ]
+    last = _body_lines(60, 20) + [(500, "10. Close the valve and note the time.", 9)]
+    assert "10. Close the valve" in "\n".join(_texts(_classified(cited + [last])))
+
+
+def test_running_reference_header_is_page_furniture_not_a_heading():
+    pages = [_body_lines(60, 20)] + [
+        [(40, "References", 9)] + _reference_lines(80, 1 + 20 * k, 20) for k in range(3)
+    ]
+    blocks = _classified(pages)
+    assert [b["role"] for b in blocks if b["text"] == "References"] == ["header"] * 3
+    texts = _texts(blocks)
+    assert "References" not in texts
+    joined = "\n".join(texts)
+    assert all(f"Press, {1900 + n}." in joined for n in range(1, 61))
+
+
+def test_reference_entries_survive_an_unnumbered_block_between_them():
+    cited = [
+        _body_lines(60, 28)
+        + [_superscript(60 + i * 15, k * 4 + j + 1) for j, i in enumerate((3, 10, 17, 24))]
+        for k in range(5)
+    ]
+    refs = (
+        _reference_lines(60, 1, 16)
+        + [("rule", 392), (400, "Reprinted by the harbour trust in a later edition.", 9)]
+        + _reference_lines(421, 17, 6)
+    )
+    joined = "\n".join(_texts(_classified(cited + [refs])))
+    assert all(f"Press, {1900 + n}." in joined for n in range(1, 23))
+    assert "Reprinted by the harbour trust" in joined
+
+
+def test_adjacent_captions_and_table_rows_are_not_merged():
+    blocks = _classified([
+        _body_lines(60, 8)
+        + [(220, "Figure 1 Map of the harbour", 8), (240, "Figure 2 Plan of the lighthouse", 8)]
+        + _body_lines(300, 8),
+    ])
+    texts = _texts(blocks)
+    assert "Figure 1 Map of the harbour" in texts
+    assert "Figure 2 Plan of the lighthouse" in texts
+
+    texts = _texts(_classified([
+        _body_lines(60, 8)
+        + [(220, "Table 1 Crane sizes in the harbour", 8), (250, "North crane 12 m", 8)]
+        + _body_lines(330, 8),
+    ]))
+    assert "Table 1 Crane sizes in the harbour" in texts
+    assert "North crane 12 m" in texts
+
+
+def test_caption_does_not_absorb_small_type_on_the_next_page():
+    blocks = _classified([
+        _body_lines(60, 28) + [(520, "Figure 1 Map of the harbour", 8)],
+        _body_lines(60, 3) + [(160, "A separate note in small type sits here.", 8)]
+        + _body_lines(200, 15),
+    ])
+    assert "Figure 1 Map of the harbour" in _texts(blocks)
