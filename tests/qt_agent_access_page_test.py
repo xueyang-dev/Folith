@@ -585,8 +585,8 @@ def test_recent_result_counts_carry_units_for_every_tool(app, code):
                              "count": 12}) == "12 results"
 
 
-@pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru"])
-def test_recent_columns_keep_one_line_and_scroll_to_bottom(app, _isolated, code):
+@pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru", "de"])
+def test_recent_actions_and_names_fit_and_scroll_to_bottom(app, _isolated, code):
     data_dir = _isolated
     project_id = _project(data_dir, "Harbour Letters")
     access.save_access(data_dir, access.AccessConfig(
@@ -600,7 +600,7 @@ def test_recent_columns_keep_one_line_and_scroll_to_bottom(app, _isolated, code)
     i18n.set_language(code)
     dialog = _dialog(app, data_dir)
     try:
-        dialog.resize(940, 520)
+        dialog.resize(760, 520)
         _settle(app, 8)
         page = dialog.agent_page
         page.view_all_button.click()
@@ -608,6 +608,9 @@ def test_recent_columns_keep_one_line_and_scroll_to_bottom(app, _isolated, code)
         action_labels = [label for label in page.recent_holder.findChildren(QLabel)
                          if label.text() == i18n.tr('提交修改建议')]
         assert action_labels
+        names = page.recent_holder.findChildren(ElideLabel)
+        assert {label.text() for label in names} == {"Claude Desktop", "Harbour Letters"}
+        assert all(label.accessibleName() == label.fullText() for label in names)
         for label in action_labels:
             assert label.height() + 2 >= label.fontMetrics().height()
             assert label.height() <= label.fontMetrics().height() + 4, (

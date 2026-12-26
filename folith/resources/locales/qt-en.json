@@ -3298,7 +3298,7 @@
   "调整用量上限": "Adjust usage cap",
   "调用 {n} · Token {t}": "Calls {n} · Tokens {t}",
   "调用：": "Call: ",
-  "调高并继续": "Raise cap & continue",
+  "调高并继续": "Raise cap and continue",
   "调高用量上限": "Raise usage cap",
   "负责第 {a}–{b} 段": "Segments {a}–{b}",
   "质量机制：快速仅翻译（无画像、术语识别、知识反馈、独立审校）；标准增加文档画像、术语识别与知识反馈；精细再增加风险批次独立审校与严格术语锁定。质量收益尚无 Bench 实测。": "Quality mechanics: Fast translates only (no profile, term detection, knowledge feedback, or independent review); Standard adds a document profile, term detection, and knowledge feedback; Thorough additionally adds risk-routed independent review and strict terminology locking. Quality gains have not been measured by Bench.",

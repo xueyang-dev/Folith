@@ -93,19 +93,21 @@ def _formatted(value: Any) -> str:
         return str(value or "")
 
 
-def cap_usage_parts(snapshot: Mapping[str, Any]) -> str:
-    parts: list[str] = []
+def _usage_lines(snapshot: Mapping[str, Any]) -> tuple[str, str]:
+    calls = tokens = ""
     if snapshot.get("max_calls"):
-        parts.append(i18n.tr(
-            '已用 {v0} / {v1} 次调用',
-            v0=_formatted(snapshot.get("calls")),
-            v1=_formatted(snapshot.get("max_calls"))))
+        calls = i18n.tr(
+            '已用 {v0} / {v1} 次调用', v0=_formatted(snapshot.get("calls")),
+            v1=_formatted(snapshot["max_calls"]))
     if snapshot.get("max_tokens"):
-        parts.append(i18n.tr(
-            '已用 {v0} / {v1} token',
-            v0=_formatted(snapshot.get("tokens")),
-            v1=_formatted(snapshot.get("max_tokens"))))
-    return " · ".join(parts)
+        tokens = i18n.tr(
+            '已用 {v0} / {v1} token', v0=_formatted(snapshot.get("tokens")),
+            v1=_formatted(snapshot["max_tokens"]))
+    return calls, tokens
+
+
+def cap_usage_parts(snapshot: Mapping[str, Any]) -> str:
+    return " · ".join(filter(None, _usage_lines(snapshot)))
 
 
 class UsageCapBanner(QFrame):
@@ -296,16 +298,16 @@ class UsageCapRaiseDialog(QDialog):
         layout.setContentsMargins(sp["lg"], sp["md"], sp["lg"], sp["md"])
         layout.setSpacing(sp["sm"])
         self.title_label = QLabel(i18n.tr('调整用量上限'))
-        self.title_label.setObjectName("usageCapTitle")
+        style_module.set_text_role(self.title_label, "card-title")
         layout.addWidget(self.title_label)
         self.summary_label = QLabel("")
         self.summary_label.setWordWrap(True)
         style_module.set_text_role(self.summary_label, "body")
         layout.addWidget(self.summary_label)
 
-        self.calls_row, self.calls_edit = self._cap_row(
+        self.calls_row, self.calls_edit, self.calls_usage = self._cap_row(
             i18n.tr('最多调用次数'), i18n.tr('次'))
-        self.tokens_row, self.tokens_edit = self._cap_row(
+        self.tokens_row, self.tokens_edit, self.tokens_usage = self._cap_row(
             i18n.tr('最多 token'), i18n.tr('token'), maximum=2_000_000_000)
         layout.addWidget(self.calls_row)
         layout.addWidget(self.tokens_row)
@@ -331,31 +333,38 @@ class UsageCapRaiseDialog(QDialog):
         style_module.set_button(self.confirm_button, "primary", small=True)
         self.confirm_button.clicked.connect(self.confirm)
         actions.addWidget(self.confirm_button)
-        self.resize(420, 240)
+        self.resize(500, 248)
 
     def _cap_row(self, label: str, suffix: str,
-                 maximum: int = 10_000_000) -> tuple[QWidget, QLineEdit]:
+                 maximum: int = 10_000_000) -> tuple[QWidget, QLineEdit, QLabel]:
         holder = QWidget(self)
         row = QHBoxLayout(holder)
         sp = theme_module.SPACE
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(sp["sm"])
+        labels = QVBoxLayout()
+        row.addLayout(labels, 1)
+        labels.setSpacing(sp["xxs"])
         caption = QLabel(label)
-        caption.setObjectName("fieldLabel")
-        row.addWidget(caption, 1)
+        caption.setObjectName("rowTitle")
+        labels.addWidget(caption)
+        usage = QLabel()
+        usage.setObjectName("rowHint")
+        usage.setWordWrap(True)
+        labels.addWidget(usage)
         edit = QLineEdit()
         edit.setPlaceholderText(i18n.tr('不限'))
         edit.setAccessibleName(label)
         edit.setMaxLength(12)
         edit.setValidator(QIntValidator(1, maximum, edit))
-        edit.setFixedWidth(110)
+        edit.setFixedWidth(120)
         edit.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(edit, 0)
         unit = QLabel(suffix)
         unit.setObjectName("hint")
         unit.setFixedWidth(64)
         row.addWidget(unit, 0)
-        return holder, edit
+        return holder, edit, usage
 
     @property
     def job_id(self) -> str:
@@ -389,22 +398,14 @@ class UsageCapRaiseDialog(QDialog):
                       if self._snapshot.get("max_tokens") else "")
         self.calls_edit.setText(calls)
         self.tokens_edit.setText(tokens)
-        used = cap_usage_parts(self._snapshot)
-        if self._snapshot.get("max_calls"):
-            summary = i18n.tr(
-                '已用 {v0} 次，译好 {v1} / {v2} 段。',
-                v0=_formatted(self._snapshot.get("calls")),
-                v1=_formatted(done), v2=_formatted(total))
-        elif self._snapshot.get("max_tokens"):
-            summary = i18n.tr(
-                '已用 {v0} token，译好 {v1} / {v2} 段。',
-                v0=_formatted(self._snapshot.get("tokens")),
-                v1=_formatted(done), v2=_formatted(total))
-        else:
-            summary = i18n.tr('译好 {v0} / {v1} 段。',
-                             v0=_formatted(done), v1=_formatted(total))
-        self.summary_label.setText(summary)
-        self.summary_label.setToolTip(used)
+        self.summary_label.setText(i18n.tr(
+            '译好 {v0} / {v1} 段。', v0=_formatted(done), v1=_formatted(total)))
+        calls_used, tokens_used = _usage_lines(self._snapshot)
+        for label, edit, text in ((self.calls_usage, self.calls_edit, calls_used),
+                                  (self.tokens_usage, self.tokens_edit, tokens_used)):
+            label.setText(text)
+            label.setVisible(bool(text))
+            edit.setAccessibleDescription(text)
         self.note_label.setVisible(bool(at_cap))
         self.hide_error()
 

@@ -612,22 +612,25 @@ class BookBibleApprovalPanel(QDialog):
         sp = theme_module.SPACE
         root.setContentsMargins(sp["xl"], sp["lg"], sp["xl"], sp["lg"])
         root.setSpacing(sp["md"])
+        header = QVBoxLayout()
+        root.addLayout(header)
+        header.setSpacing(sp["xs"])
         self.title_label = QLabel(i18n.tr("开工前确认译法"))
         self.title_label.setObjectName("approvalTitle")
         self.title_label.setTextFormat(Qt.TextFormat.PlainText)
         style_module.set_text_role(self.title_label, "card-title")
-        root.addWidget(self.title_label)
+        header.addWidget(self.title_label)
         self.subtitle_label = QLabel("")
         self.subtitle_label.setObjectName("approvalSubtitle")
         self.subtitle_label.setWordWrap(True)
         style_module.set_text_role(self.subtitle_label, "meta")
-        root.addWidget(self.subtitle_label)
+        header.addWidget(self.subtitle_label)
         self.strict_label = QLabel("")
         self.strict_label.setObjectName("approvalStrictTerms")
         self.strict_label.setWordWrap(True)
         style_module.set_text_role(self.strict_label, "meta")
         self.strict_label.hide()
-        root.addWidget(self.strict_label)
+        header.addWidget(self.strict_label)
 
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -635,31 +638,39 @@ class BookBibleApprovalPanel(QDialog):
         self.scroll.viewport().setObjectName("transparent")
         self.cards_host = QWidget()
         self.cards_host.setObjectName("transparent")
-        self.cards_layout = QVBoxLayout(self.cards_host)
-        self.cards_layout.setContentsMargins(0, 0, 0, 0)
+        content = QVBoxLayout(self.cards_host)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(sp["sm"])
+        # A large order can produce one conflict per proposal. Keep the
+        # report in the scroll area so the footer always stays reachable.
+        self.result_label = QLabel("")
+        self.result_label.setObjectName("approvalResult")
+        self.result_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.result_label.setWordWrap(True)
+        style_module.set_text_role(self.result_label, "section")
+        self.result_label.hide()
+        content.addWidget(self.result_label)
+        self.conflicts_label = QLabel("")
+        self.conflicts_label.setObjectName("approvalConflicts")
+        self.conflicts_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.conflicts_label.setWordWrap(True)
+        style_module.set_text_role(self.conflicts_label, "meta")
+        self.conflicts_label.hide()
+        content.addWidget(self.conflicts_label)
+        self.cards_layout = QVBoxLayout()
+        content.addLayout(self.cards_layout)
         self.cards_layout.setSpacing(sp["sm"])
         self.scroll.setWidget(self.cards_host)
         root.addWidget(self.scroll, 1)
 
-        self.result_label = QLabel("")
-        self.result_label.setObjectName("approvalResult")
-        self.result_label.setWordWrap(True)
-        style_module.set_text_role(self.result_label, "body")
-        self.result_label.hide()
-        root.addWidget(self.result_label)
-        self.conflicts_label = QLabel("")
-        self.conflicts_label.setObjectName("approvalConflicts")
-        self.conflicts_label.setWordWrap(True)
-        style_module.set_text_role(self.conflicts_label, "meta")
-        self.conflicts_label.hide()
-        root.addWidget(self.conflicts_label)
-
         actions = QHBoxLayout()
         root.addLayout(actions)
-        actions.addStretch(1)
+        actions.setSpacing(sp["sm"])
         self.close_button = QPushButton(i18n.tr("关闭"))
+        style_module.set_button(self.close_button, "plain")
         self.close_button.clicked.connect(self.close)
         actions.addWidget(self.close_button)
+        actions.addStretch(1)
         self.reject_button = QPushButton(i18n.tr("拒绝"))
         style_module.set_button(self.reject_button, "secondary")
         self.reject_button.clicked.connect(self._reject)
@@ -705,6 +716,7 @@ class BookBibleApprovalPanel(QDialog):
         self.result_label.setText("")
         self.conflicts_label.hide()
         self.conflicts_label.setText("")
+        self.scroll.verticalScrollBar().setValue(0)
         self._clear_cards()
         if not self._projection.get("visible"):
             self.subtitle_label.setText("")
@@ -747,6 +759,14 @@ class BookBibleApprovalPanel(QDialog):
         self.approve_button.setText(i18n.tr("批准并开工"))
         self.reject_button.setText(i18n.tr("拒绝"))
 
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        # Measure after Qt has laid out the header and footer at this width.
+        body_height = self.cards_host.heightForWidth(self.scroll.width())
+        if body_height > 0:
+            chrome = self.height() - self.scroll.height()
+            self.resize(self.width(), min(620, chrome + body_height))
+
     def _build_card(self, proposal: Mapping[str, Any]) -> QFrame:
         card = QFrame(self.cards_host)
         card.setObjectName("approvalProposalCard")
@@ -764,7 +784,7 @@ class BookBibleApprovalPanel(QDialog):
         title.setObjectName("approvalProposalTitle")
         title.setTextFormat(Qt.TextFormat.PlainText)
         title.setWordWrap(True)
-        style_module.set_text_role(title, "card-title")
+        style_module.set_text_role(title, "name")
         line.addWidget(title, 1)
         kind_label = str(proposal.get("kind_label") or "")
         if kind_label:
@@ -920,9 +940,13 @@ class BookBibleApprovalPanel(QDialog):
         """Test/automation entry for the one reject action."""
         return self._reject()
 
-    def _show_error(self, message: str) -> None:
-        self.result_label.setText(str(message))
+    def _show_result(self, message: str) -> None:
+        self.result_label.setText(message)
         self.result_label.show()
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def _show_error(self, message: str) -> None:
+        self._show_result(message)
         self.conflicts_label.hide()
 
     def _show_approved(self, result: Any) -> None:
@@ -939,8 +963,7 @@ class BookBibleApprovalPanel(QDialog):
             message = str(result.get("message") or "")
             text = i18n.tr("未批准：{v0}",
                            v0=message or reason or i18n.tr("工单状态已变化"))
-        self.result_label.setText(text)
-        self.result_label.show()
+        self._show_result(text)
         conflicts = result.get("conflicts")
         conflicts = [row for row in conflicts if isinstance(row, Mapping)] \
             if isinstance(conflicts, (list, tuple)) else []
@@ -983,8 +1006,7 @@ class BookBibleApprovalPanel(QDialog):
             message = str(result.get("message") or "")
             text = i18n.tr("未拒绝：{v0}",
                            v0=message or reason or i18n.tr("工单状态已变化"))
-        self.result_label.setText(text)
-        self.result_label.show()
+        self._show_result(text)
         self.conflicts_label.hide()
         self.conflicts_label.setText("")
 
