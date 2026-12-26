@@ -160,6 +160,59 @@ def _br_starts_linked_entry(br) -> bool:
     return _linked_anchor(following)
 
 
+_ALT_FILENAME_RE = re.compile(
+    r"^(?:https?://\S+|[\w.\- /\\]{1,120}\.(?:png|jpe?g|gif|webp|svg|bmp|tiff?|ico|avif|heic|eps|emf|wmf|pdf))$",
+    re.IGNORECASE,
+)
+_ALT_GENERIC_OR_DECORATIVE_RE = re.compile(
+    r"^(?:"
+    r"(?:decorative|ornamental)\s+(?:image|picture|graphic|border|divider|line|rule|element|icon|flourish|separator|banner|background)"
+    r"|(?:section|page|horizontal)\s+(?:divider|rule|separator|break)"
+    r"|(?:spacer|blank|empty|placeholder)\s+(?:image|picture|graphic|gif|png)"
+    r"|(?:img|image|pic|picture|photo|figure|fig|graphic|chart|diagram|icon|logo"
+    r"|divider|spacer|ornament|border|rule|bullet|line|separator|decoration|decorative"
+    r"|background|bg|banner|cover|placeholder|untitled|screenshot|screen\s*shot"
+    r"|clipart|shape|object"
+    r"|图片|插图|图像|图|装饰|装饰图|装饰图片|装饰性图片|分隔线|分割线|分隔符|装饰线条"
+    r"|图标|背景|封面|空白|占位图)[\s_\-#]*\d*"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def is_meaningful_alt_text(text: str) -> bool:
+    """Return True when *text* looks like human-authored descriptive alt text.
+
+    Empty strings, punctuation/numbers only, pure filenames/URLs, generic
+    auto-generated placeholders (``Picture 1``, ``IMG_001``), and decorative
+    labels are excluded so import scope reports stay noise-free.
+    """
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not cleaned or not any(ch.isalpha() for ch in cleaned):
+        return False
+    if _ALT_FILENAME_RE.match(cleaned):
+        return False
+    if _ALT_GENERIC_OR_DECORATIVE_RE.match(cleaned):
+        return False
+    return True
+
+
+def _is_decorative_html_element(element) -> bool:
+    role = str(element.get("role") or "").strip().lower()
+    if role in {"presentation", "none"}:
+        return True
+    aria_hidden = str(element.get("aria-hidden") or "").strip().lower()
+    return aria_hidden == "true"
+
+
+def _element_is_hidden(element, hidden) -> bool:
+    if hidden is None:
+        return False
+    if hidden(element):
+        return True
+    return any(hidden(anc) for anc in element.iterancestors())
+
+
 def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      anchors: dict | None = None,
                      images: list | None = None,
@@ -173,7 +226,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      footnote_paragraphs: set | None = None,
                      inline_styles: list[list[dict]] | None = None,
                      pre_quotes: set[int] | None = None,
-                     translate_pre_quotes: bool = True):
+                     translate_pre_quotes: bool = True,
+                     unread_texts: dict[str, list[str]] | None = None):
     """返回 ``(段落, 未纳入内容)``；传入 ``headings`` 列表时，把每个标题块
     ``{"index": 标题段落在结果里的下标, "level": 1–6}`` 追加进去（结构解析用）。
     传入 ``anchors`` 字典时，把元素 id/name 映射到其段落在结果里的下标。
@@ -213,6 +267,21 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             drop = True
         if not drop:
             continue
+        if unread_texts is not None and tag in {"img", "svg"}:
+            if not _is_decorative_html_element(element) and not _element_is_hidden(element, hidden):
+                if tag == "img":
+                    alt = re.sub(r"\s+", " ", str(element.get("alt") or "")).strip()
+                    if is_meaningful_alt_text(alt):
+                        unread_texts.setdefault("image_alt", []).append(alt)
+                elif tag == "svg":
+                    svg_parts = [
+                        re.sub(r"\s+", " ", "".join(node.itertext())).strip()
+                        for node in element.iter()
+                        if _tag_name(node) == "text"
+                    ]
+                    joined = " / ".join(part for part in svg_parts if part)
+                    if joined and any(ch.isalpha() for ch in joined):
+                        unread_texts.setdefault("svg_text", []).append(joined)
         if tag not in {"head", "script", "style"}:
             kind = "code" if tag == "pre" else "image" if tag in {"img", "svg"} else "media"
             omitted[kind] = omitted.get(kind, 0) + 1
@@ -630,6 +699,7 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
     """
     lower = filename.lower()
     omitted = {}
+    unread_samples: dict[str, list[str]] = {}
     facts = {}
     chapter_groups: list[list[str]] = []
     if lower.endswith(".epub"):
@@ -665,7 +735,8 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
                     content, links=chapter_links, verbatim=chapter_verbatim,
                     hidden=hidden, inline_styles=chapter_inline_styles,
                     pre_quotes=chapter_pre_quotes,
-                    translate_pre_quotes=translate_pre_quotes)
+                    translate_pre_quotes=translate_pre_quotes,
+                    unread_texts=unread_samples)
                 offset = len(paragraphs)
                 paragraphs.extend(chapter)
                 for local_idx, spans in enumerate(chapter_inline_styles):
@@ -717,6 +788,24 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
     unsupported = [{"kind": kind, "label": labels[kind], "count": count,
                     "detail": "未纳入文本翻译；保留在源文件中。", "sample": ""}
                    for kind, count in omitted.items()]
+    if unread_samples.get("image_alt"):
+        alts = unread_samples["image_alt"]
+        unsupported.append({
+            "kind": "image_alt",
+            "label": "图片替代文字",
+            "count": len(alts),
+            "detail": f"{len(alts)} 处图片替代文字未纳入文本翻译；保留在源文件中。",
+            "sample": alts[0][:160],
+        })
+    if unread_samples.get("svg_text"):
+        svgs = unread_samples["svg_text"]
+        unsupported.append({
+            "kind": "svg_text",
+            "label": "矢量图文字",
+            "count": len(svgs),
+            "detail": f"{len(svgs)} 处矢量图文字未纳入文本翻译；保留在源文件中。",
+            "sample": svgs[0][:160],
+        })
     if per_chapter:
         if not chapter_groups and paragraphs:
             chapter_groups = [list(paragraphs)]

@@ -65,6 +65,28 @@ def _docx_unread_texts(body):
     return found
 
 
+def _docx_image_alt_texts(body):
+    """Meaningful alt text on embedded Word drawings/VML images skipped by import."""
+    from folith.text_import import is_meaningful_alt_text
+
+    wp_ns = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
+    adec_ns = "{http://schemas.microsoft.com/office/drawing/2017/decorative}"
+    v_ns = "{urn:schemas-microsoft-com:vml}"
+    found = []
+    for doc_pr in body.iter(f"{wp_ns}docPr"):
+        deco = doc_pr.find(f".//{adec_ns}decorative")
+        if deco is not None and str(deco.get("val") or "").strip().lower() in {"1", "true"}:
+            continue
+        text = re.sub(r"\s+", " ", str(doc_pr.get("descr") or doc_pr.get("title") or "")).strip()
+        if is_meaningful_alt_text(text):
+            found.append(text)
+    for node in body.iter(f"{v_ns}shape", f"{v_ns}imagedata"):
+        text = re.sub(r"\s+", " ", str(node.get("alt") or "")).strip()
+        if is_meaningful_alt_text(text):
+            found.append(text)
+    return found
+
+
 def _docx_unsupported_parts(document):
     """Inspect a DOCX for content a paragraph-only extractor cannot translate.
 
@@ -131,6 +153,11 @@ def _docx_unsupported_parts(document):
         images = body.findall(f".//{_c._A_NS}blip")
         add("image", "图片", len(images),
             f"{len(images)} 张内嵌图片按原样保留在源文件里，但图片内的文字不参与翻译")
+
+        image_alts = _docx_image_alt_texts(body)
+        add("image_alt", "图片替代文字", len(image_alts),
+            f"{len(image_alts)} 处图片替代文字未纳入文本翻译；保留在源文件中。",
+            image_alts[0] if image_alts else "")
 
         equations = body.findall(f".//{_c._M_NS}oMath")
         add("equation", "公式", len(equations),
