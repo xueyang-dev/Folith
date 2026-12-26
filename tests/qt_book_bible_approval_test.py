@@ -568,3 +568,38 @@ def test_large_conflict_report_scrolls_without_moving_actions(qt_app):
         assert panel.close_button.visibleRegion().boundingRect() == panel.close_button.rect()
     finally:
         panel.close()
+
+
+def test_small_window_grows_for_the_result_and_keeps_a_dragged_height(qt_app):
+    from folith.qt.book_bible_approval_panel import BookBibleApprovalPanel
+
+    panel = BookBibleApprovalPanel()
+    proposal = dict(source="Name", target="周恒")
+    conflict = dict(entry_type="glossary", source="Name", existing_target="周衡",
+                    proposed_target="周恒")
+    panel.set_view("book", dict(visible=True, count=1, proposals=[proposal]))
+    panel.show()
+    try:
+        qt_app.processEvents()
+        small = panel.height()
+        assert small < 400
+        panel._show_approved(dict(ok=True, changed=True, conflicts=[conflict]))
+        qt_app.processEvents()
+        assert small < panel.height() <= 620
+        assert panel.scroll.verticalScrollBar().maximum() == 0
+
+        panel.hide()
+        panel.set_view("other", dict(visible=True, count=1, proposals=[proposal]))
+        panel.show()
+        qt_app.processEvents()
+        assert panel.height() == small
+
+        panel.resize(panel.width(), 500)
+        panel.hide()
+        panel.show()
+        qt_app.processEvents()
+        panel._show_approved(dict(ok=True, changed=True, conflicts=[conflict]))
+        qt_app.processEvents()
+        assert panel.height() == 500
+    finally:
+        panel.close()

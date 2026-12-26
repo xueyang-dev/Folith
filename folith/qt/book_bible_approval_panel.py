@@ -605,6 +605,7 @@ class BookBibleApprovalPanel(QDialog):
         self._projection = _empty_projection()
         self._busy = False
         self._decided = False
+        self._fitted_height = 0
         self._evidence_buttons: list[QPushButton] = []
         self._cards: list[QFrame] = []
 
@@ -761,11 +762,21 @@ class BookBibleApprovalPanel(QDialog):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
+        if not event.spontaneous():
+            self._fit_height()
+
+    def _fit_height(self, *, grow_only: bool = False) -> None:
+        """Follow the content up to 620 px; keep a height the user dragged."""
+        if self._fitted_height and self.height() != self._fitted_height:
+            return
         # Measure after Qt has laid out the header and footer at this width.
         body_height = self.cards_host.heightForWidth(self.scroll.width())
-        if body_height > 0:
-            chrome = self.height() - self.scroll.height()
-            self.resize(self.width(), min(620, chrome + body_height))
+        if not self.isVisible() or body_height <= 0:
+            return
+        height = min(620, self.height() - self.scroll.height() + body_height)
+        if not grow_only or height > self.height():
+            self.resize(self.width(), height)
+        self._fitted_height = self.height()
 
     def _build_card(self, proposal: Mapping[str, Any]) -> QFrame:
         card = QFrame(self.cards_host)
@@ -948,6 +959,7 @@ class BookBibleApprovalPanel(QDialog):
     def _show_error(self, message: str) -> None:
         self._show_result(message)
         self.conflicts_label.hide()
+        self._fit_height(grow_only=True)
 
     def _show_approved(self, result: Any) -> None:
         result = result if isinstance(result, Mapping) else {}
@@ -992,6 +1004,7 @@ class BookBibleApprovalPanel(QDialog):
             self.conflicts_label.show()
         else:
             self.conflicts_label.hide()
+        self._fit_height(grow_only=True)
 
     def _show_rejected(self, result: Any) -> None:
         result = result if isinstance(result, Mapping) else {}
@@ -1009,6 +1022,7 @@ class BookBibleApprovalPanel(QDialog):
         self._show_result(text)
         self.conflicts_label.hide()
         self.conflicts_label.setText("")
+        self._fit_height(grow_only=True)
 
 
 class ApprovalUIController(QObject):
