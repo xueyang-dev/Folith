@@ -11,6 +11,7 @@ Pure logic, no Qt.
 """
 from __future__ import annotations
 
+import gc
 import random
 import time
 
@@ -209,20 +210,27 @@ def test_incremental_update_is_cheaper_than_a_full_recount(capsys):
              for i in range(10000)]
     rows = workbench_rows.rows_from_state(_state(pairs))
 
-    started = time.perf_counter()
-    word_count.document_count(rows)
-    full_ms = (time.perf_counter() - started) * 1000
+    # A full garbage collection landing inside one of the two timed sections
+    # costs more than the section itself on a slow runner; keep it out of both.
+    gc.collect()
+    gc.disable()
+    try:
+        started = time.perf_counter()
+        word_count.document_count(rows)
+        full_ms = (time.perf_counter() - started) * 1000
 
-    index = word_count.DocumentCountIndex(rows)
-    started = time.perf_counter()
-    for position in range(0, len(rows), 10):
-        old = rows[position]
-        new = workbench_rows.WorkbenchRow(
-            **{**old.__dict__, "target": old.target or f"新译{position}",
-               "reviewed": True})
-        rows[position] = new
-        index.update(position, new)
-    incremental_ms = (time.perf_counter() - started) * 1000
+        index = word_count.DocumentCountIndex(rows)
+        started = time.perf_counter()
+        for position in range(0, len(rows), 10):
+            old = rows[position]
+            new = workbench_rows.WorkbenchRow(
+                **{**old.__dict__, "target": old.target or f"新译{position}",
+                   "reviewed": True})
+            rows[position] = new
+            index.update(position, new)
+        incremental_ms = (time.perf_counter() - started) * 1000
+    finally:
+        gc.enable()
     assert index.as_document_count() == word_count.document_count(rows)
     # One incremental batch update (the hot path) is 4 rows, not 1000.
     print(f"\nword_count: full recount={full_ms:.1f} ms, "
