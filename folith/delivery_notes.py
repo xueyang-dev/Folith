@@ -22,6 +22,7 @@ ORIGINAL_FORMAT_DOCX_REJECTED = "original_format_docx.rejected"
 EPUB_INFERRED_LINKS = "epub_export.inferred_links"
 MARKDOWN_EXPORT_FALLBACK = "markdown_export.fallback"
 MARKDOWN_LEGACY_FOOTNOTES_UNTRANSLATED = "markdown_export.legacy_footnotes_untranslated"
+MARKDOWN_LEGACY_FOOTNOTE_REFS_UNRESTORED = "markdown_export.legacy_footnote_refs_unrestored"
 ORIGINAL_FORMAT_DOCX_INFERRED = "original_format_docx.inferred"
 ORIGINAL_FORMAT_DOCX_FAILED = "original_format_docx.failed"
 ORIGINAL_TABULAR_UNTRANSLATED = "original_tabular.untranslated"
@@ -36,6 +37,7 @@ __all__ = [
     "EPUB_INFERRED_LINKS",
     "MARKDOWN_EXPORT_FALLBACK",
     "MARKDOWN_LEGACY_FOOTNOTES_UNTRANSLATED",
+    "MARKDOWN_LEGACY_FOOTNOTE_REFS_UNRESTORED",
     "ORIGINAL_FORMAT_DOCX_FAILED",
     "ORIGINAL_FORMAT_DOCX_INFERRED",
     "ORIGINAL_FORMAT_DOCX_PRESERVED",

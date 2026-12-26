@@ -61,6 +61,7 @@
   "Markdown（原格式）": "Markdown (format d'origine)",
   "Markdown：{v0}，请核对。": "Markdown : {v0} ; veuillez vérifier.",
   "Markdown：旧任务有 {v0} 条脚注当时未导入，导出时已保留原文、未翻译。": "Markdown : {v0} note(s) de bas de page n’avaient pas été importées dans cette ancienne tâche et ont été conservées non traduites dans l’export.",
+  "Markdown：旧任务有 {v0} 处段落的脚注标记与译文数量对不上，未自动还原，请核对。": "Markdown : {v0} paragraphe(s) de cette ancienne tâche présentaient un écart de nombre de renvois de note et n’ont pas été restaurés automatiquement ; veuillez vérifier.",
   "OCR 与外部工具状态": "État de l'OCR et des outils externes",
   "OCR 与外部工具状态…": "État de l'OCR et des outils externes…",
   "OCR 与外部工具状态：{v0}": "État de l'OCR et des outils externes : {v0}",

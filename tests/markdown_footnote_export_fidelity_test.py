@@ -298,3 +298,146 @@ def test_markdown_export_legacy_job_keeps_real_reference_links_alongside_omitted
     assert "[^1]" in out_text
     assert "[^1]: 这是中文脚注。" in out_text
     assert report["legacy_untranslated_footnote_count"] == 1
+
+
+def _make_legacy_state(filename: str, src: bytes, targets: list[str]) -> dict:
+    legacy_raw = extract_text_source(filename, src, keep_footnotes=False)[0]
+    assert len(legacy_raw) == len(targets), (legacy_raw, targets)
+    state = core.new_job_state(filename)
+    state["source_paras"] = list(legacy_raw)
+    state["paras"] = list(legacy_raw)
+    state["segmentation"] = {
+        "mode": "paragraph",
+        "paragraph_ranges": [
+            {"paragraph_index": i, "start": i, "end": i + 1, "separators": []}
+            for i in range(len(legacy_raw))
+        ],
+    }
+    state["p1_done"] = True
+    state["p2_done"] = True
+    state["pairs"] = [
+        {"source": s, "target": t, "reviewed": True}
+        for s, t in zip(legacy_raw, targets)
+    ]
+    return state
+
+
+def test_legacy_footnote_restore_preserves_homographic_body_text():
+    """Homographic body text like ``m^1`` must not be rewritten into ``m[^1]``."""
+    src = "面积 m^1，见[^1]。\n\n[^1]: 这是中文脚注。\n".encode("utf-8")
+    state = _make_legacy_state("area.md", src, ["area m^1 see^1."])
+
+    exported, report = build_translation_markdown(state, src)
+    out_text = exported.decode("utf-8")
+    assert "area m^1 see[^1]." in out_text
+    assert "m[^1]" not in out_text
+    assert "[^1]: 这是中文脚注。" in out_text
+    assert report["legacy_unrestored_footnote_count"] == 0
+
+
+@pytest.mark.parametrize("target_text", [
+    "area m^1.",
+    "area m^1 x^1 see^1.",
+])
+def test_legacy_footnote_restore_aborts_whole_paragraph_on_count_mismatch(target_text):
+    """When target ^label count differs from legacy source, keep paragraph verbatim
+    (no guessing at end), record in report, and emit a localized delivery note.
+    """
+    src = "面积 m^1，见[^1]。\n\n[^1]: 这是中文脚注。\n".encode("utf-8")
+    state = _make_legacy_state("mismatch.md", src, [target_text])
+
+    exported, report = build_translation_markdown(state, src)
+    out_text = exported.decode("utf-8")
+    assert out_text.startswith(target_text + "\n")
+    assert "[^1]." not in out_text
+    assert "m[^1]" not in out_text
+    assert "[^1]: 这是中文脚注。" in out_text
+    assert report["legacy_unrestored_footnote_count"] == 1
+    assert "legacy_footnote_ref_unrestored" in report["structure_notes"]
+
+    bundle: dict = {}
+    skipped: dict = {}
+    renderer_notes: list = []
+    append_delivery_assets(
+        bundle, skipped, {"deliver_markdown": True}, state, src, renderer_notes
+    )
+    unrestored_notes = [
+        n for n in renderer_notes
+        if isinstance(n, dict)
+        and n.get("code") == delivery_notes.MARKDOWN_LEGACY_FOOTNOTE_REFS_UNRESTORED
+    ]
+    assert unrestored_notes == [
+        delivery_notes.note(delivery_notes.MARKDOWN_LEGACY_FOOTNOTE_REFS_UNRESTORED, count=1)
+    ]
+
+    prev = i18n.language()
+    try:
+        i18n.set_language("zh-CN")
+        zh = qt_delivery_notes.render_notes(unrestored_notes)
+        assert len(zh) == 1 and "1" in zh[0] and "脚注" in zh[0]
+        cjk_re = re.compile(r"[\u4e00-\u9fff]")
+        for loc in ("en", "es", "ru", "ar", "fr", "de"):
+            i18n.set_language(loc)
+            rendered = qt_delivery_notes.render_notes(unrestored_notes)
+            assert len(rendered) == 1
+            assert not cjk_re.search(rendered[0]), f"CJK leaked in {loc}: {rendered[0]!r}"
+            assert "1" in rendered[0]
+    finally:
+        i18n.set_language(prev)
+
+
+def test_legacy_footnote_restore_multiple_labels_repeated_labels_and_table_cells():
+    """Multiple labels (^1, ^12, ^注), repeated labels in one paragraph, and
+    table cells (both matching and mismatching) must all restore accurately.
+    """
+    src = (
+        "值 x^1 与 y^12，见[^1]、[^12]、[^注]，再见[^1]。\n\n"
+        "| 指标 | 说明 |\n"
+        "| --- | --- |\n"
+        "| 面积 | 面积 m^1，见[^1] |\n"
+        "| 体积 | 体积 v^12，见[^12] |\n\n"
+        "[^1]: 第一条脚注。\n"
+        "[^12]: 第十二条脚注。\n"
+        "[^注]: 中文标签脚注。\n"
+    ).encode("utf-8")
+    state = _make_legacy_state(
+        "multi.md",
+        src,
+        [
+            "val x^1 and y^12, see ^1, ^12, ^注, again ^1.",
+            "Metric | Description |",
+            "Area | area m^1, see^1 |",
+            "Volume | volume v^12 |",  # mismatch: only 1 occurrence of ^12 instead of 2
+        ],
+    )
+
+    exported, report = build_translation_markdown(state, src)
+    out_text = exported.decode("utf-8")
+    assert "val x^1 and y^12, see [^1], [^12], [^注], again [^1]." in out_text
+    assert "| Area | area m^1, see[^1] |" in out_text
+    assert "| Volume | volume v^12 |" in out_text
+    assert "v[^12]" not in out_text
+    assert "[^1]: 第一条脚注。" in out_text
+    assert "[^12]: 第十二条脚注。" in out_text
+    assert "[^注]: 中文标签脚注。" in out_text
+    assert report["legacy_unrestored_footnote_count"] == 1
+    assert "legacy_footnote_ref_unrestored" in report["structure_notes"]
+
+
+def test_legacy_footnote_restore_partial_label_mismatch_aborts_entire_paragraph():
+    """If a paragraph has two labels and one mismatches, neither label is restored."""
+    src = (
+        "见[^1]以及 y^12 与[^12]。\n\n"
+        "[^1]: 第一条。\n"
+        "[^12]: 第十二条。\n"
+    ).encode("utf-8")
+    # ^1 count matches (1 == 1), but ^12 count mismatches (1 != 2)
+    state = _make_legacy_state("partial.md", src, ["see^1 and y^12."])
+
+    exported, report = build_translation_markdown(state, src)
+    out_text = exported.decode("utf-8")
+    assert out_text.startswith("see^1 and y^12.\n")
+    assert "[^1]" not in out_text.splitlines()[0]
+    assert "[^12]" not in out_text.splitlines()[0]
+    assert report["legacy_unrestored_footnote_count"] == 1
+    assert "legacy_footnote_ref_unrestored" in report["structure_notes"]

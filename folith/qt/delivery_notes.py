@@ -120,6 +120,14 @@ def _render_record(record: Dict[str, Any]) -> str:
             "Markdown：旧任务有 {v0} 条脚注当时未导入，导出时已保留原文、未翻译。",
             v0=count,
         )
+    if code == _notes.MARKDOWN_LEGACY_FOOTNOTE_REFS_UNRESTORED:
+        count = int(params.get("count") or 0)
+        if count <= 0:
+            return ""
+        return i18n.tr(
+            "Markdown：旧任务有 {v0} 处段落的脚注标记与译文数量对不上，未自动还原，请核对。",
+            v0=count,
+        )
     if code == _notes.ORIGINAL_FORMAT_DOCX_INFERRED:
         return i18n.tr(
             "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对"
