@@ -2411,6 +2411,12 @@ class ComboBox(QComboBox):
         super().__init__(parent)
         self.setObjectName("combo")
 
+    def showPopup(self) -> None:  # noqa: N802 - Qt 命名
+        from . import combo_popup
+
+        combo_popup.fit(self)
+        super().showPopup()
+
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().paintEvent(event)
         from PySide6.QtWidgets import QStyle, QStyleOptionComboBox

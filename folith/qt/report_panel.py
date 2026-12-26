@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
+    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
     QPushButton, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -101,7 +101,7 @@ class ReportPanel(QWidget):
         right.addWidget(self.repair_hint)
 
         # ---- 当前稿件 --------------------------------------------------------
-        self.heading_box = QComboBox()
+        self.heading_box = style_module.ComboBox()
         self.heading_box.currentIndexChanged.connect(self._jump_to_heading)
         self.draft = QTextBrowser()
         self.draft.setObjectName("reportDraft")

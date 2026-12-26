@@ -5,7 +5,7 @@ import html
 import weakref
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem,
     QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -31,12 +31,12 @@ class ConceptDecisionDialog(QDialog):
         self._dirty = False
         self._snapshot = None
         self._cards = []
-        self.card_box = QComboBox()
+        self.card_box = style.ComboBox()
         self.card_box.setAccessibleName(i18n.tr('概念决策'))
         self.evidence = QTextBrowser()
         self.evidence.setMaximumHeight(130)
         self.evidence.setMinimumHeight(90)
-        self.preferred = QComboBox()
+        self.preferred = style.ComboBox()
         self.preferred.setEditable(True)
         self.preferred.lineEdit().setMaxLength(300)
         self.keep = style.CheckBox(i18n.tr('保留语境变体'))
@@ -54,7 +54,7 @@ class ConceptDecisionDialog(QDialog):
         self.preview = QPushButton(i18n.tr('查看逐段预览'))
         self.apply = QPushButton(i18n.tr('应用所选修改（{v0}）', v0=0))
         style.set_button(self.apply, 'primary')
-        self.split_a, self.split_b = QComboBox(), QComboBox()
+        self.split_a, self.split_b = style.ComboBox(), style.ComboBox()
         self.split_button = QPushButton(i18n.tr('拆为不同概念'))
         self.hint = QLabel(i18n.tr('保存决策不会修改译文；请先保存，再预览并勾选要应用的修改。'))
         self.hint.setWordWrap(True)
@@ -206,7 +206,7 @@ class ConceptDecisionDialog(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, scope)
             self.exceptions.setItem(row, 0, item)
         else:
-            box = QComboBox()
+            box = style.ComboBox()
             for index in self.card().get('affected_segments') or []:
                 box.addItem(i18n.tr('第 {v0} 段', v0=index + 1), f'segment:{index}')
             if scope:

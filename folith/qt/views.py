@@ -23,7 +23,7 @@ from PySide6.QtCore import (QEvent, QItemSelection, QItemSelectionModel,
                             QSize, QTimer, Qt, Signal)
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
+    QAbstractItemView, QApplication, QDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QListWidgetItem, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableView, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolButton, QVBoxLayout, QWidget,
@@ -2943,7 +2943,7 @@ class WorkbenchView(QWidget):
         header.addWidget(QLabel(i18n.tr('当前审校队列中的术语问题：{v0}', v0=len(items))))
         header.addStretch(1)
         header.addWidget(QLabel(i18n.tr('问题类型')))
-        kind_filter = QComboBox()
+        kind_filter = style_module.ComboBox()
         counts = {code: sum(terminology_conflict_kind(item) == code for item in items)
                   for code, _ in TERMINOLOGY_CONFLICT_KINDS}
         counts['all'] = len(items)
