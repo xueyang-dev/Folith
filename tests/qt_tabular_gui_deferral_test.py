@@ -335,3 +335,154 @@ def test_mixed_import_notice_localized_in_all_7_languages():
             assert rendered[lang] != rendered["zh-CN"], lang
     finally:
         i18n.set_language(prev)
+
+
+_MINIMAL_XLF = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">\n'
+    '  <file original="sample.txt" source-language="en" target-language="zh-CN" datatype="plaintext">\n'
+    '    <body>\n'
+    '      <trans-unit id="1"><source>Hello bilingual world.</source></trans-unit>\n'
+    '    </body>\n'
+    '  </file>\n'
+    '</xliff>\n'
+)
+
+
+def test_mixed_tabular_plus_bilingual_shows_refusal_and_does_not_leak_to_next_txt(qapp, tmp_path, monkeypatch):
+    win, _data = _build_window(qapp, tmp_path, monkeypatch)
+    try:
+        csv_file = tmp_path / "x.csv"
+        csv_file.write_text("id,source,target\n1,Hello,\n", encoding="utf-8")
+        xlf_file = tmp_path / "y.xlf"
+        xlf_file.write_text(_MINIMAL_XLF, encoding="utf-8")
+        txt_file = tmp_path / "z.txt"
+        txt_file.write_text("Clean follow-up document.\n", encoding="utf-8")
+
+        win.import_paths([str(csv_file), str(xlf_file)], open_result=False)
+        msg1 = _wait_for_notice_containing(qapp, win, "已导入 1 个双语文件")
+        assert "已导入 1 个双语文件" in msg1, msg1
+        assert "x.csv" in msg1, msg1
+        assert job_config.GUI_DEFERRED_TABULAR_MESSAGE in msg1, msg1
+
+        win.import_paths([str(txt_file)], open_result=False)
+        msg2 = _wait_for_notice_containing(qapp, win, "z.txt")
+        assert "已创建 1 个新任务" in msg2 and "z.txt" in msg2, msg2
+        assert "x.csv" not in msg2, msg2
+        assert job_config.GUI_DEFERRED_TABULAR_MESSAGE not in msg2, msg2
+    finally:
+        _close_window(qapp, win)
+
+
+def test_mixed_tabular_plus_failing_doc_shows_refusal_and_does_not_leak_to_next_txt(qapp, tmp_path, monkeypatch):
+    win, _data = _build_window(qapp, tmp_path, monkeypatch)
+    try:
+        csv_file = tmp_path / "x.csv"
+        csv_file.write_text("id,source,target\n1,Hello,\n", encoding="utf-8")
+        bad_doc = tmp_path / "empty_fail.txt"
+        bad_doc.write_text("", encoding="utf-8")  # 0-byte file fails read_source_file
+        txt_file = tmp_path / "z.txt"
+        txt_file.write_text("Clean follow-up document.\n", encoding="utf-8")
+
+        win.import_paths([str(csv_file), str(bad_doc)], open_result=False)
+        msg1 = _wait_for_notice_containing(qapp, win, "empty_fail.txt")
+        assert "empty_fail.txt" in msg1, msg1
+        assert "x.csv" in msg1, msg1
+        assert job_config.GUI_DEFERRED_TABULAR_MESSAGE in msg1, msg1
+
+        win.import_paths([str(txt_file)], open_result=False)
+        msg2 = _wait_for_notice_containing(qapp, win, "z.txt")
+        assert "已创建 1 个新任务" in msg2 and "z.txt" in msg2, msg2
+        assert "x.csv" not in msg2, msg2
+        assert job_config.GUI_DEFERRED_TABULAR_MESSAGE not in msg2, msg2
+    finally:
+        _close_window(qapp, win)
+
+
+def test_mixed_tabular_plus_doc_cancelled_shows_refusal_and_does_not_leak_to_next_txt(qapp, tmp_path, monkeypatch):
+    win, _data = _build_window(qapp, tmp_path, monkeypatch)
+    try:
+        csv_file = tmp_path / "cancel_me.csv"
+        csv_file.write_text("id,source,target\n1,Hello,\n", encoding="utf-8")
+        doc_file = tmp_path / "cancelled_doc.txt"
+        doc_file.write_text("Will be cancelled.\n", encoding="utf-8")
+        txt_file = tmp_path / "z.txt"
+        txt_file.write_text("Clean follow-up document.\n", encoding="utf-8")
+
+        real_import = adapter.import_documents
+
+        def _cancelled_once(paths, *args, **kwargs):
+            if any("cancelled_doc.txt" in str(p) for p in paths):
+                return []
+            return real_import(paths, *args, **kwargs)
+
+        monkeypatch.setattr(adapter, "import_documents", _cancelled_once)
+        win.import_paths([str(csv_file), str(doc_file)], open_result=False)
+        msg1 = _wait_for_notice_containing(qapp, win, job_config.GUI_DEFERRED_TABULAR_MESSAGE)
+        assert "cancel_me.csv" in msg1, msg1
+        assert job_config.GUI_DEFERRED_TABULAR_MESSAGE in msg1, msg1
+
+        win.import_paths([str(txt_file)], open_result=False)
+        msg2 = _wait_for_notice_containing(qapp, win, "z.txt")
+        assert "已创建 1 个新任务" in msg2 and "z.txt" in msg2, msg2
+        assert "cancel_me.csv" not in msg2, msg2
+        assert job_config.GUI_DEFERRED_TABULAR_MESSAGE not in msg2, msg2
+    finally:
+        _close_window(qapp, win)
+
+
+def test_back_to_back_mixed_and_plain_imports_do_not_cross_contaminate(qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    win, _data = _build_window(qapp, tmp_path, monkeypatch)
+    try:
+        csv_a = tmp_path / "first.csv"
+        csv_a.write_text("id,source,target\n1,Hello,\n", encoding="utf-8")
+        doc1 = tmp_path / "doc1.txt"
+        doc1.write_text("First document.\n", encoding="utf-8")
+        doc2 = tmp_path / "doc2.txt"
+        doc2.write_text("Second document.\n", encoding="utf-8")
+
+        submitted: list[dict] = []
+
+        def _hold_submit(fn, *args, on_done=None, on_error=None, label="", **kwargs):
+            submitted.append({
+                "fn": fn,
+                "args": args,
+                "on_done": on_done,
+                "on_error": on_error,
+                "label": label,
+            })
+
+        notices: list[str] = []
+        monkeypatch.setattr(win.runner, "submit", _hold_submit)
+        monkeypatch.setattr(win, "_notice", lambda msg, **kw: notices.append(str(msg)))
+
+        # Start two batches back-to-back before either completes
+        win.import_paths([str(csv_a), str(doc1)], open_result=False)
+        win.import_paths([str(doc2)], open_result=False)
+        assert [c["label"] for c in submitted] == ["import", "import"]
+        assert not getattr(win, "_pending_deferred_tabular_names", None)
+
+        # Finish Batch 2 (plain doc2.txt) FIRST -> must NOT mention first.csv
+        submitted[1]["on_done"]([
+            SimpleNamespace(filename="doc2.txt", job_id="job-2", ok=True, created=True, error="")
+        ])
+        assert submitted[-1]["label"] == "home-list"
+        submitted[-1]["on_done"](([], []))
+        assert notices, "expected notice for doc2.txt"
+        assert "doc2.txt" in notices[-1], notices[-1]
+        assert "first.csv" not in notices[-1], notices[-1]
+        assert job_config.GUI_DEFERRED_TABULAR_MESSAGE not in notices[-1], notices[-1]
+
+        # Finish Batch 1 (first.csv + doc1.txt) SECOND -> MUST mention doc1.txt and first.csv
+        submitted[0]["on_done"]([
+            SimpleNamespace(filename="doc1.txt", job_id="job-1", ok=True, created=True, error="")
+        ])
+        assert submitted[-1]["label"] == "home-list"
+        submitted[-1]["on_done"](([], []))
+        assert "doc1.txt" in notices[-1], notices[-1]
+        assert "first.csv" in notices[-1], notices[-1]
+        assert job_config.GUI_DEFERRED_TABULAR_MESSAGE in notices[-1], notices[-1]
+    finally:
+        _close_window(qapp, win)

@@ -2284,6 +2284,7 @@
   "未安装": "No instalado",
   "未完成": "Incompleto",
   "未审校": "Sin revisar",
+  "未导入 {v0}：{v1}": "No importado {v0}: {v1}",
   "未导入任何条目": "No se importó nada",
   "未应用": "No aplicado",
   "未应用的排除计划：{v0}": "Plan de exclusión no aplicado: {v0}",

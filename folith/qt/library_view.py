@@ -565,21 +565,19 @@ class HomeView(QWidget):
 
         paths = self._dropped_paths(event)
         good = [path for path in paths if self._importable(path)]
-        self._drop_skipped = [Path(path).name for path in paths if not self._importable(path)]
-        deferred_names = [
-            Path(path).name for path in paths
+        deferred_paths = [
+            path for path in paths
             if Path(path).suffix.lower() in GUI_DEFERRED_TABULAR_SUFFIXES
         ]
+        self._drop_skipped = [Path(path).name for path in paths if not self._importable(path)]
         event.acceptProposedAction()
         if not good:
-            self._dropped_deferred_tabular = []
-            if deferred_names:
+            if deferred_paths:
                 self.dropRejected.emit(import_completion.deferred_tabular_notice())
             self.drop_tile.show_result([], [], self._drop_skipped)
             return
-        self._dropped_deferred_tabular = deferred_names
         self.drop_tile.set_busy(len(good))
-        self.filesDropped.emit(good)
+        self.filesDropped.emit(good + deferred_paths)
 
     def show_drop_result(self, imported: list[str], failed: list[str]) -> None:
         self.drop_tile.show_result(imported, failed, self._drop_skipped)

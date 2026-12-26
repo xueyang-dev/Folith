@@ -2283,6 +2283,7 @@
   "未安装": "Not installed",
   "未完成": "Incomplete",
   "未审校": "Not reviewed",
+  "未导入 {v0}：{v1}": "Not imported {v0}: {v1}",
   "未导入任何条目": "Nothing imported",
   "未应用": "Not applied",
   "未应用的排除计划：{v0}": "Unapplied exclusion plan: {v0}",
