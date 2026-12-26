@@ -1489,9 +1489,11 @@ def _caption_continues(
             or CAPTION_CUE_RE.match(text) or BIBLIOGRAPHY_CUE_RE.match(text)):
         return False
     size = float(current.get("font_size") or 0)
+    # Left-aligned captions share an edge, centred ones share a midpoint.
+    shift = min(abs(current["first_line_x0"] - previous["first_line_x0"]),
+                abs(current["center_x"] - previous["center_x"]))
     if (previous["page_numbers"][-1] != current["page_numbers"][0]
-            or abs(current["first_line_x0"] - previous["first_line_x0"])
-            > max(COLUMN_JUMP_MIN, size * COLUMN_JUMP_EM)
+            or shift > max(COLUMN_JUMP_MIN, size * COLUMN_JUMP_EM)
             or not 0 <= top - previous["last_y1"] + size <= size * CAPTION_LINE_REACH_EM):
         return False
     previous_size = float(previous.get("font_size") or 0)
@@ -1586,6 +1588,8 @@ def reconstruct_paragraph_records(
                 "page_height": group["page_height"],
                 "reading_order": current_order,
                 "column_x0": column_x0,
+                "center_x": (float(block.get("x0") or 0)
+                             + float(block.get("x1") or 0)) / 2,
                 "font_size": float(block.get("font_size") or 0),
                 "body_font_size": float(block.get("body_font_size") or 0),
                 "marks": [dict(item) for item in (group.get("marks") or [])],

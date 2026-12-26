@@ -617,3 +617,29 @@ def test_caption_does_not_absorb_small_type_on_the_next_page():
         + _body_lines(200, 15),
     ])
     assert "Figure 1 Map of the harbour" in _texts(blocks)
+
+
+def _centred(y, text, size, centre=200):
+    return (y, text, size, centre - fitz.get_text_length(text, fontsize=size) / 2)
+
+
+def test_split_centred_caption_stays_one_unit():
+    first = "Figure 3 The harbour seen from the northern breakwater in the early"
+    second = "morning before the storm"
+    texts = _texts(_classified([
+        _body_lines(60, 8)
+        + [_centred(230, first, 9), _centred(251, second, 9)]
+        + _body_lines(300, 8),
+    ]))
+    assert f"{first} {second}" in texts
+
+
+def test_caption_in_one_column_does_not_take_a_line_from_the_other():
+    caption = "Figure 4 Map of the harbour"
+    other = "A side remark in small type"
+    texts = _texts(_classified([
+        _body_lines(60, 8)
+        + [(230, caption, 8), (244, other, 8, 260)]
+        + _body_lines(300, 8),
+    ]))
+    assert caption in texts and other in texts
