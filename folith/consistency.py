@@ -1,6 +1,7 @@
 """Review current entity spellings and preview narrowly scoped human repairs."""
 import re
 from collections.abc import Mapping
+from functools import lru_cache
 
 from . import entity_exceptions
 from . import terminology
@@ -26,17 +27,26 @@ def _record_source_keys(record):
     return {spelling(form).casefold() for form in forms if spelling(form)}
 
 
-def _sibling_usage(record, records):
+def _usages_by_source_key(records):
+    """``{source key: usages}`` over the records a sibling check may look at."""
+    index = {}
+    for record in records or ():
+        if record.get("status") == "rejected":
+            continue
+        usage = _record_usage(record)
+        for key in _record_source_keys(record):
+            index.setdefault(key, set()).add(usage)
+    return index
+
+
+def _sibling_usage(record, usages_by_key):
     """Title-vs-plain usage only when the same source form has both senses (#866)."""
     keys = _record_source_keys(record)
     if not keys:
         return None
     usages = {_record_usage(record)}
-    for other in records or ():
-        if other is record or other.get("status") == "rejected":
-            continue
-        if _record_source_keys(other) & keys:
-            usages.add(_record_usage(other))
+    for key in keys:
+        usages |= usages_by_key.get(key, set())
     if len(usages) < 2:
         return None
     return _record_usage(record)
@@ -299,8 +309,12 @@ def _safe_replace_with_spans(text, variants_to_replace, replacement, protected_f
     return result, spans
 
 
+@lru_cache(maxsize=16384)
 def _prefilter_fold(value):
-    """Fold terms and text alike; re.IGNORECASE matches İ and ı against "i"."""
+    """Fold terms and text alike; re.IGNORECASE matches İ and ı against "i".
+
+    Cached: every registry record scans the same segments of the book.
+    """
     return value.replace("İ", "i").replace("ı", "i").casefold()
 
 
@@ -567,6 +581,7 @@ def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None,
             text = spelling(value)
             if text and text not in known_forms:
                 known_forms.append(text)
+    usages_by_key = _usages_by_source_key(records) if usage is None else {}
     output = []
     for record in records:
         if record.get('status') == 'rejected':
@@ -578,7 +593,7 @@ def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None,
                     record, pairs, decision, resolver=resolver,
                     document_profile=profile))
             continue  # 文字游戏/多义/各自符合语境：概念级“保持原样”
-        record_usage = usage if usage is not None else _sibling_usage(record, records)
+        record_usage = usage if usage is not None else _sibling_usage(record, usages_by_key)
         rows = current_occurrences(record, pairs, known_forms=known_forms,
                                    usage=record_usage)
         variants = _distinct_variants(
