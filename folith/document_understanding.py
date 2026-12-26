@@ -545,16 +545,20 @@ _UNTRANSLATED_TYPES = frozenset({'header', 'footer', 'page_number', 'figure'})
 #: 新脚注起始标记（第二道防线）：数字/全角/阿拉伯/波斯数字、带圈/上标数字、各类括号、罗马数字、单字母标号、中英文注号与符号，避开小数与常见单词。
 _FOOTNOTE_DIGITS = r'[0-9０-９٠-٩۰-۹]'
 _FOOTNOTE_ROMAN = r'(?=[ivxIVX])(?:[xX]{0,3}(?:[iI][xX]|[iI][vV]|[vV]?[iI]{0,3}))'
+_FOOTNOTE_CHINESE_NUM = r'[一二三四五六七八九十百千万零〇两]+'
 _NEW_FOOTNOTE_MARKER_RE = re.compile(
     rf'^\s*(?:'
     rf'(?:note\s+{_FOOTNOTE_DIGITS}+(?:[:：.)．、]|\s|$))'
     rf'|(?:[注註]\s*(?:{_FOOTNOTE_DIGITS}+|[①-⑳])(?:[:：.)．、\s]|$))'
-    rf'|(?:[\[\(（［〔【]\s*(?:{_FOOTNOTE_DIGITS}+|{_FOOTNOTE_ROMAN}|[a-zA-Z])\s*[\]\)）］〕】]\s*)'
+    rf'|(?:[\[\(（［〔【]\s*(?:{_FOOTNOTE_DIGITS}+|{_FOOTNOTE_ROMAN}|{_FOOTNOTE_CHINESE_NUM}|[a-zA-Z])\s*[\]\)）］〕】]\s*)'
     rf'|(?:{_FOOTNOTE_DIGITS}+[.)．、）](?!{_FOOTNOTE_DIGITS})\s*)'
+    rf'|(?:{_FOOTNOTE_CHINESE_NUM}+、\s*)'
     rf'|(?:{_FOOTNOTE_DIGITS}{{1,3}}\s+)'
     rf'|(?:[\u00b9\u00b2\u00b3\u2070\u2074-\u2079]+(?=\s|\D|$)\s*)'
     rf'|(?:[①-⑳⑴-⒇⒈-⒛]\s*)'
     rf'|(?:(?:{_FOOTNOTE_ROMAN}|[a-zA-Z])(?:[)）]|[.．](?=\s|[^a-zA-Z]|$))\s*)'
+    rf'|(?:[（(]\s*{_FOOTNOTE_CHINESE_NUM}\s*[）)]\s*)'
+    rf'|(?:(?:ibid)\.?(?=\s|$|[,，;；:：、])|同上)'
     rf'|(?:[*†‡§¶]\s*)'
     rf')',
     re.IGNORECASE,
@@ -1092,8 +1096,10 @@ def understand_mixed_pdf(filename, data, visual_indices, provider, **kwargs):
                        if r['text'] and not ORNAMENT_RE.fullmatch(r['text']))
     # Pass the already-computed layouts to avoid a second full-document parse
     # inside native_pdf_document.
+    visual_set = set(visual_indices)
+    native_layouts = [b for b in layouts if b['page_number'] - 1 not in visual_set]
     document = native_pdf_document(filename, data, [r['text'] for r in records],
-                                   paragraph_records=records, layouts=layouts)
+                                   paragraph_records=records, layouts=native_layouts)
     _, visual = understand_visual_pdf(filename,data,provider,page_indices=visual_indices,**kwargs)
     document['blocks'].extend(visual['blocks'])
     document['assets'].extend(visual['assets'])

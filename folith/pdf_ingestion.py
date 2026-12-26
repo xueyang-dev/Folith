@@ -33,6 +33,10 @@ CAPTION_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 BIBLIOGRAPHY_CUE_RE = re.compile(r"^\s*(?:\[\d+\]|\d+[.)])\s+\S")
+BIBLIOGRAPHY_HEADING_RE = re.compile(
+    r"^(?:references|bibliography|works\s+cited|works\s+consulted|参考文献|參考文獻)$",
+    re.IGNORECASE,
+)
 ABBREV_RE = re.compile(
     r"\b(?:Lt|Col|Gen|Maj|Capt|Sgt|Brig|Mr|Mrs|Ms|Dr|St|No|Vol|pp|"
     r"e\.g|i\.e|vs|etc|a\.m|p\.m|U\.S|A\.F|B\.C|A\.D)\.",
@@ -46,7 +50,7 @@ SKIPPED_ROLES = {
 #: figure captions and table source notes are readable native text, and skipping
 #: them silently dropped whole sentences (including method details inside the
 #: caption).  Headers/footers/page numbers stay furniture.
-JOINABLE_ROLES = {"body", "quote", "bibliography", "caption"}
+JOINABLE_ROLES = {"body", "quote", "bibliography"}
 
 #: Readable roles that must never disappear silently.  If such a block is not
 #: represented in the extracted paragraphs, the import report states how many
@@ -1066,7 +1070,8 @@ def _is_bottom_footnote(block, by_page, body_size, markers, page_height) -> bool
     """页底区域内、本页最后一个正文主体块之后的块，按多证据判脚注。"""
     if not page_height or block["y0"] <= page_height * FOOTNOTE_REGION_MIN:
         return False
-    peers = by_page.get(int(block.get("page_number") or 0), [])
+    page = int(block.get("page_number") or 0)
+    peers = by_page.get(page, [])
     previous_y1: Optional[float] = None
     for other in peers:
         if other is block:
@@ -1077,7 +1082,22 @@ def _is_bottom_footnote(block, by_page, body_size, markers, page_height) -> bool
                 return False
         elif previous_y1 is None or other["y1"] > previous_y1:
             previous_y1 = other["y1"]
-    return _footnote_evidence(block, body_size, markers, previous_y1)
+    if not _footnote_evidence(block, body_size, markers, previous_y1):
+        return False
+    if BIBLIOGRAPHY_CUE_RE.match(block.get("text") or ""):
+        if any(
+            other is not block
+            and BIBLIOGRAPHY_HEADING_RE.match(
+                _normalise_line(other.get("text")) or "")
+            for other in peers
+        ):
+            return False
+        lead = FOOTNOTE_LEAD_RE.match(block.get("text") or "")
+        known = markers.get(page, set()) | markers.get(page - 1, set())
+        marker = bool(lead and lead.group(1) in known)
+        if not (block.get("rule_above") or marker):
+            return False
+    return True
 
 
 def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1152,9 +1172,7 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         elif (font_size <= body_size * FOOTNOTE_FAST_SIZE_RATIO
               and block["y0"] > page_height * 0.68):
             role = "footnote"
-        elif BIBLIOGRAPHY_CUE_RE.match(text) and len(text) <= 700:
-            role = "bibliography"
-        elif (
+        elif not (BIBLIOGRAPHY_CUE_RE.match(text) and len(text) <= 700) and (
             len(text) < 100
             and (repeated[_normalise_repeat(text)] >= repeat_threshold
                  # OCR 层的字号是估出来的、逐行抖动，不能当页眉页脚的证据。
@@ -1166,6 +1184,8 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             role = "header" if block["y0"] < page_height * 0.2 else "footer"
         elif _is_bottom_footnote(block, by_page, body_size, markers, page_height):
             role = "footnote"
+        elif BIBLIOGRAPHY_CUE_RE.match(text) and len(text) <= 700:
+            role = "bibliography"
         elif (
             (
                 font_size >= body_size * 1.18
@@ -1386,6 +1406,26 @@ def _open_paragraph_behind(
     return target
 
 
+def _open_caption_behind(
+    records: Sequence[Dict[str, Any]], current: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """Find the body paragraph a standalone caption was inserted into.
+
+    Captions are their own translation units, but a caption placed inside an
+    unfinished paragraph must not stop the body parts from joining under the
+    ordinary merge rules.
+    """
+    index = len(records) - 1
+    while index >= 0 and records[index].get("role") == "caption":
+        index -= 1
+    if index < 0 or index == len(records) - 1:
+        return None
+    target = records[index]
+    if target.get("role") not in JOINABLE_ROLES or target.get("ocr_overlay"):
+        return None
+    return target
+
+
 def reconstruct_paragraph_records(
     blocks: Sequence[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
@@ -1475,9 +1515,11 @@ def reconstruct_paragraph_records(
                 records.append(current)
                 last_kept_order = current_order
                 continue
-            if records:
+            if records and role != "caption":
                 previous = records[-1]
                 bridged = _open_paragraph_behind(records, current)
+                if bridged is None:
+                    bridged = _open_caption_behind(records, current)
                 if bridged is not None:
                     previous = bridged
                 same_role = (
@@ -1523,6 +1565,7 @@ def reconstruct_paragraph_records(
                 continuation_path = _is_obvious_continuation(previous, current)
                 if (
                     (role_path or continuation_path)
+                    and previous["role"] != "caption"
                     and same_column
                     and not _is_sentence_terminal(previous["text"])
                     and close_enough

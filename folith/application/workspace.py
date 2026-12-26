@@ -6193,8 +6193,8 @@ def prepare_source_update(job_id: str, path: str) -> dict:
         raise AdapterError("请先完成当前任务的翻译，再更新源文。")
     new_path = Path(path)
     old_suffix = Path(str(state.get("filename") or "")).suffix.lower()
-    if old_suffix not in {".txt", ".md", ".docx", ".epub"} or new_path.suffix.lower() != old_suffix:
-        raise AdapterError("请选择与当前任务相同格式的 TXT、Markdown、DOCX 或 EPUB 文件。")
+    if old_suffix not in {".txt", ".md", ".docx", ".epub", ".pdf"} or new_path.suffix.lower() != old_suffix:
+        raise AdapterError("请选择与当前任务相同格式的 TXT、Markdown、DOCX、EPUB 或 PDF 文件。")
     data = new_path.read_bytes()
     previous_source = core.load_source(job_id)
     if not previous_source:
