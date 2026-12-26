@@ -362,7 +362,7 @@ class BatchUnifyDialog(QDialog):
             # col 0: 只放复选框（通过 setCheckState 设置），不填文本
             top.setText(1, row["source"])
             # col 2: target combo
-            combo = QComboBox()
+            combo = _style.ComboBox()
             for form in row["forms"]:
                 combo.addItem(form)
             combo.setCurrentText(row["default_target"])
