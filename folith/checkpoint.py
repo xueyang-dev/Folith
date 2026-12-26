@@ -99,7 +99,7 @@ def read_events(job_root: Path) -> List[Dict[str, Any]]:
         return []
     events = []
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_bytes().split(b"\n"):  # may end inside a character
             try:
                 value = json.loads(line)
             except (TypeError, ValueError):

@@ -161,7 +161,11 @@ def _append_runtime_event(job_id, event, *, stage=None, operation=None, metadata
     return record
 
 def _runtime_event_lines_reverse(path):
-    """Read complete JSONL lines from the tail without loading the whole log."""
+    """Yield raw JSONL lines from the tail without loading the whole log.
+
+    Bytes, not text: a reader can meet a line that is still being appended and
+    ends inside a multi-byte character. The caller's JSON parse skips it.
+    """
     with path.open("rb") as handle:
         position = handle.seek(0, os.SEEK_END)
         pending = b""
@@ -173,9 +177,9 @@ def _runtime_event_lines_reverse(path):
             pending = lines[0]
             for line in reversed(lines[1:]):
                 if line:
-                    yield line.decode("utf-8")
+                    yield line
         if pending:
-            yield pending.decode("utf-8")
+            yield pending
 
 def read_runtime_events(job_id, limit=None, *, visibility=None, category=None):
     core = _core()
@@ -186,7 +190,7 @@ def read_runtime_events(job_id, limit=None, *, visibility=None, category=None):
     try:
         newest_first = bool(limit and limit > 0)
         lines = (core._runtime_event_lines_reverse(path) if newest_first else
-                 path.read_text(encoding="utf-8").splitlines())
+                 path.read_bytes().split(b"\n"))
         for line in lines:
             try:
                 value = json.loads(line)

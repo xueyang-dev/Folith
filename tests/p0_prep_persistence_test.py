@@ -113,13 +113,35 @@ def test_top_start_persist_failure_is_reported(monkeypatch):
     assert fake._failed is True
 
 
+_PANELS: list = []
+_APP = None
+
+
+@pytest.fixture(autouse=True)
+def _close_panels():
+    """Delete the real panels before the process ends: a panel that outlives its
+    test is torn down by the interpreter, which can crash after all tests pass."""
+    yield
+    if not _PANELS:
+        return
+    from PySide6.QtCore import QEvent
+    while _PANELS:
+        panel = _PANELS.pop()
+        panel.close()
+        panel.deleteLater()
+    _APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    _APP.processEvents()
+
+
 def _real_panel(job_id):
+    global _APP
     from PySide6.QtWidgets import QApplication
     from folith.qt import adapter as qta
     from folith.qt.setup_panel import TaskSetupPanel
 
-    QApplication.instance() or QApplication([])
+    _APP = QApplication.instance() or QApplication([])
     panel = TaskSetupPanel()
+    _PANELS.append(panel)
     panel.set_choices(qta.setup_choices())
     panel.load(qta.task_setup_view(qta.EngineConfig(), job_id))
     return panel

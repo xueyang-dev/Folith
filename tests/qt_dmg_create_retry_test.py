@@ -29,6 +29,15 @@ mode = os.environ["FAKE_HDIUTIL_MODE"]
 cmd = sys.argv[1] if len(sys.argv) > 1 else ""
 if cmd == "create":
     target = Path(sys.argv[-1])
+    args = sys.argv[2:]
+    for idx, value in enumerate(args):
+        if value == "-srcfolder" and idx + 1 < len(args):
+            readme = Path(args[idx + 1]) / "请先阅读.txt"
+            if readme.exists():
+                state.with_suffix(".readme").write_text(
+                    readme.read_text(encoding="utf-8"), encoding="utf-8"
+                )
+            break
     attempts = int(state.with_suffix(".count").read_text()) if state.with_suffix(".count").exists() else 0
     attempts += 1
     state.with_suffix(".count").write_text(str(attempts))
@@ -159,3 +168,21 @@ def test_hdiutil_create_other_errors_fail_immediately_without_retry(tmp_path):
     assert "No space left on device" in result.stderr
     assert "Resource busy" not in result.stderr
     assert not (repo / "build" / "qt-desktop" / "dmg_record.json").exists()
+
+
+@needs_posix
+def test_dmg_readme_matches_release_install_instructions(tmp_path):
+    result, attempts, _preexisting, _sleeps, _repo = _run_build(tmp_path, "ok")
+    assert result.returncode == 0, result.stderr
+    assert attempts == 1
+    readme_path = tmp_path / "hdiutil-state.readme"
+    assert readme_path.exists()
+    text = readme_path.read_text(encoding="utf-8")
+    assert "Private Beta" not in text
+    assert "受邀" not in text
+    assert "右键点 Folith" not in text
+    assert "系统设置 › 隐私与安全性 › 仍要打开" in text
+    assert "不要全局关闭" in text
+    assert "Gatekeeper" in text
+    assert "macOS 15.8.2" in text
+    assert "Apple 芯片" in text

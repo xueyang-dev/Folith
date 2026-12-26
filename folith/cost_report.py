@@ -73,7 +73,7 @@ def read_model_calls(requests_paths: Iterable[Path]) -> List[Dict[str, Any]]:
     calls: List[Dict[str, Any]] = []
     for path in requests_paths:
         try:
-            with open(path, encoding="utf-8") as stream:
+            with open(path, "rb") as stream:  # a half-written character is not fatal
                 for line in stream:
                     line = line.strip()
                     if not line:
