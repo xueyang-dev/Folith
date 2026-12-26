@@ -19,6 +19,9 @@ DOCX_NS = (
     'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" '
     'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
     'xmlns:v="urn:schemas-microsoft-com:vml" '
+    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
+    'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" '
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
     'xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative"'
 )
 
@@ -170,6 +173,87 @@ def test_docx_import_alt_dedup_mc_alternate_content_and_vml_shape_imagedata():
     rep_two = core.extract_document_paragraphs_with_report("two.docx", src_two)[2]
     found_two = [item for item in rep_two["unsupported"] if item["kind"] == "image_alt"]
     assert [(item["count"], item["sample"]) for item in found_two] == [(2, "Same architectural facade")]
+
+
+def test_docx_import_mc_alternate_content_dedups_textbox_image_equation_and_control():
+    """Choice+Fallback counts once for textbox, image, equation, and content_control;
+    fallback-only legacy still counts; two distinct textboxes still count as 2;
+    extracted paragraphs remain unchanged.
+    """
+    mc_textbox = (
+        f"<w:r {DOCX_NS}><mc:AlternateContent>"
+        '<mc:Choice Requires="wps"><w:drawing><wp:inline><a:graphic><a:graphicData>'
+        '<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Choice box text</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>'
+        "</a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice>"
+        '<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>Fallback box text</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>'
+        "</mc:AlternateContent></w:r>"
+    )
+    mc_image = (
+        f"<w:r {DOCX_NS}><mc:AlternateContent>"
+        '<mc:Choice Requires="asvg"><w:drawing><wp:inline><a:graphic><a:graphicData>'
+        '<pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill></pic:pic>'
+        "</a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice>"
+        '<mc:Fallback><w:drawing><wp:inline><a:graphic><a:graphicData>'
+        '<pic:pic><pic:blipFill><a:blip r:embed="rId2"/></pic:blipFill></pic:pic>'
+        "</a:graphicData></a:graphic></wp:inline></w:drawing></mc:Fallback>"
+        "</mc:AlternateContent></w:r>"
+    )
+    mc_equation = (
+        f"<w:r {DOCX_NS}><mc:AlternateContent>"
+        '<mc:Choice Requires="m"><m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath></mc:Choice>'
+        '<mc:Fallback><m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath></mc:Fallback>'
+        "</mc:AlternateContent></w:r>"
+    )
+    mc_control = (
+        f"<w:r {DOCX_NS}><mc:AlternateContent>"
+        '<mc:Choice Requires="w15"><w:sdt><w:sdtContent><w:r><w:t>Choice clause</w:t></w:r></w:sdtContent></w:sdt></mc:Choice>'
+        '<mc:Fallback><w:sdt><w:sdtContent><w:r><w:t>Fallback clause</w:t></w:r></w:sdtContent></w:sdt></mc:Fallback>'
+        "</mc:AlternateContent></w:r>"
+    )
+
+    src_mc = _build_docx_with_drawings(
+        "Body text stays intact.",
+        [mc_textbox, mc_image, mc_equation, mc_control],
+    )
+    paras, _w, rep = core.extract_document_paragraphs_with_report("mc_all.docx", src_mc)
+    assert paras == ["Body text stays intact."]
+    by_kind = {item["kind"]: item for item in rep["unsupported"]}
+    assert by_kind["textbox"]["count"] == 1
+    assert by_kind["textbox"]["sample"] == "Choice box text"
+    assert by_kind["image"]["count"] == 1
+    assert by_kind["equation"]["count"] == 1
+    assert by_kind["content_control"]["count"] == 1
+    assert by_kind["content_control"]["sample"] == "Choice clause"
+
+    # Legacy fallback-only (no mc:Choice) must still be counted for all four kinds
+    legacy_only = [
+        f"<w:r {DOCX_NS}><mc:AlternateContent><mc:Fallback><w:pict><v:shape><v:textbox>"
+        "<w:txbxContent><w:p><w:r><w:t>Legacy box</w:t></w:r></w:p></w:txbxContent>"
+        "</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>",
+        f"<w:r {DOCX_NS}><mc:AlternateContent><mc:Fallback><w:drawing><wp:inline><a:graphic><a:graphicData>"
+        '<pic:pic><pic:blipFill><a:blip r:embed="rId3"/></pic:blipFill></pic:pic>'
+        "</a:graphicData></a:graphic></wp:inline></w:drawing></mc:Fallback></mc:AlternateContent></w:r>",
+        f"<w:r {DOCX_NS}><mc:AlternateContent><mc:Fallback>"
+        "<m:oMath><m:r><m:t>a+b</m:t></m:r></m:oMath>"
+        "</mc:Fallback></mc:AlternateContent></w:r>",
+        f"<w:r {DOCX_NS}><mc:AlternateContent><mc:Fallback>"
+        "<w:sdt><w:sdtContent><w:r><w:t>Legacy control</w:t></w:r></w:sdtContent></w:sdt>"
+        "</mc:Fallback></mc:AlternateContent></w:r>",
+    ]
+    src_legacy = _build_docx_with_drawings("Legacy doc.", legacy_only)
+    paras_leg, _w, rep_leg = core.extract_document_paragraphs_with_report("legacy_all.docx", src_legacy)
+    assert paras_leg == ["Legacy doc."]
+    by_leg = {item["kind"]: item for item in rep_leg["unsupported"]}
+    assert by_leg["textbox"]["count"] == 1 and by_leg["textbox"]["sample"] == "Legacy box"
+    assert by_leg["image"]["count"] == 1
+    assert by_leg["equation"]["count"] == 1
+    assert by_leg["content_control"]["count"] == 1 and by_leg["content_control"]["sample"] == "Legacy control"
+
+    # Two distinct textboxes (even both inside mc:AlternateContent) still count as 2
+    src_two_boxes = _build_docx_with_drawings("Two boxes.", [mc_textbox, mc_textbox])
+    rep_two_boxes = core.extract_document_paragraphs_with_report("two_boxes.docx", src_two_boxes)[2]
+    tb_items = [item for item in rep_two_boxes["unsupported"] if item["kind"] == "textbox"]
+    assert len(tb_items) == 1 and tb_items[0]["count"] == 2
 
 
 def test_epub_import_reports_meaningful_img_alt_and_svg_text_without_changing_paragraphs():

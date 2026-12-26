@@ -54,6 +54,8 @@ def _docx_unread_texts(body):
     skipped = wrappers | {f"{w}{name}" for name in ("tbl", "txbxContent")}
     found = []
     for node in body.iter(*wrappers):
+        if _in_shadowed_mc_fallback(node):
+            continue
         if any(parent.tag in skipped for parent in node.iterancestors()):
             continue
         gallery = node.find(f"{w}sdtPr/{w}docPartObj/{w}docPartGallery")
@@ -171,7 +173,10 @@ def _docx_unsupported_parts(document):
             "页脚不进入翻译单元，译文不保留页脚",
             footer_sample)
 
-        boxes = body.findall(f".//{_c._W_NS}txbxContent")
+        boxes = [
+            node for node in body.findall(f".//{_c._W_NS}txbxContent")
+            if not _in_shadowed_mc_fallback(node)
+        ]
         box_sample = next(
             (" ".join(str(node.text or "") for node in box.iter(f"{_c._W_NS}t")).strip()
              for box in boxes
@@ -186,7 +191,10 @@ def _docx_unsupported_parts(document):
             "需要翻译的话，请在 Word 里删除控件、保留文字后重新导入",
             controls[0] if controls else "")
 
-        images = body.findall(f".//{_c._A_NS}blip")
+        images = [
+            node for node in body.findall(f".//{_c._A_NS}blip")
+            if not _in_shadowed_mc_fallback(node)
+        ]
         add("image", "图片", len(images),
             f"{len(images)} 张内嵌图片按原样保留在源文件里，但图片内的文字不参与翻译")
 
@@ -195,7 +203,10 @@ def _docx_unsupported_parts(document):
             f"{len(image_alts)} 处图片替代文字未纳入文本翻译；保留在源文件中。",
             image_alts[0] if image_alts else "")
 
-        equations = body.findall(f".//{_c._M_NS}oMath")
+        equations = [
+            node for node in body.findall(f".//{_c._M_NS}oMath")
+            if not _in_shadowed_mc_fallback(node)
+        ]
         add("equation", "公式", len(equations),
             f"{len(equations)} 处公式不参与翻译")
 
