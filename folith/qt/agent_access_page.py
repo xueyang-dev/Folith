@@ -300,7 +300,6 @@ class AgentAccessPage(QWidget):
         self.recent_group = components.FormGroup()
         self.recent_group.header_label = None
         self.view_all_button = QPushButton(i18n.tr('查看全部'))
-        self.view_all_button.setAccessibleName(i18n.tr('查看全部'))
         style_module.set_button(self.view_all_button, "plain", small=True)
         self.view_all_button.clicked.connect(self._toggle_all_recent)
         self.view_all_button.setVisible(False)
@@ -309,18 +308,7 @@ class AgentAccessPage(QWidget):
             '还没有访问记录。以后每次访问都会记下时间、软件和项目，不记正文。'))
         self.recent_empty.setObjectName("rowHint")
         self.recent_empty.setWordWrap(True)
-        self.recent_holder = QWidget()
-        self.recent_grid = QGridLayout(self.recent_holder)
-        self.recent_grid.setContentsMargins(0, theme_module.SPACE["xs"], 0, 0)
-        self.recent_grid.setHorizontalSpacing(theme_module.SPACE["sm"])
-        self.recent_grid.setVerticalSpacing(theme_module.SPACE["sm"])
-        self.recent_grid.setColumnStretch(0, 0)
-        self.recent_grid.setColumnStretch(1, 2)
-        self.recent_grid.setColumnStretch(2, 0)
-        self.recent_grid.setColumnStretch(3, 3)
-        self.recent_grid.setColumnStretch(4, 0)
-        self.recent_grid.setColumnMinimumWidth(1, 40)
-        self.recent_grid.setColumnMinimumWidth(3, 40)
+        self.recent_holder = components.FormGroup()
         self.recent_group.add_row(self.recent_empty, line=False)
         self.recent_group.add_row(self.recent_holder, line=False)
         self.recent_limit_label = QLabel(i18n.tr('只显示最近 100 条'))
@@ -742,13 +730,7 @@ class AgentAccessPage(QWidget):
 
     # -- recent calls -------------------------------------------------------
     def _clear_recent(self) -> None:
-        while self.recent_grid.count():
-            item = self.recent_grid.takeAt(0)
-            widget = item.widget() if item is not None else None
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
+        self.recent_holder.clear()
         self._recent_rows = []
         self.recent_holder.setVisible(False)
         self.recent_empty.setVisible(True)
@@ -778,13 +760,7 @@ class AgentAccessPage(QWidget):
             i18n.tr('未授权的项目') if _result_denied(row) else i18n.tr('未知项目'))
 
     def _render_recent(self) -> None:
-        while self.recent_grid.count():
-            item = self.recent_grid.takeAt(0)
-            widget = item.widget() if item is not None else None
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
+        self.recent_holder.clear()
         rows = self._recent_rows if self._recent_expanded else self._recent_rows[:4]
         has_rows = bool(self._recent_rows)
         self.recent_holder.setVisible(has_rows)
@@ -793,28 +769,41 @@ class AgentAccessPage(QWidget):
         self.view_all_button.setVisible(len(self._recent_rows) > 4)
         self.view_all_button.setText(
             i18n.tr('收起') if self._recent_expanded else i18n.tr('查看全部'))
-        for index, row in enumerate(rows):
-            values = (
-                _format_time(row.get("timestamp")),
-                str(row.get("client_name") or "—"),
-                _tool_label(row.get("tool")),
-                self._recent_project_text(row),
-                _result_text(row),
-            )
-            for column, text in enumerate(values):
-                # 操作列不折行，列宽即按实际字体量出的最长标签；客户端和项目名省略让位。
-                if column in (1, 3):
-                    label = style_module.ElideLabel(text)
-                else:
-                    label = QLabel(text)
-                    label.setWordWrap(column != 2)
-                    label.setSizePolicy(
-                        QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-                label.setObjectName("rowHint")
-                if column == 4 and _result_denied(row):
-                    label.setProperty("state", "danger")
-                self.recent_grid.addWidget(label, index, column, Qt.AlignmentFlag.AlignTop)
-        self.recent_grid.invalidate()
+        for row in rows:
+            self.recent_holder.add_row(self._recent_entry(row))
+
+    def _recent_entry(self, row: Mapping[str, Any]) -> QWidget:
+        # Keep the action and result together. Give client and project names
+        # the second line instead of squeezing five columns into the page.
+        entry = QWidget()
+        grid = QGridLayout(entry)
+        sp = theme_module.SPACE
+        grid.setContentsMargins(0, sp["sm"], 0, sp["sm"])
+        grid.setHorizontalSpacing(sp["md"])
+        grid.setVerticalSpacing(sp["xxs"])
+        grid.setColumnStretch(0, 2)
+        grid.setColumnStretch(1, 3)
+
+        action = QLabel(_tool_label(row.get("tool")))
+        action.setObjectName("rowTitle")
+        grid.addWidget(action, 0, 0, 1, 2)
+        client = style_module.ElideLabel(str(row.get("client_name") or "—"))
+        project = style_module.ElideLabel(self._recent_project_text(row))
+        for column, name in enumerate((client, project)):
+            name.setTextFormat(Qt.TextFormat.PlainText)
+            name.set_edge("start")
+            name.setObjectName("rowHint")
+            name.setAccessibleName(name.fullText())
+            grid.addWidget(name, 1, column)
+
+        stamp = QLabel(_format_time(row.get("timestamp")))
+        result = QLabel(_result_text(row))
+        if row.get("result_code") != "ok":
+            result.setProperty("state", "danger")
+        for line, label in enumerate((result, stamp)):
+            label.setObjectName("rowHint")
+            grid.addWidget(label, line, 2, Qt.AlignmentFlag.AlignTrailing)
+        return entry
 
     def _toggle_all_recent(self) -> None:
         self._load_recent(expanded=not self._recent_expanded)

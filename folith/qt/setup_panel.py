@@ -30,7 +30,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
@@ -55,7 +55,7 @@ from folith.application.task_setup import (
 )
 from .source_outline_panel import SourceOutlineSection
 from . import style as style_module
-from .usage_cap_panel import UsageCapEditor, UsageCapValue, cap_summary
+from .usage_cap_panel import UsageCapEditor, cap_summary
 from .workbench_footer import FooterDock
 from . import theme as theme_module
 from .workers import TaskRunner
@@ -321,6 +321,13 @@ class DisclosureSection(QWidget):
 
         self.button.toggled.connect(self._sync)
         self._sync(False)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self.button.hasFocus() and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.button.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _sync(self, expanded: bool) -> None:
         self.body.setVisible(bool(expanded))
@@ -633,27 +640,16 @@ class TaskSetupPanel(QWidget):
 
     def _build_usage_cap_row(self) -> QWidget:
         """「用量上限」：一行可展开的小面板，默认不设。"""
-        holder = QWidget()
-        column = QVBoxLayout(holder)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(theme_module.SPACE["xs"])
-        self.usage_cap_value = UsageCapValue(holder)
-        self.usage_cap_trigger = self.usage_cap_button = self.usage_cap_value
-        self.usage_cap_value.clicked.connect(self._toggle_usage_cap_panel)
-        self.usage_cap_row = components.FormRow(
-            i18n.tr('用量上限'), value=self.usage_cap_value,
-            tooltip=i18n.tr('到 80% 提醒你，到上限停下，译好的都保留。'))
-        column.addWidget(self.usage_cap_row)
-        self.usage_cap_panel = UsageCapEditor(holder)
+        self.usage_cap_row = DisclosureSection(i18n.tr('用量上限'))
+        self.usage_cap_button = self.usage_cap_row.button
+        self.usage_cap_row.title_label.setToolTip(
+            i18n.tr('到 80% 提醒你，到上限停下，译好的都保留。'))
+        self.usage_cap_panel = UsageCapEditor()
+        self.usage_cap_row.body_layout.addWidget(self.usage_cap_panel)
+        self.usage_cap_row.toggled.connect(self._usage_cap_toggled)
         self.usage_cap_panel.changed.connect(self._on_usage_cap_changed)
         self.usage_cap_panel.doneRequested.connect(self._close_usage_cap_panel)
-        self.usage_cap_editor = self.usage_cap_panel
-        self.usage_cap_calls_edit = self.usage_cap_panel.calls_edit
-        self.usage_cap_tokens_edit = self.usage_cap_panel.tokens_edit
-        self.usage_cap_fill_button = self.usage_cap_panel.fill_button
-        self.usage_cap_row.setAccessibleDescription(i18n.tr('用量上限'))
-        column.addWidget(self.usage_cap_panel)
-        return holder
+        return self.usage_cap_row
 
     def _build_document_section(self) -> DisclosureSection:
         """「文档识别」：这个文档怎么读成文字。
@@ -1364,8 +1360,7 @@ class TaskSetupPanel(QWidget):
             self._dirty.clear()
             self._dirty_job = job_id
             self._usage_cap_default_persisted = None
-            if hasattr(self, "usage_cap_panel"):
-                self._close_usage_cap_panel()
+            self.usage_cap_button.setChecked(False)
         self._view = dict(view or {})
         self._sync_profile_row()
         self._request_source_size(job_id)
@@ -1510,25 +1505,26 @@ class TaskSetupPanel(QWidget):
             return
         self._dirty.add("approval")
 
-    def _toggle_usage_cap_panel(self) -> None:
-        if not hasattr(self, "usage_cap_panel"):
-            return
-        opened = self.usage_cap_panel.isHidden()
-        self.usage_cap_panel.setVisible(opened)
-        self.usage_cap_value.set_expanded(opened)
+    def _usage_cap_toggled(self, opened: bool) -> None:
         if opened:
             self._sync_usage_cap_estimate()
             self.usage_cap_panel.calls_edit.setFocus()
+            # Wait for the scroll area to lay out the newly visible fields.
+            QTimer.singleShot(0, self, self._reveal_usage_cap)
+
+    def _reveal_usage_cap(self) -> None:
+        if self.usage_cap_row.is_expanded():
+            self.scroll.ensureWidgetVisible(self.usage_cap_row, 0, theme_module.SPACE["sm"])
 
     def _close_usage_cap_panel(self) -> None:
-        if not hasattr(self, "usage_cap_panel"):
+        if self.usage_cap_panel.invalid():
+            self.usage_cap_panel.focus_invalid()
             return
-        self.usage_cap_panel.hide()
-        self.usage_cap_value.set_expanded(False)
+        self.usage_cap_button.setFocus()
+        self.usage_cap_button.setChecked(False)
 
     def open_usage_cap_panel(self) -> None:
-        if hasattr(self, "usage_cap_panel") and self.usage_cap_panel.isHidden():
-            self._toggle_usage_cap_panel()
+        self.usage_cap_button.setChecked(True)
 
     def block_invalid_usage_cap(self) -> bool:
         """Refuse Start while a cap field holds an unacceptable value."""
@@ -1620,7 +1616,7 @@ class TaskSetupPanel(QWidget):
                     pass
 
     def _sync_usage_cap_summary(self) -> None:
-        if not hasattr(self, "usage_cap_value"):
+        if not hasattr(self, "usage_cap_row"):
             return
         caps = self.usage_cap_panel.caps
         text = cap_summary(caps)
@@ -1628,13 +1624,13 @@ class TaskSetupPanel(QWidget):
         if caps is None and note:
             text = (i18n.tr('不限（没有预估）') if note == "no_estimate"
                     else i18n.tr('不限（固定次数无效）'))
-        self.usage_cap_value.setText(text)
+        self.usage_cap_row.set_summary(text)
         tip = self.usage_cap_row.title_label.toolTip()
         if note:
             reason = self._usage_cap_reason_text(note)
             tip = f"{tip}\n{reason}" if tip else reason
-        self.usage_cap_value.setToolTip(tip)
-        self.usage_cap_value.setAccessibleDescription(text)
+        self.usage_cap_button.setToolTip(tip)
+        self.usage_cap_button.setAccessibleDescription(text)
 
     def _on_strategy_preset(self, key: str) -> None:
         """选一个翻译模式 = 把该模式的模板套上去。

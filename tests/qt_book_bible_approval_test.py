@@ -543,3 +543,63 @@ def test_module_tr_strings_exist_in_every_qt_catalog():
             i18n.catalog_path("qt", code).read_text(encoding="utf-8"))
         missing = [text for text in strings if text not in catalog]
         assert not missing, f"{code}: {len(missing)} missing: {missing[:5]}"
+
+
+def test_large_conflict_report_scrolls_without_moving_actions(qt_app):
+    from folith.qt.book_bible_approval_panel import BookBibleApprovalPanel
+
+    panel = BookBibleApprovalPanel()
+    proposals = [dict(source=f"Name {i}", target="周恒") for i in range(35)]
+    panel.set_view("book", dict(visible=True, count=len(proposals), proposals=proposals))
+    panel.show()
+    try:
+        qt_app.processEvents()
+        initial_height = panel.height()
+        bar = panel.scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        panel._show_approved(dict(ok=True, changed=True, conflicts=[
+            dict(entry_type="glossary", source=row["source"], existing_target="周衡",
+                 proposed_target=row["target"]) for row in proposals]))
+        qt_app.processEvents()
+        assert panel.height() == initial_height
+        assert bar.value() == 0 < bar.maximum()
+        assert panel.result_label.visibleRegion().boundingRect() == panel.result_label.rect()
+        assert "Name 34" in panel.conflicts_label.text()
+        assert panel.close_button.visibleRegion().boundingRect() == panel.close_button.rect()
+    finally:
+        panel.close()
+
+
+def test_small_window_grows_for_the_result_and_keeps_a_dragged_height(qt_app):
+    from folith.qt.book_bible_approval_panel import BookBibleApprovalPanel
+
+    panel = BookBibleApprovalPanel()
+    proposal = dict(source="Name", target="周恒")
+    conflict = dict(entry_type="glossary", source="Name", existing_target="周衡",
+                    proposed_target="周恒")
+    panel.set_view("book", dict(visible=True, count=1, proposals=[proposal]))
+    panel.show()
+    try:
+        qt_app.processEvents()
+        small = panel.height()
+        assert small < 400
+        panel._show_approved(dict(ok=True, changed=True, conflicts=[conflict]))
+        qt_app.processEvents()
+        assert small < panel.height() <= 620
+        assert panel.scroll.verticalScrollBar().maximum() == 0
+
+        panel.hide()
+        panel.set_view("other", dict(visible=True, count=1, proposals=[proposal]))
+        panel.show()
+        qt_app.processEvents()
+        assert panel.height() == small
+
+        panel.resize(panel.width(), 500)
+        panel.hide()
+        panel.show()
+        qt_app.processEvents()
+        panel._show_approved(dict(ok=True, changed=True, conflicts=[conflict]))
+        qt_app.processEvents()
+        assert panel.height() == 500
+    finally:
+        panel.close()

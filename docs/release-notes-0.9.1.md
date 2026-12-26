@@ -18,6 +18,7 @@
 - 导入中断不再留下永远无法启动的任务，用原文件重新运行即可恢复。
 - 敲错命令时显示用法并退出，不再打开应用。
 - 界面文字截断、换行和事件里显示本机路径的问题修复。
+- 窄窗口里点开「用量上限」会滚到能看见的位置；「开工前确认译法」冲突很多时，按钮不再被挤出屏幕；AI Agent 的最近访问记录能看全。
 - 项目术语（手动添加、导入、从任务提升）以前没有进入翻译提示词和事后检查，现在会。用旧版本翻译的书可能没有用到这些术语。
 - 选「保留变体」后，交付检查会立即按新决定更新；撤销决定也一样。
 - 审校资料很长时不再丢掉目标语言和风格要求；此前整批审校失败的段落可以重试。
@@ -63,6 +64,7 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - An interrupted import no longer leaves a task that can never start; run the original file again.
 - A mistyped command prints usage and exits instead of opening the app.
 - Fixes for truncated or wrapping interface text and local paths shown in event text.
+- In small windows, opening the usage cap scrolls it into view; a long list of conflicts no longer pushes the approval buttons off the screen; recent AI agent activity is no longer cut off.
 - Project glossary terms (added, imported or promoted from a task) were not used in translation prompts or checks before; they are now. Books translated with earlier versions may not have used them.
 - Choosing to keep variants now updates the delivery check at once, and so does withdrawing that choice.
 - Large review requests no longer lose the target language and style rules; segments that failed review this way can be retried.
