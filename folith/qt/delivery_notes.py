@@ -91,6 +91,16 @@ def _render_record(record: Dict[str, Any]) -> str:
             "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对"
             "（详见 original_format_report.json 的 inferred_placements）。",
             v0=int(params.get("links") or 0), v1=int(params.get("footnotes") or 0))
+    if code == _notes.ORIGINAL_FORMAT_DOCX_OBJECTS_MOVED:
+        return i18n.tr(
+            "原格式 DOCX：{v0} 处图片、公式等内容原本夹在句子中间，已移到段末，请核对"
+            "（详见 original_format_report.json 的 inline_changes）。",
+            v0=int(params.get("count") or 0))
+    if code == _notes.ORIGINAL_FORMAT_DOCX_STATIC_FIELDS:
+        return i18n.tr(
+            "原格式 DOCX：{v0} 处自动编号或交叉引用变成了普通文字，不再自动更新，请核对"
+            "（详见 original_format_report.json 的 inline_changes）。",
+            v0=int(params.get("count") or 0))
     if code == _notes.ORIGINAL_FORMAT_DOCX_FAILED:
         reason = str(params.get("reason") or "")
         return i18n.tr(_DOCX_FAILED_KEYS.get(reason, _DOCX_FAILED_KEYS["other"]))

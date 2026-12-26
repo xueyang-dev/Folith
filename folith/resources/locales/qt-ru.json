@@ -812,6 +812,8 @@
   "原格式 DOCX 没有生成：译文里的格式标记不完整，或与原文对不上。请检查标记后重试。": "DOCX в исходном формате не создан: теги форматирования в переводе неполны или не соответствуют оригиналу. Проверьте теги и повторите попытку.",
   "原格式 DOCX：{v0} 个单元没有译文，保留了原文（详见 original_format_report.json 的 untranslated_units）。": "DOCX в исходном формате: {v0} единиц(ы) без перевода сохраняют исходный текст (см. untranslated_units в original_format_report.json).",
   "原格式 DOCX：{v0} 处{v1}原样保留、未翻译（详见 original_format_report.json 的 preserved）。": "DOCX в исходном формате: {v0} {v1} сохранено без изменений и перевода (см. preserved в original_format_report.json).",
+  "原格式 DOCX：{v0} 处图片、公式等内容原本夹在句子中间，已移到段末，请核对（详见 original_format_report.json 的 inline_changes）。": "DOCX в исходном формате: рисунки, формулы и другие объекты ({v0}) стояли внутри предложения и перенесены в конец абзаца. Проверьте их (см. inline_changes в original_format_report.json).",
+  "原格式 DOCX：{v0} 处自动编号或交叉引用变成了普通文字，不再自动更新，请核对（详见 original_format_report.json 的 inline_changes）。": "DOCX в исходном формате: автоматические номера и перекрёстные ссылки ({v0}) стали обычным текстом и больше не обновляются. Проверьте их (см. inline_changes в original_format_report.json).",
   "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对（详见 original_format_report.json 的 inferred_placements）。": "DOCX в исходном формате: положение ссылок ({v0}) и сносок ({v1}) определено приблизительно. Проверьте их (см. inferred_placements в original_format_report.json).",
   "原格式 DOCX：{v0}未处理（详见 original_format_report.json 的 rejected）。": "DOCX в исходном формате: {v0} не обработано (см. rejected в original_format_report.json).",
   "原格式译文": "Перевод в исходном формате",
