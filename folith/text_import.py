@@ -10,7 +10,8 @@ from urllib.parse import unquote
 
 from defusedxml import ElementTree
 from lxml import etree, html
-from markdown_it import MarkdownIt
+
+from folith.markdown_source import markdown_parser
 
 BODY_MEDIA_TYPES = frozenset({"application/xhtml+xml", "text/html"})
 
@@ -614,7 +615,8 @@ def _extract_txt_paragraphs(text: str) -> list[str]:
 
 def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False,
                         translate_pre_quotes: bool = True,
-                        preserve_txt_indent: bool = True):
+                        preserve_txt_indent: bool = True,
+                        keep_footnotes: bool = True):
     """Return paragraphs, omitted-content records and factual import metadata.
 
     ``per_chapter=True``（结构解析用）额外把 EPUB 每个阅读顺序章节的段落原样
@@ -622,6 +624,9 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
 
     EPUB 里的图片不再算作“未纳入内容”：译文 EPUB / DOCX 按阅读顺序保留原图。
     图片本身不进入翻译单元，Markdown 图片仍按原行为忽略。
+
+    ``keep_footnotes=False`` 只用来核对旧任务：0.9.0.1 及以前导入的 Markdown
+    会漏掉没有空格的脚注，任务里保存的段落因此少几段。
     """
     lower = filename.lower()
     omitted = {}
@@ -695,7 +700,7 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
             if pre_quote_paragraphs:
                 facts["pre_quote_paragraphs"] = pre_quote_paragraphs
     elif lower.endswith((".md", ".markdown")):
-        markup = MarkdownIt("commonmark").enable("table").render(decode_text(data))
+        markup = markdown_parser(keep_footnotes=keep_footnotes).render(decode_text(data))
         verbatim_blocks: list[dict] = []
         paragraphs, omitted = (_html_paragraphs(markup, verbatim=verbatim_blocks)
                                if markup.strip() else ([], {}))

@@ -1757,6 +1757,31 @@ def _xhtml(title: str, body: str, language: str, direction: str | None = None) -
             f'<link rel="stylesheet" type="text/css" href="style.css"/></head><body>{body}</body></html>').encode("utf-8")
 
 
+def _text_source_for_task(state: dict, filename: str, source: bytes):
+    """Read a TXT / Markdown source the way this task was imported.
+
+    Markdown tasks created up to 0.9.0.1 may lack some footnotes (see
+    :mod:`folith.markdown_source`).  Their paragraphs only line up with the old
+    reading, and they must stay exportable.
+    """
+    from .text_import import extract_text_source
+
+    preserve_txt_indent = bool(
+        (state.get("extraction_report") or {}).get("txt_preserve_indent")
+    )
+    current = extract_text_source(
+        filename, source, preserve_txt_indent=preserve_txt_indent,
+    )
+    if not filename.lower().endswith((".md", ".markdown")):
+        return current
+    before = extract_text_source(filename, source, keep_footnotes=False)
+    # A task without recorded source paragraphs predates this fix as well.
+    recorded = state.get("source_paras") or before[0]
+    if [_normal(p) for p in recorded] == [_normal(_text(p)) for p in before[0]]:
+        return before
+    return current
+
+
 def _translation_groups(state: dict, paragraphs: list[str]):
     """Resolve translated paragraphs once for both reflow delivery formats."""
     working = deepcopy(state)
@@ -1895,14 +1920,8 @@ def _build_epub(
             paragraphs, nodes, media, warnings, cover = load_epub_source_for_state(
                 state, source, stats=stats)
         elif filename.lower().endswith((".txt", ".md", ".markdown")):
-            from .text_import import extract_text_source
             from . import verbatim_blocks as _verbatim
-            preserve_txt_indent = bool(
-                (state.get("extraction_report") or {}).get("txt_preserve_indent")
-            )
-            paragraphs, omitted, facts = extract_text_source(
-                filename, source, preserve_txt_indent=preserve_txt_indent,
-            )
+            paragraphs, omitted, facts = _text_source_for_task(state, filename, source)
             paragraphs = [_text(text) for text in paragraphs]
             nodes = _verbatim.text_nodes(len(paragraphs), facts)
             media, cover = {}, None

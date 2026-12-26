@@ -23,11 +23,16 @@
 - 审校资料很长时不再丢掉目标语言和风格要求；此前整批审校失败的段落可以重试。
 - 目标是英文等非中文语言时，自动术语不再被译成中文并锁定；已经锁定的术语不会自动改动，请在术语表里检查。
 - 非中文目标的交付文件，标题、图例、目录等固定文字改用目标语言；英文等界面补译了残留的中文。
+- 导入 Markdown 时，中文脚注、只有一个词或一个网址的脚注不再丢失。此前这些脚注整条不进入翻译，也没有提示。
+- 按原格式导出 Word 时保留超链接和脚注；译文里对不上位置的链接放在段末并标「↗」，请核对。
+- Windows：保存任务的瞬间程序被强行结束，任务不再丢失。
+- 任务库重新显示原书封面：EPUB 用书里的封面，PDF 用第一页。
 
 ### 升级须知
 - 从 0.9.0.1 起可在应用内一键更新（Windows 便携版需手动下载）。升级前请退出 Folith 并备份整个数据文件夹。
 - 加入命令行后，Windows 安装包约大 27 MB。
 - 没交付的旧任务，译文里残留项目术语原文或丢了型号时会被拦下，改掉提示里指出的那一段即可，不用重译。
+- 旧的 Markdown 任务保持原样，不会自动补上漏掉的脚注。需要的话，打开已译完的任务，在「任务」菜单选「更新源文件…」，再选一次原文件：漏掉的脚注会作为新段加入，等待翻译；带脚注标记的段落需要确认或重译，其余译文不变。重新导入同一个文件只会回到旧任务，补不上脚注。
 - 已交付的版本和文件不变；要给它补生成其他格式，得先改好被指出的段落。
 
 ### 已知限制
@@ -63,11 +68,16 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - Large review requests no longer lose the target language and style rules; segments that failed review this way can be retried.
 - For English and other non-Chinese targets, automatic terms are no longer translated into Chinese and locked. Terms already locked are not changed; check your glossary.
 - For non-Chinese targets, the fixed text in delivered files (headings, legends, contents and the like) is now in the target language; leftover Chinese in the English and other interfaces has been translated.
+- Importing Markdown no longer loses footnotes without spaces: Chinese notes and notes that are a single word or a URL. They used to be left out of the translation without any notice.
+- Exporting Word in its original format keeps hyperlinks and footnotes; a link that cannot be placed in the translation goes to the end of the paragraph, marked "↗", for you to check.
+- Windows: force-quitting the app at the moment a task is saved no longer loses the task.
+- The task library shows real book covers again: the EPUB's own cover, or the first page of a PDF.
 
 ### Upgrading
 - From 0.9.0.1 the app can update itself in one click (the Windows portable ZIP still needs a manual download). Quit Folith and back up the whole data folder first.
 - With the command line included, the Windows installer is about 27 MB larger.
 - Unfinished tasks may now be blocked where a project term's source text or a model number was left or lost; edit the segment named in the message. No retranslation needed.
+- Existing Markdown tasks stay as they are and do not gain the missing footnotes by themselves. To add them, open the finished task, choose “Update source file…” in the Tasks menu and pick the original file again: the missing notes are added as new segments to translate, paragraphs that carry a note mark need to be confirmed or retranslated, and all other translations stay. Importing the same file again only returns to the old task and does not add the notes.
 - Delivered versions and files are unchanged; to add another format to one, fix the named segment first.
 
 ### Known limitations
