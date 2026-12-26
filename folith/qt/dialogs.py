@@ -1776,7 +1776,7 @@ class TermEditDialog(QDialog):
         self.forbidden_edit = QLineEdit("、".join(
             str(item) for item in term.get("forbidden") or []))
         self.forbidden_edit.setPlaceholderText(i18n.tr('多个用逗号或分号隔开'))
-        self.status_box = QComboBox()
+        self.status_box = style_module.ComboBox()
         for value in STATUS_ORDER:
             self.status_box.addItem(i18n.tr(STATUS_LABELS[value]), value)
         index = self.status_box.findData(str(term.get("status") or "provisional"))

@@ -406,3 +406,29 @@ def test_every_colour_on_these_pages_is_a_theme_token():
         assert not re.findall(r"#[0-9a-fA-F]{6}\b", source), name
     for theme_name in theme.theme_names():
         assert "library-raise" in theme.tokens(theme_name)
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Space, Qt.Key.Key_Return])
+def test_usage_cap_keyboard_reveals_editor_above_footer(app, key):
+    panel = _panel(app, size=(980, 720))
+    try:
+        trigger = panel.usage_cap_button
+        trigger.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(trigger, key)
+        _settle(app)
+        editor = panel.usage_cap_panel
+        assert editor.calls_edit.hasFocus()
+        viewport = panel.scroll.viewport()
+        for control in (trigger, editor.calls_edit, editor.tokens_edit, editor.done_button):
+            bounds = QRect(control.mapTo(viewport, QPoint()), control.size())
+            assert viewport.rect().contains(bounds), (control, bounds)
+        editor.calls_edit.setText("0")
+        editor.done_button.click()
+        _settle(app)
+        assert editor.note_label.isVisible() and editor.calls_edit.hasFocus()
+        editor.calls_edit.setText("50")
+        editor.done_button.click()
+        _settle(app)
+        assert not editor.isVisible() and trigger.hasFocus()
+    finally:
+        panel.close()

@@ -13,7 +13,7 @@ import weakref
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
+    QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
     QToolButton, QVBoxLayout, QWidget,
 )
@@ -444,7 +444,7 @@ class _ExceptionsDialog(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, scope)
             self.table.setItem(row, 0, item)
         else:
-            box = QComboBox(self)
+            box = style.ComboBox(self)
             for index in self._card.get("affected_segments") or []:
                 box.addItem(i18n.tr("第 {v0} 段", v0=int(index) + 1),
                             f"segment:{index}")
@@ -492,8 +492,8 @@ class _SplitDialog(QDialog):
         hint.setWordWrap(True)
         column.addWidget(hint)
         row = QHBoxLayout()
-        self.first = QComboBox(self)
-        self.second = QComboBox(self)
+        self.first = style.ComboBox(self)
+        self.second = style.ComboBox(self)
         self.first.addItems(members)
         self.second.addItems(members)
         if len(members) > 1:

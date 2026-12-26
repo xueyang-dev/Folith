@@ -29,12 +29,12 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLabel,
+    QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLabel,
     QLineEdit, QProgressBar, QPushButton, QStackedWidget, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
-from . import adapter, i18n, theme as theme_module, transitions
+from . import adapter, i18n, style as style_module, theme as theme_module, transitions
 from .workers import TaskRunner, log_note
 
 #: 四个步骤的稳定标识（测试与文档都引用这些字符串）。
@@ -484,7 +484,7 @@ class ImportWizardDialog(QDialog):
         self.units_label = QLabel()
         self.pair_label = QLabel()
         self.unit_label = QLabel()
-        self.project_combo = QComboBox()
+        self.project_combo = style_module.ComboBox()
         self.project_combo.currentIndexChanged.connect(self._project_changed)
         self.language_edit = QLineEdit()
         self.language_edit.setPlaceholderText(i18n.tr("例如：简体中文"))

@@ -5,7 +5,7 @@ from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QStyle, QToolButton, QWidget
 
-from . import components, i18n, icons
+from . import combo_popup, components, i18n, icons
 from . import setting_style
 from . import style as style_module
 from . import theme as theme_module
@@ -60,6 +60,10 @@ class TextPicker(style_module.ComboBox):
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.currentIndexChanged.connect(lambda _index: self.updateGeometry())
+
+    def showPopup(self) -> None:  # noqa: N802 - Qt 命名
+        super().showPopup()
+        combo_popup.align_end(self)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
         # 按当前这一项的宽度，不按最长的一项：右端的箭头才贴着右边线。
