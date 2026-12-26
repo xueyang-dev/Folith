@@ -713,12 +713,11 @@ def _epub_outline(data: bytes) -> dict:
 # ---------------------------------------------------------------------------
 
 def _markdown_outline(data: bytes) -> dict:
-    from markdown_it import MarkdownIt
-
+    from folith.markdown_source import markdown_parser
     from folith.text_import import _html_paragraphs, decode_text
 
     outline = {**empty_outline("a.md"), "nodes": []}
-    markup = MarkdownIt("commonmark").enable("table").render(decode_text(data))
+    markup = markdown_parser().render(decode_text(data))
     headings: list[dict] = []
     paragraphs = list(_html_paragraphs(markup, headings=headings)[0]) \
         if markup.strip() else []
