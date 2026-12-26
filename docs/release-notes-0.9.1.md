@@ -25,6 +25,8 @@
 - 非中文目标的交付文件，标题、图例、目录等固定文字改用目标语言；英文等界面补译了残留的中文。
 - 导入 Markdown 时，中文脚注、只有一个词或一个网址的脚注不再丢失。此前这些脚注整条不进入翻译，也没有提示。
 - 按原格式导出 Word 时保留超链接和脚注；译文里对不上位置的链接放在段末并标「↗」，请核对。
+- 按原格式导出 Word 时，不再丢掉与文字同段的图片、公式、尾注、批注标记和分页符；目录、页码、交叉引用仍可在 Word 里更新，页眉、页脚和表格保持原样。用旧版本导出过这类文件的，建议重新导出并核对。
+- 导入 Word 时，内容控件里没有进入翻译的文字现在会在导入范围里说明。
 - Windows：保存任务的瞬间程序被强行结束，任务不再丢失。
 - 任务库重新显示原书封面：EPUB 用书里的封面，PDF 用第一页。
 
@@ -36,6 +38,7 @@
 - 已交付的版本和文件不变；要给它补生成其他格式，得先改好被指出的段落。
 
 ### 已知限制
+- **按原格式导出 Word**：译文段落沿用原来的段落样式，但直接加在文字上的字体、字号和颜色不会带过来；夹在句子中间的图片和公式会移到段末；表格、脚注、页眉页脚和内容控件里的文字仍不翻译。
 - **真实客户端未验收**：MCP 只用本机脚本验证过，尚未在 Claude Desktop、Cursor、Cherry Studio 里实测。
 - **Windows 黑窗闪现没法确认**：自动检查无法判断客户端启动 `folith` 时屏幕上是否闪过控制台窗口。
 - **用量估算只在英译中任务上核对过**，其他语言方向可能偏差较大。
@@ -70,6 +73,8 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - For non-Chinese targets, the fixed text in delivered files (headings, legends, contents and the like) is now in the target language; leftover Chinese in the English and other interfaces has been translated.
 - Importing Markdown no longer loses footnotes without spaces: Chinese notes and notes that are a single word or a URL. They used to be left out of the translation without any notice.
 - Exporting Word in its original format keeps hyperlinks and footnotes; a link that cannot be placed in the translation goes to the end of the paragraph, marked "↗", for you to check.
+- Exporting Word in its original format no longer drops pictures, formulas, endnotes, comment marks and page breaks that share a paragraph with text. Tables of contents, page numbers and cross-references can still be updated in Word, and headers, footers and tables stay as they were. If you exported such files with an earlier version, export them again and check them.
+- When importing Word, text inside content controls that is not translated is now listed in the import scope.
 - Windows: force-quitting the app at the moment a task is saved no longer loses the task.
 - The task library shows real book covers again: the EPUB's own cover, or the first page of a PDF.
 
@@ -81,6 +86,7 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - Delivered versions and files are unchanged; to add another format to one, fix the named segment first.
 
 ### Known limitations
+- **Word export in the original format**: fonts, sizes and colours set directly on text (rather than through a style) are not carried over to translated paragraphs; pictures and formulas inside a sentence move to the end of the paragraph; text in tables, footnotes, headers, footers and content controls is still not translated.
 - **Not yet tried with real clients**: MCP was verified with a local script only, not in Claude Desktop, Cursor or Cherry Studio.
 - **Console flash on Windows not confirmed**: automated checks cannot tell whether a console window flashes when a client starts `folith`.
 - **The usage estimate has only been checked on English to Chinese**; other directions may differ considerably.

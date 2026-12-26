@@ -815,6 +815,8 @@
   "原格式 DOCX 没有生成：译文里的格式标记不完整，或与原文对不上。请检查标记后重试。": "DOCX im Originalformat wurde nicht erstellt: Formatierungs-Tags in der Übersetzung sind unvollständig oder passen nicht zum Ausgangstext. Prüfen Sie die Tags und versuchen Sie es erneut.",
   "原格式 DOCX：{v0} 个单元没有译文，保留了原文（详见 original_format_report.json 的 untranslated_units）。": "DOCX im Originalformat: {v0} Einheit(en) ohne Übersetzung behalten den Quelltext (siehe untranslated_units in original_format_report.json).",
   "原格式 DOCX：{v0} 处{v1}原样保留、未翻译（详见 original_format_report.json 的 preserved）。": "DOCX im Originalformat: {v0} {v1} unverändert und unübersetzt beibehalten (siehe preserved in original_format_report.json).",
+  "原格式 DOCX：{v0} 处图片、公式等内容原本夹在句子中间，已移到段末，请核对（详见 original_format_report.json 的 inline_changes）。": "DOCX im Originalformat: {v0} Bild(er), Formel(n) oder andere Objekte standen mitten im Satz und wurden ans Absatzende verschoben. Bitte prüfen (siehe inline_changes in original_format_report.json).",
+  "原格式 DOCX：{v0} 处自动编号或交叉引用变成了普通文字，不再自动更新，请核对（详见 original_format_report.json 的 inline_changes）。": "DOCX im Originalformat: {v0} automatische Nummer(n) oder Querverweis(e) sind jetzt normaler Text und werden nicht mehr aktualisiert. Bitte prüfen (siehe inline_changes in original_format_report.json).",
   "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对（详见 original_format_report.json 的 inferred_placements）。": "DOCX im Originalformat: Die Positionen von {v0} Link(s) und {v1} Fußnote(n) wurden geschätzt. Bitte prüfen (siehe inferred_placements in original_format_report.json).",
   "原格式 DOCX：{v0}未处理（详见 original_format_report.json 的 rejected）。": "DOCX im Originalformat: {v0} wurde nicht verarbeitet (siehe rejected in original_format_report.json).",
   "原格式译文": "Übersetzung im Originalformat",

@@ -20,6 +20,8 @@ ORIGINAL_FORMAT_DOCX_PRESERVED = "original_format_docx.preserved"
 ORIGINAL_FORMAT_DOCX_UNTRANSLATED = "original_format_docx.untranslated"
 ORIGINAL_FORMAT_DOCX_REJECTED = "original_format_docx.rejected"
 ORIGINAL_FORMAT_DOCX_INFERRED = "original_format_docx.inferred"
+ORIGINAL_FORMAT_DOCX_OBJECTS_MOVED = "original_format_docx.objects_moved"
+ORIGINAL_FORMAT_DOCX_STATIC_FIELDS = "original_format_docx.static_fields"
 ORIGINAL_FORMAT_DOCX_FAILED = "original_format_docx.failed"
 
 
@@ -31,8 +33,10 @@ def note(code: str, **params: Any) -> Dict[str, Any]:
 __all__ = [
     "ORIGINAL_FORMAT_DOCX_FAILED",
     "ORIGINAL_FORMAT_DOCX_INFERRED",
+    "ORIGINAL_FORMAT_DOCX_OBJECTS_MOVED",
     "ORIGINAL_FORMAT_DOCX_PRESERVED",
     "ORIGINAL_FORMAT_DOCX_REJECTED",
+    "ORIGINAL_FORMAT_DOCX_STATIC_FIELDS",
     "ORIGINAL_FORMAT_DOCX_UNTRANSLATED",
     "ORIGINAL_LAYOUT_EMPTY",
     "ORIGINAL_LAYOUT_MISSING_GLYPHS",

@@ -42,6 +42,28 @@ def _docx_part_texts(document, needle):
             if str(node.text or "").strip()]
 
 
+def _docx_unread_texts(body):
+    """Text the paragraph reader skips: content controls, smart tags, simple fields.
+
+    Tables and text boxes have their own entry, and a table of contents is not
+    prose, so none of them is counted here.
+    """
+    w = _c._W_NS
+    wrappers = {f"{w}{name}" for name in ("sdt", "smartTag", "fldSimple", "customXml")}
+    skipped = wrappers | {f"{w}{name}" for name in ("tbl", "txbxContent")}
+    found = []
+    for node in body.iter(*wrappers):
+        if any(parent.tag in skipped for parent in node.iterancestors()):
+            continue
+        gallery = node.find(f"{w}sdtPr/{w}docPartObj/{w}docPartGallery")
+        if gallery is not None and gallery.get(f"{w}val") == "Table of Contents":
+            continue
+        text = "".join(str(part.text or "") for part in node.iter(f"{w}t")).strip()
+        if text:
+            found.append(text)
+    return found
+
+
 def _docx_unsupported_parts(document):
     """Inspect a DOCX for content a paragraph-only extractor cannot translate.
 
@@ -98,6 +120,12 @@ def _docx_unsupported_parts(document):
             "")
         add("textbox", "文本框", len(boxes),
             f"{len(boxes)} 个文本框；文本框文字不在正文段落里", box_sample)
+
+        controls = _docx_unread_texts(body)
+        add("content_control", "内容控件", len(controls),
+            f"{len(controls)} 处内容控件或域里的文字没有进入翻译（表单、合同和模板里常见）；"
+            "需要翻译的话，请在 Word 里删除控件、保留文字后重新导入",
+            controls[0] if controls else "")
 
         images = body.findall(f".//{_c._A_NS}blip")
         add("image", "图片", len(images),

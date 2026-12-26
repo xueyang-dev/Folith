@@ -812,6 +812,8 @@
   "原格式 DOCX 没有生成：译文里的格式标记不完整，或与原文对不上。请检查标记后重试。": "لم يُنشأ ملف DOCX بالتنسيق الأصلي: وسوم التنسيق في الترجمة ناقصة أو لا تطابق النص المصدر. راجع الوسوم ثم حاول مجددًا.",
   "原格式 DOCX：{v0} 个单元没有译文，保留了原文（详见 original_format_report.json 的 untranslated_units）。": "DOCX بالتنسيق الأصلي: {v0} وحدة/وحدات بلا ترجمة تحتفظ بالنص الأصلي (انظر untranslated_units في original_format_report.json).",
   "原格式 DOCX：{v0} 处{v1}原样保留、未翻译（详见 original_format_report.json 的 preserved）。": "DOCX بالتنسيق الأصلي: أُبقيت {v0} {v1} دون تغيير أو ترجمة (انظر preserved في original_format_report.json).",
+  "原格式 DOCX：{v0} 处图片、公式等内容原本夹在句子中间，已移到段末，请核对（详见 original_format_report.json 的 inline_changes）。": "ملف DOCX بالتنسيق الأصلي: صور أو معادلات أو عناصر أخرى ({v0}) كانت داخل جملة ونُقلت إلى نهاية الفقرة، يُرجى مراجعتها (انظر inline_changes في original_format_report.json).",
+  "原格式 DOCX：{v0} 处自动编号或交叉引用变成了普通文字，不再自动更新，请核对（详见 original_format_report.json 的 inline_changes）。": "ملف DOCX بالتنسيق الأصلي: أرقام تلقائية أو إحالات مرجعية ({v0}) أصبحت نصًا عاديًا ولم تعد تُحدَّث، يُرجى مراجعتها (انظر inline_changes في original_format_report.json).",
   "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对（详见 original_format_report.json 的 inferred_placements）。": "ملف DOCX بالتنسيق الأصلي: مواضع الروابط ({v0}) والحواشي ({v1}) تقديرية، يُرجى مراجعتها (انظر inferred_placements في original_format_report.json).",
   "原格式 DOCX：{v0}未处理（详见 original_format_report.json 的 rejected）。": "DOCX بالتنسيق الأصلي: لم تتم معالجة {v0} (انظر rejected في original_format_report.json).",
   "原格式译文": "ترجمة بالتنسيق الأصلي",

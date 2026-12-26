@@ -814,6 +814,8 @@
   "原格式 DOCX 没有生成：译文里的格式标记不完整，或与原文对不上。请检查标记后重试。": "No se creó el DOCX con formato original: las etiquetas de formato de la traducción están incompletas o no coinciden con el original. Revíselas e inténtelo de nuevo.",
   "原格式 DOCX：{v0} 个单元没有译文，保留了原文（详见 original_format_report.json 的 untranslated_units）。": "DOCX con formato original: {v0} unidad(es) sin traducción conservan el texto de origen (véase untranslated_units en original_format_report.json).",
   "原格式 DOCX：{v0} 处{v1}原样保留、未翻译（详见 original_format_report.json 的 preserved）。": "DOCX con formato original: {v0} {v1} conservados sin cambios y sin traducir (véase preserved en original_format_report.json).",
+  "原格式 DOCX：{v0} 处图片、公式等内容原本夹在句子中间，已移到段末，请核对（详见 original_format_report.json 的 inline_changes）。": "DOCX con formato original: {v0} imagen(es), fórmula(s) u otros objetos estaban en medio de una frase y se movieron al final del párrafo. Revíselos (vea inline_changes en original_format_report.json).",
+  "原格式 DOCX：{v0} 处自动编号或交叉引用变成了普通文字，不再自动更新，请核对（详见 original_format_report.json 的 inline_changes）。": "DOCX con formato original: {v0} número(s) automático(s) o referencia(s) cruzada(s) pasaron a ser texto normal y ya no se actualizan. Revíselos (vea inline_changes en original_format_report.json).",
   "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对（详见 original_format_report.json 的 inferred_placements）。": "DOCX con formato original: la posición de {v0} enlace(s) y {v1} nota(s) al pie es estimada. Revíselas (vea inferred_placements en original_format_report.json).",
   "原格式 DOCX：{v0}未处理（详见 original_format_report.json 的 rejected）。": "DOCX con formato original: {v0} no se procesó (véase rejected en original_format_report.json).",
   "原格式译文": "Traducción en formato original",
