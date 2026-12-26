@@ -1,19 +1,23 @@
-"""Synthetic M1 reproduction & guard tests for cross-page scanned body interrupted by footnotes (#970).
+"""Synthetic M1 tests for cross-page scanned body interrupted by footnotes/captions (#970).
 
 Uses purely synthetic ``SemanticBlock`` sequences and blank PyMuPDF pages — no
 network calls, no vision/translation models, and no real book assets.
-
-- Scenarios that already behave correctly are guarded with ordinary passing tests.
-- Scenarios currently broken by page-bottom footnotes/captions clearing ``_tail``
-  or committing prematurely are pinned with ``@pytest.mark.xfail(strict=True)``.
 """
 from __future__ import annotations
 
-import fitz
-import pytest
+import random
+import threading
 
+import fitz
+
+import core
 from folith.document_ir import PageEnvelope, PageUnderstanding, SemanticBlock
-from folith.document_understanding import VisualDocumentAssembler
+from folith.document_understanding import (
+    PageFailed,
+    VisualDocumentAssembler,
+    _continues_across_page,
+    _join_continuation,
+)
 from folith.spatial_index import SpatialTextIndex, align_blocks
 from folith.streaming_ingest import ScanStream
 
@@ -44,10 +48,18 @@ class _StaticPageProvider:
 
     cache_identity = None
 
-    def __init__(self, pages: list[list[SemanticBlock]]):
+    def __init__(
+        self,
+        pages: list[list[SemanticBlock]],
+        gates: dict[int, threading.Event] | None = None,
+    ):
         self._pages = pages
+        self._gates = dict(gates or {})
 
     def understand_page(self, envelope):
+        gate = self._gates.get(envelope.page_index)
+        if gate is not None:
+            gate.wait(timeout=10.0)
         return PageUnderstanding(
             list(self._pages[envelope.page_index]),
             "vlm",
@@ -57,10 +69,11 @@ class _StaticPageProvider:
 
 def _stream_first_window_and_final(pages: list[list[SemanticBlock]]):
     data = _blank_pdf(len(pages))
+    release_page_two = threading.Event()
     stream = ScanStream(
         "synth.pdf",
         data,
-        _StaticPageProvider(pages),
+        _StaticPageProvider(pages, gates={1: release_page_two}),
         workers=1,
         first_window_pages=1,
         window_pages=1,
@@ -68,12 +81,14 @@ def _stream_first_window_and_final(pages: list[list[SemanticBlock]]):
     try:
         stream.wait_for_pages(1)
         first_snap = stream.snapshot()
+        release_page_two.set()
         stream.wait_for_pages(len(pages))
         while not stream.finished:
             stream.wait_for_pages(len(pages))
         final_snap = stream.snapshot()
         return first_snap, final_snap
     finally:
+        release_page_two.set()
         stream.close()
 
 
@@ -160,14 +175,10 @@ def test_heading_on_next_page_never_joins_previous_open_paragraph():
 
 
 # ---------------------------------------------------------------------------
-# Red tests (strict xfail): M1 bugs currently broken in VisualDocumentAssembler
+# M1 cross-page footnote/caption scenarios (formerly xfail)
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="M1 (#970): page-bottom footnote clears _tail, breaking EN cross-page body and committing page 1 prematurely",
-)
 def test_en_body_interrupted_by_page_bottom_footnote_joins_and_defers_commit():
     pages = [
         [
@@ -197,10 +208,6 @@ def test_en_body_interrupted_by_page_bottom_footnote_joins_and_defers_commit():
     assert final_snap["paragraphs"] == final
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="M1 (#970): footnotes on 3 consecutive pages split one 3-page paragraph into 3 fragments",
-)
 def test_three_consecutive_pages_with_footnotes_join_body_and_keep_each_footnote():
     pages = [
         [
@@ -232,10 +239,6 @@ def test_three_consecutive_pages_with_footnotes_join_body_and_keep_each_footnote
     assert {s["page_id"] for s in body_block["source_anchor"]["source_spans"]} == {"p1", "p2", "p3"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="M1 (#970): footnote is not continuable across pages, so a cross-page footnote splits into two",
-)
 def test_footnote_spanning_across_pages_joins_into_one_footnote():
     pages = [
         [
@@ -261,10 +264,6 @@ def test_footnote_spanning_across_pages_joins_into_one_footnote():
     assert {s["page_id"] for s in fn_block["source_anchor"]["source_spans"]} == {"p1", "p2"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="M1 (#970): page-bottom caption/table-source clears _tail, breaking cross-page body",
-)
 def test_page_bottom_caption_or_table_source_does_not_break_cross_page_body():
     pages = [
         [
@@ -284,10 +283,6 @@ def test_page_bottom_caption_or_table_source_does_not_break_cross_page_body():
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="M1 (#970): Chinese cross-page body interrupted by footnote is split instead of joined without space",
-)
 def test_zh_body_interrupted_by_page_bottom_footnote_joins_without_space():
     pages = [
         [
@@ -306,10 +301,6 @@ def test_zh_body_interrupted_by_page_bottom_footnote_joins_without_space():
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="M1 (#970): Arabic cross-page body interrupted by footnote is split and prematurely committed",
-)
 def test_ar_body_interrupted_by_page_bottom_footnote_joins():
     pages = [
         [
@@ -329,10 +320,6 @@ def test_ar_body_interrupted_by_page_bottom_footnote_joins():
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="M1 (#970): hyphenated word break interrupted by page-bottom footnote fails to rejoin word",
-)
 def test_hyphenated_word_break_interrupted_by_footnote_rejoins_word():
     pages = [
         [
@@ -349,3 +336,493 @@ def test_hyphenated_word_break_interrupted_by_footnote_rejoins_word():
         "The committee carefully reviewed the cross-page reconstruction rules before publication.",
         "1. Drafted in March 2026.",
     ]
+
+
+# ---------------------------------------------------------------------------
+# Top-of-page caption, 4 ScanStream + _commit_scan_stream resume cases,
+# streaming vs non-streaming parity, and 300-doc regression parity
+# ---------------------------------------------------------------------------
+
+
+def test_top_of_next_page_caption_skips_only_when_previous_body_clearly_open():
+    """A figure+caption at the top of page 2 does not break a clearly unfinished
+    body paragraph from page 1, but a closed or ambiguous page-1 line stays separate.
+    """
+    # Clearly open body on page 1 -> skip page-2 leading figure/caption and join
+    open_pages = [
+        [SemanticBlock("paragraph", "The experiment confirmed that under high pressure the alloy slowly")],
+        [
+            SemanticBlock("figure", ""),
+            SemanticBlock("caption", "Figure 2. Cross-section of the alloy specimen."),
+            SemanticBlock("paragraph", "deforms along grain boundaries before fracturing."),
+        ],
+    ]
+    snaps_open, final_open, doc_open = _assemble_with_snapshots(open_pages)
+    assert snaps_open[0] == []
+    assert final_open == [
+        "The experiment confirmed that under high pressure the alloy slowly "
+        "deforms along grain boundaries before fracturing.",
+        "Figure 2. Cross-section of the alloy specimen.",
+    ]
+    blocks_by_id = {b["block_id"]: b for b in doc_open["blocks"]}
+    body_blk = blocks_by_id[doc_open["translation_block_ids"][0]]
+    assert {s["page_id"] for s in body_blk["source_anchor"]["source_spans"]} == {"p1", "p2"}
+
+    # Closed body on page 1 -> conservative, do NOT skip caption
+    closed_pages = [
+        [SemanticBlock("paragraph", "The experiment ended cleanly at room temperature.")],
+        [
+            SemanticBlock("caption", "Figure 2. Experimental apparatus."),
+            SemanticBlock("paragraph", "Further observations were recorded later."),
+        ],
+    ]
+    _snaps_c, final_c, _ = _assemble_with_snapshots(closed_pages)
+    assert final_c == [
+        "The experiment ended cleanly at room temperature.",
+        "Figure 2. Experimental apparatus.",
+        "Further observations were recorded later.",
+    ]
+
+    # Ambiguous short unpunctuated line on page 1 -> conservative, do NOT skip caption
+    short_pages = [
+        [SemanticBlock("paragraph", "Short label")],
+        [
+            SemanticBlock("caption", "Figure 2. Experimental apparatus."),
+            SemanticBlock("paragraph", "continues below without clear openness."),
+        ],
+    ]
+    _snaps_s, final_s, _ = _assemble_with_snapshots(short_pages)
+    assert final_s == [
+        "Short label",
+        "Figure 2. Experimental apparatus.",
+        "continues below without clear openness.",
+    ]
+
+
+def _run_stream_commit(pages, *, known_paragraphs=None, initial_state=None, late_pages=None):
+    data = _blank_pdf(len(pages))
+    state = initial_state if initial_state is not None else core.new_job_state("scan.pdf")
+    if known_paragraphs is not None and not state.get("source_paragraphs"):
+        state["source_paragraphs"] = list(known_paragraphs)
+        state["source_paras"] = list(known_paragraphs)
+        state["paras"] = list(known_paragraphs)
+        state["segmentation"] = {
+            "mode": "paragraph",
+            "input_paragraph_count": len(known_paragraphs),
+            "split_paragraph_count": 0,
+            "preserved_paragraph_count": len(known_paragraphs),
+            "output_segment_count": len(known_paragraphs),
+            "paragraph_ranges": [
+                {"paragraph_index": i, "start": i, "end": i + 1, "separators": []}
+                for i in range(len(known_paragraphs))
+            ],
+        }
+        state["segment_source_spans"] = [[] for _ in known_paragraphs]
+        state["segment_source_marks"] = [[] for _ in known_paragraphs]
+    stream = ScanStream(
+        "scan.pdf",
+        data,
+        _StaticPageProvider(pages),
+        workers=1,
+        first_window_pages=1,
+        window_pages=1,
+        late_pages=late_pages,
+        known_paragraphs=known_paragraphs,
+    )
+    try:
+        previous_pages = int(((state.get("streaming_ingest") or {}).get("pages_done") or 0))
+        start_target = max(1, previous_pages)
+        for target in range(start_target, len(pages) + 1):
+            stream.wait_for_pages(target)
+            snap = stream.snapshot()
+            core._commit_scan_stream(
+                state,
+                snap,
+                filename="scan.pdf",
+                facts={"pages": len(pages)},
+                segmentation_mode="paragraph",
+                ocr_mode="force",
+                warnings=[],
+            )
+        while not stream.finished:
+            stream.wait_for_pages(len(pages))
+        final_snap = stream.snapshot()
+        core._commit_scan_stream(
+            state,
+            final_snap,
+            filename="scan.pdf",
+            facts={"pages": len(pages)},
+            segmentation_mode="paragraph",
+            ocr_mode="force",
+            warnings=[],
+        )
+        return state, final_snap
+    finally:
+        stream.close()
+
+
+def test_resume_from_legacy_prefix_body_and_footnote_when_next_page_has_fn_cont_then_body_cont():
+    """Legacy job stopped at [half_body, open_footnote]; next page has
+    [footnote_cont, body_cont].  Must keep committed prefix verbatim without raising.
+    """
+    half_body = "This English paragraph is cut off at the bottom and goes on"
+    open_fn = "1. This lengthy footnote begins at the bottom of page one and continues"
+    fn_cont = "onto the second page before finishing properly."
+    body_cont = "into the second page cleanly."
+    pages = [
+        [SemanticBlock("paragraph", half_body), SemanticBlock("footnote", open_fn)],
+        [SemanticBlock("footnote", fn_cont), SemanticBlock("paragraph", body_cont)],
+    ]
+    committed = [half_body, open_fn]
+    state, _snap = _run_stream_commit(pages, known_paragraphs=committed)
+    assert state["source_paragraphs"][:2] == committed
+    assert state["source_paragraphs"] == [half_body, open_fn, fn_cont, body_cont]
+    assert len(state["paras"]) == 4
+
+
+def test_resume_from_legacy_prefix_body_and_footnote_when_next_page_has_body_cont_only():
+    """Legacy job stopped at [half_body, footnote]; next page has only [body_cont]."""
+    half_body = "This English paragraph is cut off at the bottom and goes on"
+    fn1 = "1. Reference note on page one."
+    body_cont = "into the second page cleanly."
+    pages = [
+        [SemanticBlock("paragraph", half_body), SemanticBlock("footnote", fn1)],
+        [SemanticBlock("paragraph", body_cont)],
+    ]
+    committed = [half_body, fn1]
+    state, _snap = _run_stream_commit(pages, known_paragraphs=committed)
+    assert state["source_paragraphs"][:2] == committed
+    assert state["source_paragraphs"] == [half_body, fn1, body_cont]
+    assert len(state["paras"]) == 3
+
+
+def test_resume_from_new_m1_committed_boundary_matches_uninterrupted():
+    """Resuming from a new-logic committed prefix preserves prefix verbatim and
+    still joins subsequent cross-page paragraphs cleanly.
+    """
+    pages = [
+        [
+            SemanticBlock("paragraph", "First paragraph starts on page one and continues"),
+            SemanticBlock("footnote", "1. First page footnote."),
+        ],
+        [
+            SemanticBlock("paragraph", "to finish on page two."),
+            SemanticBlock("paragraph", "Second paragraph starts on page two and keeps going"),
+            SemanticBlock("footnote", "2. Second page footnote."),
+        ],
+        [
+            SemanticBlock("paragraph", "onto page three where it ends."),
+        ],
+    ]
+    # Run pass 1 and stop deterministically right after page 2 commits [first_joined, fn1]
+    data = _blank_pdf(len(pages))
+    state = core.new_job_state("scan.pdf")
+    release_page_three = threading.Event()
+    s1 = ScanStream(
+        "scan.pdf", data, _StaticPageProvider(pages, gates={2: release_page_three}),
+        workers=1, first_window_pages=2, window_pages=1,
+    )
+    try:
+        s1.wait_for_pages(2)
+        snap2 = s1.snapshot()
+        assert snap2["finished"] is False
+        core._commit_scan_stream(
+            state, snap2, filename="scan.pdf", facts={"pages": len(pages)},
+            segmentation_mode="paragraph", ocr_mode="force", warnings=[],
+        )
+    finally:
+        release_page_three.set()
+        s1.close()
+
+    prefix = list(state["source_paragraphs"])
+    assert prefix == [
+        "First paragraph starts on page one and continues to finish on page two.",
+        "1. First page footnote.",
+    ]
+
+    # Resume with known_paragraphs=prefix on all 3 pages
+    resumed_state, _final_snap = _run_stream_commit(
+        pages, known_paragraphs=prefix, initial_state=state,
+    )
+    assert resumed_state["source_paragraphs"][:len(prefix)] == prefix
+    assert resumed_state["source_paragraphs"] == [
+        "First paragraph starts on page one and continues to finish on page two.",
+        "1. First page footnote.",
+        "Second paragraph starts on page two and keeps going onto page three where it ends.",
+        "2. Second page footnote.",
+    ]
+
+
+def test_resume_with_failed_page_later_recovered_via_late_pass():
+    """A page that failed on pass 1 and is recovered later must not mutate the
+    committed prefix and must append its paragraphs without loss or duplication.
+    """
+    pages = [
+        [
+            SemanticBlock("paragraph", "Page one paragraph ends without a period at the bottom"),
+            SemanticBlock("footnote", "1. Page one note."),
+        ],
+        [
+            SemanticBlock("paragraph", "Page two recovered text that was missing earlier."),
+            SemanticBlock("footnote", "2. Page two note."),
+        ],
+        [
+            SemanticBlock("paragraph", "Page three independent paragraph."),
+        ],
+    ]
+
+    class _FailOnceProvider:
+        cache_identity = None
+
+        def __init__(self, fail_page: int | None):
+            self.fail_page = fail_page
+
+        def understand_page(self, envelope):
+            if self.fail_page is not None and envelope.page_index == self.fail_page:
+                from folith.document_understanding import DocumentUnderstandingError
+
+                raise DocumentUnderstandingError(
+                    "transient timeout",
+                    diagnostics={"error_code": "timeout", "http_status": 504},
+                )
+            return PageUnderstanding(list(pages[envelope.page_index]), "vlm", {"model": "synthetic"})
+
+    data = _blank_pdf(len(pages))
+    state = core.new_job_state("scan.pdf")
+    s1 = ScanStream(
+        "scan.pdf", data, _FailOnceProvider(fail_page=1),
+        workers=1, first_window_pages=3, window_pages=3,
+    )
+    try:
+        while not s1.finished:
+            s1.wait_for_pages(len(pages))
+        snap1 = s1.snapshot()
+        core._commit_scan_stream(
+            state, snap1, filename="scan.pdf", facts={"pages": len(pages)},
+            segmentation_mode="paragraph", ocr_mode="force", warnings=[],
+        )
+    finally:
+        s1.close()
+
+    prefix = list(state["source_paragraphs"])
+    assert prefix == [
+        "Page one paragraph ends without a period at the bottom",
+        "1. Page one note.",
+        "Page three independent paragraph.",
+    ]
+    assert [row["page"] for row in snap1["failed_pages"]] == [2]
+
+    # Resume with page 2 scheduled as late_pages and now succeeding
+    s2 = ScanStream(
+        "scan.pdf", data, _FailOnceProvider(fail_page=None),
+        workers=1, first_window_pages=3, window_pages=3,
+        late_pages={1: {"page": 2, "code": "timeout"}},
+        known_paragraphs=prefix,
+    )
+    try:
+        while not s2.finished:
+            s2.wait_for_pages(len(pages))
+        snap2 = s2.snapshot()
+        core._commit_scan_stream(
+            state, snap2, filename="scan.pdf", facts={"pages": len(pages)},
+            segmentation_mode="paragraph", ocr_mode="force", warnings=[],
+        )
+    finally:
+        s2.close()
+
+    assert state["source_paragraphs"][:len(prefix)] == prefix
+    assert state["source_paragraphs"] == [
+        "Page one paragraph ends without a period at the bottom",
+        "1. Page one note.",
+        "Page three independent paragraph.",
+        "Page two recovered text that was missing earlier.",
+        "2. Page two note.",
+    ]
+    assert state["streaming_ingest"]["paragraph_pages"] == [0, 0, 2, 1, 1]
+
+
+def test_streaming_and_non_streaming_agree_on_paragraphs_pages_and_spans_with_footnotes():
+    """Streaming ScanStream + _commit_scan_stream must produce the exact same
+    paragraphs, paragraph_pages, and page spans as non-streaming assembly.
+    """
+    pages = [
+        [
+            SemanticBlock("heading", "Part I"),
+            SemanticBlock("paragraph", "This body paragraph starts on page one and continues"),
+            SemanticBlock("footnote", "1. First page note."),
+        ],
+        [
+            SemanticBlock("caption", "Figure 1. Overview diagram."),
+            SemanticBlock("paragraph", "across page two after the top figure and still goes on"),
+            SemanticBlock("footnote", "2. Second page note that also spans"),
+        ],
+        [
+            SemanticBlock("footnote", "into the third page before closing."),
+            SemanticBlock("paragraph", "to finish cleanly on page three."),
+        ],
+    ]
+    _snaps, non_stream_paras, non_stream_doc = _assemble_with_snapshots(pages)
+    stream_state, final_snap = _run_stream_commit(pages)
+
+    assert stream_state["source_paragraphs"] == non_stream_paras
+    assert final_snap["paragraphs"] == non_stream_paras
+
+    non_stream_blocks = {b["block_id"]: b for b in non_stream_doc["blocks"]}
+    non_stream_pages = [
+        {s["page_id"] for s in non_stream_blocks[bid]["source_anchor"]["source_spans"]}
+        for bid in non_stream_doc["translation_block_ids"]
+    ]
+    stream_pages = [
+        {s["page_id"] for s in spans}
+        for spans in stream_state["segment_source_spans"]
+    ]
+    assert stream_pages == non_stream_pages
+
+
+def _legacy_single_tail_assemble(pages_with_flags):
+    """Exact pre-M1 single-tail assembler for 300-doc parity checking (no footnote/caption)."""
+    untranslated = frozenset({"header", "footer", "page_number", "figure"})
+    paragraphs: list[str] = []
+    paragraph_pages: list[int] = []
+    span_pages: list[set[str]] = []
+    committed_history: list[int] = []
+    tail = None
+
+    for page_idx, entry in enumerate(pages_with_flags):
+        pid = f"p{page_idx + 1}"
+        if entry == "failed" or entry is None:
+            tail = None
+            committed_history.append(len(paragraphs))
+            continue
+        blocks, late = entry
+        if late:
+            tail = None
+        first_trans = next(
+            (i for i, b in enumerate(blocks) if b.text and b.type not in untranslated),
+            None,
+        )
+        for order, block in enumerate(blocks):
+            translatable = bool(block.text) and block.type not in untranslated
+            joins = (
+                tail is not None
+                and translatable
+                and block.type == "paragraph"
+                and order == first_trans
+                and _continues_across_page(tail[0], tail[2], block)
+            )
+            if joins:
+                old_text, p_i, _ = tail
+                new_text = _join_continuation(old_text, block.text)
+                paragraphs[p_i] = new_text
+                span_pages[p_i].add(pid)
+                tail = (new_text, p_i, block.continues_next)
+                continue
+            if block.type == "table":
+                for cell in block.cells:
+                    if cell["text"].strip():
+                        paragraphs.append(cell["text"])
+                        paragraph_pages.append(page_idx)
+                        span_pages.append({pid})
+                tail = None
+            elif translatable:
+                paragraphs.append(block.text)
+                paragraph_pages.append(page_idx)
+                span_pages.append({pid})
+                tail = (block.text, len(paragraphs) - 1, block.continues_next) if block.type == "paragraph" else None
+        committed = len(paragraphs) - 1 if (tail is not None and tail[1] == len(paragraphs) - 1) else len(paragraphs)
+        committed_history.append(committed)
+    return paragraphs, paragraph_pages, span_pages, committed_history
+
+
+def test_300_random_books_without_footnotes_or_captions_match_legacy_byte_for_byte():
+    """300 seeded multi-page synthetic books containing no footnotes or captions
+    must yield identical paragraphs, page numbers, source-span page sets, and
+    per-page committed counts compared to the pre-M1 single-tail algorithm.
+    """
+    open_en = [
+        "The survey team carefully documented the northern coastal basin and continued",
+        "Researchers compared measurements across fourteen stations before concluding",
+        "The archival committee reviewed the cross-page recon-",
+    ]
+    closed_en = [
+        "Each region recorded stable temperatures throughout the winter season.",
+        "Final figures were verified by two independent auditors.",
+        "Short title",
+    ]
+    cont_en = [
+        "to map every tributary along the valley floor.",
+        "struction notes with remarkable care.",
+        "Then a new sentence began clearly.",
+        '"Wait," she replied quietly.',
+    ]
+    open_zh = ["这一段中文正文在当前页底并没有写完而且仍然需要继续"]
+    cont_zh = ["在下一页完整地结束这一段论述。"]
+
+    for seed in range(300):
+        rng = random.Random(20260970 + seed)
+        num_pages = rng.randint(2, 6)
+        spec = []
+        for p_idx in range(num_pages):
+            roll = rng.random()
+            if p_idx > 0 and roll < 0.08:
+                spec.append("failed")
+                continue
+            if p_idx > 0 and roll < 0.14:
+                spec.append(None)
+                continue
+            blocks: list[SemanticBlock] = []
+            if rng.random() < 0.5:
+                blocks.append(SemanticBlock("page_number", str(p_idx + 1)))
+            if rng.random() < 0.25:
+                blocks.append(SemanticBlock("header", f"Running Head {p_idx + 1}"))
+            count = rng.randint(1, 4)
+            for b_i in range(count):
+                kind = rng.choices(
+                    ["paragraph", "heading", "equation", "list_item", "code", "figure"],
+                    weights=[65, 10, 6, 8, 5, 6],
+                )[0]
+                if kind == "figure":
+                    blocks.append(SemanticBlock("figure", ""))
+                elif kind == "heading":
+                    blocks.append(SemanticBlock("heading", f"Section {seed}.{p_idx}.{b_i}"))
+                elif kind == "equation":
+                    blocks.append(SemanticBlock("equation", "x^2 + y^2 = z^2"))
+                elif kind == "list_item":
+                    blocks.append(SemanticBlock("list_item", f"- Item {b_i} detail."))
+                elif kind == "code":
+                    blocks.append(SemanticBlock("code", f"return {b_i}"))
+                else:
+                    pool = cont_en + cont_zh if b_i == 0 and p_idx > 0 else open_en + closed_en + open_zh
+                    text = rng.choice(pool)
+                    cp = rng.choice([None, None, True, False])
+                    cn = rng.choice([None, None, True, False])
+                    blocks.append(SemanticBlock("paragraph", text, continues_previous=cp, continues_next=cn))
+            spec.append((blocks, False))
+
+        exp_paras, exp_pages, exp_spans, exp_committed = _legacy_single_tail_assemble(spec)
+
+        asm = VisualDocumentAssembler("parity.pdf")
+        got_committed: list[int] = []
+        for p_idx, entry in enumerate(spec):
+            env = PageEnvelope("parity.pdf", f"p{p_idx + 1}", p_idx, 200, 300, 0)
+            if entry == "failed":
+                asm.add_page(env, PageFailed(p_idx, env.page_id, "timeout", 504, "timeout"))
+            elif entry is None:
+                asm.add_page(env, None)
+            else:
+                blocks, late = entry
+                sem = PageUnderstanding(blocks, "vlm", {})
+                sp = SpatialTextIndex(env.page_id)
+                asm.add_page(env, (sem, align_blocks(env, blocks, sp), sp, 0.0), late=late)
+            got_committed.append(asm.committed_paragraph_count())
+        got_paras, got_doc = asm.finish()
+        got_blocks = {b["block_id"]: b for b in got_doc["blocks"]}
+        got_spans = [
+            {s["page_id"] for s in got_blocks[bid]["source_anchor"]["source_spans"]}
+            for bid in got_doc["translation_block_ids"]
+        ]
+
+        assert got_paras == exp_paras, f"seed={seed}: paragraph mismatch"
+        assert asm.paragraph_pages == exp_pages, f"seed={seed}: paragraph_pages mismatch"
+        assert got_spans == exp_spans, f"seed={seed}: span pages mismatch"
+        assert got_committed == exp_committed, f"seed={seed}: committed_paragraph_count mismatch"

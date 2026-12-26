@@ -538,8 +538,21 @@ _PARAGRAPH_TERMINALS = set('.!?…:;。！？；：؟۔')
 _PARAGRAPH_CLOSERS = '"\'”’»」』）)]】〕'
 #: 跨页时能接在上一段后面的块类型。
 _CONTINUABLE_TYPES = frozenset({'paragraph'})
+#: 浮动附属块：夹在页底或页首时不应打断跨页正文的延续状态。
+_FLOATING_TYPES = frozenset({'footnote', 'caption'})
 #: 不进入翻译的块类型。
 _UNTRANSLATED_TYPES = frozenset({'header', 'footer', 'page_number', 'figure'})
+#: 新脚注起始标记：数字/带圈数字/东阿拉伯数字/常见符号注号，避开小数（如 3.14）。
+_NEW_FOOTNOTE_MARKER_RE = re.compile(
+    r'^\s*(?:'
+    r'\d+[.)](?!\d)\s*'
+    r'|\d+\s+'
+    r'|[\[\(]\d+[\]\)]\s*'
+    r'|[①-⑳]\s*'
+    r'|[١-٩]+[.)\s](?![٠-٩])\s*'
+    r'|[*†‡§¶]\s*'
+    r')'
+)
 
 
 def page_worker_count(workers=None, provider="", base_url=""):
@@ -591,6 +604,27 @@ def _continues_across_page(tail_text, tail_flag, block):
         return True
     if text[:1] in _OPENING_QUOTES:
         return str(tail_text or '').rstrip().endswith((',', '，', '、'))
+    return _paragraph_is_open(tail_text)
+
+
+def _body_clearly_open(tail_text, tail_flag):
+    """上页末段是否明显未写完（用于决定是否跳过下一页页首图注去接正文）。"""
+    if tail_flag is not None:
+        return bool(tail_flag)
+    return _paragraph_is_open(tail_text)
+
+
+def _footnote_continues_across_page(tail_text, tail_flag, block):
+    """上一页末条脚注是否延续到下一页脚注块（比正文更保守）。"""
+    if block.continues_previous is False:
+        return False
+    text = str(block.text or '').lstrip()
+    if not text or _NEW_FOOTNOTE_MARKER_RE.match(text):
+        return False
+    if block.continues_previous is True:
+        return True
+    if tail_flag is not None:
+        return bool(tail_flag)
     return _paragraph_is_open(tail_text)
 
 
@@ -826,7 +860,26 @@ class VisualDocumentAssembler:
         self.paragraph_pages = []  # 与 paragraphs 一一对应：每段起始的页（页序从 0 起）
         self.diagnostics = []
         self.failed_pages = {}  # page_id -> PageFailed：读失败、等待重试的页
-        self._tail = None  # (block record, 段落索引, 末行续段标记)：最后一个正文段
+        self._body_tail = None  # (block record, 段落索引, 末行续段标记)：最后一个待续正文段
+        self._footnote_tail = None  # (block record, 段落索引, 末行续段标记)：最后一个待续脚注
+
+    def _is_known_finalised(self, pointer):
+        """已定稿前缀里的段落不得再跨页续接（续跑旧任务时保证前缀逐字不变）。"""
+        if pointer is None:
+            return False
+        record, paragraph_index, _ = pointer
+        return (paragraph_index < len(self._known)
+                and self._known[paragraph_index] == record['text'])
+
+    def _merge_continuation(self, pointer, block, spans, bid):
+        tail, paragraph_index, _ = pointer
+        for span in spans:
+            span['block_id'] = tail['block_id']
+        tail['text'] = _join_continuation(tail['text'], block.text)
+        tail['source_anchor']['source_spans'].extend(spans)
+        tail.setdefault('relations', []).append({'type':'continued_by', 'block_id':bid})
+        self.paragraphs[paragraph_index] = tail['text']
+        return (tail, paragraph_index, block.continues_next)
 
     def add_page(self, envelope, result, *, late=False):
         """``late``：补读之前失败的页——页登记已经在，文字接在全书末尾，不跨页续段。
@@ -835,12 +888,14 @@ class VisualDocumentAssembler:
         ``paragraph_pages``，调用方译完后按页序重排（见 core 的 ``_apply_scan_page_order``）。"""
         page = envelope.to_page()
         if late:
-            self._tail = None
+            self._body_tail = None
+            self._footnote_tail = None
         else:
             self.document['pages'].append(page)
         if isinstance(result, PageFailed):
             # 这一页没读到：留下标记（页上的 recognition=failed 与诊断），不和前后页拼接。
-            self._tail = None
+            self._body_tail = None
+            self._footnote_tail = None
             for entry in self.document['pages']:
                 if entry.get('page_id') == envelope.page_id:
                     entry['recognition'] = 'failed'
@@ -861,8 +916,16 @@ class VisualDocumentAssembler:
                     entry.pop('recognition_error', None)
         if result is None:
             # 没读的页（混合 PDF 的原生页、抽样跳过的页）隔开了前后，不能跨它续段。
-            self._tail = None
+            self._body_tail = None
+            self._footnote_tail = None
             return
+        if self._is_known_finalised(self._body_tail):
+            self._body_tail = None
+        if self._is_known_finalised(self._footnote_tail):
+            self._footnote_tail = None
+        body_candidate_open = self._body_tail is not None
+        fn_candidate_open = self._footnote_tail is not None
+        saw_leading_caption = False
         semantic, anchors, index, started = result
         document = self.document
         aligned = 0
@@ -878,25 +941,42 @@ class VisualDocumentAssembler:
                                     'prompt_version':semantic.diagnostics.get('prompt_version')}}
             aligned += int(any(s['bbox'] is not None for s in spans))
             translatable = bool(block.text) and block.type not in _UNTRANSLATED_TYPES
-            joins = (self._tail is not None and translatable and block.type in _CONTINUABLE_TYPES
-                     and order == self._first_translatable(semantic.blocks)
-                     and _continues_across_page(self._tail[0]['text'], self._tail[2], block))
-            if joins:
-                known_end = self._tail[1] + 1 < len(self._known) and self._known[self._tail[1]] == self._tail[0]['text']
-                if known_end:               # the finalised text ends here: keep them apart
-                    joins, self._tail = False, None
-            if joins:
-                tail, paragraph_index, _ = self._tail
-                for span in spans:
-                    span['block_id'] = tail['block_id']
-                tail['text'] = _join_continuation(tail['text'], block.text)
-                tail['source_anchor']['source_spans'].extend(spans)
-                tail.setdefault('relations', []).append({'type':'continued_by', 'block_id':bid})
-                self.paragraphs[paragraph_index] = tail['text']
-                # 一段跨三页时，下一次判断看的是这一块的末行标记。
-                self._tail = (tail, paragraph_index, block.continues_next)
-                joined += 1
+            if translatable and block.type == 'footnote':
+                if (fn_candidate_open and self._footnote_tail is not None
+                        and _footnote_continues_across_page(
+                            self._footnote_tail[0]['text'], self._footnote_tail[2], block)):
+                    self._footnote_tail = self._merge_continuation(self._footnote_tail, block, spans, bid)
+                    fn_candidate_open = False
+                    joined += 1
+                    continue
+                fn_candidate_open = False
+                self.paragraphs.append(block.text)
+                self.paragraph_pages.append(envelope.page_index)
+                document['translation_block_ids'].append(bid)
+                self._footnote_tail = (record, len(self.paragraphs) - 1, block.continues_next)
+                document['blocks'].append(record)
                 continue
+            if translatable and block.type == 'caption':
+                if body_candidate_open:
+                    saw_leading_caption = True
+                self.paragraphs.append(block.text)
+                self.paragraph_pages.append(envelope.page_index)
+                document['translation_block_ids'].append(bid)
+                document['blocks'].append(record)
+                continue
+            if translatable and block.type in _CONTINUABLE_TYPES and body_candidate_open:
+                body_candidate_open = False
+                joins = (self._body_tail is not None
+                         and _continues_across_page(
+                             self._body_tail[0]['text'], self._body_tail[2], block)
+                         and (not saw_leading_caption
+                              or _body_clearly_open(
+                                  self._body_tail[0]['text'], self._body_tail[2])))
+                if joins:
+                    # 一段跨三页时，下一次判断看的是这一块的末行标记。
+                    self._body_tail = self._merge_continuation(self._body_tail, block, spans, bid)
+                    joined += 1
+                    continue
             # Each cell remains its own source node and translation patch
             # target. Table structure survives; Markdown is never canonical.
             if block.type == 'table':
@@ -910,20 +990,30 @@ class VisualDocumentAssembler:
                         self.paragraphs.append(cell['text'])
                         self.paragraph_pages.append(envelope.page_index)
                         document['translation_block_ids'].append(cid)
-                self._tail = None
+                body_candidate_open = False
+                self._body_tail = None
             elif translatable:
                 self.paragraphs.append(block.text)
                 self.paragraph_pages.append(envelope.page_index)
                 document['translation_block_ids'].append(bid)
+                body_candidate_open = False
                 # 每个正文段都可能被下一页续上：留到看见下一页再决定。
-                self._tail = ((record, len(self.paragraphs) - 1, block.continues_next)
-                              if block.type in _CONTINUABLE_TYPES else None)
+                if block.type in _CONTINUABLE_TYPES:
+                    self._body_tail = (record, len(self.paragraphs) - 1, block.continues_next)
+                else:
+                    self._body_tail = None
+                    if block.type in ('heading', 'title') and fn_candidate_open:
+                        fn_candidate_open = False
+                        self._footnote_tail = None
             if block.type == 'figure':
                 aid = f'{bid}-asset'
                 record['asset_ref'] = aid
                 document['assets'].append({'asset_id':aid, 'source_artifact':envelope.source_artifact,
                                            'page_id':envelope.page_id, 'source_anchor':record['source_anchor']})
             document['blocks'].append(record)
+        if fn_candidate_open:
+            # 本页没有任何脚注续接上页末条脚注：该脚注至此闭合。
+            self._footnote_tail = None
         diag = {**semantic.diagnostics, 'page_id':envelope.page_id, 'provider':semantic.provider,
                 'model_provider':semantic.diagnostics.get('provider'),
                 'semantic_result':'complete', 'spatial_available':bool(index.regions), 'regions':len(index.regions),
@@ -935,19 +1025,18 @@ class VisualDocumentAssembler:
         self.diagnostics.append(diag)
         LOG.info('document_page %s', json.dumps(diag, ensure_ascii=False))
 
-    @staticmethod
-    def _first_translatable(blocks):
-        return next((order for order, block in enumerate(blocks)
-                     if block.text and block.type not in _UNTRANSLATED_TYPES), None)
-
     def committed_paragraph_count(self):
-        """可以定稿的段数：末段若还可能被下一页续上，就先不算。"""
-        if self._tail is not None and self._tail[1] == len(self.paragraphs) - 1:
-            return len(self.paragraphs) - 1
-        return len(self.paragraphs)
+        """可以定稿的段数：正文或脚注还可能被下一页续上时，连同其后附属块一起暂存。"""
+        pending = [
+            pointer[1]
+            for pointer in (self._body_tail, self._footnote_tail)
+            if pointer is not None and not self._is_known_finalised(pointer)
+        ]
+        return min(pending) if pending else len(self.paragraphs)
 
     def finish(self):
-        self._tail = None
+        self._body_tail = None
+        self._footnote_tail = None
         self.document['provenance'] = {'provider':'vlm', 'page_diagnostics':self.diagnostics}
         return self.paragraphs, self.document
 

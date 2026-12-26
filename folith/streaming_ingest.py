@@ -283,6 +283,10 @@ class ScanStream:
                 document = self._assembler.document
                 committed = self._assembler.committed_paragraph_count()
             document = copy.deepcopy(document)
+            if not self.finished:
+                document["translation_block_ids"] = list(
+                    (document.get("translation_block_ids") or ())[:committed]
+                )
             document["provenance"] = {
                 "provider": "vlm",
                 "page_diagnostics": copy.deepcopy(self._assembler.diagnostics),
