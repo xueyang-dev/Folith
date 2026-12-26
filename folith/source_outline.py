@@ -715,12 +715,10 @@ def _epub_outline(data: bytes) -> dict:
 def _markdown_outline(data: bytes) -> dict:
     from markdown_it import MarkdownIt
 
-    from folith.markdown_footnotes import protect_markdown_footnote_definitions
     from folith.text_import import _html_paragraphs, decode_text
 
     outline = {**empty_outline("a.md"), "nodes": []}
-    markup = MarkdownIt("commonmark").enable("table").render(
-        protect_markdown_footnote_definitions(decode_text(data)))
+    markup = MarkdownIt("commonmark").enable("table").render(decode_text(data))
     headings: list[dict] = []
     paragraphs = list(_html_paragraphs(markup, headings=headings)[0]) \
         if markup.strip() else []

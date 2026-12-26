@@ -87,7 +87,7 @@ _MONO_FONT_HINTS = (
 _URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.IGNORECASE)
 _TXT_FN_DEF_RE = re.compile(r"^\s*\[(\d+)\]\s+\S")
 _TXT_FN_REF_RE = re.compile(r"\[(\d+)\]")
-_MD_FN_DEF_RE = re.compile(r"(?m)^ {0,3}\[\^([^\s\[\]]+)\]:")
+_MD_FN_DEF_RE = re.compile(r"(?m)^\[\^([^\]]+)\]:")
 _MD_FN_REF_RE = re.compile(r"\[\^([^\]]+)\](?!:)")
 _MD_HTML_EMPH_RE = re.compile(r"<(?:strong|em|del)\b", re.IGNORECASE)
 _MD_PARSER = MarkdownIt("commonmark").enable("table").enable("strikethrough")
@@ -836,19 +836,12 @@ def _count_epub(
 # ---------------------------------------------------------------------------
 
 def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]:
-    from folith.markdown_export import _front_matter_span
-    from folith.markdown_footnotes import protect_markdown_footnote_definitions
     from folith.text_import import decode_text
 
     text = decode_text(data)
-    fm_span = _front_matter_span(text)
-    if fm_span is not None:
-        body = "".join(text.splitlines(keepends=True)[fm_span[1] :])
-    else:
-        body = text
     counts = _empty_counts()
     details = _ArtifactDetails()
-    tokens = _MD_PARSER.parse(protect_markdown_footnote_definitions(body))
+    tokens = _MD_PARSER.parse(text)
     plain_parts: List[str] = []
 
     for tok in tokens:
@@ -891,8 +884,8 @@ def _count_markdown(data: bytes) -> Tuple[Dict[str, int], str, _ArtifactDetails]
                 elif ch.type in {"text", "code_inline"}:
                     plain_parts.append(str(ch.content or ""))
 
-    fn_defs = set(_MD_FN_DEF_RE.findall(body))
-    fn_refs = [lbl for lbl in _MD_FN_REF_RE.findall(body) if lbl in fn_defs]
+    fn_defs = set(_MD_FN_DEF_RE.findall(text))
+    fn_refs = [lbl for lbl in _MD_FN_REF_RE.findall(text) if lbl in fn_defs]
     counts["footnote"] = len(fn_refs)
 
     return counts, " ".join(plain_parts), details
