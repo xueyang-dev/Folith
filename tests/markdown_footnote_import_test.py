@@ -10,9 +10,11 @@ import zipfile
 import pytest
 
 import core
+from folith.application import workspace
 from folith.epub import EpubExportError, build_bilingual_epub, build_translation_epub
 from folith.outline_anchor import match_paragraph_positions
 from folith.source_outline import parse_source_outline
+from folith.source_update import Classification, Resolution
 from folith.text_import import extract_text_source
 
 
@@ -118,3 +120,30 @@ def test_chapters_of_an_older_task_do_not_shift():
     positions = match_paragraph_positions(outline["paragraphs"], before)
     assert {outline["paragraphs"][new]: before[old] for new, old in positions.items()} == {
         "第一章": "第一章", "第二章": "第二章", "后文。": "后文。"}
+
+
+def test_updating_an_older_task_with_the_same_file_adds_the_note(tmp_path, monkeypatch):
+    """The release notes send people here: importing the file again returns the old task."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    before = paragraphs_of(SOURCE, keep_footnotes=False)
+    state = core.new_job_state("a.md")
+    state.update(_task(before), p1_done=True, p2_done=True)
+    core.save_source("old", SOURCE.encode())
+    core.save_job_state("old", state)
+    again = tmp_path / "a.md"
+    again.write_bytes(SOURCE.encode())
+
+    payload = workspace.prepare_source_update("old", str(again))
+    for entry in payload["plan"].entries:
+        if entry.classification == Classification.SUSPECTED_CHANGED and not entry.resolution:
+            payload["plan"].resolve(entry.entry_id, Resolution.CONFIRM_REUSE)
+    workspace.execute_source_update("old", payload)
+
+    updated = core.load_job_state("old")
+    pairs = updated["pairs"]
+    assert [pair["source"] for pair in pairs] == paragraphs_of(SOURCE)
+    assert [pair["target"] for pair in pairs if pair["source"] in before] == ["T0", "T2", "T3"]
+    assert pairs[2]["target"] == "" and pairs[2]["retranslation_required"]
+    pairs[1]["target"], pairs[2]["target"] = "TEXT", "NOTE"
+    body = _body(build_translation_epub(updated, SOURCE.encode())[0])
+    assert all(target in body for target in ("T0", "TEXT", "NOTE", "T2", "T3"))

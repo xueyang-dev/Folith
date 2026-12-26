@@ -32,7 +32,7 @@
 - 从 0.9.0.1 起可在应用内一键更新（Windows 便携版需手动下载）。升级前请退出 Folith 并备份整个数据文件夹。
 - 加入命令行后，Windows 安装包约大 27 MB。
 - 没交付的旧任务，译文里残留项目术语原文或丢了型号时会被拦下，改掉提示里指出的那一段即可，不用重译。
-- 旧的 Markdown 任务保持原样，不会自动补上漏掉的脚注；需要的话请重新导入原文件。
+- 旧的 Markdown 任务保持原样，不会自动补上漏掉的脚注。需要的话，打开已译完的任务，在「任务」菜单选「更新源文件…」，再选一次原文件：漏掉的脚注会作为新段加入，等待翻译；带脚注标记的段落需要确认或重译，其余译文不变。重新导入同一个文件只会回到旧任务，补不上脚注。
 - 已交付的版本和文件不变；要给它补生成其他格式，得先改好被指出的段落。
 
 ### 已知限制
@@ -77,7 +77,7 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - From 0.9.0.1 the app can update itself in one click (the Windows portable ZIP still needs a manual download). Quit Folith and back up the whole data folder first.
 - With the command line included, the Windows installer is about 27 MB larger.
 - Unfinished tasks may now be blocked where a project term's source text or a model number was left or lost; edit the segment named in the message. No retranslation needed.
-- Existing Markdown tasks stay as they are and do not gain the missing footnotes; import the original file again if you need them.
+- Existing Markdown tasks stay as they are and do not gain the missing footnotes by themselves. To add them, open the finished task, choose “Update source file…” in the Tasks menu and pick the original file again: the missing notes are added as new segments to translate, paragraphs that carry a note mark need to be confirmed or retranslated, and all other translations stay. Importing the same file again only returns to the old task and does not add the notes.
 - Delivered versions and files are unchanged; to add another format to one, fix the named segment first.
 
 ### Known limitations
