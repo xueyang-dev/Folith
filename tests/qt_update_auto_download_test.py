@@ -68,25 +68,26 @@ def test_auto_download_preference_defaults_off_and_persists(isolated_preferences
     assert preferences.update_auto_download() is False
 
 
-def test_general_settings_auto_download_switch_defaults_off_and_persists(
+def test_about_settings_auto_download_switch_defaults_off_and_persists(
         app, isolated_preferences, monkeypatch):
     i18n.set_language("zh-CN")
     assert preferences.update_auto_download() is False
     dialog = dialogs.EngineDialog(adapter.EngineConfig(), TaskRunner())
     try:
-        assert dialog.update_auto_download_switch.objectName() == "settingsUpdateAutoDownloadSwitch"
-        assert dialog.update_auto_download_switch.accessibleName() == "自动下载更新"
-        assert dialog.update_auto_download_switch.isChecked() is False
+        assert dialog.about_page.isAncestorOf(dialog.about_page.update_auto_download_switch)
+        assert dialog.about_page.update_auto_download_switch.objectName() == "settingsUpdateAutoDownloadSwitch"
+        assert dialog.about_page.update_auto_download_switch.accessibleName() == "自动下载更新"
+        assert dialog.about_page.update_auto_download_switch.isChecked() is False
 
         emitted: list[bool] = []
         dialog.preferencesChanged.connect(lambda: emitted.append(True))
 
         # Toggling immediately persists the preference without requiring Save.
-        dialog.update_auto_download_switch.setChecked(True)
+        dialog.about_page.update_auto_download_switch.setChecked(True)
         assert preferences.update_auto_download() is True
         assert emitted == [True]
 
-        dialog.update_auto_download_switch.setChecked(False)
+        dialog.about_page.update_auto_download_switch.setChecked(False)
         assert preferences.update_auto_download() is False
 
         # _save() also persists the switch state.
@@ -101,9 +102,9 @@ def test_general_settings_auto_download_switch_defaults_off_and_persists(
         monkeypatch.setattr(dialog, "_apply_vision", lambda: None)
         monkeypatch.setattr(dialog, "_collect", lambda: _Config())
         monkeypatch.setattr(dialog, "accept", lambda: None)
-        dialog.update_auto_download_switch.blockSignals(True)
-        dialog.update_auto_download_switch.setChecked(True)
-        dialog.update_auto_download_switch.blockSignals(False)
+        dialog.about_page.update_auto_download_switch.blockSignals(True)
+        dialog.about_page.update_auto_download_switch.setChecked(True)
+        dialog.about_page.update_auto_download_switch.blockSignals(False)
         dialog._save()
         assert preferences.update_auto_download() is True
     finally:

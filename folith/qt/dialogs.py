@@ -139,7 +139,7 @@ class EngineDialog(QDialog):
 
     PAGES = (("general", "settings", "通用"), ("models", "sparkles", "模型"),
              ("vision", "image", "视觉与识别"), ("defaults", "package", "任务默认值"),
-             ("reading", "book-open", "阅读"), ("agent", "code", "AI Agent 访问"),
+             ("reading", "book-open", "阅读"), ("agent", "code", "CLI与MCP"),
              ("storage", "folder", "存储"), ("about", "info", "关于"))
 
     def __init__(self, config: adapter.EngineConfig, runner: TaskRunner,
@@ -189,6 +189,7 @@ class EngineDialog(QDialog):
         self.storage_page = StoragePage(runner)
         self.storage_page.revealRequested.connect(self.revealRequested.emit)
         self.about_page = AboutPage(runner, updater=getattr(parent, "updates", None))
+        self.about_page.preferencesChanged.connect(self.preferencesChanged.emit)
         self.about_page.diagnosticsRequested.connect(self.diagnosticsRequested.emit)
         builders = {"general": self._build_appearance_tab,
                     "models": self._build_connection_tab,
@@ -273,8 +274,6 @@ class EngineDialog(QDialog):
             self.storage_page.refresh()
         if key == "agent":
             self.agent_page.refresh()
-        if key == "general" and getattr(self, "terminal_command_panel", None) is not None:
-            self.terminal_command_panel.refresh()
         _set_status(self._status, "")
         if not self.isVisible():
             self._clamp_to_screen()
@@ -932,7 +931,7 @@ class EngineDialog(QDialog):
             self.read_row.set_hint(i18n.tr('在「模型 › 用途」里选择视觉模型'))
 
     def _build_appearance_tab(self) -> QWidget:
-        """外观 · 主题色 · 界面语言 · 工作界面，然后是隐私和更新；改了立即生效。
+        """外观 · 主题色 · 界面语言 · 工作界面，然后是隐私；改了立即生效。
 
         下拉框仍是保存时的数据来源（窗口读 ``theme_box`` / ``accent_box``），
         只是不显示：用户看到的是分段开关和色点。
@@ -987,41 +986,8 @@ class EngineDialog(QDialog):
                 '开启后仅允许连接本机模型（127.0.0.1 / ::1 / localhost），拦截所有外部网络、云端模型、在线更新与外链请求。')))
         page_layout.addWidget(privacy_group)
 
-        # #518: the launch update check is disclosed and switchable, not an
-        # invisible background request.  Saving applies it from the next launch.
-        update_group = components.FormGroup(i18n.tr('软件更新'))
-        self.update_check_switch = components.Switch()
-        self.update_check_switch.setObjectName("settingsUpdateCheckSwitch")
-        self.update_check_switch.setAccessibleName(i18n.tr('启动时检查更新'))
-        self.update_check_switch.setChecked(preferences.update_check_on_launch())
-        update_group.add_row(components.FormRow(
-            i18n.tr('启动时检查更新'), self.update_check_switch, hint=i18n.tr(
-                '启动时在后台向 GitHub 查询一次新版本；关闭后仍可在「关于」里手动检查。隐私模式下不会联网。')))
-
-        self.update_auto_download_switch = components.Switch()
-        self.update_auto_download_switch.setObjectName("settingsUpdateAutoDownloadSwitch")
-        self.update_auto_download_switch.setAccessibleName(i18n.tr('自动下载更新'))
-        self.update_auto_download_switch.setChecked(preferences.update_auto_download())
-        self.update_auto_download_switch.toggled.connect(self._on_update_auto_download_toggled)
-        auto_download_row = components.FormRow(
-            i18n.tr('自动下载更新'), self.update_auto_download_switch, hint=i18n.tr(
-                '发现可用更新后自动在后台下载安装包；安装与重启仍需你确认。隐私模式下不会联网。'))
-        update_group.add_row(auto_download_row)
-        # macOS updates download in Sparkle's own window after one click.
-        auto_download_row.setVisible(not platform_ui.is_macos())
-        page_layout.addWidget(update_group)
-        from .terminal_command_page import TerminalCommandPanel
-        self.terminal_command_panel = TerminalCommandPanel(page)
-        self.terminal_command_panel.setVisible(platform_ui.is_macos())
-        page_layout.addWidget(self.terminal_command_panel)
         page_layout.addStretch(1)
         return page
-
-    def _on_update_auto_download_toggled(self, enabled: bool) -> None:
-        if getattr(self, "_loading", False):
-            return
-        preferences.set_update_auto_download(bool(enabled))
-        self.preferencesChanged.emit()
 
     def _on_privacy_mode_toggled(self, enabled: bool) -> None:
         if getattr(self, "_loading", False):
@@ -1045,10 +1011,10 @@ class EngineDialog(QDialog):
             self.privacy_mode_switch.setFocus(Qt.FocusReason.TabFocusReason)
 
     def _build_appearance_picker(self) -> QWidget:
-        """首次引导用的外观三段：和「外观」下拉框是同一个值，两边互相跟随。"""
-        picker = style_module.SegmentedControl(
-            [(name, i18n.tr(theme_module.label(name)))
-             for name in (theme_module.FOLLOW_SYSTEM, "light", "dark")])
+        """设置与首次引导共用同一个外观偏好。"""
+        from .appearance_picker import AppearancePicker
+
+        picker = AppearancePicker()
         picker.set_value(str(self.theme_box.currentData() or theme_module.FOLLOW_SYSTEM))
         picker.changed.connect(
             lambda value: self.theme_box.setCurrentIndex(max(0, self.theme_box.findData(value))))
@@ -1224,8 +1190,8 @@ class EngineDialog(QDialog):
             self.theme_box.currentData() or theme_module.FOLLOW_SYSTEM)
         self.language_preference = str(
             self.language_box.currentData() or i18n.DEFAULT_LANGUAGE)
-        preferences.set_update_check_on_launch(self.update_check_switch.isChecked())
-        preferences.set_update_auto_download(self.update_auto_download_switch.isChecked())
+        preferences.set_update_check_on_launch(self.about_page.update_check_switch.isChecked())
+        preferences.set_update_auto_download(self.about_page.update_auto_download_switch.isChecked())
         self._defaults_timer.stop()
         self.preferencesChanged.emit()
         self.connectionApplied.emit()

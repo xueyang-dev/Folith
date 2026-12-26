@@ -1,4 +1,4 @@
-"""Settings page for AI Agent access (MCP): switch, projects, permissions, setup, calls.
+"""Settings for terminal commands (CLI) and AI agent access (MCP).
 
 The page writes through :mod:`folith.mcp.access` (the same ``mcp_access.json`` the
 server checks on every call) and reads history through :func:`folith.mcp.call_log.read_calls`.
@@ -15,7 +15,7 @@ from typing import Any, Callable, Mapping, Optional
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 from folith.desktop.agent_access import (
@@ -23,9 +23,10 @@ from folith.desktop.agent_access import (
     program_invocation,
 )
 
-from . import bootstrap, components, i18n, icons, style as style_module
+from . import bootstrap, components, i18n, icons, platform_ui, style as style_module
 from . import theme as theme_module
 from .flow_layout import FlowRow
+from .terminal_command_page import TerminalCommandPanel
 
 __all__ = [
     "AgentAccessPage",
@@ -135,8 +136,70 @@ class _ProjectChoice(QWidget):
         self._toggled(self.project_id, bool(checked))
 
 
+class _AccessCard(style_module.Surface):
+    """One independent integration, with its controls beside the heading."""
+
+    def __init__(self, icon: str, name: str, protocol: str, description: str):
+        super().__init__(elevation="flat")
+        space = theme_module.SPACE
+        self.body = QVBoxLayout(self)
+        pad = space["lg"]
+        self.body.setContentsMargins(pad, pad, pad, pad)
+        self.body.setSpacing(space["md"])
+        self.heading = QHBoxLayout()
+        self.body.addLayout(self.heading)
+        self.heading.setSpacing(space["sm"])
+        self.heading.addWidget(components.IconBadge(icon, size=34, icon_size=20))
+        title = components.RowLabel(name)
+        title.setWordWrap(True)
+        style_module.set_text_role(title, "card-title")
+        self.heading.addWidget(title)
+        self.heading.addWidget(style_module.Chip(protocol), 0, Qt.AlignmentFlag.AlignVCenter)
+        self.heading.addStretch(1)
+        summary = components.RowLabel(description)
+        summary.setObjectName("rowValue")
+        summary.setWordWrap(True)
+        self.body.addWidget(summary)
+
+
+class _CommandExample(QFrame):
+    """Copy a usage example without running it or installing the CLI."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("cliCommand")
+        self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        row = QHBoxLayout(self)
+        space = theme_module.SPACE
+        row.setContentsMargins(space["md"], space["xs"], space["xs"], space["xs"])
+        row.setSpacing(space["sm"])
+        prompt = QLabel("$")
+        prompt.setObjectName("prompt")
+        row.addWidget(prompt)
+        self.command = QLabel("folith --help")
+        self.command.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row.addWidget(self.command, 1)
+        self.copy_button = QToolButton()
+        self.copy_button.setAccessibleName(i18n.tr('复制命令'))
+        self.copy_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_button.setFixedSize(32, 32)
+        self.copy_button.clicked.connect(self._copy)
+        self._restore()
+        row.addWidget(self.copy_button)
+
+    def _copy(self) -> None:
+        QApplication.clipboard().setText(self.command.text())
+        self.copy_button.setIcon(icons.icon("check", 16, "text-on-accent"))
+        self.copy_button.setToolTip(i18n.tr('已复制'))
+        QTimer.singleShot(1500, self, self._restore)
+
+    def _restore(self) -> None:
+        self.copy_button.setIcon(icons.icon("copy", 16, "text-on-accent"))
+        self.copy_button.setToolTip(i18n.tr('复制命令'))
+
+
 class AgentAccessPage(QWidget):
-    """Settings page: AI Agent (MCP) access switch, scope, setup and recent calls."""
+    """Settings page for the CLI and AI agent access via MCP."""
 
     openGeneralRequested = Signal()
 
@@ -166,7 +229,17 @@ class AgentAccessPage(QWidget):
 
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(theme_module.SPACE["xl"])
+        column.setSpacing(theme_module.SPACE["lg"])
+
+        cli = _AccessCard("terminal", i18n.tr('终端命令'), "CLI",
+                          i18n.tr('在终端或脚本中用 folith 批量翻译，无需开启 AI Agent 访问。'))
+        column.addWidget(cli)
+        self.command_example = _CommandExample()
+        cli.body.addWidget(self.command_example)
+        self.terminal_command_panel = None
+        if platform_ui.is_macos():
+            self.terminal_command_panel = TerminalCommandPanel()
+            cli.body.addWidget(self.terminal_command_panel)
 
         self.privacy_banner = style_module.NoticeStrip("", tone="warn", parent=self)
         self.privacy_banner.set_text(i18n.tr('隐私模式开着，AI Agent 不能访问 Folith。'))
@@ -177,34 +250,37 @@ class AgentAccessPage(QWidget):
         self.privacy_banner.setVisible(False)
         column.addWidget(self.privacy_banner)
 
-        self.master_group = components.FormGroup()
+        self.master_group = _AccessCard(
+            "network", i18n.tr('AI Agent 访问'), "MCP",
+            i18n.tr('允许 Claude Desktop、Cursor 等客户端读取你勾选的项目。'))
+        column.addWidget(self.master_group)
         self.master_switch = components.Switch()
         self.master_switch.setObjectName("agentAccessMasterSwitch")
         self.master_switch.setAccessibleName(i18n.tr('允许 AI Agent 访问 Folith'))
         self.master_switch.toggled.connect(self._master_toggled)
-        self.master_row = components.FormRow(
-            i18n.tr('允许 AI Agent 访问 Folith'), self.master_switch,
-            hint=i18n.tr('Claude Desktop、Cursor 这类软件可以查你勾选的项目'))
-        self.master_group.add_row(self.master_row, line=False)
+        self.master_group.heading.addWidget(self.master_switch)
+        disclosure = style_module.Surface(elevation="flat", fill="bg-surface-sunken")
+        self.master_group.body.addWidget(disclosure)
+        note = QHBoxLayout(disclosure)
+        pad = theme_module.SPACE["md"]
+        note.setContentsMargins(pad, pad, pad, pad)
+        note.setSpacing(theme_module.SPACE["sm"])
+        note.addWidget(icons.IconLabel("shield", 18, "text-secondary"), 0, Qt.AlignmentFlag.AlignTop)
         self.master_note = QLabel(i18n.tr(
-            '勾选的项目里，原文和译文会交给这个 AI Agent，它可能发到自己的服务器。'
-            '密钥、日志和没勾选的项目读不到。'))
+            '客户端可能把原文和译文发送到自己的服务器。密钥、日志和未勾选的项目不会共享。'))
         self.master_note.setObjectName("rowHint")
         self.master_note.setWordWrap(True)
-        self.master_group.add_row(self.master_note, line=False)
-        column.addWidget(self.master_group)
+        note.addWidget(self.master_note, 1)
 
         self.content = QWidget()
         content_layout = QVBoxLayout(self.content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(theme_module.SPACE["xl"])
-        column.addWidget(self.content)
+        self.master_group.body.addWidget(self.content)
 
         # -- projects -------------------------------------------------------
         self.projects_group = components.FormGroup()
-        self.projects_group.header_label = None
-        self.projects_count = QLabel("")
-        self.projects_count.setObjectName("rowHint")
+        self.projects_count = style_module.Chip("", "brand")
         self.projects_count.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.projects_group.add_header(i18n.tr('可以读取的项目'), self.projects_count)
         self.project_search = QLineEdit()
@@ -298,7 +374,6 @@ class AgentAccessPage(QWidget):
 
         # -- recent calls ---------------------------------------------------
         self.recent_group = components.FormGroup()
-        self.recent_group.header_label = None
         self.view_all_button = QPushButton(i18n.tr('查看全部'))
         self.view_all_button.setAccessibleName(i18n.tr('查看全部'))
         style_module.set_button(self.view_all_button, "plain", small=True)
@@ -309,18 +384,7 @@ class AgentAccessPage(QWidget):
             '还没有访问记录。以后每次访问都会记下时间、软件和项目，不记正文。'))
         self.recent_empty.setObjectName("rowHint")
         self.recent_empty.setWordWrap(True)
-        self.recent_holder = QWidget()
-        self.recent_grid = QGridLayout(self.recent_holder)
-        self.recent_grid.setContentsMargins(0, theme_module.SPACE["xs"], 0, 0)
-        self.recent_grid.setHorizontalSpacing(theme_module.SPACE["sm"])
-        self.recent_grid.setVerticalSpacing(theme_module.SPACE["sm"])
-        self.recent_grid.setColumnStretch(0, 0)
-        self.recent_grid.setColumnStretch(1, 2)
-        self.recent_grid.setColumnStretch(2, 0)
-        self.recent_grid.setColumnStretch(3, 3)
-        self.recent_grid.setColumnStretch(4, 0)
-        self.recent_grid.setColumnMinimumWidth(1, 40)
-        self.recent_grid.setColumnMinimumWidth(3, 40)
+        self.recent_holder = components.FormGroup()
         self.recent_group.add_row(self.recent_empty, line=False)
         self.recent_group.add_row(self.recent_holder, line=False)
         self.recent_limit_label = QLabel(i18n.tr('只显示最近 100 条'))
@@ -368,6 +432,8 @@ class AgentAccessPage(QWidget):
         from folith import privacy_mode  # noqa: PLC0415
         from folith.mcp import access  # noqa: PLC0415
 
+        if self.terminal_command_panel is not None:
+            self.terminal_command_panel.refresh()
         data_dir = self._base_dir()
         try:
             config = access.load_access(data_dir)
@@ -452,6 +518,7 @@ class AgentAccessPage(QWidget):
         self.change_export_button.clicked.connect(self.choose_export_dir)
         self.change_export_button.setVisible(False)
         self.choose_export_button = QPushButton(i18n.tr('选择文件夹'))
+        self.choose_export_button.setIcon(icons.icon("folder", 14, "text-secondary"))
         self.choose_export_button.setAccessibleName(i18n.tr('选择导出文件夹'))
         style_module.set_button(self.choose_export_button, "secondary", small=True)
         self.choose_export_button.clicked.connect(self.choose_export_dir)
@@ -742,13 +809,7 @@ class AgentAccessPage(QWidget):
 
     # -- recent calls -------------------------------------------------------
     def _clear_recent(self) -> None:
-        while self.recent_grid.count():
-            item = self.recent_grid.takeAt(0)
-            widget = item.widget() if item is not None else None
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
+        self.recent_holder.clear()
         self._recent_rows = []
         self.recent_holder.setVisible(False)
         self.recent_empty.setVisible(True)
@@ -778,13 +839,7 @@ class AgentAccessPage(QWidget):
             i18n.tr('未授权的项目') if _result_denied(row) else i18n.tr('未知项目'))
 
     def _render_recent(self) -> None:
-        while self.recent_grid.count():
-            item = self.recent_grid.takeAt(0)
-            widget = item.widget() if item is not None else None
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
+        self.recent_holder.clear()
         rows = self._recent_rows if self._recent_expanded else self._recent_rows[:4]
         has_rows = bool(self._recent_rows)
         self.recent_holder.setVisible(has_rows)
@@ -793,28 +848,32 @@ class AgentAccessPage(QWidget):
         self.view_all_button.setVisible(len(self._recent_rows) > 4)
         self.view_all_button.setText(
             i18n.tr('收起') if self._recent_expanded else i18n.tr('查看全部'))
-        for index, row in enumerate(rows):
-            values = (
-                _format_time(row.get("timestamp")),
-                str(row.get("client_name") or "—"),
-                _tool_label(row.get("tool")),
-                self._recent_project_text(row),
-                _result_text(row),
-            )
-            for column, text in enumerate(values):
-                # 操作列不折行，列宽即按实际字体量出的最长标签；客户端和项目名省略让位。
-                if column in (1, 3):
-                    label = style_module.ElideLabel(text)
-                else:
-                    label = QLabel(text)
-                    label.setWordWrap(column != 2)
-                    label.setSizePolicy(
-                        QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        for row in rows:
+            # Separate the operation and its result from the three context fields.
+            entry = QWidget()
+            grid = QGridLayout(entry)
+            space = theme_module.SPACE
+            grid.setContentsMargins(0, space["sm"], 0, space["sm"])
+            grid.setHorizontalSpacing(space["sm"])
+            grid.setVerticalSpacing(space["xs"])
+            grid.setColumnStretch(0, 2)
+            grid.setColumnStretch(1, 3)
+            action = components.RowLabel(_tool_label(row.get("tool")))
+            action.setObjectName("rowTitle")
+            grid.addWidget(action, 0, 0, 1, 2)
+            result = QLabel(_result_text(row))
+            result.setObjectName("rowHint")
+            result.setProperty("state", "ok" if row.get("result_code") == "ok" else "danger")
+            grid.addWidget(result, 0, 2, Qt.AlignmentFlag.AlignTrailing)
+            client = style_module.ElideLabel(str(row.get("client_name") or "—"))
+            project = style_module.ElideLabel(self._recent_project_text(row))
+            stamp = QLabel(_format_time(row.get("timestamp")))
+            for label in (client, project, stamp):
                 label.setObjectName("rowHint")
-                if column == 4 and _result_denied(row):
-                    label.setProperty("state", "danger")
-                self.recent_grid.addWidget(label, index, column, Qt.AlignmentFlag.AlignTop)
-        self.recent_grid.invalidate()
+            grid.addWidget(client, 1, 0)
+            grid.addWidget(project, 1, 1)
+            grid.addWidget(stamp, 1, 2, Qt.AlignmentFlag.AlignTrailing)
+            self.recent_holder.add_row(entry)
 
     def _toggle_all_recent(self) -> None:
         self._load_recent(expanded=not self._recent_expanded)

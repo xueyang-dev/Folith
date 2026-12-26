@@ -13,7 +13,7 @@ PICKER_ARROW, PICKER_GAP = 12, 4
 
 
 def rules(t: dict, *, control_box) -> str:
-    return "".join((_rows(t), _segments(t, control_box), _windows(t), _about(t)))
+    return "".join((_rows(t), _segments(t, control_box), _windows(t), _access(t), _about(t)))
 
 
 def _rows(t: dict) -> str:
@@ -83,6 +83,20 @@ QLabel#settingsTitle {{ font-size: {f['title']}px; font-weight: 600; color: {t['
 QFrame#settingsFooter {{
     background: {t['bg-library']}; border: none; border-top: 1px solid {t['library-line']};
 }}
+"""
+
+
+def _access(t: dict) -> str:
+    r, f = theme_module.RADIUS, theme_module.FONT_SIZES
+    console = theme_module.tokens("dark")
+    return f"""
+QFrame#cliCommand {{ background: {console['bg-surface-sunken']}; border-radius: {r['sm']}px; }}
+QFrame#cliCommand QLabel {{ color: {console['text-primary']}; font-size: {f['body']}px;
+    font-family: "SF Mono", Menlo, Consolas, monospace; }}
+QFrame#cliCommand QLabel#prompt {{ color: {console['accent']}; font-weight: 700; }}
+QFrame#cliCommand QToolButton {{ background: transparent; border: none; border-radius: {r['sm']}px; }}
+QFrame#cliCommand QToolButton:hover, QFrame#cliCommand QToolButton:focus {{
+    background: {console['border-strong']}; }}
 """
 
 

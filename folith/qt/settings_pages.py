@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from . import components
 from . import connection_status
-from . import i18n, platform_ui
+from . import i18n, platform_ui, preferences
 from . import icons
 from . import prompts
 from . import style as style_module
@@ -321,6 +321,7 @@ class AboutPage(QWidget):
     """关于：品牌与更新、链接磁贴、诊断信息、开源注脚（#783 重做，替代 #519 核心目标）。"""
 
     diagnosticsRequested = Signal()
+    preferencesChanged = Signal()
 
     def __init__(self, runner, parent: QWidget | None = None, *, updater=None) -> None:
         super().__init__(parent)
@@ -443,6 +444,7 @@ class AboutPage(QWidget):
         self.update_drawer.setVisible(False)
         hero_layout.addWidget(self.update_drawer)
         layout.addWidget(hero)
+        layout.addWidget(self._update_preferences())
 
         # ---- 2. 五枚品牌磁贴 -----------------------------------------------------
         tiles_title = QLabel(i18n.tr('链接与反馈'))
@@ -529,6 +531,33 @@ class AboutPage(QWidget):
         self.updater.changed.connect(self._render_update)
         self._download_url = ""
         self._render_update()
+
+    def _update_preferences(self) -> components.FormGroup:
+        update_group = components.FormGroup(i18n.tr('软件更新'))
+        self.update_check_switch = components.Switch()
+        self.update_check_switch.setObjectName("settingsUpdateCheckSwitch")
+        self.update_check_switch.setAccessibleName(i18n.tr('启动时检查更新'))
+        self.update_check_switch.setChecked(preferences.update_check_on_launch())
+        update_group.add_row(components.FormRow(
+            i18n.tr('启动时检查更新'), self.update_check_switch, hint=i18n.tr(
+                '启动时在后台向 GitHub 查询新版本。关闭后仍可手动检查，隐私模式下不会联网。')))
+
+        self.update_auto_download_switch = components.Switch()
+        self.update_auto_download_switch.setObjectName("settingsUpdateAutoDownloadSwitch")
+        self.update_auto_download_switch.setAccessibleName(i18n.tr('自动下载更新'))
+        self.update_auto_download_switch.setChecked(preferences.update_auto_download())
+        auto_download_row = components.FormRow(
+            i18n.tr('自动下载更新'), self.update_auto_download_switch, hint=i18n.tr(
+                '发现可用更新后自动在后台下载安装包；安装与重启仍需你确认。隐私模式下不会联网。'))
+        update_group.add_row(auto_download_row)
+        # macOS updates download in Sparkle's own window after one click.
+        auto_download_row.setVisible(not platform_ui.is_macos())
+
+        self.update_check_switch.toggled.connect(preferences.set_update_check_on_launch)
+        self.update_auto_download_switch.toggled.connect(preferences.set_update_auto_download)
+        self.update_check_switch.toggled.connect(self.preferencesChanged)
+        self.update_auto_download_switch.toggled.connect(self.preferencesChanged)
+        return update_group
 
     def _tile(self, parent_layout, icon_name: str, title: str, caption: str,
               url: str | None) -> QToolButton:

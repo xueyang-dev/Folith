@@ -191,3 +191,36 @@ def test_appearance_picker_follows_the_settings_value(app):
     dialog.theme_box.setCurrentIndex(dialog.theme_box.findData(theme.FOLLOW_SYSTEM))
     assert picker.value() == theme.FOLLOW_SYSTEM
     dialog.close()
+
+
+@pytest.mark.parametrize("rtl", [False, True])
+def test_appearance_drag_commits_once_on_release_and_supports_arrows(app, rtl, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from folith.qt import motion, theme
+    from folith.qt.appearance_picker import AppearancePicker
+
+    monkeypatch.setattr(motion, "reduced", lambda: True)
+    picker = AppearancePicker()
+    picker.setLayoutDirection(Qt.RightToLeft if rtl else Qt.LeftToRight)
+    picker.show()
+    app.processEvents()
+    changes = []
+    picker.changed.connect(changes.append)
+    try:
+        auto = picker.button(theme.FOLLOW_SYSTEM)
+        dark = picker.button("dark")
+        assert auto.accessibleName() and dark.toolTip()
+        target = auto.mapFrom(picker, dark.geometry().center())
+        QTest.mousePress(auto, Qt.LeftButton)
+        QTest.mouseMove(auto, target)
+        assert changes == []
+        QTest.mouseRelease(auto, Qt.LeftButton, pos=target)
+        assert changes == ["dark"] and dark.isChecked()
+        assert dark.hasFocus()
+        QTest.keyClick(dark, Qt.Key_Right if rtl else Qt.Key_Left)
+        assert changes == ["dark", "light"]
+        assert picker.button("light").isChecked()
+    finally:
+        picker.close()
