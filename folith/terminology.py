@@ -3865,6 +3865,29 @@ def _contextual_terminology_findings(entry: Mapping[str, Any],
     }]
 
 
+_VERBATIM_URL_RE = re.compile(
+    r"(?:https?://|www\.)[^\s<>\"“”‘’「」《》（），。；、]+", re.IGNORECASE)
+
+
+def _mask_verbatim_urls(src: str, tgt: str) -> Tuple[str, str]:
+    """把原文和译文里逐字相同的网址换成等长空格，供术语检查使用。
+
+    网址必须照抄，里面的人名、片名不是漏译（例：…/zizek-matrix.htm 里的作者名）。
+    译文没有照抄的网址不处理，残留照旧报告。
+    """
+    if not src or not tgt:
+        return src, tgt
+    kept = set()
+    for match in _VERBATIM_URL_RE.finditer(src):
+        url = match.group(0).rstrip(".,;:!?)]'")
+        if url and url in tgt:
+            kept.add(url)
+    for url in sorted(kept, key=len, reverse=True):
+        blank = " " * len(url)
+        src, tgt = src.replace(url, blank), tgt.replace(url, blank)
+    return src, tgt
+
+
 def check_glossary_compliance(
     src: str,
     tgt: str,
@@ -3908,6 +3931,10 @@ def check_glossary_compliance(
         section_id = str(section_profile.get("section_id") or "")
     hit_indices = (None if _source_hit_indices is None
                    else frozenset(_source_hit_indices))
+    masked_src, masked_tgt = _mask_verbatim_urls(src, tgt)
+    if masked_src != src:
+        # 预先算好的命中包含网址里的词，遮掉网址后要重新判断。
+        src, tgt, hit_indices = masked_src, masked_tgt, None
     for entry_index, e in enumerate(normalized):
         if hit_indices is not None and entry_index not in hit_indices:
             continue
