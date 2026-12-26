@@ -534,7 +534,7 @@ QLabel#updateProgressBytes {{
     color: {t['text-secondary']}; font-size: {f['caption']}px;
 }}
 QProgressBar#updateDialogProgress {{
-    background: {t['bg-surface-sunken']}; border: none; border-radius: 2px;
+    background: {t['border-strong']}; border: none; border-radius: 2px;
     max-height: 6px; min-height: 6px;
 }}
 QProgressBar#updateDialogProgress::chunk {{
@@ -582,11 +582,6 @@ QFrame#popover QScrollArea, QFrame#popover QScrollArea > QWidget > QWidget {{ ba
 QFrame#noticeToast {{ background: {t['bg-surface']}; border: 1px solid {t['border-hairline']}; border-radius: {r['md']}px; }}
 QFrame#noticeBanner {{ background: {t['bg-surface']}; border: 1px solid {t['border-hairline']}; border-radius: {r['md']}px; }}
 /* 用量上限：准备页小面板与工作台提示条只用主题 token。 */
-QFrame#usageCapPanel {{
-    background: {t['bg-surface-sunken']}; border: 1px solid {t['border-hairline']};
-    border-radius: {r['md']}px;
-}}
-QFrame#usageCapPanel QLabel {{ background: transparent; }}
 QFrame#usageCapBanner {{
     background: {t['bg-surface']}; border: 1px solid {t['border-hairline']};
     border-radius: {r['md']}px;

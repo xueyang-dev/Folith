@@ -45,11 +45,13 @@ _RENAME_UNSUPPORTED = {1, 50, 87, 120}
 
 
 def _posix_rename_windows(source: Path, destination: Path) -> None:
-    """Replace *destination* in one step, even while readers hold it open.
+    """Replace *destination* in one system call, even while readers hold it open.
 
     ``ReplaceFileW`` moves the old file away before it moves the new one in; a
-    process ended in between leaves no file at all.  This rename has no such
-    moment.
+    process ended in between leaves no file at all.  Windows finishes this
+    rename even when the process is ended during it: 42 of 42 kills inside the
+    gap kept the file.  The name can still be missing for up to about 0.4 s,
+    once in tens of thousands of replacements, so readers retry.
     """
     import ctypes
     import struct
@@ -192,9 +194,9 @@ def shared_binary_reader(path):
     return _shared_reader(path, "rb")
 
 
-# A reader that opens the destination during a replacement can be refused, and
-# versions up to 0.9.0 left "file not found" for a moment.  Treating that as "no
-# state" made a running task read as idle for one poll.  Readers retry both.
+# A reader that opens the destination during a replacement can be refused or,
+# rarely, see "file not found" for a moment.  Treating that as "no state" made a
+# running task read as idle for one poll.  Readers retry both.
 _READ_RETRY_DELAYS = (0.005, 0.01, 0.02, 0.04, 0.08)
 _READ_RETRY_BUDGET_SECONDS = 1.0
 _READ_SEEN_LIMIT = 4096

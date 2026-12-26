@@ -10,13 +10,13 @@ from typing import Any, Mapping
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
 from folith.application import task_setup
 
-from . import i18n, icons, style as style_module, theme as theme_module
+from . import i18n, style as style_module, theme as theme_module
 
 
 def cap_summary(caps: Mapping[str, Any] | None) -> str:
@@ -50,60 +50,7 @@ def _cap_field_text(value: Any) -> str:
     return "" if not value else str(int(value))
 
 
-class UsageCapValue(QWidget):
-    """Right-aligned clickable row value: ``不限`` / ``40 次`` + chevron."""
-
-    clicked = Signal()
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(theme_module.SPACE["xxs"])
-        row.addStretch(1)
-        self.label = QLabel(i18n.tr('不限'))
-        self.label.setObjectName("rowValue")
-        self.label.setTextFormat(Qt.TextFormat.PlainText)
-        row.addWidget(self.label, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.chevron = icons.IconLabel("chevron-down", 13, "text-muted",
-                                       parent=self)
-        row.addWidget(self.chevron, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.setAccessibleName(i18n.tr('用量上限'))
-
-    def text(self) -> str:
-        return self.label.text()
-
-    def setText(self, text: str) -> None:  # noqa: N802 - Qt naming
-        self.label.setText(str(text or ""))
-        self.setAccessibleDescription(self.label.text())
-
-    def set_expanded(self, opened: bool) -> None:
-        self.chevron.set_icon("chevron-up" if opened else "chevron-down",
-                              "text-muted")
-
-    def click(self) -> None:
-        self.clicked.emit()
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
-                event.position().toPoint()):
-            self.clicked.emit()
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.clicked.emit()
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-
-class UsageCapEditor(QFrame):
+class UsageCapEditor(QWidget):
     """The small panel opened from the prepare page's usage-cap row."""
 
     changed = Signal()
@@ -111,8 +58,6 @@ class UsageCapEditor(QFrame):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("usageCapPanel")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._caps: dict[str, Any] | None = None
         self._estimate_calls = 0
@@ -122,15 +67,12 @@ class UsageCapEditor(QFrame):
 
         layout = QVBoxLayout(self)
         sp = theme_module.SPACE
-        layout.setContentsMargins(sp["md"], sp["sm"], sp["md"], sp["md"])
-        layout.setSpacing(sp["xs"])
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(sp["sm"])
 
-        self.title_label = QLabel(i18n.tr('用量上限'))
-        self.title_label.setObjectName("usageCapTitle")
-        layout.addWidget(self.title_label)
         self.description_label = QLabel(i18n.tr(
             '到 80% 提醒你，到上限停下，译好的都保留。'))
-        self.description_label.setObjectName("hint")
+        self.description_label.setObjectName("rowHint")
         self.description_label.setWordWrap(True)
         layout.addWidget(self.description_label)
 
@@ -148,7 +90,7 @@ class UsageCapEditor(QFrame):
         hint_row.setContentsMargins(0, 0, 0, 0)
         hint_row.setSpacing(sp["sm"])
         self.hint_label = QLabel("")
-        self.hint_label.setObjectName("hint")
+        self.hint_label.setObjectName("rowHint")
         self.hint_label.setWordWrap(True)
         hint_row.addWidget(self.hint_label, 1)
         self.fill_button = QPushButton(i18n.tr('按预计的 1.5 倍填'))
@@ -159,7 +101,7 @@ class UsageCapEditor(QFrame):
         hint_row.addWidget(self.fill_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.retry_label = QLabel(i18n.tr('失败重试也算次数。'))
-        self.retry_label.setObjectName("hint")
+        self.retry_label.setObjectName("rowHint")
         self.retry_label.setWordWrap(True)
         layout.addWidget(self.retry_label)
 
@@ -203,7 +145,7 @@ class UsageCapEditor(QFrame):
         edit.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         line.addWidget(edit, 0)
         unit = QLabel(suffix)
-        unit.setObjectName("hint")
+        unit.setObjectName("rowHint")
         unit.setFixedWidth(64)
         line.addWidget(unit, 0, Qt.AlignmentFlag.AlignVCenter)
         edit.setMinimumWidth(96)
