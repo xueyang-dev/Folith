@@ -578,6 +578,16 @@ def _inspect_job_fidelity(
                     ("original_layout.pdf", "original_layout_report.json"),
                     ("translation.pdf", ""),
                 ),
+                "csv": (("translation.csv", "tabular_export_report.json"),),
+                "tsv": (("translation.tsv", "tabular_export_report.json"),),
+                "json": (("translation.json", "tabular_export_report.json"),),
+                "po": (("translation.po", "tabular_export_report.json"),),
+                "rpy": (("translation.rpy", "tabular_export_report.json"),),
+                "yaml": (
+                    ("translation.yaml", "tabular_export_report.json"),
+                    ("translation.yml", "tabular_export_report.json"),
+                ),
+                "xlsx": (("translation.xlsx", "tabular_export_report.json"),),
             }
             for asset_candidate, report_candidate in preferred.get(src_fmt, ()):
                 if asset_candidate in asset_names:

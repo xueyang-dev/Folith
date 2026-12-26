@@ -43,7 +43,24 @@ ROW_STATUSES: Tuple[str, ...] = (
     "unsupported",
 )
 
-SUPPORTED_FORMATS: Tuple[str, ...] = ("docx", "epub", "markdown", "txt", "pdf")
+TABULAR_FORMATS: Tuple[str, ...] = (
+    "csv",
+    "tsv",
+    "json",
+    "po",
+    "rpy",
+    "yaml",
+    "xlsx",
+)
+
+SUPPORTED_FORMATS: Tuple[str, ...] = (
+    "docx",
+    "epub",
+    "markdown",
+    "txt",
+    "pdf",
+    *TABULAR_FORMATS,
+)
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -324,6 +341,20 @@ def detect_format(filename: str = "", data: bytes | None = None) -> str:
         return "txt"
     if lower.endswith(".pdf"):
         return "pdf"
+    if lower.endswith(".csv"):
+        return "csv"
+    if lower.endswith(".tsv"):
+        return "tsv"
+    if lower.endswith(".json"):
+        return "json"
+    if lower.endswith(".po"):
+        return "po"
+    if lower.endswith(".rpy"):
+        return "rpy"
+    if lower.endswith((".yaml", ".yml")):
+        return "yaml"
+    if lower.endswith(".xlsx"):
+        return "xlsx"
     if lower.endswith((".xlf", ".xliff", ".sdlxliff", ".mqxliff")):
         return "xliff"
     if data and data[:4] == b"%PDF":
@@ -336,6 +367,8 @@ def detect_format(filename: str = "", data: bytes | None = None) -> str:
                     return "docx"
                 if "META-INF/container.xml" in names:
                     return "epub"
+                if "xl/workbook.xml" in names:
+                    return "xlsx"
         except zipfile.BadZipFile:
             return "unknown"
     return "unknown"
@@ -1445,6 +1478,32 @@ def inspect_delivery_fidelity(
                 "report_discrepancies": [],
             }
         return _inspect_pdf_delivery_fidelity(state, source_bytes, exported_bytes)
+
+    if src_fmt in TABULAR_FORMATS:
+        if exp_fmt != src_fmt:
+            return {
+                "status": "not_checked",
+                "reason": "format_mismatch",
+                "checked": False,
+                "ok": False,
+                "source_format": src_fmt,
+                "exported_format": exp_fmt,
+                "has_translated_content": False,
+                "summary": {s: 0 for s in ROW_STATUSES},
+                "rows": [],
+                "report_discrepancies": [],
+            }
+        from folith.tabular.fidelity import inspect_tabular_delivery_fidelity  # noqa: PLC0415
+
+        return inspect_tabular_delivery_fidelity(
+            state,
+            source_bytes,
+            exported_bytes,
+            fmt=src_fmt,
+            source_filename=fname,
+            exported_filename=exported_filename,
+            exporter_report=exporter_report,
+        )
 
     unit_to_raw_ref = _build_unit_to_raw_ref_map(state)
 

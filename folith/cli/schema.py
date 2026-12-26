@@ -1392,6 +1392,34 @@ PDF_PAGES_FIDELITY_SCHEMA = {
     },
 }
 
+TABULAR_FIDELITY_SCHEMA = {
+    "type": "object",
+    "required": [
+        "source_unit_count",
+        "exported_unit_count",
+        "unit_order_match",
+        "checked_target_units",
+        "matched_target_units",
+        "mismatched_target_units",
+        "unwritten_target_units",
+        "non_target_mismatch_count",
+        "skipped_sheets_checked",
+        "skipped_sheets_mismatch_count",
+    ],
+    "properties": {
+        "source_unit_count": _INT,
+        "exported_unit_count": _INT,
+        "unit_order_match": _BOOL,
+        "checked_target_units": _INT,
+        "matched_target_units": _INT,
+        "mismatched_target_units": _INT,
+        "unwritten_target_units": _INT,
+        "non_target_mismatch_count": _INT,
+        "skipped_sheets_checked": _INT,
+        "skipped_sheets_mismatch_count": _INT,
+    },
+}
+
 FIDELITY_RESULT_SCHEMA = {
     "type": "object",
     "required": [
@@ -1412,6 +1440,7 @@ FIDELITY_RESULT_SCHEMA = {
         "rows": {"type": "array", "items": FIDELITY_ROW_SCHEMA},
         "report_discrepancies": {"type": "array", "items": {"type": "object"}},
         "pdf_pages": PDF_PAGES_FIDELITY_SCHEMA,
+        "tabular": TABULAR_FIDELITY_SCHEMA,
     },
 }
 

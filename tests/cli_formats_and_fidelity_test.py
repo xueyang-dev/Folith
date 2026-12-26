@@ -154,6 +154,8 @@ def test_formats_command_schema_and_lock_with_cli_export_formats():
     by_id = {row["id"]: row for row in payload["formats"]}
     assert by_id["pdf"]["fidelity_checked"] is True
     assert by_id["original-pdf"]["fidelity_checked"] is True
+    for tab_id in ("csv", "tsv", "json", "po", "rpy", "yaml", "xlsx"):
+        assert by_id[tab_id]["fidelity_checked"] is True, tab_id
     assert "emphasis" not in by_id["original-docx"]["preserves"]
     assert "emphasis" in by_id["original-docx"]["partially_preserves"]
     from folith.fidelity import STRUCTURE_KINDS

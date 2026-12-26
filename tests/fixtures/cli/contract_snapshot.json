@@ -11001,6 +11001,53 @@
                 "summary": {
                   "type": "object"
                 },
+                "tabular": {
+                  "properties": {
+                    "checked_target_units": {
+                      "type": "integer"
+                    },
+                    "exported_unit_count": {
+                      "type": "integer"
+                    },
+                    "matched_target_units": {
+                      "type": "integer"
+                    },
+                    "mismatched_target_units": {
+                      "type": "integer"
+                    },
+                    "non_target_mismatch_count": {
+                      "type": "integer"
+                    },
+                    "skipped_sheets_checked": {
+                      "type": "integer"
+                    },
+                    "skipped_sheets_mismatch_count": {
+                      "type": "integer"
+                    },
+                    "source_unit_count": {
+                      "type": "integer"
+                    },
+                    "unit_order_match": {
+                      "type": "boolean"
+                    },
+                    "unwritten_target_units": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "source_unit_count",
+                    "exported_unit_count",
+                    "unit_order_match",
+                    "checked_target_units",
+                    "matched_target_units",
+                    "mismatched_target_units",
+                    "unwritten_target_units",
+                    "non_target_mismatch_count",
+                    "skipped_sheets_checked",
+                    "skipped_sheets_mismatch_count"
+                  ],
+                  "type": "object"
+                },
                 "translated_sample_matched": {
                   "type": "integer"
                 },
@@ -12103,6 +12150,53 @@
                       "type": "string"
                     },
                     "summary": {
+                      "type": "object"
+                    },
+                    "tabular": {
+                      "properties": {
+                        "checked_target_units": {
+                          "type": "integer"
+                        },
+                        "exported_unit_count": {
+                          "type": "integer"
+                        },
+                        "matched_target_units": {
+                          "type": "integer"
+                        },
+                        "mismatched_target_units": {
+                          "type": "integer"
+                        },
+                        "non_target_mismatch_count": {
+                          "type": "integer"
+                        },
+                        "skipped_sheets_checked": {
+                          "type": "integer"
+                        },
+                        "skipped_sheets_mismatch_count": {
+                          "type": "integer"
+                        },
+                        "source_unit_count": {
+                          "type": "integer"
+                        },
+                        "unit_order_match": {
+                          "type": "boolean"
+                        },
+                        "unwritten_target_units": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "source_unit_count",
+                        "exported_unit_count",
+                        "unit_order_match",
+                        "checked_target_units",
+                        "matched_target_units",
+                        "mismatched_target_units",
+                        "unwritten_target_units",
+                        "non_target_mismatch_count",
+                        "skipped_sheets_checked",
+                        "skipped_sheets_mismatch_count"
+                      ],
                       "type": "object"
                     },
                     "translated_sample_matched": {
@@ -19307,7 +19401,7 @@
           "tabular_export_report.json"
         ],
         "source_required": "tabular",
-        "fidelity_checked": false,
+        "fidelity_checked": true,
         "preserves": [
           "table",
           "line_break"
@@ -19338,7 +19432,7 @@
           "tabular_export_report.json"
         ],
         "source_required": "tabular",
-        "fidelity_checked": false,
+        "fidelity_checked": true,
         "preserves": [
           "table",
           "line_break"
@@ -19369,7 +19463,7 @@
           "tabular_export_report.json"
         ],
         "source_required": "tabular",
-        "fidelity_checked": false,
+        "fidelity_checked": true,
         "preserves": [
           "line_break"
         ],
@@ -19400,7 +19494,7 @@
           "tabular_export_report.json"
         ],
         "source_required": "tabular",
-        "fidelity_checked": false,
+        "fidelity_checked": true,
         "preserves": [
           "line_break"
         ],
@@ -19431,7 +19525,7 @@
           "tabular_export_report.json"
         ],
         "source_required": "tabular",
-        "fidelity_checked": false,
+        "fidelity_checked": true,
         "preserves": [
           "line_break"
         ],
@@ -19463,7 +19557,7 @@
           "tabular_export_report.json"
         ],
         "source_required": "tabular",
-        "fidelity_checked": false,
+        "fidelity_checked": true,
         "preserves": [
           "line_break"
         ],
@@ -19494,7 +19588,7 @@
           "tabular_export_report.json"
         ],
         "source_required": "tabular",
-        "fidelity_checked": false,
+        "fidelity_checked": true,
         "preserves": [
           "table",
           "line_break"
