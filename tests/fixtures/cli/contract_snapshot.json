@@ -11318,7 +11318,13 @@
             "type": "string"
           },
           {
-            "description": "只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）",
+            "description": "为表格任务中超长译文生成压缩候选（每批 15 条，不改译文）",
+            "name": "--compress-overlong",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "只处理所选段（0 起始的逗号分隔段落下标；省略=全部符合条件段）",
             "name": "--segments",
             "required": false,
             "type": "string"
@@ -11780,6 +11786,12 @@
               },
               "type": "array"
             },
+            "eligible_count": {
+              "type": "integer"
+            },
+            "estimated_calls": {
+              "type": "integer"
+            },
             "gui_target": {
               "type": "string"
             },
@@ -11801,6 +11813,9 @@
             "kind": {
               "type": "string"
             },
+            "llm_calls": {
+              "type": "integer"
+            },
             "mode": {
               "type": "string"
             },
@@ -11809,6 +11824,9 @@
             },
             "next_action": {
               "type": "string"
+            },
+            "over_length_total": {
+              "type": "integer"
             },
             "preferred_target": {
               "type": "string"
@@ -12005,6 +12023,9 @@
               },
               "type": "array"
             },
+            "rejected_by_reason": {
+              "type": "object"
+            },
             "rejected_count": {
               "type": "integer"
             },
@@ -12023,6 +12044,9 @@
             "skipped": {
               "type": "integer"
             },
+            "skipped_by_reason": {
+              "type": "object"
+            },
             "source": {
               "type": "string"
             },
@@ -12032,6 +12056,15 @@
                 "needs_human"
               ],
               "type": "string"
+            },
+            "still_over_length_count": {
+              "type": "integer"
+            },
+            "still_over_length_unit_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "validation": {
               "properties": {
@@ -12711,7 +12744,7 @@
           ],
           "type": "object"
         },
-        "summary": "把变更集 JSONL 导入为候选；或用 --repair-id 预览/回修一条一致性建议（不自动改译文）"
+        "summary": "把变更集 JSONL 导入为候选；或用 --repair-id 预览/回修一致性建议；或用 --compress-overlong 为超长表格译文生成压缩候选（不自动改译文）"
       },
       {
         "arguments": [

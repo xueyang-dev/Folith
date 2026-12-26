@@ -1614,6 +1614,14 @@ PROPOSE_RESULT_SCHEMA = {
         "changed": _INT,
         "indexes": {"type": "array", "items": _INT},
         "skipped": _INT,
+        "over_length_total": _INT,
+        "eligible_count": _INT,
+        "estimated_calls": _INT,
+        "llm_calls": _INT,
+        "skipped_by_reason": {"type": "object"},
+        "rejected_by_reason": {"type": "object"},
+        "still_over_length_count": _INT,
+        "still_over_length_unit_ids": {"type": "array", "items": _STR},
     },
 }
 
@@ -2095,15 +2103,17 @@ COMMANDS.update({
 
 COMMANDS.update({
     "propose": {
-        "summary": "把变更集 JSONL 导入为候选；或用 --repair-id 预览/回修一条一致性建议（不自动改译文）",
+        "summary": "把变更集 JSONL 导入为候选；或用 --repair-id 预览/回修一致性建议；或用 --compress-overlong 为超长表格译文生成压缩候选（不自动改译文）",
         "arguments": [
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
             {"name": "--changes", "type": "string", "required": False,
              "description": "变更集 JSONL 文件：每行一个带 segment_id/base_hash/target/rationale/author 的对象"},
             {"name": "--repair-id", "type": "string", "required": False,
              "description": "一致性回修建议 ID（先用 findings 或 consistency 查看 repair_suggestions / repair_id）"},
+            {"name": "--compress-overlong", "type": "boolean", "required": False,
+             "description": "为表格任务中超长译文生成压缩候选（每批 15 条，不改译文）"},
             {"name": "--segments", "type": "string", "required": False,
-             "description": "只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）"},
+             "description": "只处理所选段（0 起始的逗号分隔段落下标；省略=全部符合条件段）"},
             {"name": "--dry-run", "type": "boolean", "required": False,
              "description": "只预览/报告将创建的候选，不写入任务状态"},
             *_COMMON_ARGS,

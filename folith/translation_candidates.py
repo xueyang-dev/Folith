@@ -70,6 +70,7 @@ ORIGIN_DETERMINISTIC_FIX = "deterministic_fix"
 ORIGIN_RETROSPECTIVE = "retrospective_revision"
 ORIGIN_CHANGESET = "changeset_import"
 ORIGIN_BOOK_BIBLE_RIPPLE = "book_bible_ripple"
+ORIGIN_LENGTH_COMPRESS = "length_compress"
 
 ORIGIN_LABELS = {
     ORIGIN_TARGETED: "定点重译",
@@ -82,6 +83,7 @@ ORIGIN_LABELS = {
     ORIGIN_RETROSPECTIVE: "回溯一致性",
     ORIGIN_CHANGESET: "变更集导入",
     ORIGIN_BOOK_BIBLE_RIPPLE: "全书涟漪更新",
+    ORIGIN_LENGTH_COMPRESS: "超长压缩",
 }
 
 #: Why a candidate cannot be adopted.  The values reach the UI, which turns
@@ -601,6 +603,7 @@ __all__ = [
     "ORIGIN_CONCEPT",
     "ORIGIN_INSTRUCTED",
     "ORIGIN_LABELS",
+    "ORIGIN_LENGTH_COMPRESS",
     "ORIGIN_REVIEW", "ORIGIN_RETROSPECTIVE", "ORIGIN_DETERMINISTIC_FIX",
     "ORIGIN_TARGETED",
     "ORIGIN_TERM",

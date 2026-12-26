@@ -265,8 +265,11 @@ def build_parser() -> argparse.ArgumentParser:
                               help="变更集 JSONL 文件路径（每行一个变更对象）")
             mode.add_argument("--repair-id", dest="repair_id", default=None,
                               help="一致性回修建议 ID（先用 findings 或 consistency 查看）")
+            mode.add_argument("--compress-overlong", dest="compress_overlong",
+                              action="store_true",
+                              help="为表格任务中超长译文生成压缩候选（不自动改译文）")
             child.add_argument("--segments", default=None,
-                               help="只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）")
+                               help="只处理所选段（0 起始的逗号分隔段落下标；省略=全部符合条件段）")
             child.add_argument("--dry-run", action="store_true",
                                help="只预览，不写入任务状态")
         elif name == "approval":
@@ -1279,6 +1282,24 @@ def _render_propose(result: Dict[str, Any]) -> str:
         for row in result.get("would_change") or []:
             lines.append(
                 f"- 段 {row.get('index')}: {row.get('before')} → {row.get('after')}")
+    elif result.get("mode") == "compress_overlong":
+        lines.append(
+            f"超长压缩：超长 {result.get('over_length_total', 0)} 条，"
+            f"待处理 {result.get('eligible_count', 0)} 条，"
+            f"跳过 {result.get('skipped', 0)} 条，"
+            f"预计调用 {result.get('estimated_calls', 0)} 次"
+            + (f"，实际调用 {result.get('llm_calls', 0)} 次" if not result.get("dry_run") else ""))
+        skipped_by = result.get("skipped_by_reason") or {}
+        if skipped_by:
+            lines.append("跳过原因：" + "、".join(f"{k}: {v}" for k, v in sorted(skipped_by.items())))
+        if not result.get("dry_run"):
+            lines.append(
+                f"候选：新建 {result.get('created_count', 0)}，"
+                f"丢弃 {result.get('rejected_count', 0)}")
+            still_cnt = int(result.get("still_over_length_count") or 0)
+            if still_cnt:
+                ids = "、".join(str(x) for x in (result.get("still_over_length_unit_ids") or [])[:20])
+                lines.append(f"压缩后仍超限（已丢弃，需人工精简）：{still_cnt} 条（{ids}）")
     else:
         lines.append(
             f"候选：新建 {result.get('created_count', 0)}，"
@@ -2111,7 +2132,12 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                 }
             elif command == "propose":
                 repair_id = getattr(ns, "repair_id", None)
-                if repair_id:
+                if getattr(ns, "compress_overlong", False):
+                    payload = cli_propose.propose_compress_overlong(
+                        ns.job, data_dir,
+                        selected=getattr(ns, "segments", None),
+                        dry_run=bool(getattr(ns, "dry_run", False)))
+                elif repair_id:
                     payload = cli_propose.propose_repair(
                         ns.job, data_dir, str(repair_id),
                         selected=getattr(ns, "segments", None),
