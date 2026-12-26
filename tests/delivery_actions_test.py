@@ -197,7 +197,8 @@ def test_save_archive_reports_a_folder_target_and_write_failures(
     def full_disk(*args, **kwargs):
         raise OSError("磁盘已满")
 
-    monkeypatch.setattr(adapter.tempfile, "mkstemp", full_disk)
+    from folith.application import atomic_export
+    monkeypatch.setattr(atomic_export, "_open_sibling_temp", full_disk)
     with pytest.raises(adapter.AdapterError) as failure:
         adapter.save_delivery_archive(job_id, version, tmp_path / "x.zip")
     assert "无法写入 x.zip" in str(failure.value)

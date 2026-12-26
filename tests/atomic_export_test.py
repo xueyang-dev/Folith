@@ -466,3 +466,169 @@ def test_windows_locked_target_permission_error_reports_clear_error_and_keeps_ol
     assert any(word in str(exc_batch.value) for word in ("占用", "权限"))
     assert first_target.read_bytes() == old_bytes
     assert _leftover_temp_files(batch_dir) == []
+
+
+def test_non_overwrite_falls_back_on_any_link_oserror_and_uses_rename_on_windows(
+    tmp_path: Path, monkeypatch
+):
+    """Non-overwrite commits must succeed when os.link raises EINVAL/EPERM/ENOTSUP
+    (e.g. FAT32/exFAT/SMB), and on Windows must use os.rename directly without
+    clobbering an existing file.
+    """
+    from folith.application import atomic_export
+
+    # 1. POSIX: os.link raising EINVAL, EPERM, ENOTSUP all fall back cleanly
+    for err_code in (errno.EINVAL, errno.EPERM, errno.ENOTSUP):
+        sub = tmp_path / f"link_err_{err_code}"
+        sub.mkdir()
+        target = sub / "out.csv"
+
+        def fail_link(_src, _dst, _code=err_code):
+            raise OSError(_code, "hard link unsupported")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "link", fail_link)
+            atomic_export.write_bytes_atomically(target, b"ok-data", overwrite=False)
+        assert target.read_bytes() == b"ok-data"
+        assert _leftover_temp_files(sub) == []
+
+    # 2. Windows branch: uses os.rename directly; existing target raises FileExistsError and stays intact
+    win_dir = tmp_path / "win_branch"
+    win_dir.mkdir()
+    existing = win_dir / "existing.csv"
+    old_bytes = b"WINDOWS_EXISTING_DO_NOT_OVERWRITE\n"
+    existing.write_bytes(old_bytes)
+    fresh = win_dir / "fresh.csv"
+    rename_calls: List[tuple[str, str]] = []
+
+    def windows_like_rename(src, dst):
+        rename_calls.append((str(src), str(dst)))
+        if Path(dst).exists():
+            raise FileExistsError(errno.EEXIST, "Cannot create a file when that file already exists", str(dst))
+        os.replace(src, dst)
+
+    def forbid_link(*_a, **_kw):
+        raise AssertionError("Windows non-overwrite path must use os.rename, not os.link")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(atomic_export, "_WINDOWS", True)
+        mp.setattr(os, "rename", windows_like_rename)
+        mp.setattr(os, "link", forbid_link)
+        # Skip the pre-check once to verify os.rename itself prevents TOCTOU overwrite on Windows
+        real_exists = Path.exists
+        check_count = {"n": 0}
+
+        def race_exists(self: Path):
+            if self == existing and check_count["n"] < 2:
+                check_count["n"] += 1
+                return False
+            return real_exists(self)
+
+        mp.setattr(Path, "exists", race_exists)
+        with pytest.raises(FileExistsError):
+            atomic_export.write_bytes_atomically(existing, b"new-data", overwrite=False)
+        assert existing.read_bytes() == old_bytes
+        assert _leftover_temp_files(win_dir) == []
+        assert len(rename_calls) == 1
+
+        # Fresh file on Windows commits via os.rename
+        atomic_export.write_bytes_atomically(fresh, b"fresh-win", overwrite=False)
+        assert fresh.read_bytes() == b"fresh-win"
+        assert _leftover_temp_files(win_dir) == []
+        assert len(rename_calls) == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+def test_overwrite_symlink_preserves_symlink_and_updates_real_target(tmp_path: Path):
+    """Overwriting a symlink target must keep the symlink intact and atomically
+    replace the real target file in its own directory.
+    """
+    from folith.application import atomic_export
+
+    real_dir = tmp_path / "real_dir"
+    link_dir = tmp_path / "link_dir"
+    real_dir.mkdir()
+    link_dir.mkdir()
+    real_file = real_dir / "actual.csv"
+    real_file.write_bytes(b"old-real-content")
+    link_file = link_dir / "export_link.csv"
+    link_file.symlink_to(real_file)
+
+    atomic_export.write_bytes_atomically(link_file, b"new-real-content", overwrite=True)
+
+    assert link_file.is_symlink(), "Symlink was replaced by a regular file instead of updating target"
+    assert link_file.resolve() == real_file.resolve()
+    assert real_file.read_bytes() == b"new-real-content"
+    assert link_file.read_bytes() == b"new-real-content"
+    assert _leftover_temp_files(real_dir) == []
+    assert _leftover_temp_files(link_dir) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fchmod semantics")
+def test_fchmod_failure_is_best_effort_and_does_not_fail_export(tmp_path: Path, monkeypatch):
+    """If fchmod raises ENOTSUP on a mounted volume, overwrite must still succeed."""
+    from folith.application import atomic_export
+
+    target = tmp_path / "mounted.csv"
+    target.write_bytes(b"old-data")
+    os.chmod(target, 0o640)
+
+    def fail_fchmod(_fd, _mode):
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(os, "fchmod", fail_fchmod)
+    atomic_export.write_bytes_atomically(target, b"updated-data", overwrite=True)
+    assert target.read_bytes() == b"updated-data"
+    assert _leftover_temp_files(tmp_path) == []
+
+
+def test_fsync_called_ignores_unsupported_and_propagates_enospc_eio(tmp_path: Path, monkeypatch):
+    """os.fsync must be called before closing; EINVAL/ENOTSUP are ignored while
+    ENOSPC/EIO fail the export and leave the previous file intact.
+    """
+    from folith.application import atomic_export
+
+    # 1. Normal write calls os.fsync
+    fsync_calls: List[int] = []
+    real_fsync = os.fsync
+
+    def spy_fsync(fd):
+        fsync_calls.append(fd)
+        return real_fsync(fd)
+
+    t1 = tmp_path / "normal.csv"
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fsync", spy_fsync)
+        atomic_export.write_bytes_atomically(t1, b"synced", overwrite=True)
+    assert len(fsync_calls) == 1
+    assert t1.read_bytes() == b"synced"
+
+    # 2. Unsupported fsync (EINVAL, ENOTSUP) is ignored
+    for err_code in (errno.EINVAL, errno.ENOTSUP):
+        t_unsup = tmp_path / f"unsup_{err_code}.csv"
+
+        def fail_unsup(_fd, _code=err_code):
+            raise OSError(_code, "fsync unsupported")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "fsync", fail_unsup)
+            atomic_export.write_bytes_atomically(t_unsup, b"still-ok", overwrite=True)
+        assert t_unsup.read_bytes() == b"still-ok"
+        assert _leftover_temp_files(tmp_path) == []
+
+    # 3. Fatal fsync errors (ENOSPC, EIO) propagate and preserve old file
+    for err_code in (errno.ENOSPC, errno.EIO):
+        t_fatal = tmp_path / f"fatal_{err_code}.csv"
+        old = b"INTACT_BEFORE_FSYNC_ERROR\n"
+        t_fatal.write_bytes(old)
+
+        def fail_fatal(_fd, _code=err_code):
+            raise OSError(_code, "disk failure")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "fsync", fail_fatal)
+            with pytest.raises(OSError) as exc:
+                atomic_export.write_bytes_atomically(t_fatal, b"new-content", overwrite=True)
+        assert exc.value.errno == err_code
+        assert t_fatal.read_bytes() == old
+        assert _leftover_temp_files(tmp_path) == []

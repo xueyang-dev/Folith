@@ -12,10 +12,12 @@ denial, or abrupt process termination:
    files inherit the active process umask directly from the kernel without ever
    calling ``os.umask()`` (safe in multithreaded processes).  When overwriting
    an existing POSIX file, preserves its existing permission bits.
-3. Commits with atomic ``os.link`` when ``overwrite=False`` (falling back to a
-   final existence check + ``os.replace`` only on filesystems where hard links
-   are unsupported) so a file created between pre-check and commit is never
-   clobbered; commits with ``os.replace`` when ``overwrite=True``.
+3. Commits with ``os.rename`` on Windows or atomic ``os.link`` on POSIX (falling
+   back on any non-``FileExistsError`` ``OSError`` to a final existence check +
+   ``os.replace``) when ``overwrite=False``; commits with ``os.replace`` (after
+   resolving symlinks so links stay intact) when ``overwrite=True``.  Calls
+   ``os.fsync`` before closing (ignoring ``EINVAL``/``ENOTSUP``) and preserves
+   existing POSIX permissions on a best-effort basis.
 """
 from __future__ import annotations
 
@@ -26,18 +28,16 @@ import stat
 from pathlib import Path
 from typing import Sequence
 
+_WINDOWS = os.name == "nt"
 _TEMP_PREFIX = ".folith-exp-"
 _TEMP_SUFFIX = ".part"
 _MAX_TEMP_ATTEMPTS = 32
-_LINK_UNSUPPORTED_ERRNOS = frozenset(
+_FSYNC_UNSUPPORTED_ERRNOS = frozenset(
     code
     for code in (
-        getattr(errno, "EPERM", None),
-        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "EINVAL", None),
         getattr(errno, "ENOTSUP", None),
-        getattr(errno, "EXDEV", None),
-        getattr(errno, "ENOSYS", None),
-        getattr(errno, "EMLINK", None),
+        getattr(errno, "EOPNOTSUPP", None),
     )
     if code is not None
 )
@@ -56,7 +56,7 @@ def _open_sibling_temp(parent: Path) -> tuple[int, Path]:
 
 
 def _existing_posix_mode(target: Path) -> int | None:
-    if os.name == "nt":
+    if _WINDOWS:
         return None
     try:
         st = target.stat()
@@ -67,6 +67,10 @@ def _existing_posix_mode(target: Path) -> int | None:
     return stat.S_IMODE(st.st_mode) & 0o777
 
 
+def _target_exists(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
 def write_bytes_atomically(
     target: Path | str,
     data: bytes,
@@ -75,15 +79,25 @@ def write_bytes_atomically(
 ) -> Path:
     """Write *data* to *target* via a short-named sibling temp file and atomic commit."""
     dest = Path(target)
-    if not overwrite and dest.exists():
+    if not overwrite and _target_exists(dest):
         raise FileExistsError(errno.EEXIST, f"目标文件已存在：{dest.name}", str(dest))
 
-    parent = dest.parent
+    # Overwriting a symlink keeps the symlink intact and atomically replaces the
+    # real target file in its own directory (matching direct file-write behavior).
+    if overwrite and dest.is_symlink():
+        try:
+            write_dest = dest.resolve()
+        except RuntimeError as exc:
+            raise OSError(errno.ELOOP, f"无法解析符号链接目标：{dest.name}", str(dest)) from exc
+    else:
+        write_dest = dest
+
+    parent = write_dest.parent
     parent.mkdir(parents=True, exist_ok=True)
-    if not overwrite and dest.exists():
+    if not overwrite and _target_exists(write_dest):
         raise FileExistsError(errno.EEXIST, f"目标文件已存在：{dest.name}", str(dest))
 
-    old_mode = _existing_posix_mode(dest) if overwrite else None
+    old_mode = _existing_posix_mode(write_dest) if overwrite else None
     fd, temp_path = _open_sibling_temp(parent)
     replaced = False
     try:
@@ -91,25 +105,36 @@ def write_bytes_atomically(
             fd = -1
             handle.write(data)
             handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError as exc:
+                if exc.errno not in _FSYNC_UNSUPPORTED_ERRNOS:
+                    raise
             if old_mode is not None:
-                os.fchmod(handle.fileno(), old_mode)
+                try:
+                    os.fchmod(handle.fileno(), old_mode)
+                except OSError:
+                    pass
 
         if overwrite:
-            os.replace(temp_path, dest)
+            os.replace(temp_path, write_dest)
+            replaced = True
+        elif _WINDOWS:
+            # Windows os.rename refuses an existing destination atomically with
+            # FileExistsError, requiring neither hard links nor a post-check gap.
+            os.rename(temp_path, write_dest)
             replaced = True
         else:
-            if dest.exists():
+            if _target_exists(write_dest):
                 raise FileExistsError(errno.EEXIST, f"目标文件已存在：{dest.name}", str(dest))
             try:
-                os.link(temp_path, dest)
+                os.link(temp_path, write_dest)
             except FileExistsError:
                 raise
             except OSError as exc:
-                if exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
-                    raise
-                if dest.exists():
+                if _target_exists(write_dest):
                     raise FileExistsError(errno.EEXIST, f"目标文件已存在：{dest.name}", str(dest)) from exc
-                os.replace(temp_path, dest)
+                os.replace(temp_path, write_dest)
                 replaced = True
     finally:
         if fd >= 0:
