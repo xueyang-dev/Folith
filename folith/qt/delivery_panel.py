@@ -605,7 +605,11 @@ class DeliveryWorkspace(QWidget):
         self.notice.set_text(text)
 
     def _sync_original_layout_notice(self, model: DeliveryModel) -> None:
+        from ..tabular.pipeline import is_tabular_filename  # noqa: PLC0415
+
         lines = []
+        if is_tabular_filename(model.source_name or self._book.filename):
+            lines.append(i18n.tr('原格式文件请用命令行导出（folith export）。'))
         if model.skipped:
             lines.append(i18n.tr('这一版没有生成 {v0}，原因记在技术附件的交付清单里。',
                                  v0=_list_separator().join(model.skipped)))

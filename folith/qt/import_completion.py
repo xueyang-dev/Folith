@@ -7,8 +7,28 @@ small and makes the required order explicit and testable.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
+from ..application.job_config import (
+    GUI_DEFERRED_TABULAR_MESSAGE,
+    GUI_DEFERRED_TABULAR_SUFFIXES,
+)
 from . import i18n
 from .outline_loader import outline_loader
+
+
+def refuse_deferred_tabular_paths(window, paths: list[str]) -> list[str]:
+    """Filter out GUI-deferred tabular/KV paths and emit one unified notice when any are present."""
+    kept: list[str] = []
+    deferred: list[str] = []
+    for item in paths or ():
+        if Path(item).suffix.lower() in GUI_DEFERRED_TABULAR_SUFFIXES:
+            deferred.append(item)
+        else:
+            kept.append(item)
+    if deferred:
+        window._notice(GUI_DEFERRED_TABULAR_MESSAGE, error=True, task=False)
+    return kept
 
 
 def invalidate_reimports(results) -> None:

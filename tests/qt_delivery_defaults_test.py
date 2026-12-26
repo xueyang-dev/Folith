@@ -259,7 +259,6 @@ def test_bundle_declares_only_ingestible_document_types():
     }
     assert "com.microsoft.word.doc" not in declared
     assert adapter.SUPPORTED_SUFFIXES == GUI_SOURCE_SUFFIXES
+    assert GUI_SOURCE_SUFFIXES == (".pdf", ".docx", ".epub", ".txt", ".md", ".markdown")
     for ext in GUI_DEFERRED_TABULAR_SUFFIXES:
         assert ext not in adapter.SUPPORTED_SUFFIXES
-    for ext in (".json", ".po", ".rpy", ".yaml", ".yml"):
-        assert ext in adapter.SUPPORTED_SUFFIXES

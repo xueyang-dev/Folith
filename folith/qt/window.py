@@ -435,6 +435,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
     def _wire(self) -> None:
         self.home.importRequested.connect(self.choose_import)
         self.home.filesDropped.connect(self.import_dropped)
+        self.home.dropRejected.connect(lambda msg: self._notice(msg, error=True, task=False))
         self.home.openRequested.connect(self.open_job)
         self.home.openStepRequested.connect(
             lambda job_id, page: self.open_job(
@@ -1278,6 +1279,9 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
     def import_paths(self, paths: list[str], *,
                      autostart: bool | None = None, open_result: bool = True,
                      on_result=None) -> None:
+        paths = import_completion.refuse_deferred_tabular_paths(self, paths)
+        if not paths:
+            return
         bilingual = [path for path in paths if Path(path).suffix.lower() in xliff_io.BILINGUAL_SUFFIXES]
         if bilingual:
             paths = [path for path in paths if path not in bilingual]
@@ -1965,6 +1969,9 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         用户双击了一个不被支持的文件时，"什么都没发生"是最糟的反馈。
         """
         wanted = [str(item) for item in (paths or []) if str(item or "").strip()]
+        if not wanted:
+            return
+        wanted = import_completion.refuse_deferred_tabular_paths(self, wanted)
         if not wanted:
             return
         supported: list[str] = []

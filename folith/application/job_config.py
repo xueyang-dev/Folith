@@ -93,8 +93,16 @@ SOURCE_SUFFIXES: Tuple[str, ...] = (
     ".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx",
 )
 
-#: Tabular formats requiring a column-mapping UI before opening in desktop GUI.
-GUI_DEFERRED_TABULAR_SUFFIXES: Tuple[str, ...] = (".csv", ".tsv", ".xlsx")
+#: Tabular and key-value formats deferred from desktop GUI until original-format export UI lands.
+GUI_DEFERRED_TABULAR_SUFFIXES: Tuple[str, ...] = (
+    ".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx",
+)
+
+#: Single unified refusal message shown by every desktop GUI import entry point.
+GUI_DEFERRED_TABULAR_MESSAGE = (
+    "图形界面暂不支持导入表格与键值文件（.csv、.tsv、.json、.po、.rpy、.yaml、.yml、.xlsx），"
+    "请改用命令行处理（folith run）。"
+)
 
 #: Source formats currently exposed in desktop GUI pickers and drag-and-drop.
 GUI_SOURCE_SUFFIXES: Tuple[str, ...] = tuple(
@@ -221,10 +229,7 @@ def gui_source_suffix_problem(filename_or_suffix: Any) -> str:
     """A user-facing GUI admission reason, or ``""`` when GUI accepts this suffix."""
     suffix = normalize_source_suffix(filename_or_suffix)
     if suffix in GUI_DEFERRED_TABULAR_SUFFIXES:
-        return (
-            f"图形界面暂未开放 {suffix} 文件（需等待列映射界面上线）；"
-            "请先使用命令行 folith run --mapping 处理。"
-        )
+        return GUI_DEFERRED_TABULAR_MESSAGE
     supported = "、".join(GUI_SOURCE_SUFFIXES)
     if not suffix:
         return f"无法识别文件类型；当前只支持 {supported} 文件。"

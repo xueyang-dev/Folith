@@ -142,6 +142,7 @@ class HomeView(QWidget):
     connectionRequested = Signal()          # 侧栏连接状态：打开逐项状态的浮窗
     #: 文档被拖进来、且至少有一个格式能导入（只带能导入的路径）。
     filesDropped = Signal(list)
+    dropRejected = Signal(str)
 
     COLUMNS = ("文档", "状态", "语言", "段落", "更新时间")
     SIDEBAR_WIDTH = LibrarySidebar.WIDTH
@@ -559,10 +560,17 @@ class HomeView(QWidget):
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        from ..application.job_config import (  # noqa: PLC0415
+            GUI_DEFERRED_TABULAR_MESSAGE,
+            GUI_DEFERRED_TABULAR_SUFFIXES,
+        )
+
         paths = self._dropped_paths(event)
         good = [path for path in paths if self._importable(path)]
         self._drop_skipped = [Path(path).name for path in paths if not self._importable(path)]
         event.acceptProposedAction()
+        if any(Path(path).suffix.lower() in GUI_DEFERRED_TABULAR_SUFFIXES for path in paths):
+            self.dropRejected.emit(GUI_DEFERRED_TABULAR_MESSAGE)
         if not good:
             self.drop_tile.show_result([], [], self._drop_skipped)
             return
