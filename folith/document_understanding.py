@@ -542,16 +542,22 @@ _CONTINUABLE_TYPES = frozenset({'paragraph'})
 _FLOATING_TYPES = frozenset({'footnote', 'caption'})
 #: 不进入翻译的块类型。
 _UNTRANSLATED_TYPES = frozenset({'header', 'footer', 'page_number', 'figure'})
-#: 新脚注起始标记：数字/带圈数字/东阿拉伯数字/常见符号注号，避开小数（如 3.14）。
+#: 新脚注起始标记（第二道防线）：数字/全角/阿拉伯/波斯数字、带圈/上标数字、各类括号、罗马数字、单字母标号、中英文注号与符号，避开小数与常见单词。
+_FOOTNOTE_DIGITS = r'[0-9０-９٠-٩۰-۹]'
+_FOOTNOTE_ROMAN = r'(?=[ivxIVX])(?:[xX]{0,3}(?:[iI][xX]|[iI][vV]|[vV]?[iI]{0,3}))'
 _NEW_FOOTNOTE_MARKER_RE = re.compile(
-    r'^\s*(?:'
-    r'\d+[.)](?!\d)\s*'
-    r'|\d+\s+'
-    r'|[\[\(]\d+[\]\)]\s*'
-    r'|[①-⑳]\s*'
-    r'|[١-٩]+[.)\s](?![٠-٩])\s*'
-    r'|[*†‡§¶]\s*'
-    r')'
+    rf'^\s*(?:'
+    rf'(?:note\s+{_FOOTNOTE_DIGITS}+(?:[:：.)．、]|\s|$))'
+    rf'|(?:[注註]\s*(?:{_FOOTNOTE_DIGITS}+|[①-⑳])(?:[:：.)．、\s]|$))'
+    rf'|(?:[\[\(（［〔【]\s*(?:{_FOOTNOTE_DIGITS}+|{_FOOTNOTE_ROMAN}|[a-zA-Z])\s*[\]\)）］〕】]\s*)'
+    rf'|(?:{_FOOTNOTE_DIGITS}+[.)．、）](?!{_FOOTNOTE_DIGITS})\s*)'
+    rf'|(?:{_FOOTNOTE_DIGITS}{{1,3}}\s+)'
+    rf'|(?:[\u00b9\u00b2\u00b3\u2070\u2074-\u2079]+(?=\s|\D|$)\s*)'
+    rf'|(?:[①-⑳⑴-⒇⒈-⒛]\s*)'
+    rf'|(?:(?:{_FOOTNOTE_ROMAN}|[a-zA-Z])(?:[)）]|[.．](?=\s|[^a-zA-Z]|$))\s*)'
+    rf'|(?:[*†‡§¶]\s*)'
+    rf')',
+    re.IGNORECASE,
 )
 
 
@@ -615,7 +621,7 @@ def _body_clearly_open(tail_text, tail_flag):
 
 
 def _footnote_continues_across_page(tail_text, tail_flag, block):
-    """上一页末条脚注是否延续到下一页脚注块（比正文更保守）。"""
+    """上一页末条脚注是否延续到下一页脚注块：默认分开，仅在明确正面信号时合并。"""
     if block.continues_previous is False:
         return False
     text = str(block.text or '').lstrip()
@@ -623,9 +629,20 @@ def _footnote_continues_across_page(tail_text, tail_flag, block):
         return False
     if block.continues_previous is True:
         return True
-    if tail_flag is not None:
-        return bool(tail_flag)
-    return _paragraph_is_open(tail_text)
+    if tail_flag is True:
+        return True
+    if tail_flag is False:
+        return False
+    tail = str(tail_text or '').rstrip()
+    if not tail:
+        return False
+    if tail.endswith(('-', ',', '，', '、', '،')):
+        return True
+    if text[0].isalpha() and text[0].islower():
+        stripped = tail.rstrip(_PARAGRAPH_CLOSERS).rstrip()
+        if stripped and stripped[-1] not in _PARAGRAPH_TERMINALS and not stripped[-1].isdigit():
+            return True
+    return False
 
 
 def _join_continuation(left, right):

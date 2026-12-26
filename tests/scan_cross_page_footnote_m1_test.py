@@ -9,6 +9,7 @@ import random
 import threading
 
 import fitz
+import pytest
 
 import core
 from folith.document_ir import PageEnvelope, PageUnderstanding, SemanticBlock
@@ -826,3 +827,146 @@ def test_300_random_books_without_footnotes_or_captions_match_legacy_byte_for_by
         assert asm.paragraph_pages == exp_pages, f"seed={seed}: paragraph_pages mismatch"
         assert got_spans == exp_spans, f"seed={seed}: span pages mismatch"
         assert got_committed == exp_committed, f"seed={seed}: committed_paragraph_count mismatch"
+
+
+# ---------------------------------------------------------------------------
+# Distinct footnotes across pages must not merge without explicit positive signals
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "next_footnote",
+    [
+        "〔2〕参见李四《近代史研究》商务印书馆",
+        "（2）参见李四《近代史研究》商务印书馆",
+        "［2］参见李四《近代史研究》商务印书馆",
+        "【2】参见李四《近代史研究》商务印书馆",
+        "¹ 参见李四《近代史研究》商务印书馆",
+        "² See Jones, Archive of Trade, p. 12",
+        "注2：参见李四《近代史研究》商务印书馆",
+        "[a] See Jones on the earlier manuscript",
+        "a) See Jones on the earlier manuscript",
+        "a. See Jones on the earlier manuscript",
+        "ii. See Jones on the earlier manuscript",
+        "2、参见李四《近代史研究》商务印书馆",
+        "2．参见李四《近代史研究》商务印书馆",
+        "２．参见李四《近代史研究》商务印书馆",
+        "۲. به کتاب دوم مراجعه شود",
+        "note 2: See Jones on the earlier manuscript",
+    ],
+)
+def test_distinct_footnotes_with_any_marker_style_never_merge(next_footnote):
+    """Unpunctuated footnote on page 1 followed by any recognised footnote marker
+    on page 2 must stay two distinct footnotes (even if continues_next=True)."""
+    first = "〔1〕参见张三《世界通史稿》北京大学出版社"
+    _snaps, final_default, _doc = _assemble_with_snapshots([
+        [SemanticBlock("paragraph", "正文第一段。"), SemanticBlock("footnote", first)],
+        [SemanticBlock("footnote", next_footnote), SemanticBlock("paragraph", "正文第二段。")],
+    ])
+    assert final_default == ["正文第一段。", first, next_footnote, "正文第二段。"]
+
+    # Even with a positive continuation signal, a recognised new marker blocks merge
+    _snaps_pos, final_pos, _doc_pos = _assemble_with_snapshots([
+        [
+            SemanticBlock("paragraph", "正文第一段。"),
+            SemanticBlock("footnote", first, continues_next=True),
+        ],
+        [
+            SemanticBlock("footnote", next_footnote, continues_previous=True),
+            SemanticBlock("paragraph", "正文第二段。"),
+        ],
+    ])
+    assert final_pos == ["正文第一段。", first, next_footnote, "正文第二段。"]
+
+
+def test_footnote_ending_with_page_number_does_not_merge_unnumbered_next_note():
+    """An English bibliographic footnote ending with a page number or year must
+    not absorb an unnumbered next-page footnote."""
+    first = "1. See Smith, History, p. 4"
+    second_upper = "See also Jones on the same point"
+    _snaps, final_upper, _ = _assemble_with_snapshots([
+        [SemanticBlock("paragraph", "Body one."), SemanticBlock("footnote", first)],
+        [SemanticBlock("footnote", second_upper), SemanticBlock("paragraph", "Body two.")],
+    ])
+    assert final_upper == ["Body one.", first, second_upper, "Body two."]
+
+    # Even lowercase next block must not merge when previous footnote ends with a digit
+    second_lower = "and compare Jones on the same point"
+    _snaps_l, final_lower, _ = _assemble_with_snapshots([
+        [SemanticBlock("paragraph", "Body one."), SemanticBlock("footnote", first)],
+        [SemanticBlock("footnote", second_lower), SemanticBlock("paragraph", "Body two.")],
+    ])
+    assert final_lower == ["Body one.", first, second_lower, "Body two."]
+
+
+def test_footnote_merges_only_on_four_positive_signals_and_normal_words_not_markers():
+    """Verify each of the four positive continuation signals merges a genuine
+    cross-page footnote, and normal words like 'a ' or 'in ' are not misread as markers."""
+    # Signal 1: explicit continues_previous=True
+    _s1, final1, _ = _assemble_with_snapshots([
+        [SemanticBlock("paragraph", "Body."), SemanticBlock("footnote", "〔1〕参见张三《通史》第一卷")],
+        [SemanticBlock("footnote", "第二章亦有详述。", continues_previous=True)],
+    ])
+    assert final1 == ["Body.", "〔1〕参见张三《通史》第一卷第二章亦有详述。"]
+
+    # Signal 2: explicit continues_next=True
+    _s2, final2, _ = _assemble_with_snapshots([
+        [
+            SemanticBlock("paragraph", "Body."),
+            SemanticBlock("footnote", "〔1〕参见张三《通史》第一卷", continues_next=True),
+        ],
+        [SemanticBlock("footnote", "第二章亦有详述。")],
+    ])
+    assert final2 == ["Body.", "〔1〕参见张三《通史》第一卷第二章亦有详述。"]
+
+    # Signal 3: previous footnote ends with hyphen, comma, or ideographic comma
+    _s3a, final3a, _ = _assemble_with_snapshots([
+        [SemanticBlock("paragraph", "Body."), SemanticBlock("footnote", "1. See the archival recon-")],
+        [SemanticBlock("footnote", "struction notes.")],
+    ])
+    assert final3a == ["Body.", "1. See the archival reconstruction notes."]
+
+    _s3b, final3b, _ = _assemble_with_snapshots([
+        [SemanticBlock("paragraph", "Body."), SemanticBlock("footnote", "1. See Smith,")],
+        [SemanticBlock("footnote", "History of Trade, p. 12.")],
+    ])
+    assert final3b == ["Body.", "1. See Smith, History of Trade, p. 12."]
+
+    _s3c, final3c, _ = _assemble_with_snapshots([
+        [SemanticBlock("paragraph", "Body."), SemanticBlock("footnote", "〔1〕参见张三、")],
+        [SemanticBlock("footnote", "李四合著《通史》。")],
+    ])
+    assert final3c == ["Body.", "〔1〕参见张三、李四合著《通史》。"]
+
+    # Signal 4: lowercase start + no terminal + not ending with digit
+    # Also ensures 'a ' and 'in ' are NOT misclassified as letter/Roman markers.
+    _s4a, final4a, _ = _assemble_with_snapshots([
+        [SemanticBlock("paragraph", "Body."), SemanticBlock("footnote", "1. This note explains")],
+        [SemanticBlock("footnote", "a subtle archival discrepancy.")],
+    ])
+    assert final4a == ["Body.", "1. This note explains a subtle archival discrepancy."]
+
+    _s4b, final4b, _ = _assemble_with_snapshots([
+        [SemanticBlock("paragraph", "Body."), SemanticBlock("footnote", "1. This note explains the variant")],
+        [SemanticBlock("footnote", "in the second edition.")],
+    ])
+    assert final4b == ["Body.", "1. This note explains the variant in the second edition."]
+
+
+def test_footnote_with_positive_signal_stays_separate_when_next_has_new_marker():
+    """Even when previous footnote ends with a comma or has continues_next=True,
+    a next-page footnote starting with a new marker must remain separate."""
+    _s1, final1, _ = _assemble_with_snapshots([
+        [SemanticBlock("paragraph", "Body."), SemanticBlock("footnote", "1. See Smith,")],
+        [SemanticBlock("footnote", "2. See Jones.")],
+    ])
+    assert final1 == ["Body.", "1. See Smith,", "2. See Jones."]
+
+    _s2, final2, _ = _assemble_with_snapshots([
+        [
+            SemanticBlock("paragraph", "Body."),
+            SemanticBlock("footnote", "1. See Smith on trade", continues_next=True),
+        ],
+        [SemanticBlock("footnote", "ii. Second note in Roman numerals.")],
+    ])
+    assert final2 == ["Body.", "1. See Smith on trade", "ii. Second note in Roman numerals."]
