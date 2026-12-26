@@ -3225,6 +3225,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
     normalized_glossary = normalize_glossary(glossary)
     from folith.engine import quality_tuning as _qt
     from folith.terminology import compiled_glossary as _compiled_glossary, _concept_input, _section_id_for_segment
+    from folith.terminology import mask_preserved_terms
     glossary_matcher = _compiled_glossary(normalized_glossary)
     concept_resolver = _concept_input(concept_decisions, state)
     english_target = is_english_language(target_lang)
@@ -3274,12 +3275,11 @@ def check_translation_batch(sources, targets, glossary, target_lang,
             and bool(source_words or source_letters)
         source_has_text = (len(source_words) >= 2 or source_letters >= 4
                            or leader_line)
-        whole_source_preserved = any(
-            str(entry.get("behavior") or "") == "preserve"
-            and str(entry.get("status") or "") == "locked"
-            and re.sub(r"\s+", " ", str(entry.get("source") or "")).strip().casefold()
-            == re.sub(r"\s+", " ", src or "").strip().casefold()
-            for entry in glossary or [])
+        leak_target = mask_preserved_terms(
+            src, tgt, normalized_glossary, glossary_matcher, i, section_profile)
+        source_left = mask_preserved_terms(
+            src, src, normalized_glossary, glossary_matcher, i, section_profile)
+        whole_source_preserved = source_left != src and not any(map(str.isalnum, source_left))
         if not english_target and source_has_text \
                 and re.sub(r"\s+", " ", src or "").strip().casefold() \
                 == re.sub(r"\s+", " ", tgt or "").strip().casefold() \
@@ -3343,7 +3343,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
                 reason=f"译文残留源文文字：{names}", kind="script_leak"))
         findings.extend(_qt.check_preserved_tokens(
             src, tgt, target_lang, i, source_links=source_links))
-        findings.extend(_qt.check_source_residuals(src, tgt, target_lang, i, document_profile))
+        findings.extend(_qt.check_source_residuals(src, leak_target, target_lang, i, document_profile))
         findings.extend(_partial_leak.safe_findings(i, src, tgt, target_lang, normalized_glossary, findings))
         # #101: numbers / units / markup tags are mechanical structure checks.
         # They only add findings; grouping and handling live in finding_groups.

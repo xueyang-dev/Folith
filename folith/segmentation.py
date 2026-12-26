@@ -459,6 +459,10 @@ def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
     # 都先于它判断，因此不会改变任何既有行为。
     if word in _NON_TERMINAL_ARTICLES:
         return False
+    # A following initial belongs to this same token, even when the
+    # prefix is itself a dotted abbreviation (G.E. in G.E.S.).
+    if after and after.isalpha() and text[index + 2:index + 3] == ".":
+        return False
     # Initials such as U.S.A. are covered even when the complete dotted token
     # is longer than the small abbreviation list.
     if re.search(r"(?:[a-z]\.){2,}[a-z]?\s*$",

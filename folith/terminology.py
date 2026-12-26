@@ -3754,6 +3754,28 @@ def _scope_applies(e: models.GlossaryEntry,
     return False
 
 
+def mask_preserved_terms(src, tgt, entries, matcher, segment_id, section_profile):
+    """Hide only in-scope retained terms from language-leak detection.
+
+    Use the same forms and boundaries as the glossary checker. Keep a
+    non-word separator so words either side cannot become a single phrase.
+    """
+    masked = None
+    for entry in entries:
+        if (entry["behavior"] != "preserve" or entry["status"] != "locked"
+                or not _scope_applies(entry, segment_id, section_profile)
+                or not entry_source_hit(entry, src, matcher, entries=entries)):
+            continue
+        for form in source_forms(entry):
+            if not matcher.matches(form, src):
+                continue
+            for start, end in _form_spans(form, tgt, matcher):
+                if masked is None:
+                    masked = list(tgt)
+                masked[start:end] = "·" * (end - start)
+    return "".join(masked) if masked is not None else tgt
+
+
 def _find_leaked_source_form(
     entry: Mapping[str, Any],
     tgt: str,

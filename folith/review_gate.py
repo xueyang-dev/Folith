@@ -28,6 +28,7 @@ The caller is responsible for recording the skip as explicit provenance; see
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 REVIEW_MODE_ALWAYS = "always"
@@ -63,6 +64,7 @@ RISK_RULES: Tuple[Tuple[str, str], ...] = (
     # batch is no longer "clean deterministic" -- not a reason to skip it.
     ("context_conflict", "translation-memory context conflict in batch"),
     ("source_quality_flag", "source-quality gate flagged a batch segment"),
+    ("relation_risk", "direction or participant roles may be reversed"),
 )
 
 
@@ -156,6 +158,30 @@ def should_run_independent_review(signals: Mapping[str, Any]) -> Tuple[bool, str
     return False, "clean_deterministic"
 
 
+# These are reasons to request the existing bilingual review, not findings.
+# In particular, a fluent translation can reverse a relation without losing
+# any tokens. Do not let a heuristic rewrite it or override reviewed memory.
+# Keep the pairs narrow: routing every "not ... but" sentence more than doubled
+# the review volume of a full book and found errors no better than chance.
+_OPPOSING_RELATIONS = (
+    (re.compile(r"\b(?:out of|away from|exit from)\b", re.I), re.compile("入口|进入|通往")),
+    (re.compile(r"\b(?:into|entrance to)\b", re.I), re.compile("出口|逃离|脱离")),
+    (re.compile(r"\b(?:mentor|teacher|instructor)s?\b", re.I), re.compile("门徒|学生|学徒|弟子")),
+    (re.compile(r"\b(?:disciple|apprentice|pupil)s?\b", re.I), re.compile("导师|老师|师父")),
+)
+
+
+def _relation_risk(pair: Mapping[str, Any]) -> bool:
+    if pair.get("from_tm"):
+        return False
+    source = str(pair.get("source") or "")
+    target = str(pair.get("target") or "")
+    if not source or not re.search(r"[一-龥]", target):
+        return False
+    return any(dst.search(target) and src.search(source)
+               for src, dst in _OPPOSING_RELATIONS)
+
+
 def batch_signals_from_context(
     *,
     findings: Sequence[Mapping[str, Any]] = (),
@@ -188,7 +214,7 @@ def batch_signals_from_context(
             break
     all_from_tm = bool(pairs) and all(bool(p.get("from_tm")) for p in pairs)
     context_conflicts = sum(1 for p in pairs if p.get("tm_context_conflict"))
-    return batch_risk_signals(
+    signals = batch_risk_signals(
         findings=findings,
         fixable=fixable,
         repair_attempted=repair_attempted,
@@ -199,6 +225,8 @@ def batch_signals_from_context(
         source_quality_flags=len(list(blocked_local_indexes or ())),
         all_from_tm=all_from_tm,
     )
+    signals["relation_risk"] = any(_relation_risk(pair) for pair in pairs)
+    return signals
 
 
 def describe_signals(signals: Mapping[str, Any]) -> List[str]:
