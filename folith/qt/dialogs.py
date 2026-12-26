@@ -30,7 +30,7 @@ from . import style as style_module
 from . import transitions
 from .delivery_defaults import DeliveryDefaults
 from .mode_switch import ModeSwitch, mode_options, steps_text
-from .setting_rows import RowPicker
+from .language_picker import LanguageRowPicker
 from .style import Card
 from .settings_nav import SettingsNav, SettingsPlane, fit_minimum_width, titled
 from . import theme as theme_module
@@ -647,9 +647,10 @@ class EngineDialog(QDialog):
         self._sync_mode()
         outer.addWidget(mode)
 
-        self.target_box = RowPicker(editable=True)
+        self.target_box = LanguageRowPicker(editable=True)
         self.target_box.setAccessibleName(i18n.tr('目标语言'))
-        self.target_box.addItems(list(adapter.TARGET_LANGUAGES))
+        for name in adapter.TARGET_LANGUAGES:
+            self.target_box.add_language(name)
         self.target_box.setCurrentText(self.config.target_lang)
         general = components.FormGroup(i18n.tr('翻译'))
         general.add_row(_setting_row(i18n.tr('目标语言'), self.target_box))
@@ -832,10 +833,10 @@ class EngineDialog(QDialog):
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.setSpacing(theme_module.SPACE["sm"])
         # 可编辑：既能从核心注册表里选（30 项，带中文标签），也能直接填语言代码。
-        self.ocr_language_box = RowPicker(editable=True)
+        self.ocr_language_box = LanguageRowPicker(editable=True)
         self.ocr_language_box.setAccessibleName(i18n.tr('识别语言'))
         for label, value in adapter.ocr_language_choices():
-            self.ocr_language_box.addItem(label, value)
+            self.ocr_language_box.add_language(label, value)
         self._select_ocr_language(self.config.ocr_language)
         self.ocr_mode_box = style_module.ComboBox(page)
         # 标签给用户看，data 给核心用：两者必须对齐，否则核心会静默回退成 auto
@@ -959,10 +960,10 @@ class EngineDialog(QDialog):
         self.accent_box.currentIndexChanged.connect(
             lambda _index: self.accent_picker.set_value(str(self.accent_box.currentData() or "blue")))
 
-        self.language_box = RowPicker()
+        self.language_box = LanguageRowPicker()
         self.language_box.setAccessibleName(i18n.tr('界面语言'))
         for code, label in i18n.available_languages():
-            self.language_box.addItem(label, code)
+            self.language_box.add_language(label, code)
         self._select_language(self.language_preference)
         self.language_box.setToolTip(i18n.tr('切换语言后需要重启才能完全生效'))
 

@@ -18,6 +18,7 @@ from folith import source_languages
 
 from . import adapter
 from . import i18n
+from .language_picker import LanguageComboBox
 from . import style as style_module
 from . import theme as theme_module
 
@@ -96,18 +97,18 @@ class LanguagePair(QWidget):
     def __init__(self, source: str = "", target: str = "",
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.source_box = style_module.ComboBox()
+        self.source_box = LanguageComboBox()
         self.source_box.addItem(i18n.tr('自动识别'), "")
         for saved, _english, _code in source_languages.SOURCE_LANGUAGES:
-            self.source_box.addItem(saved, saved)
-        self.target_box = style_module.ComboBox()
+            self.source_box.add_language(saved, saved)
+        self.target_box = LanguageComboBox()
         self.target_box.addItem(i18n.tr('选择目标语言'), "")
         for name in adapter.TARGET_LANGUAGES:
-            self.target_box.addItem(name, name)
+            self.target_box.add_language(name, name)
         for box, value in ((self.source_box, source), (self.target_box, target)):
             index = box.findData(source_languages.match(value) or value) if value else 0
             if index < 0 and value:
-                box.addItem(value, value)
+                box.add_language(value, value)
                 index = box.findData(value)
             box.setCurrentIndex(max(index, 0))
         row = QHBoxLayout(self)

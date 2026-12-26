@@ -484,6 +484,9 @@ def test_translation_direction_and_review_scope(data_env, qt_app):
         assert panel.source_box.width() > 150
         assert abs(panel.target_box.width() - panel.source_box.width()) <= 1
         assert panel.target_box.isEditable()
+        assert panel.source_box.itemIcon(0).isNull()
+        assert not panel.source_box.itemIcon(1).isNull()
+        assert not panel.target_box.itemIcon(panel.target_box.findData("English")).isNull()
         assert panel.apply_detected_source_language(panel.source_box.itemData(1))
         assert panel.source_hint.isVisible() and panel.source_box.currentIndex() == 1
         panel.source_box.activated.emit(1)

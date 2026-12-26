@@ -189,6 +189,33 @@ def test_connection_forwarding_markers_round_trip_through_the_dialog(app):
         dialog.close()
 
 
+def test_language_badges_preserve_labels_and_values(app):
+    from folith.qt import i18n
+    from folith.qt.language_picker import language_code
+
+    assert language_code("English") == language_code("en") == "EN"
+    assert language_code("简体中文") == language_code("繁体中文") == "ZH"
+    assert language_code("中文 + English") == language_code("custom") == ""
+    assert all(len(language_code(name)) == 2 for name in adapter.TARGET_LANGUAGES)
+    dialog = _dialog(app)
+    try:
+        ui = dialog.language_box
+        for code, label in i18n.available_languages():
+            index = ui.findData(code)
+            assert not ui.itemIcon(index).isNull()
+            assert ui.itemText(index) == label
+        assert ui.itemText(ui.findData("en")) == "English (exp.)"
+        target = dialog.target_box
+        target.setCurrentIndex(target.findText("English"))
+        assert target.currentText() == "English"
+        assert not target.itemIcon(target.findText("English")).isNull()
+        ocr = dialog.ocr_language_box
+        assert not ocr.itemIcon(ocr.findData("eng")).isNull()
+        assert ocr.itemIcon(ocr.findData("chi_sim+eng")).isNull()
+    finally:
+        dialog.close()
+
+
 def test_appearance_and_accent_are_independent(app):
     dialog = _dialog(app)
     try:

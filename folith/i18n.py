@@ -27,12 +27,12 @@ from pathlib import Path
 #: (代码, 下拉框里显示的名称)。简体中文是基准语言，也是回退语言。
 LANGUAGES: tuple[tuple[str, str], ...] = (
     ("zh-CN", "简体中文"),
-    ("en", "English (experimental)"),
-    ("es", "Español (experimental)"),
-    ("ru", "Русский (experimental)"),
-    ("ar", "العربية (experimental)"),
-    ("fr", "Français (experimental)"),
-    ("de", "Deutsch (experimental)"),
+    ("en", "English (exp.)"),
+    ("es", "Español (exp.)"),
+    ("ru", "Русский (exp.)"),
+    ("ar", "العربية (exp.)"),
+    ("fr", "Français (exp.)"),
+    ("de", "Deutsch (exp.)"),
 )
 
 #: 需要从右到左排版的语种。

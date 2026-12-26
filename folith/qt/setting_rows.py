@@ -51,12 +51,12 @@ class RowPicker(TextPicker):
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
         text = self.fontMetrics().horizontalAdvance(self.currentText())
         extra = 6 if self.isEditable() else 2
-        return QSize(max(48, min(self._maximum, text + self.GAP + self.ARROW + extra)),
+        return QSize(max(48, min(self._maximum, text + self.GAP + self.ARROW + self.LEADING + extra)),
                      theme_module.CONTROL["sm"])
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
         hint = self.sizeHint()
-        return QSize(min(hint.width(), self._floor), hint.height())
+        return QSize(min(hint.width(), self._floor + self.LEADING), hint.height())
 
 
 class PickerLine(QWidget):

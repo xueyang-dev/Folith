@@ -52,6 +52,7 @@ class TextPicker(style_module.ComboBox):
 
     ARROW = setting_style.PICKER_ARROW
     GAP = setting_style.PICKER_GAP
+    LEADING = 0  # Space for a leading decoration, such as a language code.
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -80,8 +81,8 @@ class TextPicker(style_module.ComboBox):
         arrow_x = 0 if rtl else width - self.ARROW
         icons.icon("chevron-down", self.ARROW, token).paint(
             painter, QRect(arrow_x, (height - self.ARROW) // 2 + 1, self.ARROW, self.ARROW))
-        room = width - self.ARROW - self.GAP
-        rect = QRect(self.ARROW + self.GAP if rtl else 0, 0, room, height)
+        room = max(0, width - self.ARROW - self.GAP - self.LEADING)
+        rect = QRect(self.ARROW + self.GAP if rtl else self.LEADING, 0, room, height)
         if not self.isEditable():      # 可编辑时文字由输入框自己画
             painter.setPen(theme_module.qcolor(tokens[token]))
             text = self.fontMetrics().elidedText(self.currentText(), Qt.TextElideMode.ElideRight, room)

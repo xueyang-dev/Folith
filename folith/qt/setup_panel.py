@@ -40,6 +40,7 @@ from . import adapter
 from .batch_size_control import BatchSizeControl, hint_text as batch_hint_text
 from . import components
 from . import i18n
+from .language_picker import LanguageComboBox
 from . import icons
 from .delivery_selector import (DeliverySelector, apply_remembered_selection,
                                 remember_selection, source_reasons)
@@ -449,13 +450,13 @@ class TaskSetupPanel(QWidget):
         column.setContentsMargins(0, theme_module.SPACE["sm"], 0, 0)
         column.setSpacing(theme_module.SPACE["xl"])
 
-        self.target_box = style_module.ComboBox()
+        self.target_box = LanguageComboBox()
         self.target_box.setEditable(True)
         self.target_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.target_box.setAccessibleName(i18n.tr('目标语言'))
         options = self._build_context_card()
         # ① 语言：原文默认「自动识别」；智能画像识别出来后先填上，用户看到不对再改。
-        self.source_box = style_module.ComboBox()
+        self.source_box = LanguageComboBox()
         self.source_box.setAccessibleName(i18n.tr('原文语言'))
         self.source_box.setToolTip(i18n.tr(
             '读扫描页时会告诉视觉模型这是哪种语言；共用一套字母的语言'
@@ -689,7 +690,7 @@ class TaskSetupPanel(QWidget):
         ocr_layout = QVBoxLayout(self.ocr_box)
         ocr_layout.setContentsMargins(0, 0, 0, 0)
         ocr_layout.setSpacing(theme_module.SPACE["sm"])
-        self.ocr_language_box = style_module.ComboBox()
+        self.ocr_language_box = LanguageComboBox()
         self.ocr_language_box.setEditable(True)
         self.ocr_language_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.ocr_mode_box = style_module.ComboBox()
@@ -1279,21 +1280,21 @@ class TaskSetupPanel(QWidget):
         try:
             self.target_box.clear()
             for lang in self._choices.get("target_languages") or []:
-                self.target_box.addItem(str(lang), str(lang))
+                self.target_box.add_language(str(lang), str(lang))
             while self.source_box.count() > 1:
                 self.source_box.removeItem(1)
             from folith import source_languages as _source_languages
 
             for lang in self._choices.get("source_languages") or []:
-                self.source_box.addItem(_source_languages.display_name(lang), str(lang))
+                self.source_box.add_language(_source_languages.display_name(lang), str(lang))
             self.set_projects(self._choices.get("projects") or [])
             self.ocr_language_box.clear()
             for label, value in self._choices.get("ocr_languages") or []:
                 # 语言自称：见方法文档的例外说明。
-                self.ocr_language_box.addItem(str(label), str(value))
+                self.ocr_language_box.add_language(str(label), str(value))
             if not self.ocr_language_box.count():
                 for label, value in _fallback_ocr_languages():
-                    self.ocr_language_box.addItem(label, value)
+                    self.ocr_language_box.add_language(label, value)
             self._fill_combo(self.ocr_mode_box, self._choices.get("ocr_modes") or [])
             self._fill_combo(self.ocr_backend_box,
                              self._choices.get("ocr_backends") or [])
