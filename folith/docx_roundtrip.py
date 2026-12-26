@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import lxml.etree as LET
 
 from . import delivery_notes as _delivery_notes
+from . import docx_inline_objects as _inline_objects
 
 CONTRACT_VERSION = "v1"
 
@@ -267,7 +268,9 @@ def inspect_docx_package(source_bytes: bytes) -> Dict[str, Any]:
                     math_count += 1
                 elif elem.tag == TAG_BOOKMARK_START:
                     bookmarks_count += 1
-                elif elem.tag in (TAG_FLD_SIMPLE, TAG_FLD_CHAR):
+                elif elem.tag == TAG_FLD_SIMPLE or (
+                        elem.tag == TAG_FLD_CHAR
+                        and elem.get(f"{{{W_NS}}}fldCharType") == "begin"):
                     fields_count += 1
 
         # Check footnotes
@@ -368,17 +371,17 @@ def inspect_docx_package(source_bytes: bytes) -> Dict[str, Any]:
         if drawings_count:
             manifest["preserved"].append({
                 "kind": "image", "label": "图片与图形", "count": drawings_count,
-                "strategy": "Preserve", "detail": f"{drawings_count} 处内嵌图片与图形对象及关系原样保留"
+                "strategy": "Preserve", "detail": f"{drawings_count} 处内嵌图片与图形对象及关系原样保留；移到段末的见 inline_changes"
             })
         if math_count:
             manifest["preserved"].append({
                 "kind": "formula", "label": "公式", "count": math_count,
-                "strategy": "Preserve", "detail": f"{math_count} 处数学公式原样保留"
+                "strategy": "Preserve", "detail": f"{math_count} 处数学公式原样保留；移到段末的见 inline_changes"
             })
         if fields_count:
             manifest["preserved"].append({
                 "kind": "field", "label": "动态字段", "count": fields_count,
-                "strategy": "Protected", "detail": f"{fields_count} 处字段指令与结果受保护，不被误改"
+                "strategy": "Protected", "detail": f"{fields_count} 处字段；能对上译文的保留，变成普通文字的见 inline_changes"
             })
 
         return manifest
@@ -479,8 +482,8 @@ def _parse_paragraph_to_tagged_unit(p: LET._Element) -> Tuple[str, str, List[Dic
                 tagged_chunks.append(f'<ref type="footnote" id="{fn_id}"/>')
                 continue
             if child.find(TAG_DRAWING) is not None:
+                # A run may hold text next to its picture; import reads that text.
                 markers.append({"type": "drawing"})
-                continue
 
             # Read run children in exact document order so <w:br/>/<w:tab/> stay in place.
             run_parts: List[str] = []
@@ -862,14 +865,14 @@ def _extract_source_line_rprs(p: LET._Element) -> Tuple[List[Optional[LET._Eleme
             continue
         if child.find(TAG_FOOTNOTE_REF) is not None or child.find(TAG_FOOTNOTE_REFERENCE) is not None:
             continue
-        if child.find(TAG_DRAWING) is not None:
-            continue
         rpr = child.find(TAG_RPR)
         for sub in child:
             if sub.tag == TAG_T and (sub.text or "").strip():
                 line_runs[-1].append(rpr)
                 all_runs.append(rpr)
-            elif sub.tag in (TAG_BR, TAG_CR):
+            elif sub.tag == TAG_CR or (
+                sub.tag == TAG_BR and sub.get(f"{{{W_NS}}}type") not in ("page", "column")
+            ):
                 line_runs.append([])
     return [_merge_uniform_rpr(runs) for runs in line_runs], _merge_uniform_rpr(all_runs)
 
@@ -880,16 +883,21 @@ def _render_tagged_target_to_runs(
     target_lang: Optional[str] = None,
     *,
     unchanged: bool = False,
-) -> None:
+) -> Dict[str, Any]:
     """Replace translatable runs inside a w:p element with new runs from target_text.
 
-    Preserves paragraph properties w:pPr and non-translatable children like bookmarks,
-    footnote references, and drawings.  When *unchanged* is True the original XML
-    paragraph is kept verbatim.
+    Preserves paragraph properties w:pPr, uniform run font/color templates, and
+    every child that is not text.  When *unchanged* is True the original XML
+    paragraph is kept verbatim.  Returns how many objects changed place and
+    which fields became plain text.
     """
     if unchanged:
-        return
+        return {"objects_moved": 0, "static_fields": []}
     source_line_rprs, fallback_rpr = _extract_source_line_rprs(p)
+    new_text = ET.fromstring(f"<unit>{target_text}</unit>")
+    inline = _inline_objects.collect(
+        p, kept_refs={node.get("id") or "1" for node in new_text.iter("ref")},
+        kept_fields={(node.get("instr") or "").strip() for node in new_text.iter("field")})
     # 1. Preserve w:pPr and protected prefix/suffix nodes
     pPr = p.find(TAG_PPR)
 
@@ -903,18 +911,14 @@ def _render_tagged_target_to_runs(
             bidi = LET.SubElement(pPr, f"{{{W_NS}}}bidi")
             bidi.set(f"{{{W_NS}}}val"), "1"
 
-    # Identify protected non-run elements to preserve (bookmarks, footnoteRef, drawing)
+    # Bookmarks and the note's own mark go around the text; the rest is in ``inline``.
     preserved_nodes = []
     for child in list(p):
         if child.tag == TAG_PPR:
             continue
-        if child.tag in (TAG_BOOKMARK_START, TAG_BOOKMARK_END,
-                         TAG_COMMENT_RANGE_START, TAG_COMMENT_RANGE_END):
+        if child.tag in (TAG_BOOKMARK_START, TAG_BOOKMARK_END) or (
+                child.tag == TAG_R and child.find(TAG_FOOTNOTE_REF) is not None):
             preserved_nodes.append(child)
-        elif child.tag == TAG_R:
-            # If the run contains only footnoteRef or drawing, preserve it
-            if child.find(TAG_FOOTNOTE_REF) is not None or child.find(TAG_DRAWING) is not None:
-                preserved_nodes.append(child)
         p.remove(child)
 
     # Put back w:pPr first
@@ -929,11 +933,12 @@ def _render_tagged_target_to_runs(
     # Put back leading bookmarkStart
     for bm in [n for n in preserved_nodes if n.tag == TAG_BOOKMARK_START]:
         p.append(bm)
+    for node in inline.leading:
+        p.append(node)
+    text_start = len(p)
 
-    # 2. Parse target_text XML
-    wrapped = f"<unit>{target_text}</unit>"
-    tree = ET.fromstring(wrapped)
-    target_plain_breaks = "".join(tree.itertext()).count("\n")
+    # 2. Build the translated runs
+    target_plain_breaks = "".join(new_text.itertext()).count("\n")
     source_breaks = max(0, len(source_line_rprs) - 1)
     line_aligned = source_breaks > 0 and target_plain_breaks == source_breaks
     current_line = [0]
@@ -1066,13 +1071,15 @@ def _render_tagged_target_to_runs(
             if child.tail:
                 _append_run(current_parent, child.tail, current_formats)
 
-    _process_node(tree, set(), p)
+    _process_node(new_text, set(), p)
+    static_fields = _inline_objects.restore_fields(p, list(p)[text_start:], inline)
+    for node in inline.trailing:
+        p.append(node)
 
-    # Put back trailing bookmarks and non-run elements
+    # Put back trailing bookmarks
     for bm in [n for n in preserved_nodes if n.tag == TAG_BOOKMARK_END]:
         p.append(bm)
-    for other in [n for n in preserved_nodes if n.tag not in (TAG_BOOKMARK_START, TAG_BOOKMARK_END, TAG_R)]:
-        p.append(other)
+    return {"objects_moved": inline.moved, "static_fields": static_fields}
 
 
 
@@ -1413,6 +1420,23 @@ def inferred_placement_note(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         _delivery_notes.ORIGINAL_FORMAT_DOCX_INFERRED, links=links, footnotes=footnotes)
 
 
+def inline_object_notes(report: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Delivery notes for objects that changed place and fields that are now text."""
+    changes = report.get("inline_changes") or []
+    moved = sum(int(item.get("objects_moved") or 0) for item in changes)
+    # Rows of a table of contents are rebuilt when Word updates the table.
+    static = sum(len(item.get("static_fields") or []) for item in changes
+                 if not item.get("in_table_of_contents"))
+    notes = []
+    if moved:
+        notes.append(_delivery_notes.note(
+            _delivery_notes.ORIGINAL_FORMAT_DOCX_OBJECTS_MOVED, count=moved))
+    if static:
+        notes.append(_delivery_notes.note(
+            _delivery_notes.ORIGINAL_FORMAT_DOCX_STATIC_FIELDS, count=static))
+    return notes
+
+
 def failure_note(exc: Exception) -> Dict[str, Any]:
     """Delivery note for a failed write-back; the exception itself stays in the manifest."""
     if isinstance(exc, TrackChangesPendingError):
@@ -1455,6 +1479,7 @@ def append_delivery_assets(
     inferred_note = inferred_placement_note(docx_report)
     if inferred_note:
         renderer_notes.append(inferred_note)
+    renderer_notes.extend(inline_object_notes(docx_report))
 
 
 def _segmentation_separators_by_raw_ref(state: Dict[str, Any]) -> Dict[int, List[str]]:
@@ -1613,6 +1638,10 @@ def _assign_targets_by_identity(state: Dict[str, Any], source_bytes: bytes,
         untranslated.append({"instance_id": u.instance_id, "reason": reason})
 
 
+def _has_translation(unit: DocxUnit) -> bool:
+    return bool(unit.target) and unit.target != unit.source
+
+
 def write_roundtrip_docx(source_bytes: bytes,
                         units_or_state: Any,
                         *,
@@ -1653,8 +1682,21 @@ def write_roundtrip_docx(source_bytes: bytes,
         target = u.target or u.source
         validate_target_tags(u, target)
 
-    # 3. Group units by target part
+    # 3. Group units by target part.  A paragraph without a translation is not
+    # rebuilt at all, so page numbers, fonts and colours stay exactly as they were.
     units_by_part: Dict[str, List[DocxUnit]] = {}
+    inline_changes: List[Dict[str, Any]] = []
+    contents_rows: Set[LET._Element] = set()
+
+    def _write(unit: DocxUnit, paragraph: LET._Element, text: str) -> None:
+        if not _has_translation(unit) or unit.instance_id in unchanged_ids:
+            return
+        change = _render_tagged_target_to_runs(paragraph, text, target_lang)
+        if change["objects_moved"] or change["static_fields"]:
+            inline_changes.append({
+                "instance_id": unit.instance_id, **change,
+                "in_table_of_contents": paragraph in contents_rows})
+
     for u in units:
         part = u.source_anchor["part"]
         units_by_part.setdefault(part, []).append(u)
@@ -1676,6 +1718,8 @@ def write_roundtrip_docx(source_bytes: bytes,
                 if body is None:
                     raise InvalidAnchorError("word/document.xml 缺失 w:body 节点")
 
+                contents_rows.update(_inline_objects.table_of_contents_rows(body))
+
                 # Map paragraphs
                 p_nodes = [c for c in body if c.tag == TAG_P]
                 tbl_nodes = [c for c in body if c.tag == TAG_TBL]
@@ -1689,10 +1733,7 @@ def write_roundtrip_docx(source_bytes: bytes,
                             raise InvalidAnchorError(
                                 f"单元 {u.instance_id} 的正文段落索引 {idx} 超出范围（共 {len(p_nodes)} 段）"
                             )
-                        _render_tagged_target_to_runs(
-                            p_nodes[idx], target_text, target_lang,
-                            unchanged=(u.instance_id in unchanged_ids),
-                        )
+                        _write(u, p_nodes[idx], target_text)
 
                     elif anchor["kind"] == "table_cell":
                         tbl_idx = anchor["tbl_index"]
@@ -1712,10 +1753,7 @@ def write_roundtrip_docx(source_bytes: bytes,
                         cell_paras = cells[c_idx].findall(TAG_P)
                         if p_idx >= len(cell_paras):
                             raise InvalidAnchorError(f"单元 {u.instance_id} 单元格段落索引 {p_idx} 超出范围")
-                        _render_tagged_target_to_runs(
-                            cell_paras[p_idx], target_text, target_lang,
-                            unchanged=(u.instance_id in unchanged_ids),
-                        )
+                        _write(u, cell_paras[p_idx], target_text)
 
             elif part_name == "word/footnotes.xml":
                 fn_map = {}
@@ -1734,10 +1772,7 @@ def write_roundtrip_docx(source_bytes: bytes,
                     fn_paras = fn_map[fid].findall(TAG_P)
                     if p_idx >= len(fn_paras):
                         raise InvalidAnchorError(f"单元 {u.instance_id} 脚注段落索引 {p_idx} 超出范围")
-                    _render_tagged_target_to_runs(
-                        fn_paras[p_idx], target_text, target_lang,
-                        unchanged=(u.instance_id in unchanged_ids),
-                    )
+                    _write(u, fn_paras[p_idx], target_text)
 
             elif part_name.startswith("word/header") or part_name.startswith("word/footer"):
                 p_nodes = root.findall(TAG_P)
@@ -1749,12 +1784,10 @@ def write_roundtrip_docx(source_bytes: bytes,
                         raise InvalidAnchorError(
                             f"单元 {u.instance_id} 页眉/页脚段落索引 {p_idx} 超出范围"
                         )
-                    _render_tagged_target_to_runs(
-                        p_nodes[p_idx], target_text, target_lang,
-                        unchanged=(u.instance_id in unchanged_ids),
-                    )
+                    _write(u, p_nodes[p_idx], target_text)
 
-            modified_parts_data[part_name] = _safe_xml_serialize(root)
+            if any(_has_translation(u) for u in part_units):
+                modified_parts_data[part_name] = _safe_xml_serialize(root)
 
         # 4. Construct output package
         # Guarantee: Unmodified ZIP entries stay 100% byte-identical.
@@ -1787,6 +1820,7 @@ def write_roundtrip_docx(source_bytes: bytes,
         "rejected": manifest["rejected"],
         "untranslated_units": untranslated_units,
         "inferred_placements": inferred_placements,
+        "inline_changes": inline_changes,
     }
     return output_bytes, report
 
