@@ -388,6 +388,7 @@ class DeliverySelector(QWidget):
             for _kind, amount in item.get("file_units") or []:
                 total += amount
         return total
+
     def file_summary(self, *, formats: bool = True) -> str:
         counts: dict[str, int] = {}
         hidden = self._research_holder.isHidden()

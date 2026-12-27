@@ -244,7 +244,7 @@ def _sidebar(panel) -> QFrame:
         panel.nav[key] = item
         if key == "must":
             panel.queue_summary = _status_line("reviewCoverage")
-            panel.queue_summary.setContentsMargins(_INSET, 0, _INSET, theme_module.SPACE["xs"])
+            panel.queue_summary.setContentsMargins(_INSET, theme_module.SPACE["xs"], _INSET, theme_module.SPACE["xs"])
             panel.queue_summary.hide()
             column.addWidget(panel.queue_summary)
     column.addSpacing(theme_module.SPACE["lg"])

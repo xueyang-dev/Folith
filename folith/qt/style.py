@@ -235,9 +235,8 @@ QLabel {{ background: transparent; }}
 QLabel#displayTitle {{ font-size: {f['title']}px; font-weight: 600; color: {t['text-primary']}; }}
 /* 页面标题与任务库同一种字（E 层次 v2）：无衬线 22/600 正文色，不再一页衬线一页无衬线。 */
 QLabel#pageTitle {{ font-size: {f['title']}px; font-weight: 600; color: {t['text-primary']}; }}
-QLabel#storageTotal {{ font-size: {f['title'] + 10}px; font-weight: 600; color: {t['text-primary']}; }}
+QLabel#storageTotal {{ font-size: {f['display']}px; font-weight: 600; color: {t['text-primary']}; }}
 QFrame#storageChip {{ min-height: 30px; background: {t['bg-surface-sunken']}; border: none; border-radius: 15px; }}
-QPushButton#storageClear {{ border-radius: {c['lg'] // 2}px; padding-left: 15px; padding-right: 15px; }}
 QLabel#statsLine {{ font-size: {f['body']}px; color: {t['text-secondary']}; }}
 QLabel#brandName {{ font-size: {f['section']}px; font-weight: 700; color: {t['brand-ink']}; }}
 QLabel#brandSub {{ font-size: {f['micro']}px; color: {t['text-muted']}; }}
@@ -557,11 +556,11 @@ QFrame#popover QListWidget {{ background: transparent; border: none; }}
 QFrame#popover QScrollArea, QFrame#popover QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
 /* #520 小通知卡片：与页面同一层表面，圆角 + 发丝线；语气只在图标和文字上，不铺彩底。 */
 /* 用量上限：准备页小面板与工作台提示条只用主题 token。 */
-QFrame#usageCapBanner {{
-    background: {t['bg-surface']}; border: 1px solid {t['border-hairline']};
+QFrame#usageCapPanel {{
+    background: {t['bg-surface-sunken']}; border: 1px solid {t['border-hairline']};
     border-radius: {r['md']}px;
 }}
-QFrame#usageCapBanner QLabel {{ background: transparent; }}
+QFrame#usageCapPanel QLabel {{ background: transparent; }}
 QLabel#usageCapTitle {{ font-size: {f['body']}px; font-weight: 600; color: {t['text-primary']}; }}
 QLabel#usageCapNote[error="true"] {{ color: {t['danger']}; }}
 /* #944 审批：审批卡片与引文块只用主题 token；文字字号/颜色交给 style 角色。 */

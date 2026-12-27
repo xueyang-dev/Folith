@@ -679,7 +679,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         )
         seg_idx = assigned.get("segment_index") if isinstance(assigned, dict) else None
         row = bench._rows_by_index.get(seg_idx) if isinstance(seg_idx, int) else None
-        reason = str(assigned.get("reason") or "") if isinstance(assigned, dict) else ""
+        reason = i18n.tr_dynamic(str(assigned.get("reason") or "")) if isinstance(assigned, dict) else ""
         if is_primary_alert:
             pill = f"{name} · {pending_label}"
         elif rev_needs_chief and hint_text:

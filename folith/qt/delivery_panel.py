@@ -90,7 +90,9 @@ def checklist_other_issues(preview: dict, state: dict, blockers: int,
             continue
         if blockers and text in (legacy_blocker, raw_legacy, covered_blocker):
             continue
-        if pending_review and ("审校" in text or "review gate=" in text.lower()):
+        # Only the "review incomplete" line repeats the pending row. Failed segments and
+        # any other issue that merely mentions review must stay visible.
+        if pending_review and text.startswith("审校未完成") and "审校失败" not in text:
             continue
         localized = i18n.tr_dynamic(text)
         if localized and localized not in result:

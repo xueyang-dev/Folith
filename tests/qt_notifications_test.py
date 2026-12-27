@@ -301,7 +301,7 @@ def test_hiding_bottom_toast_reflows_the_stack(window, app):  # noqa: F811  # no
     assert abs(lowest.y() + lowest.height() - (main.height() - 24)) <= 1
 
 
-def test_terminology_undo_shortcut_never_follows_a_different_task(window, monkeypatch):
+def test_terminology_undo_shortcut_never_follows_a_different_task(window, monkeypatch):  # noqa: F811
     main, core = window['window'], window['core']
     for name in ('undo-a', 'undo-b'):
         _job(core, name)

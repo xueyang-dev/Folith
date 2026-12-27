@@ -898,7 +898,7 @@ class EngineDialog(QDialog):
         if command:
             version = adapter.core._ocr_backend_version("tesseract", command)
             names = {code: i18n.tr(label) for label, code in adapter.ocr_language_choices()}
-            packs = [code for code in adapter.core.installed_ocr_languages() if code != "osd"]
+            packs = [code for code in adapter.core.installed_ocr_languages() if code not in ("osd", "equ", "snum")]
             languages = style_module.ElideLabel(", ".join(names.get(code, code) for code in packs))
             languages.set_edge("start")
             languages.setObjectName("rowHint")

@@ -862,3 +862,15 @@ def test_delivery_checklist_separates_untranslated_review_and_blockers(workspace
     assert workspace.checklist.isHidden()
     assert workspace.deliver_button.isEnabled()
     assert not workspace.deliver_button.isHidden()
+
+
+def test_checklist_never_hides_failures_or_issues_that_mention_review():
+    from folith.qt import delivery_panel
+
+    def others(*issues, pending=3):
+        return delivery_panel.checklist_other_issues({"issues": list(issues)}, {}, 0, pending)
+
+    assert others("审校未完成（未审校 3 段）") == []
+    assert others("审校未完成（未审校 1 段、审校失败 2 段）") == ["审校未完成（未审校 1 段、审校失败 2 段）"]
+    assert others("第 4 段：审校发现数字不一致") == ["第 4 段：审校发现数字不一致"]
+    assert others("审校未完成（未审校 3 段）", pending=0) == ["审校未完成（未审校 3 段）"]

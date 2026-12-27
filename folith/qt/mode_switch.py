@@ -34,8 +34,9 @@ def mode_options(modes) -> list[dict]:
 
 def steps_text(steps: dict[str, bool]) -> str:
     """「建立文档画像、自动识别术语 · 不含译后自动审校」。"""
-    included = "、".join(name for name, on in steps.items() if on)
-    excluded = "、".join(name for name, on in steps.items() if not on)
+    comma = "、" if i18n.language().startswith("zh") else ", "
+    included = comma.join(name for name, on in steps.items() if on)
+    excluded = comma.join(name for name, on in steps.items() if not on)
     return " · ".join(part for part in (
         included, i18n.tr('不含{v0}', v0=excluded) if excluded else "") if part)
 
