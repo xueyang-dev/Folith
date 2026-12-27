@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from folith.desktop import terminal_command
 
-from . import components, i18n, style as style_module
+from . import components, i18n, icons, style as style_module
 from . import theme as theme_module
 
 
@@ -36,36 +36,31 @@ class TerminalCommandPanel(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(theme_module.SPACE["sm"])
 
-        self.group = components.FormGroup()
         self.install_button = QPushButton(i18n.tr('安装终端命令'))
         self.install_button.setAccessibleName(i18n.tr('安装终端命令'))
-        style_module.set_button(self.install_button, "secondary", small=True)
+        style_module.set_button(self.install_button, "primary", small=True)
         self.install_button.clicked.connect(self.install)
         self.remove_button = QPushButton(i18n.tr('移除'))
         self.remove_button.setAccessibleName(i18n.tr('移除终端命令'))
         style_module.set_button(self.remove_button, "secondary", small=True)
         self.remove_button.clicked.connect(self.remove)
 
-        actions = QWidget()
-        row = QHBoxLayout(actions)
-        row.setContentsMargins(0, 0, 0, 0)
+        shown_dir = str(link_dir if link_dir is not None else terminal_command.MACOS_LINK_DIR)
+        self.install_button.setToolTip(i18n.tr(
+            '在 {v0} 里建立指向 Folith.app 的 folith 命令；不会改动你的终端配置。',
+            v0=shown_dir))
+        row = QHBoxLayout()
+        column.addLayout(row)
         row.setSpacing(theme_module.SPACE["sm"])
+        self.status_icon = icons.IconLabel("info")
+        row.addWidget(self.status_icon)
+        self.status_label = components.RowLabel("")
+        self.status_label.setWordWrap(True)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row.addWidget(self.status_label, 1)
         row.addWidget(self.install_button)
         row.addWidget(self.remove_button)
-
-        shown_dir = str(link_dir if link_dir is not None else terminal_command.MACOS_LINK_DIR)
-        self.row = components.FormRow(
-            i18n.tr('终端命令'), actions,
-            hint=i18n.tr(
-                '在 {v0} 里建立指向 Folith.app 的 folith 命令；不会改动你的终端配置。',
-                v0=shown_dir))
-        self.group.add_row(self.row)
-
-        self.status_label = QLabel("")
-        self.status_label.setWordWrap(True)
-        self.status_label.setObjectName("hint")
-        self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.group.add_row(self.status_label, line=False)
 
         self.command_row = QWidget()
         command_layout = QHBoxLayout(self.command_row)
@@ -83,8 +78,7 @@ class TerminalCommandPanel(QWidget):
         self.copy_button.clicked.connect(self.copy_command)
         command_layout.addWidget(self.manual_command, 1)
         command_layout.addWidget(self.copy_button, 0)
-        self.group.add_row(self.command_row, line=False)
-        column.addWidget(self.group)
+        column.addWidget(self.command_row)
 
         self.refresh()
 
@@ -128,7 +122,7 @@ class TerminalCommandPanel(QWidget):
             return i18n.tr(
                 '尚未安装。没有写入 {v0} 的权限；Folith 不会自行获取管理员权限，请复制下面的命令自行执行。',
                 v0=link_dir), "muted"
-        return i18n.tr('尚未安装。点「安装终端命令」会在 {v0} 建立链接。',
+        return i18n.tr('尚未安装。安装后将在 {v0} 建立链接。',
                        v0=link_path), "muted"
 
     def _render(self) -> None:
@@ -149,8 +143,13 @@ class TerminalCommandPanel(QWidget):
         self.manual_command.setText(manual)
         self.manual_command.setToolTip(manual)
         self.command_row.setVisible(bool(manual))
-        self.install_button.setEnabled(self._install_enabled(state))
-        self.remove_button.setEnabled(self._remove_enabled(state))
+        install = self._install_enabled(state)
+        remove = self._remove_enabled(state)
+        self.install_button.setEnabled(install)
+        self.remove_button.setEnabled(remove)
+        # When the link targets another copy, both operations remain available.
+        self.install_button.setVisible(install and (remove or not manual))
+        self.remove_button.setVisible(remove and (install or not manual))
 
     def _install_enabled(self, state: str) -> bool:
         if state in ("unavailable", "move_to_applications"):
@@ -169,6 +168,9 @@ class TerminalCommandPanel(QWidget):
         return False
 
     def _set_status(self, text: str, tone: str = "muted") -> None:
+        icon, ink = {"ok": ("check-circle", "success"), "danger": ("alert-circle", "danger")}.get(
+            tone, ("info", "text-muted"))
+        self.status_icon.set_icon(icon, ink)
         self.status_label.setText(text)
         self.status_label.setObjectName({"ok": "statusOk", "danger": "statusError"}.get(tone, "hint"))
         self.status_label.setVisible(bool(str(text).strip()))

@@ -191,7 +191,10 @@ def test_settings_default_cap_is_persisted_and_read_by_engine_config(qt_app):
                 dialog.usage_cap_block,
                 dialog.usage_cap_hint.rect().bottomLeft()).y())
         assert not dialog.usage_cap_fixed_row.isVisible()
+        dialog.usage_cap_mode.button("off").click()
+        assert dialog.usage_cap_hint.isHidden() and dialog.usage_cap_example.isHidden()
         dialog.usage_cap_mode.button("2").click()
+        assert dialog.usage_cap_hint.isVisible()
         qt_app.processEvents()
         assert dialog.usage_cap_example.text() == "例：预计 38 次的书，上限会填 76 次。"
         assert dialog.usage_cap_example.isVisible()

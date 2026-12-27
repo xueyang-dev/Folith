@@ -149,7 +149,7 @@ def test_start_shows_the_pill_and_later_writes_the_dismissal(tmp_path, app, monk
     window.home.close()
 
 
-def test_the_general_switch_reflects_and_saves_the_preference(
+def test_the_about_switch_reflects_and_saves_the_preference(
         tmp_path, app, isolated_preferences, monkeypatch):
     from folith.qt import adapter, dialogs, i18n, preferences
     from folith.qt.workers import TaskRunner
@@ -158,10 +158,14 @@ def test_the_general_switch_reflects_and_saves_the_preference(
     assert preferences.update_check_on_launch() is True, "enabled by default"
     dialog = dialogs.EngineDialog(adapter.EngineConfig(), TaskRunner())
     try:
-        assert dialog.update_check_switch.isChecked() is True
-        assert dialog.update_check_switch.accessibleName() == "启动时检查更新"
+        assert dialog.about_page.update_check_switch.isChecked() is True
+        assert dialog.about_page.update_check_switch.accessibleName() == "启动时检查更新"
 
-        # Save with the switch off: only the preference side effect is asserted.
+        assert dialog.about_page.isAncestorOf(dialog.about_page.update_check_switch)
+        dialog.about_page.update_check_switch.setChecked(False)
+        assert preferences.update_check_on_launch() is False
+
+        # Saving the dialog preserves the live preference.
         class _Config:
             def save(self):
                 pass
@@ -173,7 +177,6 @@ def test_the_general_switch_reflects_and_saves_the_preference(
         monkeypatch.setattr(dialog, "_apply_vision", lambda: None)
         monkeypatch.setattr(dialog, "_collect", lambda: _Config())
         monkeypatch.setattr(dialog, "accept", lambda: None)
-        dialog.update_check_switch.setChecked(False)
         dialog._save()
         assert preferences.update_check_on_launch() is False
     finally:

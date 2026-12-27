@@ -21,20 +21,12 @@ from PySide6.QtWidgets import (
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from .components import ProgressTrack
+from .components import IconBadge, ProgressTrack
+from . import feedback_style
 from . import i18n
 from . import icons
 from . import style as style_module
 from . import theme as theme_module
-
-#: 语义色调 -> (图标名, token 名)
-TONES: dict[str, tuple[str, str]] = {
-    "info": ("info", "text-secondary"),
-    "warn": ("alert", "warning"),
-    "danger": ("alert", "danger"),
-    "ok": ("check-circle", "success"),
-}
-
 
 class _BaseDialog(QDialog):
     """所有应用内对话框的骨架：标题行（图标 + 标题）、正文、详情区、按钮行。"""
@@ -55,18 +47,21 @@ class _BaseDialog(QDialog):
                                        theme_module.SPACE["xl"], theme_module.SPACE["lg"])
         card_layout.setSpacing(theme_module.SPACE["sm"])
 
-        self._icon = icons.IconLabel(TONES.get(tone, TONES["info"])[0], 20, TONES.get(tone, TONES["info"])[1])
+        symbol, _, _ = feedback_style.TONES.get(tone, feedback_style.TONES["info"])
+        self._icon = IconBadge(symbol, "accent" if tone == "info" else tone, size=32)
         self._title = QLabel(title)
         self._title.setObjectName("sectionTitle")
+        self._title.setWordWrap(True)
         # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
         head = QHBoxLayout()
         card_layout.addLayout(head)
         head.setSpacing(theme_module.SPACE["sm"])
-        head.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignTop)
+        head.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignVCenter)
         head.addWidget(self._title, 1)
 
         self._message = QLabel("")
         self._message.setWordWrap(True)
+        self._message.setTextFormat(Qt.TextFormat.PlainText)
         self._message.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse)
 
@@ -89,6 +84,7 @@ class _BaseDialog(QDialog):
         self._body.addWidget(self._detail_button, 0, Qt.AlignmentFlag.AlignLeft)
         self._body.addWidget(self._detail_view)
 
+        card_layout.addSpacing(theme_module.SPACE["xs"])
         self._buttons = QHBoxLayout()
         self._buttons.setSpacing(theme_module.SPACE["sm"])
         self._buttons.addStretch(1)
@@ -113,15 +109,13 @@ class _BaseDialog(QDialog):
 
     def _toggle_detail(self, shown: bool) -> None:
         self._detail_view.setVisible(bool(shown))
-        self._detail_button.setText("隐藏详情" if shown else "显示详情")
+        self._detail_button.setText(i18n.tr("隐藏详情") if shown else i18n.tr("显示详情"))
 
     def add_button(self, label: str, slot, *, primary: bool = False,
                    danger: bool = False, default: bool = False) -> QPushButton:
         button = QPushButton(label)
-        if danger:
-            style_module.set_button(button, "danger")
-        elif primary:
-            style_module.mark_primary(button)
+        kind = "danger" if danger else "primary" if primary else "secondary"
+        style_module.set_button(button, kind, large=True)
         button.clicked.connect(slot)
         button.setDefault(default)
         self._buttons.addWidget(button)

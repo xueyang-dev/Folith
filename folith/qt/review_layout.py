@@ -185,6 +185,11 @@ def _sidebar(panel) -> QFrame:
         item.clicked.connect(lambda _checked=False, name=key: panel.show_group(name))
         column.addWidget(item)
         panel.nav[key] = item
+        if key == "must":
+            panel.queue_summary = _status_line("reviewCoverage")
+            panel.queue_summary.setContentsMargins(_INSET, 0, _INSET, theme_module.SPACE["xs"])
+            panel.queue_summary.hide()
+            column.addWidget(panel.queue_summary)
     column.addSpacing(theme_module.SPACE["lg"])
     heading = QHBoxLayout()
     column.addLayout(heading)

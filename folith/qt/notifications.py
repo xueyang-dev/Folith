@@ -11,17 +11,18 @@ import weakref
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
-                               QPushButton, QToolButton, QVBoxLayout)
+                               QPushButton, QSizePolicy, QToolButton, QVBoxLayout)
 
-from . import i18n, icons, motion, style, theme
+from . import feedback_style, i18n, icons, motion, style, theme
 
 
 #: 语气 → 状态语气键（QLabel[textRole="status"][tone=…] 的 QSS 已有这些颜色）
 TONE_STATUS = {"success": "done", "info": "active", "warning": "attention",
                "error": "error", "progress": "active"}
 #: 语气 → 主题图标引擎里的图标名
-TONE_ICONS = {"success": "check-circle", "info": "info", "warning": "alert",
-              "error": "alert", "progress": "pulse"}
+TONE_ICONS = {key: feedback_style.TONES[tone][0] for key, tone in (
+    ("success", "ok"), ("info", "info"), ("warning", "warn"), ("error", "danger"))}
+TONE_ICONS["progress"] = "pulse"
 #: 自动消失时间（毫秒）：错误与警告常驻，由用户关闭。
 DISMISS_MS = 5000
 
@@ -42,19 +43,27 @@ class Toast(QFrame):
         self.label.setWordWrap(False)
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         style.set_text_role(self.label, "status")
+        self.label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.action_button = QPushButton(self)
+        self.action_button.hide()
+        self._on_action = None
+        self.action_button.clicked.connect(self._activate)
         self.details = QPushButton(i18n.tr('详情'), self)
         self.details.clicked.connect(self._show_details)
-        self.close_button = QPushButton(self)
-        self.close_button.setObjectName("roundButton")
-        self.close_button.setIcon(icons.icon("x", 14, "text-secondary"))
+        self.close_button = QToolButton(self)
+        self.close_button.setObjectName("iconButton")
+        ink = theme.qcolor(theme.tokens("dark")["text-secondary"])
+        self.close_button.setIcon(icons.icon("x", 14, ink))
+        self.close_button.setIconSize(QSize(14, 14))
         self.close_button.setAccessibleName(i18n.tr('关闭通知'))
         self.close_button.setAccessibleDescription(i18n.tr('关闭当前通知，继续工作。'))
         self.close_button.clicked.connect(self.hide)
         row = QHBoxLayout(self)
-        row.setContentsMargins(14, 10, 10, 10)
+        row.setContentsMargins(14, 8, 8, 8)
         row.setSpacing(theme.SPACE["sm"])
         row.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self.label, 1, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.action_button)
         row.addWidget(self.details)
         row.addWidget(self.close_button)
         self.timer = QTimer(self)
@@ -70,19 +79,22 @@ class Toast(QFrame):
         self._slot = 0
         self.hide()
         parent.installEventFilter(self)
-        for control in (self.close_button, self.details, self.label):
+        for control in (self.close_button, self.details, self.action_button, self.label):
             control.installEventFilter(self)
 
     def present(self, message: str, *, error=False, detail="", tone: str = "",
-                slot: int = 0):
+                slot: int = 0, action: str = "", on_action=None):
         entering = self.isHidden()
         self._tone = tone_of(error, tone)
         self._message = " ".join(message.split())
         self._detail = detail
+        self._on_action = on_action if action else None
+        self.action_button.setText(action)
+        self.action_button.setVisible(bool(action and on_action))
         self._slot = max(0, int(slot))
         status = TONE_STATUS[self._tone]
         self.icon_label.setPixmap(icons.pixmap(TONE_ICONS[self._tone], 16,
-                                               theme.STATUS_TONES[status],
+                                               theme.qcolor(theme.tokens("dark")[theme.STATUS_TONES[status]]),
                                                dpr=self.devicePixelRatioF()))
         self.label.setProperty("tone", status)
         style.repolish(self.label)
@@ -102,6 +114,13 @@ class Toast(QFrame):
             self.timer.stop()          # 错误 / 警告常驻，等用户关闭
         else:
             self.timer.start(DISMISS_MS)
+
+    def _activate(self):
+        callback = self._on_action
+        self._on_action = None
+        self.hide()
+        if callback:
+            callback()
 
     #: 出现时从下方滑上来的距离。
     RISE = 12
@@ -123,12 +142,6 @@ class Toast(QFrame):
         self._rest_y = y
         self._show_share(self._share)
 
-    def _elided(self) -> str:
-        """长文件名中间省略：保留开头和结尾，完整文字留在 tooltip / 辅助名里。"""
-        width = max(80, self.width() - 140)  # 图标 + 两个按钮 + 内边距
-        return QFontMetrics(self.label.font()).elidedText(
-            self._message, Qt.TextElideMode.ElideMiddle, width)
-
     def _place(self, *, resized: bool = False):
         parent = self.parentWidget()
         # U-5/A-61: centre on the *actual* content widget, never on
@@ -143,11 +156,20 @@ class Toast(QFrame):
             left, content_width = 0, parent.width()
         content_width = max(1, content_width)
         # 按内容区的宽度算，不按整个窗口：窄窗口里也不压到侧栏上。
-        self.setFixedWidth(max(320, min(580, content_width - 40)))
-        self.label.setText(self._elided())
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        chrome = margins.left() + margins.right()
+        for part in (self.icon_label, self.details, self.action_button, self.close_button):
+            if not part.isHidden():
+                chrome += max(part.minimumWidth(), part.sizeHint().width()) + layout.spacing()
+        fm = QFontMetrics(self.label.font())
+        natural = chrome + fm.horizontalAdvance(self._message) + 4
+        width = min(max(136, natural), 580, max(1, content_width - 32))
+        self.setFixedSize(width, 46)
+        self.label.setText(fm.elidedText(
+            self._message, Qt.TextElideMode.ElideMiddle, max(1, width - chrome)))
         self.label.setToolTip(self._message)
-        self.adjustSize()
-        stack = getattr(parent, "toast", None)
+        stack = getattr(self, "_stack", None)
         count = max(1, len(getattr(stack, '_toasts', ()))) if stack is not None else 1
         h = self.height()
         y_last = parent.height() - 24 - h
@@ -193,6 +215,7 @@ class Toast(QFrame):
                              kind="local", finished=self.hide)
 
     def hideEvent(self, event):
+        self._on_action = None
         self.timer.stop()
         self._motion.stop_all()
         super().hideEvent(event)
@@ -236,8 +259,7 @@ class Toast(QFrame):
 class NoticeBanner(QFrame):
     """#520 行内任务横幅：图标 + 一句话 + 可选动作 + 关闭，始终只占一行。
 
-    长文件名中间省略，完整文字留在 tooltip / 辅助名里；语气只改图标与文字颜色，
-    卡片表面仍用 `bg-surface`，亮暗两套主题都由 token 决定。
+    长文件名中间省略，完整文字留在 tooltip / 辅助名里。图标表达语气，错误另有浅色底。
     """
 
     def __init__(self, parent=None) -> None:
@@ -282,6 +304,8 @@ class NoticeBanner(QFrame):
         style.repolish(self.label)
         self.setAccessibleName(message)
         self.setAccessibleDescription(message)
+        self.setProperty("error", self._tone == "error")
+        style.repolish(self)
         self.action_button.setVisible(bool(action))
         if action:
             self.action_button.setText(i18n.tr(action))
@@ -296,9 +320,11 @@ class NoticeBanner(QFrame):
         self._elide()
 
     def _elide(self) -> None:
-        width = max(80, self.width() - 120)
+        width = self.width() - 20 - 16 - self.close_button.sizeHint().width() - 2 * theme.SPACE["sm"]
+        if not self.action_button.isHidden():
+            width -= self.action_button.sizeHint().width() + theme.SPACE["sm"]
         self.label.setText(QFontMetrics(self.label.font()).elidedText(
-            self._message, Qt.TextElideMode.ElideMiddle, width))
+            self._message, Qt.TextElideMode.ElideMiddle, max(1, width)))
         self.label.setToolTip(self._message)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
@@ -322,7 +348,8 @@ class ToastStack:
         self.parent = parent
         self._toasts: list[Toast] = []
 
-    def present(self, message: str, *, error=False, detail="", tone: str = "") -> Toast:
+    def present(self, message: str, *, error=False, detail="", tone: str = "",
+                action: str = "", on_action=None) -> Toast:
         self._toasts = [t for t in self._toasts if not t.isHidden()]
         while len(self._toasts) >= self.MAX_VISIBLE:
             victim = next((t for t in self._toasts if t._tone not in ("error", "warning")),
@@ -337,7 +364,8 @@ class ToastStack:
         for slot, existing in enumerate(reversed(self._toasts[:-1]), start=1):
             existing._slot = slot
             existing._place()
-        toast.present(message, error=error, detail=detail, tone=tone, slot=0)
+        toast.present(message, error=error, detail=detail, tone=tone, slot=0,
+                      action=action, on_action=on_action)
         return toast
 
     def _prune_and_reflow(self) -> None:
@@ -346,6 +374,12 @@ class ToastStack:
         for slot, toast in enumerate(reversed(self._toasts)):
             toast._slot = slot
             toast._place()
+
+    def dismiss_actions(self) -> None:
+        """A shortcut to a previous operation must not outlive its context."""
+        for toast in self.visible():
+            if not toast.action_button.isHidden():
+                toast.hide()
 
     def close_all(self) -> None:
         for toast in self._toasts:

@@ -370,6 +370,7 @@ class ReviewPanel(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._view: dict = {}
         self._items: list[dict] = []
+        self.pending_segments = 0
         self._visible: list[dict] = []
         self._list_built = False
         self._list_dirty = False
@@ -568,6 +569,12 @@ class ReviewPanel(QWidget):
         """最近一次 `apply` 收到的视图（阶段步骤条与它共用同一份审校投影）。"""
         return self._view
 
+    def pending_label(self, required_items: int) -> str:
+        """Count unreviewed segments separately from findings on those segments."""
+        if self.pending_segments:
+            return i18n.tr("待审校 {n} 段", n=self.pending_segments)
+        return i18n.tr("{count} 待核", count=required_items)
+
     def bind_job(self, job_id: str) -> None:
         """Clear the one-shot triage feedback when the task changes (C-46)."""
         current = getattr(self, "_feedback_job", "")
@@ -638,6 +645,18 @@ class ReviewPanel(QWidget):
         self.risk_hint.setToolTip(_risk_tooltip(self._view))
         self.risk_hint.setAccessibleName(risk_text)
         self.risk_hint.setVisible(bool(risk_text))
+        pending = {item["segment_index"] for item in self._items
+                   if item.get("kind") in _REVIEW_TASK_KINDS and not item.get("handled")
+                   and isinstance(item.get("segment_index"), int) and self._group_of(item) == "must"}
+        self.pending_segments = len(pending)
+        blockers = self._view.get("delivery_blockers")
+        parts = []
+        if pending:
+            parts.append(i18n.tr("待审校 {n} 段", n=self.pending_segments))
+        if blockers:
+            parts.append(i18n.tr("交付阻断 {n} 项", n=blockers))
+        self.queue_summary.setText(" · ".join(parts))
+        self.queue_summary.setVisible(bool(parts))
         counts = self._group_counts()
         if not self._initialised:
             # 第一次打开：有「必须处理」就看它；没有就看第一个有内容的组。

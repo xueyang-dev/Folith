@@ -478,6 +478,33 @@ def _panel(data_env, qt_app, *, show: bool = True):
     return panel
 
 
+def test_translation_direction_and_review_scope(data_env, qt_app):
+    panel = _panel(data_env, qt_app)
+    try:
+        assert panel.source_box.width() > 150
+        assert abs(panel.target_box.width() - panel.source_box.width()) <= 1
+        assert panel.target_box.isEditable()
+        assert panel.source_box.itemIcon(0).isNull()
+        assert not panel.source_box.itemIcon(1).isNull()
+        assert not panel.target_box.itemIcon(panel.target_box.findData("English")).isNull()
+        assert panel.apply_detected_source_language(panel.source_box.itemData(1))
+        assert panel.source_hint.isVisible() and panel.source_box.currentIndex() == 1
+        panel.source_box.activated.emit(1)
+        assert not panel.source_hint.isVisible()
+        assert not panel.apply_detected_source_language(panel.source_box.itemData(2))
+        assert panel.mode_captions.count() == 3
+        panel.mode_selector.button("学术增强").click()
+        assert "仅送审有风险的批次" in panel.mode_summary.text()
+        panel.full_review_box.setChecked(True)
+        assert "每段都送独立审校" in panel.mode_summary.text()
+        panel.approval_box.setChecked(True)
+        assert "等待审批" in panel.start_button.text()
+        panel.approval_box.setChecked(False)
+        assert panel.start_button.text() == "开始翻译"
+    finally:
+        panel.close()
+
+
 def test_the_translation_mode_panel_is_modes_plus_a_collapsed_advanced_section(
         data_env, qt_app):
     """翻译模式（快速 / 标准 / 精细）+ **默认收起**的高级设置，没有第三层。

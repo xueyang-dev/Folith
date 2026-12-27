@@ -82,3 +82,98 @@ def test_long_paths_use_middle_elision(app):
     assert "…" in shown, shown
     assert shown.endswith("Folith/data"), shown
     assert shown.startswith("/Volumes/"), shown
+
+
+def test_storage_includes_other_and_keeps_cleanup_paths_collapsed(app):
+    from folith.qt.setup_panel import DisclosureSection
+
+    page = settings_pages.StoragePage(None)
+    page.apply({"jobs": 100, "job_count": 1, "caches": 60, "other": 40, "total": 200})
+    assert page.usage_values["other"].text() == "40 B"
+    assert page.usage_values["total"].text() == "200 B"
+    assert page.clear_button.isEnabled()
+    assert sum(size for size, _ in page.usage_bar.sizes) == 200
+    section = page.findChild(DisclosureSection)
+    assert section.body.isHidden()
+    section.button.click()
+    assert not section.body.isHidden()
+    page.apply({"total": 0})
+    assert not page.clear_button.isEnabled()
+    assert not any(size for size, _ in page.usage_bar.sizes)
+
+
+def test_storage_feedback_stays_with_its_action(app, monkeypatch, tmp_path):
+    from folith.qt import bootstrap, prompts, support
+
+    class Runner:
+        def submit(self, fn, *args, on_done, on_error, label):
+            self.done = on_done
+            self.failed = on_error
+
+    runner = Runner()
+    page = settings_pages.StoragePage(runner)
+    monkeypatch.setattr(bootstrap, "automation", lambda: False)
+    monkeypatch.setattr(prompts.ConfirmDialog, "ask", lambda *a, **kw: True)
+    archive = str(tmp_path / "Folith.zip")
+    monkeypatch.setattr(settings_pages.QFileDialog, "getSaveFileName", lambda *a: (archive, "Zip"))
+    revealed = []
+    page.revealRequested.connect(revealed.append)
+    page.apply(dict(caches=2048, jobs=3072, total=5120))
+    page._clear()
+    assert not page.clear_button.isEnabled() and not page.cache_status.isHidden()
+    runner.done(2048)
+    runner.done(dict(jobs=3072, total=3072))
+    assert support.human_size(2048) in page.cache_status.text()
+    assert not page.clear_button.isEnabled()
+    page._export()
+    assert not page.export_button.isEnabled()
+    runner.done(dict(files=3, path=archive, bytes=1024, skipped_snapshot_versions=["v1"]))
+    assert page.export_button.isEnabled() and page.backup_status._tone == "warn"
+    assert "Folith.zip" in page.backup_status.text() and "跳过" in page.backup_status.text()
+    button = page.backup_status.action_button()
+    button.click()
+    assert revealed == [archive]
+    page._export()
+    runner.failed("磁盘空间不足", "")
+    assert button.isHidden() and page.export_button.isEnabled()
+    assert page.backup_status._tone == "danger"
+    button.click()
+    assert revealed == [archive]
+
+
+def test_usage_segments_keep_small_categories_and_mirror_tooltips(app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    bar = settings_pages.StorageBar()
+    bar.resize(300, 40)
+    bar.set_usage({"jobs": 999999, "logs": 1})
+    bar.show()
+    for direction in (Qt.LeftToRight, Qt.RightToLeft):
+        bar.setLayoutDirection(direction)
+        large, small = list(bar._segments())
+        assert small[0].width() == 3
+        assert large[0].width() + small[0].width() + 3 == bar.width()
+        assert small[0].left() == (0 if direction == Qt.RightToLeft else 297)
+        point = small[0].toRect().center()
+        QTest.mouseMove(bar, point)
+        assert "日志" in bar.toolTip()
+        point.setX(3 if direction == Qt.RightToLeft else 296)
+        QTest.mouseMove(bar, point)
+        assert not bar.toolTip()
+    bar.set_usage({})
+    assert not list(bar._segments())
+    bar.close()
+
+
+def test_storage_legend_exposes_small_shares_and_resets(app):
+    page = settings_pages.StoragePage(None)
+    page.apply(dict(jobs=99999, logs=1, total=100000))
+    logs = page.usage_chips["logs"]
+    assert logs.toolTip() == logs.accessibleName()
+    assert "1 B" in logs.toolTip() and "<0.1%" in logs.toolTip()
+    page.apply(dict(jobs=75, logs=25, total=100))
+    assert "25.0%" in logs.toolTip()
+    page.apply({})
+    assert "%" not in logs.toolTip()
+    page.close()

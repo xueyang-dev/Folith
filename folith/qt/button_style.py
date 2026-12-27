@@ -89,10 +89,10 @@ QPushButton {{
     background: {t['control-fill']};
     color: {t['library-ink']};
     border: 1px solid {t['control-rim']};
-    border-radius: {r['md']}px;
+    border-radius: {r['md'] - 2}px;
     padding: {sp['xs']}px {sp['md'] + 2}px;
     min-height: {control_box('md', pad_y=sp['xs'])}px;
-    font-weight: 500;
+    font-weight: 400;
 }}
 QPushButton:hover {{ background: {t['control-fill-hover']}; }}
 QPushButton:pressed {{ background: {t['control-fill-active']}; }}
@@ -125,7 +125,7 @@ QPushButton[kind="quiet"]:disabled {{
     background: transparent; border-color: transparent; color: {t['disabled-ink']};
 }}
 QPushButton[kind="plain"] {{
-    background: transparent; border-color: transparent; color: {t['accent']}; font-weight: 600;
+    background: transparent; border-color: transparent; color: {t['accent']}; font-weight: 500;
 }}
 QPushButton[kind="plain"]:hover {{ background: {t['bg-hover']}; border-color: transparent; color: {t['accent-hover']}; }}
 QPushButton[kind="plain"]:pressed {{ background: {t['bg-selected']}; }}
@@ -134,7 +134,7 @@ QPushButton[kind="plain"]:checked {{ color: {t['text-muted']}; }}
 QPushButton[kind="plain"]:disabled {{ background: transparent; border-color: transparent; color: {t['disabled-ink']}; }}
 QToolButton[kind="plain"] {{
   background: transparent; border: 1px solid transparent; border-radius: 6px;
-  color: {t['accent']}; font-weight: 600; padding: 0 8px;
+  color: {t['accent']}; font-weight: 500; padding: 0 8px;
 }}
 QToolButton[kind="plain"]:hover {{ background: {t['bg-hover']}; color: {t['accent-hover']}; }}
 QToolButton[kind="plain"]:pressed, QToolButton[kind="plain"]:open {{ background: {t['bg-selected']}; }}
@@ -154,6 +154,7 @@ QPushButton[kind="primary"][busy="true"]:disabled {{
     background: {fill('rest')}; color: {t['text-on-accent']}; border-color: {stops['rest'][1]};
 }}
 QPushButton[small="true"] {{
+    border-radius: {r['sm'] + 1}px;
     padding: {sp['xxs']}px {sp['sm'] + 2}px;
     min-height: {control_box('sm', pad_y=sp['xxs'])}px;
     font-size: {f['label']}px;

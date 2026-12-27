@@ -282,6 +282,20 @@ def _references(bench) -> None:
     bench._note_saver = note_save.NoteSaveController(bench)
     bench.tm_box = segment_assist.TMCandidateBox()
     bench.tm_box.insertRequested.connect(bench._insert_tm_candidate)
+    terms, memory = bench.term_list, bench.tm_box
+
+    def sync_empty_state():
+        # TM arrives asynchronously. Keep errors and partial searches distinct.
+        combined = (not terms.terms and not memory.empty_label.isHidden()
+                    and memory.truncated_label.isHidden())
+        terms.setVisible(not combined)
+        memory.label.setVisible(not combined)
+        memory.empty_label.setText(i18n.tr("本段暂无匹配的术语或翻译记忆。") if combined
+                                   else i18n.tr("暂无匹配的翻译记忆"))
+
+    terms.matchesChanged.connect(sync_empty_state)
+    memory.matchesChanged.connect(sync_empty_state)
+    sync_empty_state()
     bench.candidate_box = segment_assist.CandidateBox()
     bench.candidate_box.adoptRequested.connect(bench.candidateAdoptRequested.emit)
     bench.candidate_box.discardRequested.connect(bench.candidateDiscardRequested.emit)
