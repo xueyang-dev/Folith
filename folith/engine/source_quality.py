@@ -148,6 +148,14 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
             for k, v in facts["inline_styles"].items()
             if isinstance(v, list) and v
         }
+    if (facts or {}).get("inline_noterefs"):
+        report["inline_noterefs"] = {
+            str(k): [dict(item) for item in v if isinstance(item, dict)]
+            for k, v in facts["inline_noterefs"].items()
+            if isinstance(v, list) and v
+        }
+    if (facts or {}).get("include_nonlinear_notes"):
+        report["include_nonlinear_notes"] = True
     if (facts or {}).get("pre_quote_paragraphs"):
         report["pre_quote_paragraphs"] = [
             int(idx) for idx in facts["pre_quote_paragraphs"]

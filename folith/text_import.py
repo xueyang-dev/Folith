@@ -224,6 +224,7 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      verbatim: list | None = None,
                      inline_links: list | None = None,
                      footnote_paragraphs: set | None = None,
+                     footnote_containers: dict[int, int] | None = None,
                      inline_styles: list[list[dict]] | None = None,
                      emphasis_resolver=None,
                      pre_quotes: set[int] | None = None,
@@ -298,8 +299,13 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     link_stack: list[dict] = []
     inline_link_stack: list[dict] = []
     current_para_links: list[dict] = []
+    link_chunks: list[tuple[str, tuple[int, ...]]] = []
+    inline_link_seq = [0]
     pending_nonws = [0]
     footnote_depth = [0]
+    footnote_container_seq = [0]
+    active_footnote_container = [0]
+    para_footnote_containers: set[int] = set()
     para_in_footnote = [0]
     para_out_footnote = [0]
     styled_chunks: list[tuple[str, tuple[tuple, ...]]] = []
@@ -327,6 +333,45 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     suppress_images = [0]
     attachment_seq = [0]
 
+    def _compute_inline_link_char_spans(chunks: list[tuple[str, tuple[int, ...]]], target_text: str) -> dict[int, tuple[int, int]]:
+        out_chars: list[str] = []
+        bounds: dict[int, list[int]] = {}
+        in_space = True
+        for raw_part, ids in chunks:
+            if not raw_part:
+                continue
+            for ch in raw_part:
+                if ch.isspace():
+                    if not in_space:
+                        out_chars.append(" ")
+                        in_space = True
+                else:
+                    pos = len(out_chars)
+                    out_chars.append(ch)
+                    in_space = False
+                    for lid in ids:
+                        b = bounds.get(lid)
+                        if b is None:
+                            bounds[lid] = [pos, pos + 1]
+                        else:
+                            b[1] = pos + 1
+        if out_chars and out_chars[-1] == " ":
+            out_chars.pop()
+        if "".join(out_chars) != target_text:
+            return {}
+        total_len = len(target_text)
+        result: dict[int, tuple[int, int]] = {}
+        for lid, (s, e) in bounds.items():
+            s = max(0, min(s, total_len))
+            e = max(0, min(e, total_len))
+            while s < e and target_text[s].isspace():
+                s += 1
+            while e > s and target_text[e - 1].isspace():
+                e -= 1
+            if s < e:
+                result[lid] = (s, e)
+        return result
+
     def flush():
         text = re.sub(r"\s+", " ", "".join(pending)).strip()
         total_nonws = pending_nonws[0]
@@ -342,11 +387,21 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                 or (para_in_footnote[0] > 0 and para_out_footnote[0] == 0)
             ):
                 footnote_paragraphs.add(para_idx)
+                if footnote_containers is not None:
+                    cid = active_footnote_container[0] or (
+                        next(iter(para_footnote_containers)) if len(para_footnote_containers) == 1 else 0
+                    )
+                    if cid:
+                        footnote_containers[para_idx] = cid
             if inline_links is not None and current_para_links:
+                char_spans = _compute_inline_link_char_spans(link_chunks, text)
                 for rec in current_para_links:
                     rec["paragraph"] = para_idx
                     rec["at_start"] = rec["start_pos"] == 0
                     rec["at_end"] = rec["end_pos"] == total_nonws
+                    lid = rec.pop("_link_id", None)
+                    if lid is not None and lid in char_spans:
+                        rec["char_start"], rec["char_end"] = char_spans[lid]
                     inline_links.append(rec)
             if inline_styles is not None and normalize_styled_chunks is not None:
                 norm_styled, spans = normalize_styled_chunks(styled_chunks)
@@ -354,9 +409,11 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
         pending.clear()
         owners.clear()
         styled_chunks.clear()
+        link_chunks.clear()
         if style_tracker is not None:
             style_tracker.reset()
         current_para_links.clear()
+        para_footnote_containers.clear()
         pending_nonws[0] = 0
         para_in_footnote[0] = 0
         para_out_footnote[0] = 0
@@ -371,12 +428,16 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             pending.append(text)
             if style_tracker is not None:
                 styled_chunks.append((text, style_tracker.stack_for(owner)))
+            if inline_links is not None:
+                link_chunks.append((text, tuple(frame["_link_id"] for frame in inline_link_stack)))
             nonws = len("".join(text.split()))
             if nonws:
                 pending_nonws[0] += nonws
                 if footnote_paragraphs is not None:
                     if footnote_depth[0] > 0:
                         para_in_footnote[0] += nonws
+                        if active_footnote_container[0]:
+                            para_footnote_containers.add(active_footnote_container[0])
                     else:
                         para_out_footnote[0] += nonws
             for frame in link_stack:
@@ -462,7 +523,11 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             and is_footnote_container is not None
             and is_footnote_container(node)
         )
+        prev_footnote_container = active_footnote_container[0]
         if entered_footnote:
+            if footnote_depth[0] == 0:
+                footnote_container_seq[0] += 1
+                active_footnote_container[0] = footnote_container_seq[0]
             footnote_depth[0] += 1
         if decorations is not None and keep_images and not suppress_images[0]:
             try:
@@ -498,7 +563,9 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                 _tag_name(desc) == "sup" for desc in node.iter()
                 if desc is not node and isinstance(getattr(desc, "tag", None), str)
             )
+            inline_link_seq[0] += 1
             inline_frame = {
+                "_link_id": inline_link_seq[0],
                 "href": str(node.get("href")).strip(),
                 "title": str(node.get("title") or "").strip(),
                 "text": [],
@@ -539,6 +606,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                         pending.append(" ")
                         if style_tracker is not None:
                             styled_chunks.append((" ", style_tracker.stack_for(node)))
+                        if inline_links is not None:
+                            link_chunks.append((" ", tuple(frame["_link_id"] for frame in inline_link_stack)))
                 elif child_tag in {"img", "svg"}:
                     if keep_images and not suppress_images[0]:
                         for record in _image_records(child, child_tag):
@@ -558,6 +627,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                     pending.append(" | ")
                     if style_tracker is not None:
                         styled_chunks.append((" | ", style_tracker.stack_for(node)))
+                    if inline_links is not None:
+                        link_chunks.append((" | ", tuple(frame["_link_id"] for frame in inline_link_stack)))
             add_text(child.tail, node)
         if link_frame is not None:
             link_stack.pop()
@@ -593,6 +664,7 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                     record["at"] = len(paragraphs)
         if entered_footnote:
             footnote_depth[0] -= 1
+            active_footnote_container[0] = prev_footnote_container
     walk(body)
     flush()
     return paragraphs, omitted
@@ -635,14 +707,54 @@ def epub_item_path(package_path: str, href) -> str:
         unquote(str(href or "").split("#")[0])))
 
 
-def epub_spine_entries(book, package_path: str, manifest: dict, spine, encrypted):
+_NONLINEAR_NOTE_TYPE_RE = re.compile(
+    r"""(?:epub:type|role)\s*=\s*['"][^'"]*\b(?:footnotes?|endnotes?|rearnotes?|doc-footnotes?|doc-endnotes?)\b""",
+    re.IGNORECASE,
+)
+_HREF_ATTR_SCAN_RE = re.compile(r"""\bhref\s*=\s*['"]([^'"]+)['"]""", re.IGNORECASE)
+
+
+def _decode_epub_xhtml(book, item, path: str) -> str | bytes:
+    content = book.read(path)
+    if item.get("media-type") == "application/xhtml+xml":
+        document = etree.fromstring(content, etree.XMLParser(resolve_entities=False, no_network=True))
+        return etree.tostring(document, encoding="unicode")
+    return content
+
+
+def _linked_zip_paths(base_path: str, markup: str) -> set[str]:
+    targets: set[str] = set()
+    for m in _HREF_ATTR_SCAN_RE.finditer(markup):
+        raw = m.group(1).strip()
+        if not raw or raw.startswith(("#", "http://", "https://", "mailto:", "data:")):
+            continue
+        file_part = unquote(raw.split("#", 1)[0])
+        if not file_part:
+            continue
+        targets.add(posixpath.normpath(posixpath.join(posixpath.dirname(base_path), file_part)))
+    return targets
+
+
+def epub_spine_entries(
+    book,
+    package_path: str,
+    manifest: dict,
+    spine,
+    encrypted,
+    *,
+    include_nonlinear_notes: bool = False,
+):
     """Yield ``(item, path, content)`` for every spine entry in reading order.
 
     ``content`` is the decoded/serialized XHTML markup for body documents and
-    ``None`` for entries the text pipeline skips (``linear="no"`` or non-body
-    media types).  Encrypted or missing body documents raise, exactly like the
-    importer has always done; resource-level failures are the caller's problem.
+    ``None`` for entries the text pipeline skips (non-body media types, or
+    ``linear="no"`` items that are not endnote/footnote chapters).  When
+    *include_nonlinear_notes* is True, ``linear="no"`` note chapters (referenced
+    by linear chapters or explicitly marked as footnote/endnote documents) are
+    appended AFTER all linear body chapters so they enter translation cleanly.
     """
+    deferred_nonlinear: list[tuple] = []
+    linear_linked_paths: set[str] = set()
     for ref in spine:
         item = manifest.get(ref.get("idref"))
         if item is None:
@@ -650,14 +762,29 @@ def epub_spine_entries(book, package_path: str, manifest: dict, spine, encrypted
         path = epub_item_path(package_path, item.get("href", ""))
         if path in encrypted:
             raise ValueError("EPUB 正文已加密，无法导入；请提供无 DRM 的版本。")
-        if ref.get("linear") == "no" or item.get("media-type") not in BODY_MEDIA_TYPES:
+        if item.get("media-type") not in BODY_MEDIA_TYPES:
             yield item, path, None
             continue
-        content = book.read(path)
-        if item.get("media-type") == "application/xhtml+xml":
-            document = etree.fromstring(content, etree.XMLParser(resolve_entities=False, no_network=True))
-            content = etree.tostring(document, encoding="unicode")
+        if ref.get("linear") == "no":
+            if include_nonlinear_notes:
+                deferred_nonlinear.append((item, path))
+            else:
+                yield item, path, None
+            continue
+        content = _decode_epub_xhtml(book, item, path)
+        if include_nonlinear_notes:
+            text_content = decode_text(content) if isinstance(content, bytes) else content
+            linear_linked_paths.update(_linked_zip_paths(path, text_content))
         yield item, path, content
+
+    for item, path in deferred_nonlinear:
+        content = _decode_epub_xhtml(book, item, path)
+        text_content = decode_text(content) if isinstance(content, bytes) else content
+        is_note_doc = (path in linear_linked_paths) or bool(_NONLINEAR_NOTE_TYPE_RE.search(text_content))
+        if is_note_doc:
+            yield item, path, content
+        else:
+            yield item, path, None
 
 
 def _extract_txt_paragraphs(text: str) -> list[str]:
@@ -718,21 +845,41 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
             # exporter uses is applied here so the extraction report can say a
             # block was hidden instead of claiming it was preserved.
             from .epub import _epub_hidden_resolver, _epub_stylesheets
+            from .epub_footnotes import resolve_epub_footnotes
             from .epub_inline_css import build_epub_emphasis_resolver
             css_cache: dict = {}
             display_cache: dict = {}
             emphasis_cache: dict = {}
+            nonlinear_paths = {
+                epub_item_path(package_path, manifest[ref.get("idref")].get("href", ""))
+                for ref in spine
+                if ref.get("linear") == "no" and ref.get("idref") in manifest
+            }
+            included_nonlinear_notes = False
+            documents_index: dict[str, tuple[int | None, dict[str, int]]] = {}
+            global_anchor_spans: dict[tuple[str, str], tuple[int, int]] = {}
+            raw_inline_links: list[dict] = []
+            explicit_footnote_refs: set[int] = set()
+            hidden_paragraphs: set[int] = set()
             for _item, path, content in epub_spine_entries(
-                    book, package_path, manifest, spine, encrypted):
+                    book, package_path, manifest, spine, encrypted,
+                    include_nonlinear_notes=True):
                 if content is None:
                     omitted["non_body"] = omitted.get("non_body", 0) + 1
                     continue
+                if path in nonlinear_paths:
+                    included_nonlinear_notes = True
                 if isinstance(content, bytes):
                     content = decode_text(content)
                 chapter_links: list[dict] = []
                 chapter_verbatim: list[dict] = []
                 chapter_inline_styles: list[list[dict]] = []
                 chapter_pre_quotes: set[int] = set()
+                chapter_anchors: dict[str, int] = {}
+                chapter_anchor_spans: dict[str, tuple[int, int]] = {}
+                chapter_inline_links: list[dict] = []
+                chapter_footnote_refs: set[int] = set()
+                chapter_text_owners: list[set] = []
                 stylesheets = list(_epub_stylesheets(
                     book, path, content, encrypted, css_cache))
                 hidden = _epub_hidden_resolver(path, stylesheets, display_cache)
@@ -740,12 +887,41 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
                     path, stylesheets, emphasis_cache)
                 chapter, missing = _html_paragraphs(
                     content, links=chapter_links, verbatim=chapter_verbatim,
+                    anchors=chapter_anchors, anchor_spans=chapter_anchor_spans,
+                    text_owners=chapter_text_owners,
+                    inline_links=chapter_inline_links,
+                    footnote_paragraphs=chapter_footnote_refs,
                     hidden=hidden, inline_styles=chapter_inline_styles,
                     emphasis_resolver=emphasis_resolver,
                     pre_quotes=chapter_pre_quotes,
                     translate_pre_quotes=translate_pre_quotes,
                     unread_texts=unread_samples)
                 offset = len(paragraphs)
+                first_visible = None
+                for local_idx, owners in enumerate(chapter_text_owners):
+                    ref = offset + local_idx
+                    if owners and all(hidden(el) for el in owners):
+                        hidden_paragraphs.add(ref)
+                    elif first_visible is None:
+                        first_visible = ref
+                anchor_refs = {
+                    anchor: offset + idx
+                    for anchor, idx in chapter_anchors.items()
+                    if idx < len(chapter)
+                }
+                for anchor, (sp_s, sp_e) in chapter_anchor_spans.items():
+                    s_g = offset + int(sp_s)
+                    e_g = offset + min(int(sp_e), len(chapter))
+                    if e_g <= s_g:
+                        e_g = min(s_g + 1, offset + len(chapter))
+                    global_anchor_spans[(path, anchor)] = (s_g, e_g)
+                documents_index.setdefault(path, (first_visible, anchor_refs))
+                for fn_local in chapter_footnote_refs:
+                    explicit_footnote_refs.add(offset + fn_local)
+                for item in chapter_inline_links:
+                    item["paragraph"] = offset + int(item["paragraph"])
+                    item["path"] = path
+                    raw_inline_links.append(item)
                 paragraphs.extend(chapter)
                 for local_idx, spans in enumerate(chapter_inline_styles):
                     if spans:
@@ -769,6 +945,27 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
                     if kind == "image":
                         continue
                     omitted[kind] = omitted.get(kind, 0) + count
+            noterefs_by_ref, _bl, _fn_refs, _handled = resolve_epub_footnotes(
+                raw_inline_links, documents_index, global_anchor_spans,
+                explicit_footnote_refs, {}, hidden_paragraphs,
+            )
+            inline_noterefs_map: dict[str, list[dict]] = {}
+            for p_ref, items in sorted(noterefs_by_ref.items()):
+                entries = [
+                    {
+                        "label": str(it.get("label") or "*"),
+                        "start": int(it["char_start"]),
+                        "end": int(it["char_end"]),
+                        "in_sup": bool(it.get("in_sup")),
+                        "ref_key": str(it.get("ref_key") or ""),
+                    }
+                    for it in items
+                    if isinstance(it.get("char_start"), int)
+                    and isinstance(it.get("char_end"), int)
+                    and 0 <= it["char_start"] < it["char_end"] <= len(paragraphs[p_ref])
+                ]
+                if entries:
+                    inline_noterefs_map[str(p_ref)] = entries
             facts["chapters"] = chapters
             if source_links:
                 facts["source_links"] = source_links
@@ -776,6 +973,10 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
                 facts["verbatim_blocks"] = verbatim_blocks
             if inline_styles_map:
                 facts["inline_styles"] = inline_styles_map
+            if inline_noterefs_map:
+                facts["inline_noterefs"] = inline_noterefs_map
+            if included_nonlinear_notes:
+                facts["include_nonlinear_notes"] = True
             if pre_quote_paragraphs:
                 facts["pre_quote_paragraphs"] = pre_quote_paragraphs
     elif lower.endswith((".md", ".markdown")):

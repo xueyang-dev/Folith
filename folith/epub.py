@@ -802,7 +802,8 @@ def _epub_link_destination(path: str, href: str, documents: dict) -> int | None:
 
 
 def _epub_source(source: bytes, *, stats: dict | None = None,
-                 translate_pre_quotes: bool = True):
+                 translate_pre_quotes: bool = True,
+                 include_nonlinear_notes: bool = True):
     """Read source order, paragraph breaks and images from an EPUB payload.
 
     Returns the same five-tuple as :func:`_docx_source`.  Image positions are
@@ -839,6 +840,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
     raw_inline_links: list[dict] = []
     global_anchor_spans: dict[tuple[str, str], tuple[int, int]] = {}
     explicit_footnote_refs: set[int] = set()
+    footnote_container_by_ref: dict[int, tuple[str, int]] = {}
     source_inline_styles: dict[int, list[dict]] = {}
     emphasis_cache: dict = {}
     from .epub_inline_css import build_epub_emphasis_resolver
@@ -850,7 +852,8 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
         cover, cover_paths = _epub_cover(
             book, package_path, package, manifest, encrypted, media, seen, warnings)
         for _item, path, content in epub_spine_entries(
-                book, package_path, manifest, spine, encrypted):
+                book, package_path, manifest, spine, encrypted,
+                include_nonlinear_notes=include_nonlinear_notes):
             if content is None:
                 continue
             chapter_index += 1
@@ -874,6 +877,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
             anchor_spans: dict[str, tuple[int, int]] = {}
             chapter_inline_links: list[dict] = []
             chapter_footnote_refs: set[int] = set()
+            chapter_footnote_containers: dict[int, int] = {}
             chapter_inline_styles: list[list[dict]] = []
             chapter, _omitted = _html_paragraphs(
                 content, headings=headings, anchors=anchors, images=images,
@@ -882,6 +886,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
                 anchor_spans=anchor_spans, link_starts=link_starts,
                 verbatim=verbatim_blocks, inline_links=chapter_inline_links,
                 footnote_paragraphs=chapter_footnote_refs,
+                footnote_containers=chapter_footnote_containers,
                 inline_styles=chapter_inline_styles,
                 emphasis_resolver=emphasis_resolver,
                 translate_pre_quotes=translate_pre_quotes)
@@ -895,6 +900,8 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
                 raw_inline_links.append(item)
             for fn_local_ref in chapter_footnote_refs:
                 explicit_footnote_refs.add(offset + fn_local_ref)
+            for fn_local_ref, cid in chapter_footnote_containers.items():
+                footnote_container_by_ref[offset + fn_local_ref] = (path, cid)
             for block in verbatim_blocks:
                 if block.get("hidden"):
                     continue  # never re-show what the source hides (CX-47)
@@ -1136,6 +1143,8 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
                 entry["hidden"] = True
             if index in footnote_refs:
                 entry["is_footnote"] = True
+                if index in footnote_container_by_ref:
+                    entry["footnote_container"] = footnote_container_by_ref[index]
             if index in noterefs_by_ref:
                 entry["noterefs"] = noterefs_by_ref[index]
             if index in backlinks_by_ref:
@@ -1932,17 +1941,26 @@ def _bilingual_book_title(title: str, language: str, direction: str,
 
 
 def load_epub_source_for_state(state: dict, source: bytes, *, stats: dict | None = None):
-    """Parse an EPUB source with legacy ``<pre>`` quote compatibility for *state*."""
+    """Parse an EPUB source with legacy ``<pre>`` quote and ``linear="no"`` note compatibility."""
     from . import verbatim_blocks as _verbatim
 
     legacy_quotes = _verbatim.uses_legacy_verbatim_quotes(state)
-    result = _epub_source(source, stats=stats, translate_pre_quotes=not legacy_quotes)
+    include_nonlinear = bool((state.get("extraction_report") or {}).get("include_nonlinear_notes"))
+    result = _epub_source(
+        source, stats=stats,
+        translate_pre_quotes=not legacy_quotes,
+        include_nonlinear_notes=include_nonlinear,
+    )
     raw_state_paras = state.get("source_paras") or []
     if (not legacy_quotes and raw_state_paras
             and not (state.get("extraction_report") or {}).get("pre_quote_paragraphs")
             and [_normal(p) for p in raw_state_paras] != [_normal(p) for p in result[0]]):
         alt_stats: dict = {}
-        alt = _epub_source(source, stats=alt_stats, translate_pre_quotes=False)
+        alt = _epub_source(
+            source, stats=alt_stats,
+            translate_pre_quotes=False,
+            include_nonlinear_notes=include_nonlinear,
+        )
         if [_normal(p) for p in raw_state_paras] == [_normal(p) for p in alt[0]]:
             if stats is not None:
                 stats.clear()
@@ -2051,12 +2069,13 @@ def _build_epub(
                 "paragraph": ref, "href_ref": destination_ref,
                 "reason": "target_not_exported",
             })
-    from .epub_emphasis import render_inline_markup
+    from .epub_emphasis import render_inline_markup, valid_pair_noterefs
 
     node_by_ref = {node["ref"]: node for node in nodes if node["kind"] == "text"}
     group_external_links: dict[int, str] = {}
     group_inline_links: dict[int, list[dict]] = {}
     footnote_groups: set[int] = set()
+    footnote_container_by_group: dict[int, tuple] = {}
     group_noterefs: dict[int, list[dict]] = {}
     group_backlinks: dict[int, list[dict]] = {}
     emitted_noteref_anchors: dict[str, str] = {}
@@ -2075,6 +2094,13 @@ def _build_epub(
             group_external_links[index] = next(iter(ext_hrefs))
         if any(node_by_ref.get(ref, {}).get("is_footnote") for ref in visible):
             footnote_groups.add(index)
+            containers = {
+                node_by_ref.get(ref, {}).get("footnote_container")
+                for ref in visible
+                if node_by_ref.get(ref, {}).get("footnote_container") is not None
+            }
+            if len(containers) == 1:
+                footnote_container_by_group[index] = next(iter(containers))
         for ref in visible:
             node = node_by_ref.get(ref) or {}
             for il in node.get("inline_links") or ():
@@ -2102,6 +2128,35 @@ def _build_epub(
                             "paragraph": ref, "href_ref": dest_ref,
                             "reason": "inline_link_target_not_exported",
                         })
+        group_pair_noteref_offsets: list[dict] = []
+        grp_pairs = group.get("pairs") or []
+        grp_result = ""
+        for p_item in grp_pairs:
+            raw_t = str(p_item.get("target") or "")
+            cleaned_t = _text(raw_t)
+            val_t = cleaned_t.strip()
+            if not val_t:
+                continue
+            lead_t = len(cleaned_t) - len(cleaned_t.lstrip())
+            if _ORPHAN_PUNCT_RE.match(val_t):
+                if grp_result and val_t == "." and grp_result[-1] in _SENTENCE_END:
+                    continue
+                base_t = len(grp_result)
+                grp_result += val_t
+            else:
+                if grp_result and not _joins_without_space(grp_result, val_t):
+                    grp_result += " "
+                base_t = len(grp_result)
+                grp_result += val_t
+            for fn_it in valid_pair_noterefs(p_item, raw_t):
+                adj = base_t + max(0, min(len(val_t), int(fn_it["offset"]) - lead_t))
+                group_pair_noteref_offsets.append({**fn_it, "offset": adj})
+        fn_offset_by_key = {
+            str(it.get("ref_key") or ""): int(it["offset"])
+            for it in group_pair_noteref_offsets
+            if it.get("ref_key")
+        }
+        fn_offset_cursor = 0
         for ref in visible:
             node = node_by_ref.get(ref) or {}
             for nr in node.get("noterefs") or ():
@@ -2113,14 +2168,20 @@ def _build_epub(
                 if dests:
                     bucket = group_noterefs.setdefault(index, [])
                     anchor_id = f"fnref-{index}-{len(bucket)}"
-                    emitted_noteref_anchors[nr["ref_key"]] = anchor_id
-                    bucket.append({
+                    emitted_noteref_anchors.setdefault(nr["ref_key"], anchor_id)
+                    nr_entry: dict = {
                         "anchor_id": anchor_id,
                         "href": f"epub-unit:{dests[0]}",
                         "label": nr["label"],
                         "in_sup": nr.get("in_sup", False),
                         "at_end": nr.get("at_end", False),
-                    })
+                    }
+                    if nr["ref_key"] in fn_offset_by_key:
+                        nr_entry["insert_offset"] = fn_offset_by_key[nr["ref_key"]]
+                    elif fn_offset_cursor < len(group_pair_noteref_offsets):
+                        nr_entry["insert_offset"] = int(group_pair_noteref_offsets[fn_offset_cursor]["offset"])
+                        fn_offset_cursor += 1
+                    bucket.append(nr_entry)
                 else:
                     unmapped_target_links.append({
                         "paragraph": ref, "href_ref": dest_ref,
@@ -2175,6 +2236,14 @@ def _build_epub(
     chapters = []
     words = _labels(target_lang_raw)
     current_title, current_parts, current_size = words["body"], [], 0
+    open_aside_container: tuple | None = None
+
+    def _close_open_aside() -> None:
+        nonlocal open_aside_container
+        if open_aside_container is not None:
+            current_parts.append("</aside>")
+            open_aside_container = None
+
     caption_count = sum(node["kind"] == "caption" for node in nodes)
     for node in nodes:
         if node.get("hidden"):
@@ -2188,6 +2257,7 @@ def _build_epub(
                 if not faithful:
                     mixed_unsplittable += 1
                 if not target:
+                    _close_open_aside()
                     if not faithful:
                         # Visible text was merged with a hidden item and the
                         # lines do not map back onto the refs: say so instead of
@@ -2220,6 +2290,7 @@ def _build_epub(
                         node.get("document_type", ""), len(chapters) + 1,
                         target_lang_raw)
                 if current_parts and (chapter_heading or starts_document or current_size > 100_000):
+                    _close_open_aside()
                     chapters.append((current_title, "".join(current_parts)))
                     current_parts, current_size = [], 0
                     if heading:
@@ -2302,6 +2373,9 @@ def _build_epub(
                     elif index in group_external_links:
                         markup = f'<a href="{escape(group_external_links[index], quote=True)}">{markup}</a>'
                 is_footnote_unit = (index in footnote_groups) and not heading
+                fn_container = footnote_container_by_group.get(index) if is_footnote_unit else None
+                if not is_footnote_unit or fn_container is None or fn_container != open_aside_container:
+                    _close_open_aside()
                 if bilingual:
                     source_text = _visible_group_source(groups[index], hidden_refs)
                     src_markup = _render_group_source_markup(
@@ -2325,13 +2399,28 @@ def _build_epub(
                                 f'<p class="bilingual-source" lang="{source_language}" '
                                 f'xml:lang="{source_language}" dir="{src_dir}">'
                                 f'{src_markup}</p>')
-                        fn_inner.append(
-                            f'<p class="bilingual-target" lang="{language}" '
-                            f'xml:lang="{language}" dir="{tgt_dir}">{markup}</p>')
-                        current_parts.append(
-                            f'<aside id="unit-{index}" class="footnote" '
-                            f'epub:type="footnote" role="doc-footnote">'
-                            f'{"".join(fn_inner)}</aside>')
+                        if fn_container is not None and fn_container == open_aside_container:
+                            fn_inner.append(
+                                f'<p id="unit-{index}" class="bilingual-target" lang="{language}" '
+                                f'xml:lang="{language}" dir="{tgt_dir}">{markup}</p>')
+                            current_parts.append("".join(fn_inner))
+                        elif fn_container is not None:
+                            fn_inner.append(
+                                f'<p class="bilingual-target" lang="{language}" '
+                                f'xml:lang="{language}" dir="{tgt_dir}">{markup}</p>')
+                            current_parts.append(
+                                f'<aside id="unit-{index}" class="footnote" '
+                                f'epub:type="footnote" role="doc-footnote">'
+                                f'{"".join(fn_inner)}')
+                            open_aside_container = fn_container
+                        else:
+                            fn_inner.append(
+                                f'<p class="bilingual-target" lang="{language}" '
+                                f'xml:lang="{language}" dir="{tgt_dir}">{markup}</p>')
+                            current_parts.append(
+                                f'<aside id="unit-{index}" class="footnote" '
+                                f'epub:type="footnote" role="doc-footnote">'
+                                f'{"".join(fn_inner)}</aside>')
                     else:
                         if source_text:
                             src_dir = text_direction(source_text, source_lang_raw)
@@ -2344,14 +2433,24 @@ def _build_epub(
                             f'lang="{language}" xml:lang="{language}" dir="{tgt_dir}">'
                             f'{markup}</p>')
                 elif is_footnote_unit:
-                    current_parts.append(
-                        f'<aside id="unit-{index}" class="footnote" '
-                        f'epub:type="footnote" role="doc-footnote">'
-                        f'<p>{markup}</p></aside>')
+                    if fn_container is not None and fn_container == open_aside_container:
+                        current_parts.append(f'<p id="unit-{index}">{markup}</p>')
+                    elif fn_container is not None:
+                        current_parts.append(
+                            f'<aside id="unit-{index}" class="footnote" '
+                            f'epub:type="footnote" role="doc-footnote">'
+                            f'<p>{markup}</p>')
+                        open_aside_container = fn_container
+                    else:
+                        current_parts.append(
+                            f'<aside id="unit-{index}" class="footnote" '
+                            f'epub:type="footnote" role="doc-footnote">'
+                            f'<p>{markup}</p></aside>')
                 else:
                     current_parts.append(f'<{tag} id="unit-{index}">{markup}</{tag}>')
                 current_size += len(target)
         elif node["kind"] == "image":
+            _close_open_aside()
             source_alt = str(node.get("alt") or "").strip()
             alt = (
                 escape(source_alt, quote=True)
@@ -2360,6 +2459,7 @@ def _build_epub(
             )
             current_parts.append(f'<figure><img src="{node["name"]}" alt="{alt}"/></figure>')
         elif node["kind"] == "verbatim":
+            _close_open_aside()
             # #875 / #1097: code blocks carry <code> so re-importing the EPUB keeps
             # them out of translatable paragraphs; pre-wrap preserves newlines/indentation.
             escaped_verbatim = escape(_text(node["text"]))
@@ -2371,8 +2471,10 @@ def _build_epub(
                     f'<pre class="verbatim">{escaped_verbatim}</pre>')
             current_size += len(node["text"])
         else:
+            _close_open_aside()
             caption_direction = text_direction(node["text"], source_lang_raw)
             current_parts.append(f'<p class="caption" lang="und" dir="{caption_direction}">{_markup(node["text"])}</p>')
+    _close_open_aside()
     if current_parts:
         chapters.append((current_title, "".join(current_parts)))
     if len(emitted) != len(groups):

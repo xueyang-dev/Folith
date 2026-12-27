@@ -20,11 +20,16 @@ EMPHASIS_TAGS = frozenset({"em", "i", "strong", "b"})
 _MARKER_OPEN_CHAR = "⟦"
 _MARKER_CLOSE_CHAR = "⟧"
 _VALID_MARKER_RE = re.compile(r"⟦(/?)(em|i|strong|b)(\d+)⟧")
+_VALID_NOTEREF_RE = re.compile(r"⟦fn(\d+)⟧")
 _ANY_MARKER_RE = re.compile(r"⟦/?[A-Za-z0-9_:-]{0,24}⟧")
 
 EMPHASIS_SYSTEM_RULE = (
     "仅当待翻译段落中出现成对样式标记（如 ⟦em1⟧…⟦/em1⟧、⟦strong1⟧…⟦/strong1⟧）时，"
     "请在译文对应词句外原样成对保留相同标记；不要增删、改名、交叉嵌套或拆散标记。"
+)
+NOTEREF_SYSTEM_RULE = (
+    "仅当待翻译段落中出现脚注角标占位（如 ⟦fn1⟧、⟦fn2⟧）时，"
+    "请在译文对应位置原样保留相同占位符，不要改写、删掉、重复或移动位置。"
 )
 
 
@@ -40,8 +45,14 @@ def has_emphasis_markers(text: Any) -> bool:
     return _MARKER_OPEN_CHAR in raw and bool(_VALID_MARKER_RE.search(raw))
 
 
+def has_noteref_markers(text: Any) -> bool:
+    """Whether *text* carries any injected single-point footnote marker (``⟦fnK⟧``)."""
+    raw = str(text or "")
+    return _MARKER_OPEN_CHAR in raw and bool(_VALID_NOTEREF_RE.search(raw))
+
+
 def strip_emphasis_markers(text: Any) -> str:
-    """Remove all well-formed and malformed inline emphasis markers without losing prose."""
+    """Remove all well-formed and malformed inline emphasis/noteref markers without losing prose."""
     raw = str(text or "")
     if _MARKER_OPEN_CHAR not in raw and _MARKER_CLOSE_CHAR not in raw:
         return raw
@@ -50,11 +61,13 @@ def strip_emphasis_markers(text: Any) -> str:
 
 
 def extract_marker_ids(text: Any) -> list[str]:
-    """Return distinct injected emphasis marker ids (e.g. ``['em1', 'strong2']``) present in *text*."""
+    """Return distinct injected emphasis/noteref marker ids present in *text*."""
     raw = str(text or "")
     if _MARKER_OPEN_CHAR not in raw:
         return []
-    return list(dict.fromkeys(f"{m.group(2)}{m.group(3)}" for m in _VALID_MARKER_RE.finditer(raw)))
+    ids = [f"{m.group(2)}{m.group(3)}" for m in _VALID_MARKER_RE.finditer(raw)]
+    ids.extend(f"fn{m.group(1)}" for m in _VALID_NOTEREF_RE.finditer(raw))
+    return list(dict.fromkeys(ids))
 
 
 def strip_injected_markers(
@@ -63,7 +76,7 @@ def strip_injected_markers(
     *,
     source: Any = "",
 ) -> str:
-    """Strip injected emphasis markers from *text*, leaving sources with literal ⟦ ⟧ untouched."""
+    """Strip injected emphasis/noteref markers from *text*, leaving sources with literal ⟦ ⟧ untouched."""
     raw = str(text or "")
     if _MARKER_OPEN_CHAR not in raw:
         return raw
@@ -76,7 +89,8 @@ def strip_injected_markers(
             r"⟦/?(?:" + "|".join(re.escape(str(mid)) for mid in marker_ids if mid) + r")⟧"
         )
         cleaned = pattern.sub("", cleaned)
-    return _VALID_MARKER_RE.sub("", cleaned)
+    cleaned = _VALID_MARKER_RE.sub("", cleaned)
+    return _VALID_NOTEREF_RE.sub("", cleaned)
 
 
 def normalize_styled_chunks(chunks: Sequence[tuple[str, tuple[tuple, ...]]]) -> tuple[str, list[dict]]:
@@ -447,6 +461,230 @@ def segment_emphasis_map(state: dict) -> dict[int, list[dict]]:
     return result
 
 
+def segment_noteref_map(state: dict) -> dict[int, list[dict]]:
+    """Map current translation-unit segment indexes to their confirmed source noteref spans."""
+    if not isinstance(state, dict):
+        return {}
+    report = state.get("extraction_report") or {}
+    raw_noterefs = report.get("inline_noterefs")
+    if not isinstance(raw_noterefs, dict) or not raw_noterefs:
+        return {}
+
+    refs_by_raw: dict[int, list[dict]] = {}
+    for key, value in raw_noterefs.items():
+        try:
+            idx = int(key)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(value, list) or not value:
+            continue
+        valid = [
+            {
+                "label": str(item.get("label") or "*"),
+                "start": int(item["start"]),
+                "end": int(item["end"]),
+                "in_sup": bool(item.get("in_sup")),
+                "ref_key": str(item.get("ref_key") or ""),
+            }
+            for item in value
+            if isinstance(item, dict)
+            and isinstance(item.get("start"), int)
+            and isinstance(item.get("end"), int)
+            and not isinstance(item.get("start"), bool)
+            and not isinstance(item.get("end"), bool)
+            and 0 <= int(item["start"]) < int(item["end"])
+        ]
+        if valid:
+            valid.sort(key=lambda item: item["start"])
+            refs_by_raw[idx] = valid
+    if not refs_by_raw:
+        return {}
+
+    raw_paras = state.get("source_paras") or []
+    cleaned_paras = state.get("source_paragraphs") or raw_paras
+    paras = state.get("paras") or []
+    cleanup = state.get("source_cleanup") or {}
+    origins = cleanup.get("output_input_indices")
+    if origins is None:
+        origins = [[i] for i in range(len(cleaned_paras))]
+
+    refs_by_cleaned: dict[int, list[dict]] = {}
+    for cleaned_idx, refs in enumerate(origins):
+        if not isinstance(refs, list) or not refs or not (0 <= cleaned_idx < len(cleaned_paras)):
+            continue
+        cleaned_text = str(cleaned_paras[cleaned_idx])
+        if len(refs) == 1:
+            raw_idx = refs[0]
+            if raw_idx in refs_by_raw and 0 <= raw_idx < len(raw_paras) and str(raw_paras[raw_idx]) == cleaned_text:
+                refs_by_cleaned[cleaned_idx] = list(refs_by_raw[raw_idx])
+            continue
+        if not any(r in refs_by_raw for r in refs):
+            continue
+        projected: list[dict] = []
+        cursor = 0
+        for raw_idx in refs:
+            if not (0 <= raw_idx < len(raw_paras)):
+                continue
+            raw_text = str(raw_paras[raw_idx])
+            pos = cleaned_text.find(raw_text, cursor)
+            if pos >= 0:
+                for nr in refs_by_raw.get(raw_idx) or ():
+                    ns = pos + nr["start"]
+                    ne = pos + nr["end"]
+                    if 0 <= ns < ne <= len(cleaned_text):
+                        projected.append({**nr, "start": ns, "end": ne})
+                cursor = pos + len(raw_text)
+        if projected:
+            projected.sort(key=lambda item: item["start"])
+            refs_by_cleaned[cleaned_idx] = projected
+    if not refs_by_cleaned:
+        return {}
+
+    meta = state.get("segmentation") or {}
+    ranges = meta.get("paragraph_ranges") or []
+    result: dict[int, list[dict]] = {}
+    if isinstance(ranges, list) and ranges:
+        for row in ranges:
+            if not isinstance(row, dict):
+                continue
+            p_idx = row.get("paragraph_index")
+            start = row.get("start")
+            end = row.get("end")
+            if p_idx not in refs_by_cleaned:
+                continue
+            if not isinstance(start, int) or not isinstance(end, int) or start >= end:
+                continue
+            p_refs = refs_by_cleaned[p_idx]
+            p_text = str(cleaned_paras[p_idx])
+            if end - start == 1 and 0 <= start < len(paras):
+                if str(paras[start]) == p_text:
+                    result[start] = list(p_refs)
+                continue
+            separators = row.get("separators")
+            cursor = 0
+            valid_alignment = True
+            slices: list[tuple[int, int, int]] = []
+            for local_pos, seg_idx in enumerate(range(start, min(end, len(paras)))):
+                seg_text = str(paras[seg_idx])
+                if p_text[cursor:cursor + len(seg_text)] == seg_text:
+                    slices.append((seg_idx, cursor, cursor + len(seg_text)))
+                    cursor += len(seg_text)
+                else:
+                    found = p_text.find(seg_text, cursor)
+                    if found >= 0 and not p_text[cursor:found].strip():
+                        slices.append((seg_idx, found, found + len(seg_text)))
+                        cursor = found + len(seg_text)
+                    else:
+                        valid_alignment = False
+                        break
+                if isinstance(separators, list) and local_pos < len(separators) and isinstance(separators[local_pos], str):
+                    sep = separators[local_pos]
+                    if p_text[cursor:cursor + len(sep)] == sep:
+                        cursor += len(sep)
+                elif local_pos + 1 < (end - start) and cursor < len(p_text) and p_text[cursor].isspace():
+                    while cursor < len(p_text) and p_text[cursor].isspace():
+                        cursor += 1
+            if not valid_alignment:
+                continue
+            for seg_idx, seg_start, seg_end in slices:
+                seg_refs = [
+                    {**nr, "start": nr["start"] - seg_start, "end": nr["end"] - seg_start}
+                    for nr in p_refs
+                    if nr["start"] >= seg_start and nr["end"] <= seg_end
+                ]
+                if seg_refs:
+                    result[seg_idx] = seg_refs
+        return result
+
+    if len(paras) == len(cleaned_paras):
+        for idx, items in refs_by_cleaned.items():
+            if 0 <= idx < len(paras) and str(paras[idx]) == str(cleaned_paras[idx]):
+                result[idx] = list(items)
+    return result
+
+
+def inject_source_markers_and_noterefs(
+    text: str,
+    emphasis_spans: Sequence[dict] = (),
+    noteref_spans: Sequence[dict] = (),
+) -> tuple[str, list[dict]]:
+    """Inject partial emphasis markers (``⟦emK⟧…⟦/emK⟧``) and single-point noteref
+    placeholders (``⟦fnK⟧``) into *text* for model input only.
+
+    Whole-paragraph emphasis spans are NOT wrapped in markers.
+    """
+    if not text or (_MARKER_OPEN_CHAR in text or _MARKER_CLOSE_CHAR in text):
+        return text, []
+    _whole_tags, valid_em = split_whole_and_partial_spans(text, emphasis_spans)
+    valid_fn: list[dict] = []
+    used_fn: list[tuple[int, int]] = []
+    for nr in sorted(
+        (
+            item for item in (noteref_spans or ())
+            if isinstance(item, dict)
+            and isinstance(item.get("start"), int)
+            and isinstance(item.get("end"), int)
+            and 0 <= int(item["start"]) < int(item["end"]) <= len(text)
+        ),
+        key=lambda item: int(item["start"]),
+    ):
+        s, e = int(nr["start"]), int(nr["end"])
+        if any(not (e <= us or s >= ue) for us, ue in used_fn):
+            continue
+        # Skip emphasis spans that cross half-way across a noteref token
+        used_fn.append((s, e))
+        valid_fn.append(nr)
+
+    if not valid_em and not valid_fn:
+        return text, []
+
+    safe_em = [
+        sp for sp in valid_em
+        if not any(
+            (fs < sp["start"] < fe < sp["end"]) or (sp["start"] < fs < sp["end"] < fe)
+            for fs, fe in used_fn
+        )
+    ]
+
+    expected: list[dict] = []
+    opens: dict[int, list[str]] = {}
+    closes: dict[int, list[str]] = {}
+    for ordinal, sp in enumerate(safe_em, 1):
+        marker_id = f"{sp['tag']}{ordinal}"
+        expected.append({"id": marker_id, "tag": sp["tag"]})
+        opens.setdefault(sp["start"], []).append(marker_id)
+        closes.setdefault(sp["end"], []).insert(0, marker_id)
+
+    fn_repl: dict[int, tuple[int, str]] = {}
+    for ordinal, nr in enumerate(valid_fn, 1):
+        fn_id = f"fn{ordinal}"
+        expected.append({
+            "id": fn_id,
+            "kind": "noteref",
+            "label": str(nr.get("label") or "*"),
+            "in_sup": bool(nr.get("in_sup")),
+            "ref_key": str(nr.get("ref_key") or ""),
+        })
+        fn_repl[int(nr["start"])] = (int(nr["end"]), f"{_MARKER_OPEN_CHAR}{fn_id}{_MARKER_CLOSE_CHAR}")
+
+    pieces: list[str] = []
+    pos = 0
+    while pos <= len(text):
+        for mid in closes.get(pos, ()):
+            pieces.append(f"{_MARKER_OPEN_CHAR}/{mid}{_MARKER_CLOSE_CHAR}")
+        for mid in opens.get(pos, ()):
+            pieces.append(f"{_MARKER_OPEN_CHAR}{mid}{_MARKER_CLOSE_CHAR}")
+        if pos in fn_repl:
+            end_pos, token = fn_repl[pos]
+            pieces.append(token)
+            pos = end_pos
+            continue
+        if pos < len(text):
+            pieces.append(text[pos])
+        pos += 1
+    return "".join(pieces), expected
+
+
 def inject_source_markers(text: str, spans: Sequence[dict]) -> tuple[str, list[dict]]:
     """Inject numbered paired emphasis markers into *text* for partial emphasis only.
 
@@ -482,29 +720,39 @@ def inject_source_markers(text: str, spans: Sequence[dict]) -> tuple[str, list[d
     return "".join(pieces), expected
 
 
-def extract_target_emphasis(
+def extract_target_markers(
     raw_target: str,
     expected_markers: Sequence[dict],
-) -> tuple[str, list[dict], str | None]:
-    """Validate and strip emphasis markers from *raw_target*.
+) -> tuple[str, list[dict], str | None, list[dict], str | None]:
+    """Validate and strip both emphasis (``⟦emK⟧…⟦/emK⟧``) and noteref (``⟦fnK⟧``) markers.
 
-    Returns ``(plain_target, spans, fallback_reason)``.
-    - ``plain_target`` NEVER drops prose characters and NEVER retains ``⟦...⟧``.
-    - ``spans`` is non-empty only when every expected marker is properly paired,
-      validly nested, and wraps non-empty translated text.
+    Returns ``(plain_target, emphasis_spans, emphasis_fallback, noteref_offsets, noteref_fallback)``.
+    NEVER drops prose characters and NEVER leaves residual ``⟦...⟧`` markers.
     """
     raw = str(raw_target or "")
     if not expected_markers:
-        return raw, [], None
+        return raw, [], None, [], None
 
-    expected_map = {item["id"]: item["tag"] for item in expected_markers}
+    expected_em = {
+        item["id"]: item["tag"]
+        for item in expected_markers
+        if isinstance(item, dict) and item.get("id") and item.get("kind") != "noteref"
+    }
+    expected_fn = {
+        item["id"]: item
+        for item in expected_markers
+        if isinstance(item, dict) and item.get("id") and item.get("kind") == "noteref"
+    }
     plain_parts: list[str] = []
     plain_len = 0
     stack: list[tuple[str, str, int, int]] = []
-    seen_ids: set[str] = set()
-    spans: list[tuple[int, dict]] = []
+    seen_em_ids: set[str] = set()
+    seen_fn_ids: set[str] = set()
+    em_spans: list[tuple[int, dict]] = []
+    fn_offsets: list[dict] = []
     open_seq = 0
-    reason: str | None = None
+    em_reason: str | None = None
+    fn_reason: str | None = None
 
     cursor = 0
     for match in _ANY_MARKER_RE.finditer(raw):
@@ -512,64 +760,124 @@ def extract_target_emphasis(
         if start > cursor:
             chunk = raw[cursor:start]
             if _MARKER_OPEN_CHAR in chunk or _MARKER_CLOSE_CHAR in chunk:
-                reason = reason or "malformed_marker"
+                if expected_em:
+                    em_reason = em_reason or "malformed_marker"
+                if expected_fn:
+                    fn_reason = fn_reason or "malformed_noteref_marker"
                 chunk = chunk.replace(_MARKER_OPEN_CHAR, "").replace(_MARKER_CLOSE_CHAR, "")
             plain_parts.append(chunk)
             plain_len += len(chunk)
         cursor = end
 
         token = match.group(0)
+        fn_match = _VALID_NOTEREF_RE.fullmatch(token)
+        if fn_match is not None:
+            fn_id = f"fn{fn_match.group(1)}"
+            if fn_id not in expected_fn:
+                if expected_fn:
+                    fn_reason = fn_reason or "unknown_noteref_marker"
+                continue
+            if fn_id in seen_fn_ids:
+                fn_reason = fn_reason or "duplicate_noteref_marker"
+                continue
+            seen_fn_ids.add(fn_id)
+            meta = expected_fn[fn_id]
+            fn_offsets.append({
+                "id": fn_id,
+                "offset": plain_len,
+                "label": str(meta.get("label") or "*"),
+                "in_sup": bool(meta.get("in_sup")),
+                "ref_key": str(meta.get("ref_key") or ""),
+            })
+            continue
+
         valid_match = _VALID_MARKER_RE.fullmatch(token)
         if valid_match is None:
-            reason = reason or "unknown_marker"
+            if expected_em:
+                em_reason = em_reason or "unknown_marker"
+            if expected_fn:
+                fn_reason = fn_reason or "unknown_noteref_marker"
             continue
         closing = bool(valid_match.group(1))
         tag = valid_match.group(2)
         marker_id = f"{tag}{valid_match.group(3)}"
-        if marker_id not in expected_map or expected_map[marker_id] != tag:
-            reason = reason or "unknown_marker"
+        if marker_id not in expected_em or expected_em[marker_id] != tag:
+            if expected_em:
+                em_reason = em_reason or "unknown_marker"
             continue
         if not closing:
-            if marker_id in seen_ids:
-                reason = reason or "duplicate_marker"
+            if marker_id in seen_em_ids:
+                em_reason = em_reason or "duplicate_marker"
                 continue
-            seen_ids.add(marker_id)
+            seen_em_ids.add(marker_id)
             open_seq += 1
             stack.append((marker_id, tag, plain_len, open_seq))
         else:
             if not stack or stack[-1][0] != marker_id:
-                reason = reason or "mismatched_or_crossed_marker"
+                em_reason = em_reason or "mismatched_or_crossed_marker"
                 continue
             _mid, _tag, span_start, seq = stack.pop()
-            spans.append((seq, {"tag": _tag, "start": span_start, "end": plain_len}))
+            em_spans.append((seq, {"tag": _tag, "start": span_start, "end": plain_len}))
 
     if cursor < len(raw):
         tail = raw[cursor:]
         if _MARKER_OPEN_CHAR in tail or _MARKER_CLOSE_CHAR in tail:
-            reason = reason or "malformed_marker"
+            if expected_em:
+                em_reason = em_reason or "malformed_marker"
+            if expected_fn:
+                fn_reason = fn_reason or "malformed_noteref_marker"
             tail = tail.replace(_MARKER_OPEN_CHAR, "").replace(_MARKER_CLOSE_CHAR, "")
         plain_parts.append(tail)
 
     plain_target = "".join(plain_parts)
-    if reason is not None:
-        return plain_target, [], reason
-    if stack:
-        return plain_target, [], "unclosed_marker"
-    if seen_ids != set(expected_map):
-        return plain_target, [], "missing_marker"
 
-    cleaned_spans: list[dict] = []
-    for _seq, sp in sorted(spans, key=lambda item: item[0]):
-        s, e = sp["start"], sp["end"]
-        while s < e and plain_target[s].isspace():
-            s += 1
-        while e > s and plain_target[e - 1].isspace():
-            e -= 1
-        if s >= e:
-            return plain_target, [], "empty_marker_span"
-        cleaned_spans.append({"tag": sp["tag"], "start": s, "end": e})
+    # Finalize emphasis spans
+    out_em_spans: list[dict] = []
+    if expected_em:
+        if em_reason is None:
+            if stack:
+                em_reason = "unclosed_marker"
+            elif seen_em_ids != set(expected_em):
+                em_reason = "missing_marker"
+        if em_reason is None:
+            cleaned_spans: list[dict] = []
+            for _seq, sp in sorted(em_spans, key=lambda item: item[0]):
+                s, e = sp["start"], sp["end"]
+                while s < e and plain_target[s].isspace():
+                    s += 1
+                while e > s and plain_target[e - 1].isspace():
+                    e -= 1
+                if s >= e:
+                    em_reason = "empty_marker_span"
+                    cleaned_spans = []
+                    break
+                cleaned_spans.append({"tag": sp["tag"], "start": s, "end": e})
+            if em_reason is None:
+                out_em_spans = _drop_crossing_spans(cleaned_spans)
 
-    return plain_target, _drop_crossing_spans(cleaned_spans), None
+    # Finalize noteref offsets
+    out_fn_offsets: list[dict] = []
+    if expected_fn:
+        if fn_reason is None and seen_fn_ids != set(expected_fn):
+            fn_reason = "missing_noteref_marker"
+        if fn_reason is None:
+            out_fn_offsets = [
+                item for item in fn_offsets
+                if 0 <= int(item["offset"]) <= len(plain_target)
+            ]
+        else:
+            out_fn_offsets = []
+
+    return plain_target, out_em_spans, em_reason, out_fn_offsets, fn_reason
+
+
+def extract_target_emphasis(
+    raw_target: str,
+    expected_markers: Sequence[dict],
+) -> tuple[str, list[dict], str | None]:
+    """Validate and strip emphasis markers from *raw_target* (backwards-compatible wrapper)."""
+    plain, spans, reason, _fn, _fn_reason = extract_target_markers(raw_target, expected_markers)
+    return plain, spans, reason
 
 
 def prepare_batch_sources(
@@ -582,19 +890,23 @@ def prepare_batch_sources(
     Whole-paragraph italic/bold styles are NOT injected as prompt markers; they
     are passed in ``expected_by_local_index`` as ``{"tag": ..., "whole": True}``
     entries so ``apply_batch_targets`` records them on the pair side-table.
+    Confirmed footnote references receive single-point ``⟦fnK⟧`` placeholders.
     """
     seg_map = segment_emphasis_map(state)
-    if not seg_map:
+    noteref_map = segment_noteref_map(state)
+    if not seg_map and not noteref_map:
         return [src for _i, src in to_translate], {}
     prompt_texts: list[str] = []
     expected_by_local: dict[int, list[dict]] = {}
     for local_i, src in to_translate:
-        spans = seg_map.get(offset + local_i)
-        if spans:
+        global_i = offset + local_i
+        spans = seg_map.get(global_i) or ()
+        fn_spans = noteref_map.get(global_i) or ()
+        if spans or fn_spans:
             whole_tags, partial_spans = split_whole_and_partial_spans(src, spans)
             entries: list[dict] = [{"tag": t, "whole": True} for t in whole_tags]
-            if partial_spans:
-                marked, expected = inject_source_markers(src, partial_spans)
+            if partial_spans or fn_spans:
+                marked, expected = inject_source_markers_and_noterefs(src, partial_spans, fn_spans)
                 entries.extend(expected)
                 prompt_texts.append(marked)
             else:
@@ -618,7 +930,7 @@ def apply_batch_targets(
     clean_xml_fn,
     generated_pair_fn,
 ) -> None:
-    """Populate *batch_pairs* from model targets, extracting & stripping inline emphasis."""
+    """Populate *batch_pairs* from model targets, extracting & stripping inline emphasis and noterefs."""
     batch_marker_ids = sorted({
         item["id"]
         for items in (expected_by_local or {}).values()
@@ -637,23 +949,44 @@ def apply_batch_targets(
             item for item in raw_expected
             if isinstance(item, dict) and item.get("id")
         ]
+        em_expected = [item for item in marker_expected if item.get("kind") != "noteref"]
+        fn_expected = [item for item in marker_expected if item.get("kind") == "noteref"]
         if marker_expected:
-            plain_tgt, spans, fallback_reason = extract_target_emphasis(cleaned_raw, marker_expected)
+            plain_tgt, spans, fallback_reason, fn_offsets, fn_fallback = extract_target_markers(
+                cleaned_raw, marker_expected
+            )
         elif batch_marker_ids:
             plain_tgt = strip_injected_markers(cleaned_raw, batch_marker_ids, source=src)
-            spans, fallback_reason = [], None
+            spans, fallback_reason, fn_offsets, fn_fallback = [], None, [], None
         else:
-            plain_tgt, spans, fallback_reason = cleaned_raw, [], None
+            plain_tgt, spans, fallback_reason, fn_offsets, fn_fallback = cleaned_raw, [], None, [], None
         pair = generated_pair_fn(src, plain_tgt, preserve_lines=preserve_lines)
+        final_target = pair.get("target") or ""
         if whole_tags:
             pair["whole_paragraph_styles"] = whole_tags
         if spans:
             pair["inline_styles"] = spans
-            pair["inline_styles_hash"] = target_text_hash(pair.get("target") or "")
+            pair["inline_styles_hash"] = target_text_hash(final_target)
         elif fallback_reason:
             pair["inline_styles_fallback"] = {
                 "reason": fallback_reason,
-                "expected_count": len(marker_expected),
+                "expected_count": len(em_expected),
+            }
+        if fn_offsets:
+            lead = len(plain_tgt) - len(plain_tgt.lstrip())
+            adj_fn = [
+                {
+                    **item,
+                    "offset": max(0, min(len(final_target), int(item["offset"]) - lead)),
+                }
+                for item in fn_offsets
+            ]
+            pair["inline_noterefs"] = adj_fn
+            pair["inline_noterefs_hash"] = target_text_hash(final_target)
+        elif fn_fallback:
+            pair["inline_noterefs_fallback"] = {
+                "reason": fn_fallback,
+                "expected_count": len(fn_expected),
             }
         if i in empty_target_local_indexes:
             pair["empty_target_retry_exhausted"] = True
@@ -664,6 +997,26 @@ def apply_batch_targets(
                 tm_review_reason="same_source_different_context",
             )
         batch_pairs[i] = pair
+
+
+def valid_pair_noterefs(pair: dict, target_text: str) -> list[dict]:
+    """Return validated noteref insertion offsets for *pair* if hash matches *target_text*."""
+    raw = pair.get("inline_noterefs")
+    if not isinstance(raw, list) or not raw:
+        return []
+    stored_hash = str(pair.get("inline_noterefs_hash") or "")
+    if stored_hash and stored_hash != target_text_hash(target_text):
+        return []
+    out: list[dict] = []
+    for item in raw:
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("offset"), int)
+            and not isinstance(item.get("offset"), bool)
+            and 0 <= int(item["offset"]) <= len(target_text)
+        ):
+            out.append(dict(item))
+    return out
 
 
 def project_split_pair_styles(current: dict, left: dict, right: dict) -> None:
@@ -865,6 +1218,7 @@ def render_inline_markup(
     from html import escape
 
     replacements: list[tuple[int, int, str]] = []
+    insertions: dict[int, list[str]] = {}
     occupied: list[tuple[int, int]] = []
     prepends: list[str] = []
     appends: list[str] = []
@@ -879,6 +1233,18 @@ def render_inline_markup(
             inner = f"<sup>{inner_label}</sup>"
         else:
             inner = inner_label
+        insert_offset = nr.get("insert_offset")
+        if (
+            isinstance(insert_offset, int)
+            and not isinstance(insert_offset, bool)
+            and 0 <= insert_offset <= len(shown)
+        ):
+            tag = (
+                f'<a id="{anchor_id}" class="noteref" epub:type="noteref" '
+                f'role="doc-noteref" href="{href}">{inner}</a>'
+            )
+            insertions.setdefault(insert_offset, []).append(tag)
+            continue
         span = _find_noteref_span(shown, label, occupied=occupied)
         if span is not None:
             tag = (
@@ -975,6 +1341,7 @@ def render_inline_markup(
         {0, len(shown)}
         | set(opens)
         | set(closes)
+        | set(insertions)
         | {rs for rs, _re, _t in replacements}
         | {re_ for _rs, re_, _t in replacements}
     )
@@ -986,6 +1353,8 @@ def render_inline_markup(
             continue
         for tag in closes.get(pos, ()):
             pieces.append(f"</{tag}>")
+        for html_ins in insertions.get(pos, ()):
+            pieces.append(html_ins)
         for tag in opens.get(pos, ()):
             pieces.append(f"<{tag}>")
         if pos in repl_by_start:

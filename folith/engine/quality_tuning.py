@@ -98,9 +98,16 @@ def build_translator_system(
             "脚注标号 (١) 写作 (1)、引用标注 [٣] 写作 [3]；目标语言本身使用此类数字时保持原样。"
         )
     if "⟦" in str(source_text or ""):
-        from folith.epub_emphasis import EMPHASIS_SYSTEM_RULE, has_emphasis_markers
+        from folith.epub_emphasis import (
+            EMPHASIS_SYSTEM_RULE,
+            NOTEREF_SYSTEM_RULE,
+            has_emphasis_markers,
+            has_noteref_markers,
+        )
         if has_emphasis_markers(source_text):
             lines.append(EMPHASIS_SYSTEM_RULE)
+        if has_noteref_markers(source_text):
+            lines.append(NOTEREF_SYSTEM_RULE)
     if source_lang:
         style_rules = _style_profile.apply_literary_zh_rules(
             style_rules, target_lang=target_lang, source_lang=source_lang)

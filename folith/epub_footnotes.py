@@ -282,6 +282,9 @@ def resolve_epub_footnotes(
             "at_end": bool(cand.get("at_end")),
             "raw_href": cand["href"],
         }
+        if isinstance(cand.get("char_start"), int) and isinstance(cand.get("char_end"), int):
+            entry["char_start"] = cand["char_start"]
+            entry["char_end"] = cand["char_end"]
         bucket.append(entry)
         handled_hrefs_by_ref.setdefault(src_ref, set()).add(cand["href"])
         for aid in cand.get("anchor_ids") or ():
