@@ -65,6 +65,8 @@ QLineEdit[invalid="true"], QLineEdit[invalid="true"]:focus {{
 }}
 QLabel#fieldError {{ color: {t['danger']}; font-weight: 400; font-size: {f['label']}px; }}
 QDialog#promptDialog QPushButton[large="true"], QDialog#connectionEditor QPushButton[large="true"] {{
-    min-width: 48px; padding: 4px {sp['lg']}px;
+    min-width: 68px; padding: {sp['xs']}px {sp['lg'] + 2}px;
 }}
+QDialog#promptDialog QPushButton[kind="danger"] {{ font-weight: 600; }}
+QDialog#promptDialog QPushButton[kind="plain"] {{ padding: {sp['xxs']}px {sp['xs']}px; }}
 """

@@ -237,7 +237,7 @@ QLabel#displayTitle {{ font-size: {f['title']}px; font-weight: 600; color: {t['t
 QLabel#pageTitle {{ font-size: {f['title']}px; font-weight: 600; color: {t['text-primary']}; }}
 QLabel#storageTotal {{ font-size: {f['title'] + 10}px; font-weight: 600; color: {t['text-primary']}; }}
 QFrame#storageChip {{ min-height: 30px; background: {t['bg-surface-sunken']}; border: none; border-radius: 15px; }}
-QPushButton#storageClear {{ border-radius: 17px; padding-left: 15px; padding-right: 15px; }}
+QPushButton#storageClear {{ border-radius: {c['lg'] // 2}px; padding-left: 15px; padding-right: 15px; }}
 QLabel#statsLine {{ font-size: {f['body']}px; color: {t['text-secondary']}; }}
 QLabel#brandName {{ font-size: {f['section']}px; font-weight: 700; color: {t['brand-ink']}; }}
 QLabel#brandSub {{ font-size: {f['micro']}px; color: {t['text-muted']}; }}

@@ -33,10 +33,9 @@ THEME_LABELS = {
 RADIUS = {"sm": 6, "md": 10, "pill": 999}
 #: 间距阶梯（px）：4 的倍数，界面里所有 padding/margin 都从这取，避免"每处随手写一个数"。
 SPACE = {"xxs": 2, "xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24, "xxl": 32}
-#: 控件高度（px）：Web 界面里按钮/输入框都在 30–34，Qt 默认 22 显得"很挤"。
-#: 行高/表头在 2026-10-09 的构图精修里从 40/34 收到 36/30：一屏能多显示两行任务，
-#: 表头也更接近 macOS 表格的观感（它只是列名，不需要 34px 的体重）。
-CONTROL = {"sm": 26, "md": 30, "lg": 34, "row": 36, "header": 30}
+#: 控件高度（px）：普通操作 32px，主按钮 36px，紧凑工具条 26px。
+#: 行高/表头保持 36/30，确保表格密度与桌面端习惯一致。
+CONTROL = {"sm": 26, "md": 32, "lg": 36, "row": 36, "header": 30}
 FONT_STACK = ("SF Pro Text", "Segoe UI", "Helvetica Neue", "PingFang SC",
               "Hiragino Sans GB", "Microsoft YaHei", "Geeza Pro", "Arial",
               "Noto Sans Arabic", "Noto Sans SC")
