@@ -95,6 +95,10 @@ def build_translator_system(
     if re.search(r"\b(?:und|oder|nicht|Millionen|Milliarden|Prozent)\b", source_text):
         lines.append("德语中并列的男女职业称谓按目标语习惯合称，避免重复。保留刻意拼错的词和双关的原词并说明含义。"
                      "核对被动句的施受关系和时态。译成中文时小数逗号改为小数点，Millionen 为百万，Milliarden 为十亿。")
+    if re.search(r"\b(?:Bruder|Schwester|Brüder|Schwestern)\b", source_text):
+        lines.append("亲属称谓未交代长幼时用中性表达，不要自行推断年龄顺序。")
+    if re.search(r"\b(?:Signatur|Archiv|Bestand|Literaturverzeichnis)\b", source_text):
+        lines.append("结合档案、馆藏或书目语境判断多义词，区分馆藏编号和签名、参考文献和文学作品。")
     if _needs_arabic_digit_rule(source_text, target_lang):
         lines.append(
             "原文的阿拉伯-印度数字（如 ١٢٣、۴۵）在中文、英文等译文中改写为 123、45，"

@@ -1747,9 +1747,12 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     if re.search(r"\b(?:Millionen|Milliarden?|Billionen|Prozent|Euro|US-Dollar)\b", src_clean):
         src_clean = re.sub(r"(?<![\d.,])(\d+),(\d{1,2})(?=\s+(?:Millionen|Milliarden?|Billionen|Prozent|Euro|US-Dollar)\b)",
                            r"\1.\2", src_clean)
-        src_clean = re.sub(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)",
-                           lambda m: "".join(m[0].split()), src_clean)
         tgt_clean = re.sub(r"(\d+),(\d{1,2})(?=\s*[%％])", r"\1.\2", tgt_clean)
+        src_clean = re.sub(r"\bvon (\d+),(\d{1,2})(?= auf \d+(?:\.\d+)? Prozent\b)",
+                           r"von \1.\2", src_clean, flags=re.I)
+    grouped = r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)"
+    src_clean = re.sub(grouped, lambda m: "".join(m[0].split()), src_clean)
+    tgt_clean = re.sub(grouped, lambda m: "".join(m[0].split()), tgt_clean)
     src_amounts = _collect_amounts(src_clean)
     tgt_amounts = _collect_amounts(tgt_clean)
     findings.extend(_amount_findings(src_amounts, tgt_amounts, segment_index))

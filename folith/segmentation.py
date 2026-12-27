@@ -645,6 +645,11 @@ def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
     preserved = _preserved_list_or_table_parts(raw, text)
     if preserved is not None or _looks_like_heading(text):
         return preserved or [text]
+    # Keep short author–year references together, including initials and editors.
+    if (_dot_ordinal_language(language) and len(text) <= 500
+            and re.match(r"(?:[\w’-]+,\s*[A-ZÄÖÜ]\.|.{1,120}?\be\.\s*V\.)", text)
+            and re.search(r"\(\d{4}[a-z]?\)\.\s+\S", text)):
+        return [text]
     # A standalone URL/e-mail is an atomic unit even if it contains dots.
     if _URL_EMAIL_RE.fullmatch(text):
         return [text]

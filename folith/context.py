@@ -1595,7 +1595,7 @@ def _render_grouped_batch(current: Sequence[str], paragraphs: Sequence[Any]) -> 
             group += 1
             lines.append(f"【第 {group} 段】")
             previous = paragraph
-        lines.append(prompt_item(index, source))
+        lines.append(f"【段落 {index + 1}，标识勿译】\n{source}")
     return "\n".join(lines)
 
 
