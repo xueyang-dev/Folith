@@ -83,7 +83,7 @@ _DOT_ORDINAL_MAX_DIGITS = 2
 #: German language identifiers: ``de``/``de-*``/``de_*``/``ger*``/``German*``.
 #: Only German gets the ordinal-period guard; other languages keep their main
 #: behaviour byte for byte.
-_GERMAN_LANGUAGE_TOKENS = frozenset({"de", "deu", "ger", "deutsch", "german"})
+_GERMAN_LANGUAGE_TOKENS = frozenset({"德语", "德文", "de", "deu", "ger", "deutsch", "german"})
 #: German determiners/contracted prepositions that reliably introduce an
 #: ordinal noun phrase (``die 3. Etage``, ``im 3. Stock``, ``das 21. Jahrhundert``).
 #: A number after a verb (``dauerte 2. Kinder``) is not in this set, so the
@@ -414,6 +414,9 @@ def _dot_is_ordinal(text: str, index: int, language: Any = "") -> bool:
     return before in _GERMAN_ORDINAL_PREV
 
 
+_MONTH_ABBR = r"(?:Jan|Feb|Mär|Mrz|Apr|Jun|Jul|Aug|Sept?|Okt|Nov|Dez)"
+
+
 def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
     """Decide whether a period is sentence punctuation rather than an inline dot."""
     if index + 1 < len(text) and text[index + 1] == ".":
@@ -425,6 +428,14 @@ def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
     after = text[next_index] if next_index < len(text) else ""
     if before.isdigit() and after.isdigit():
         return False
+    if _dot_ordinal_language(language):
+        if before.isdigit() and re.match(rf"\s+{_MONTH_ABBR}\.\s+\d{{4}}\b", text[index+1:]):
+            return False
+        if re.search(rf"\b\d{{1,2}}\.\s+{_MONTH_ABBR}$", text[max(0, index-12):index]) and re.match(
+                r"\s+\d{4}\b", text[index+1:]):
+            return False
+        if re.search(r"\b(?:z\.\s*B|u\.\s*[aä]|[vn]\.\s*Chr)$", text[max(0, index-10):index]):
+            return False
     # Dotted domains, e-mail addresses, and paths are never boundaries at an
     # inline dot.  A final period after a URL is still allowed below.
     line_start = max(text.rfind(" ", 0, index), text.rfind("\n", 0, index)) + 1

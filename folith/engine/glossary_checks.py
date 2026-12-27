@@ -989,6 +989,9 @@ def _normalize_initialism_dots(match):
 
 def _count_sentences(text):
     """粗粒度句数统计：按终结符切分（引号/括号闭合归并到前一句）。"""
+    # German examples, era names and ordinal centuries are not sentence ends.
+    text = re.sub(r"\b(?:z\.\s*B|[uv]\.\s*[aä]|[vn]\.\s*Chr|usw)\.", "abbr", text)
+    text = re.sub(r"\b(\d{1,2})\.(?=\s*(?:Jahrhundert|,\s*\d{1,2}\.))", r"\1", text)
     text = _DOTTED_INITIALISM.sub(_normalize_initialism_dots, text)
     text = _c._ABBREV_RE.sub(" ", text)
     text = _SHARED_SURNAME_INITIALS.sub(lambda match: match.group().replace(".", ""), text)
@@ -1118,6 +1121,12 @@ def is_no_translation_needed(src: str) -> bool:
     s = re.sub(r'\s+', ' ', raw).strip()
     if not s:
         return False
+    # A reference number followed only by a URL carries no prose.
+    link = re.fullmatch(r"\[\d+\]\s+((?:https?://|www\.)\S+)", s, re.I)
+    if link and _is_no_trans_cell(link[1]):
+        return True
+    if re.fullmatch(r"[A-Z]{2,4}\s*[∙·]\s*[A-Z]{2,4}|[«»“”‘’]+", s):
+        return True
     if _is_no_trans_cell(s):
         return True
     # Table row: pipe- or tab-delimited; suppress only when ALL cells are
@@ -1394,6 +1403,9 @@ def _strip_preserved(text):
 _AMOUNT_SCALES = {
     "thousand": Decimal(1000),
     "million": Decimal(10 ** 6),
+    "millionen": Decimal(10 ** 6),
+    "milliarde": Decimal(10 ** 9),
+    "milliarden": Decimal(10 ** 9),
     "billion": Decimal(10 ** 9),
     "trillion": Decimal(10 ** 12),
     # Finance abbreviations; they only count next to an explicit currency, so
@@ -1432,7 +1444,7 @@ _AMOUNT_CURRENCIES = {
     "swiss francs": "CHF", "swiss franc": "CHF", "瑞士法郎": "CHF", "chf": "CHF",
     "french francs": "FRF", "french franc": "FRF", "法国法郎": "FRF", "frf": "FRF",
     "us$": "USD", "$": "$", "usd": "USD", "dollar": "USD", "dollars": "USD",
-    "us dollar": "USD", "us dollars": "USD", "u.s. dollar": "USD",
+    "us-dollar": "USD", "us dollar": "USD", "us dollars": "USD", "u.s. dollar": "USD",
     "u.s. dollars": "USD", "美元": "USD", "美金": "USD",
     "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR", "欧元": "EUR",
     # Bare "pounds" is also a weight unit and bare "won" is an English verb;
@@ -1704,6 +1716,14 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     findings = []
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
+    # Normalize German decimal commas before parsing the whole amount.
+    # Three digits after a comma could also be a thousands group.
+    if re.search(r"\b(?:Millionen|Milliarden?|Prozent|Euro|US-Dollar)\b", src_clean):
+        src_clean = re.sub(r"(?<![\d.,])(\d+),(\d{1,2})(?=\s+(?:Millionen|Milliarden?|Prozent|Euro|US-Dollar)\b)",
+                           r"\1.\2", src_clean)
+        src_clean = re.sub(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)",
+                           lambda m: "".join(m[0].split()), src_clean)
+        tgt_clean = re.sub(r"(\d+),(\d{1,2})(?=\s*[%％])", r"\1.\2", tgt_clean)
     src_amounts = _collect_amounts(src_clean)
     tgt_amounts = _collect_amounts(tgt_clean)
     findings.extend(_amount_findings(src_amounts, tgt_amounts, segment_index))

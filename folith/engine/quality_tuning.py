@@ -92,6 +92,9 @@ def build_translator_system(
         "URL、邮箱、DOI 及代码/机器标识符逐字符保持不变；引用标注（如 [12]）、数字与日期数值保持不变。"
         "原文段落开头或结尾的对话引号须在译文中对应保留，不要无故省略。",
     ]
+    if re.search(r"\b(?:und|oder|nicht|Millionen|Milliarden|Prozent)\b", source_text):
+        lines.append("德语中并列的男女职业称谓按目标语习惯合称，避免重复。保留刻意拼错的词和双关的原词并说明含义。"
+                     "核对被动句的施受关系和时态。译成中文时小数逗号改为小数点，Millionen 为百万，Milliarden 为十亿。")
     if _needs_arabic_digit_rule(source_text, target_lang):
         lines.append(
             "原文的阿拉伯-印度数字（如 ١٢٣、۴۵）在中文、英文等译文中改写为 123、45，"

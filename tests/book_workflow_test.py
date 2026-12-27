@@ -127,3 +127,36 @@ def test_missing_preferred_does_not_prove_multiple_translations():
     pairs = [dict(source="AI", target="机器智能")] * 2
     assert not terminology.detect_glossary_conflicts(pairs, terms)
     assert terminology.check_glossary_compliance("AI", "机器智能", terms)
+
+
+@pytest.mark.parametrize("source,good,bad", [
+    ("500 Milliarden US-Dollar", "5000亿美元", "500亿美元"),
+    ("5,5 Milliarden Euro", "55亿欧元", "5.5亿欧元"),
+    ("78 Millionen Zugvögel", "7800万只候鸟", "78亿只候鸟"),
+    ("300 Milliarden US-Dollar bei 110 000 Mitarbeitern", "3000亿美元，员工11万人", "3000亿美元，员工110人"),
+    ("5,1 Prozent", "5.1%", "51%"),
+])
+def test_german_counts(source, good, bad):
+    assert not check_number_structure(source, good, "简体中文")
+    assert check_number_structure(source, bad, "简体中文")
+
+
+def test_german_footnote_and_abbreviations():
+    from folith import segmentation, copy_through
+    from folith.engine.glossary_checks import is_incomplete_translation
+    line = "[4] Jan Beispiel, 30. Okt. 2012, https://example.org/"
+    assert segmentation._split_sentences(line, language="Deutsch") == [line]
+    assert not is_incomplete_translation(
+        "Nimm ein leichtes Werkzeug (z. B. eine kleine Säge kaufen, einen Hammer leihen).",
+        "拿一件轻便工具（如买小锯、借锤子）。")
+    for token in ("[12] https://example.org/", "AR ∙ CB", "«"):
+        assert not copy_through.is_copy_through_pair(dict(source=token, target=token), "简体中文")
+    assert copy_through.is_copy_through_pair(dict(source="Please read this.", target="Please read this."), "简体中文")
+
+
+def test_acronym_expansion_is_optional_only_for_provisional_terms():
+    terms = [dict(source="HQI", target="HQI（港口质量指数）", status="provisional", behavior="translate")]
+    pairs = [dict(source="HQI", target=t) for t in ("HQI（港口质量指数）", "HQI", "HQI")]
+    assert not terminology.detect_glossary_conflicts(pairs, terms)
+    terms[0]["status"] = "locked"
+    assert terminology.detect_glossary_conflicts(pairs, terms)

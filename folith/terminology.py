@@ -4202,6 +4202,12 @@ def detect_glossary_conflicts(
                         continue
                     if decision.get("preferred_target"):
                         effective_preferred = decision.get("preferred_target")
+            # A suggested acronym expansion can be abbreviated after introduction.
+            # Explicit locks retain their exact requirements.
+            if (status == "provisional" and re.fullmatch(r"[A-Z]{2,}", e["source"])
+                    and effective_preferred.startswith((e["source"] + "（", e["source"] + "("))
+                    and matcher.matches(e["source"], tgt)):
+                effective_preferred = e["source"]
             matched += 1
             if preferred_present(e, effective_preferred, src, tgt,
                                  matcher, preferred_owners):
