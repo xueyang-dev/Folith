@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QKeySequence, QPainter, QPainterPath
+from PySide6.QtGui import QDesktopServices, QKeySequence, QPainter, QColor
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QVBoxLayout, QWidget, QProgressBar,
@@ -84,53 +84,62 @@ def cleanup_paths(data_dir: str | None = None, log_dir: str | None = None) -> li
 class StorageBar(QWidget):
     """The legend and bar use the same order and theme colors."""
 
-    categories = (("jobs", "任务", "format-doc-fill"), ("projects", "项目、术语与翻译记忆", "info"),
-                  ("caches", "缓存（可清理）", "success"), ("logs", "日志", "warning"),
-                  ("other", "其他", "text-muted"))
+    categories = (("jobs", "任务", "#437BFA"), ("projects", "项目、术语与翻译记忆", "#D47AE9"),
+                  ("caches", "缓存（可清理）", "#FF842D"), ("logs", "日志", "#F6BC21"),
+                  ("other", "其他", "#39BD77"))
 
     def __init__(self):
         super().__init__()
-        self.setFixedHeight(12)
+        self.setFixedHeight(40)
         self.sizes = []
         self.setMouseTracking(True)
 
     def set_usage(self, view):
         self.setToolTip("")
-        self.sizes = [(view.get(key, 0), token) for key, _, token in self.categories]
+        self.sizes = [(view.get(key, 0), color) for key, _, color in self.categories]
         self.update()
 
-    def mouseMoveEvent(self, event):  # noqa: N802
+    def _segments(self):
+        """Share the painted bounds with hit testing, including gaps and RTL."""
         total = sum(size for size, _ in self.sizes)
-        x = event.position().x()
-        if self.isRightToLeft():
-            x = self.width() - x
-        used = 0
-        for (_, label, _), (size, _) in zip(self.categories, self.sizes):
+        count = sum(size > 0 for size, _ in self.sizes)
+        if not total or self.width() < count:
+            return
+        gap = min(3, (self.width() - count) // max(1, count - 1))
+        # Keep even a very small non-empty category visible.
+        space = self.width() - gap * (count - 1)
+        minimum = min(3, space // count)
+        available = space - minimum * count
+        used = start = 0
+        for (_, label, _), (size, color) in zip(self.categories, self.sizes):
+            if not size:
+                continue
+            width = minimum + round(available * (used + size) / total) - round(available * used / total)
+            x = self.width() - start - width if self.isRightToLeft() else start
+            yield QRectF(x, 0, width, self.height()), color, label, size, total
+            start += width + gap
             used += size
-            if total and x < round(self.width() * used / total):
-                self.setToolTip(f"{i18n.tr(label)} · {support.human_size(size)} · {size / total:.1%}")
+
+    def mouseMoveEvent(self, event):  # noqa: N802
+        for rect, _, label, size, total in self._segments():
+            if rect.left() <= event.position().x() < rect.right():
+                share = "<0.1%" if size / total < 0.001 else f"{size / total:.1%}"
+                self.setToolTip(f"{i18n.tr(label)} · {support.human_size(size)} · {share}")
                 return
         self.setToolTip("")
 
     def paintEvent(self, event):  # noqa: N802
-        colors = theme_module.tokens(style_module.current_theme())
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), self.height() / 2, self.height() / 2)
-        p.setClipPath(path)
-        p.fillRect(self.rect(), theme_module.qcolor(colors["border-subtle"]))
-        total = sum(size for size, _ in self.sizes)
-        if total:
-            if self.isRightToLeft():
-                p.translate(self.width(), 0)
-                p.scale(-1, 1)
-            start = used = 0
-            for size, token in self.sizes:
-                used += size
-                end = round(self.width() * used / total)
-                p.fillRect(start, 0, end - start, self.height(), theme_module.qcolor(colors[token]))
-                start = end
+        p.setPen(Qt.PenStyle.NoPen)
+        if not any(size for size, _ in self.sizes):
+            colors = theme_module.tokens(style_module.current_theme())
+            p.setBrush(theme_module.qcolor(colors["bg-surface-sunken"]))
+            p.drawRoundedRect(QRectF(self.rect()), 7, 7)
+        for rect, color, *_ in self._segments():
+            p.setBrush(QColor(color))
+            radius = min(7, rect.width() / 3)
+            p.drawRoundedRect(rect, radius, radius)
         p.end()
 
 
@@ -152,35 +161,46 @@ class StoragePage(QWidget):
         usage = style_module.Surface(elevation="flat")
         layout.addWidget(usage)
         usage_body = QVBoxLayout(usage)
-        usage_body.setContentsMargins(sp["lg"], sp["md"], sp["lg"], sp["md"])
+        usage.RADIUS = 18
+        usage_body.setContentsMargins(20, 16, 20, 18)
         usage_body.setSpacing(sp["md"])
         header = QHBoxLayout()
         usage_body.addLayout(header)
-        total = QLabel(i18n.tr("计算中…"))
-        total.setObjectName("pageTitle")
-        header.addWidget(total)
         heading = QLabel(i18n.tr("占用空间"))
-        heading.setObjectName("rowHint")
+        heading.setObjectName("sectionTitle")
         heading.setWordWrap(True)
         header.addWidget(heading, 1)
+        total = QLabel(i18n.tr("计算中…"))
+        total.setObjectName("storageTotal")
+        total.setAlignment(Qt.AlignmentFlag.AlignAbsolute | (
+            Qt.AlignmentFlag.AlignRight if self.isRightToLeft() else Qt.AlignmentFlag.AlignLeft))
+        usage_body.addWidget(total)
         self.usage_bar = StorageBar()
         usage_body.addWidget(self.usage_bar)
-        grid = QGridLayout()
-        usage_body.addLayout(grid)
-        grid.setHorizontalSpacing(sp["sm"])
-        grid.setVerticalSpacing(sp["xs"])
-        grid.setColumnStretch(1, 1)
+        legend = FlowRow(spacing=8, fill=False)
+        usage_body.addLayout(legend)
         self.usage_values = {"total": total}
-        for index, (key, label, color) in enumerate(self.usage_bar.categories):
-            name = QLabel(i18n.tr(label))
-            name.setWordWrap(True)
+        for key, label, color in self.usage_bar.categories:
+            chip = QFrame()
+            chip.setObjectName("storageChip")
+            legend.addWidget(chip)
+            row = QHBoxLayout(chip)
+            row.setContentsMargins(11, 6, 11, 6)
+            row.setSpacing(6)
+            dot = QFrame()
+            dot.setFixedSize(9, 9)
+            dot.setStyleSheet(f"background: {color}; border: none; border-radius: 2px;")
+            row.addWidget(dot)
+            short_label = {"projects": "项目", "caches": "缓存"}.get(key, label)
+            name = QLabel(i18n.tr(short_label))
+            row.addWidget(name)
             value = QLabel(i18n.tr("计算中…"))
-            value.setAlignment(Qt.AlignmentFlag.AlignTrailing | Qt.AlignmentFlag.AlignVCenter)
-            grid.addWidget(icons.IconLabel("dot", 18, color), index, 0)
-            grid.addWidget(name, index, 1)
-            grid.addWidget(value, index, 2)
+            value.setObjectName("rowHint")
+            row.addWidget(value)
+            chip.setToolTip(i18n.tr(label))
             self.usage_values[key] = value
         self.clear_button = QPushButton(i18n.tr('清理缓存…'))
+        self.clear_button.setObjectName("storageClear")
         self.clear_button.setToolTip(i18n.tr(
             '删除翻译缓存、知识缓存与扫描件画像缓存。不影响任何任务、译文、术语或翻译记忆；'
             '以后遇到相同内容时会重新调用模型。') + ' ' + i18n.tr(A65_SCOPE_NOTE))

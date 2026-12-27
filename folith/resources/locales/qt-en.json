@@ -3191,6 +3191,7 @@
   "继续翻译": "Continue translating",
   "继续运行": "Keep running",
   "缓存命中 {v0} token。": "{v0} tokens were cache hits.",
+  "缓存": "Cache",
   "缓存（可清理）": "Caches (can be cleared)",
   "编辑": "Edit",
   "编辑…": "Edit…",

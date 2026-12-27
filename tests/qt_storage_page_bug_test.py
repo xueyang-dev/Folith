@@ -139,3 +139,28 @@ def test_storage_feedback_stays_with_its_action(app, monkeypatch, tmp_path):
     assert page.backup_status._tone == "danger"
     button.click()
     assert revealed == [archive]
+
+
+def test_usage_segments_keep_small_categories_and_mirror_tooltips(app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    bar = settings_pages.StorageBar()
+    bar.resize(300, 40)
+    bar.set_usage({"jobs": 999999, "logs": 1})
+    bar.show()
+    for direction in (Qt.LeftToRight, Qt.RightToLeft):
+        bar.setLayoutDirection(direction)
+        large, small = list(bar._segments())
+        assert small[0].width() == 3
+        assert large[0].width() + small[0].width() + 3 == bar.width()
+        assert small[0].left() == (0 if direction == Qt.RightToLeft else 297)
+        point = small[0].toRect().center()
+        QTest.mouseMove(bar, point)
+        assert "日志" in bar.toolTip()
+        point.setX(3 if direction == Qt.RightToLeft else 296)
+        QTest.mouseMove(bar, point)
+        assert not bar.toolTip()
+    bar.set_usage({})
+    assert not list(bar._segments())
+    bar.close()
