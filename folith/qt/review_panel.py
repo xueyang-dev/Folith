@@ -796,8 +796,29 @@ class ReviewPanel(QWidget):
                                               "reference")
 
     @staticmethod
-    def _sorted(rows: list[dict]) -> list[dict]:
+    def _section_rank_and_meta(item: dict, audit: bool = False) -> tuple[int, str, str, str]:
+        """Classify a queue item into its problem-type section: (order, key, label, tone)."""
+        if audit or item.get("triage_record_key"):
+            return (0, "audit", i18n.tr("自动处理（审计）"), "info")
+        if item.get("handled"):
+            return (5, "handled", i18n.tr("已处理"), "ok")
+        if item.get("severity") == "blocking" or item.get("finding_type") == "source_quality_gate":
+            return (1, "blocking", i18n.tr("交付阻断"), "danger")
+        if item.get("term_card") or item.get("entity_source"):
+            return (2, "terms", i18n.tr("术语"), "info")
+        if str(item.get("kind") or "") in _REVIEW_TASK_KINDS:
+            return (3, "review_task", i18n.tr("待审校"), "warn")
+        return (4, "suggested", i18n.tr("建议"), "muted")
+
+    @classmethod
+    def _row_section(cls, item: dict, audit: bool) -> tuple[str, str, str]:
+        _order, key, label, tone = cls._section_rank_and_meta(item, audit=audit)
+        return key, label, tone
+
+    @classmethod
+    def _sorted(cls, rows: list[dict]) -> list[dict]:
         return sorted(rows, key=lambda item: (
+            cls._section_rank_and_meta(item)[0],
             item.get("priority", 9),
             item.get("segment_index") if isinstance(item.get("segment_index"), int) else 10**9,
             str(item.get("id") or "")))
@@ -856,6 +877,24 @@ class ReviewPanel(QWidget):
 
     def _card_payload(self, item: dict) -> tuple[str, str]:
         title = self._item_title(item)
+        kind = str(item.get("kind") or "")
+        # 单行摘录由委托按实际像素宽度做一次末尾省略，避免中间截断后再省略出现双省略号。
+        source_excerpt = " ".join(str(item.get("source") or "").split())[:140]
+        if kind in _REVIEW_TASK_KINDS:
+            # 重复的「尚未审校 / 需重审」条目：第一行用段号区分，第二行优先呈现原文摘录。
+            where = self._item_where(item)
+            if where and where not in title:
+                title = f"{where} · {title}" if title else where
+            tags = []
+            if source_excerpt:
+                tags.append(source_excerpt)
+            summary = _localized_finding_copy(item, "summary")
+            if summary and summary not in title:
+                tags.append(summary)
+            second = " · ".join(dict.fromkeys(tag for tag in tags if tag))
+            text = f"{title}\n{second}" if second else title
+            return text, f"{title}. {second}".strip()
+
         tags = [self._item_where(item)]
         decision = i18n.tr_dynamic(str(item.get("decision_label") or ""))
         if decision and decision not in title:
@@ -868,6 +907,8 @@ class ReviewPanel(QWidget):
         summary = _localized_finding_copy(item, "summary")
         if summary and summary not in title:
             tags.append(summary)
+        elif source_excerpt and not item.get("term_card") and not item.get("entity_source"):
+            tags.append(source_excerpt)
         if self._triage_on:
             # #289 D12: 重复的数字/单位/标记问题写上出现几次，不再是 N 行孤岛。
             tags.append(self._finding_group_copy(item))

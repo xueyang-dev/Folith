@@ -23,7 +23,7 @@ from . import style as style_module
 from . import theme as theme_module
 from .library_sidebar import NavItem
 from .name_conflict import NameConflictWidget
-from .review_queue_list import QueueList
+from .review_queue_list import QueueList, SECTION_HEADER_ROLE
 from .split_button import mirror_halves
 from .workbench_footer import FooterDock
 from .workbench_toolbar import MirrorMenu, menu_button, text_menu_button
@@ -57,23 +57,82 @@ def action_button(text: str, icon_name: str, kind: str = "secondary", *, action:
 # 左栏
 # ---------------------------------------------------------------------------
 class QueueDelegate(QStyledItemDelegate):
-    """清单里的一行：第一行是问题，第二行是在哪一段。选中的一行抬起来（白底）。"""
+    """清单里的一行：每组首项上方画克制的分组标题，行内第一行是问题/段号，第二行是摘要与位置。"""
 
     HEIGHT = 54
+    HEADER_HEIGHT = 28
+    _TONE_TOKENS = {
+        "danger": "danger",
+        "warn": "warning",
+        "info": "accent",
+        "ok": "success",
+        "muted": "text-muted",
+    }
 
-    def sizeHint(self, _option, _index) -> QSize:  # noqa: N802 - Qt naming
-        return QSize(0, self.HEIGHT)
+    def sizeHint(self, _option, index) -> QSize:  # noqa: N802 - Qt naming
+        header = index.data(SECTION_HEADER_ROLE)
+        return QSize(0, self.HEIGHT + (self.HEADER_HEIGHT if header else 0))
 
     def paint(self, painter: QPainter, option, index) -> None:
         tokens = theme_module.tokens(style_module.current_theme())
         colour = lambda name: theme_module.qcolor(tokens[name])  # noqa: E731
+        rtl = option.direction == Qt.LayoutDirection.RightToLeft
+        side = Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft
+        end_side = Qt.AlignmentFlag.AlignLeft if rtl else Qt.AlignmentFlag.AlignRight
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        header = index.data(SECTION_HEADER_ROLE)
+        item_rect = QRect(option.rect)
+        if header:
+            label, count, tone = header
+            head_rect = QRect(item_rect.left(), item_rect.top(), item_rect.width(), self.HEADER_HEIGHT)
+            item_rect.setTop(item_rect.top() + self.HEADER_HEIGHT)
+            if index.row() > 0:
+                painter.fillRect(head_rect.left() + _INSET, head_rect.top() + 3,
+                                 max(0, head_rect.width() - 2 * _INSET), 1,
+                                 colour("border-hairline"))
+            dot_size = 6
+            dot_y = head_rect.top() + (self.HEADER_HEIGHT - dot_size) // 2 + (3 if index.row() > 0 else 1)
+            dot_x = (head_rect.right() - _INSET - dot_size) if rtl else (head_rect.left() + _INSET)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(colour(self._TONE_TOKENS.get(tone, "text-muted")))
+            painter.drawEllipse(QRectF(dot_x, dot_y, dot_size, dot_size))
+
+            head_font = QFont(option.font)
+            head_font.setPixelSize(theme_module.FONT_SIZES["caption"])
+            head_font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(head_font)
+            head_fm = QFontMetrics(head_font)
+            count_text = str(count)
+            count_w = head_fm.horizontalAdvance(count_text) + 4
+            text_y = head_rect.top() + (self.HEADER_HEIGHT - head_fm.height()) // 2 + (3 if index.row() > 0 else 1)
+            gap = theme_module.SPACE["xs"] + 2
+            label_left = (head_rect.left() + _INSET + count_w + gap) if rtl else (head_rect.left() + _INSET + dot_size + gap)
+            label_right = (head_rect.right() - _INSET - dot_size - gap) if rtl else (head_rect.right() - _INSET - count_w - gap)
+            label_w = max(0, label_right - label_left)
+            painter.setPen(colour("library-ink-2"))
+            painter.drawText(
+                QRect(label_left, text_y, label_w, head_fm.height()),
+                int(side | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter
+                    | Qt.TextFlag.TextSingleLine),
+                head_fm.elidedText(str(label), Qt.TextElideMode.ElideRight, label_w),
+            )
+            count_x = (head_rect.left() + _INSET) if rtl else (head_rect.right() - _INSET - count_w)
+            painter.setPen(colour("library-ink-3"))
+            painter.drawText(
+                QRect(count_x, text_y, count_w, head_fm.height()),
+                int(end_side | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter
+                    | Qt.TextFlag.TextSingleLine),
+                count_text,
+            )
+
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         focused = (selected and option.widget is not None and option.widget.hasFocus()
                    and getattr(option.widget, "keyboard", True))
-        box = QRectF(option.rect).adjusted(.5, .5, -.5, -.5)
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        box = QRectF(item_rect).adjusted(.5, .5, -.5, -.5)
         if selected or hovered:
             edge = "accent" if focused else "border-strong" if selected else ""
             painter.setPen(QPen(colour(edge), 1) if edge else Qt.PenStyle.NoPen)
@@ -83,7 +142,7 @@ class QueueDelegate(QStyledItemDelegate):
         lines = [(title, "body", QFont.Weight.Medium, "library-ink")]
         if second:
             lines.append((second, "label", QFont.Weight.Normal, "library-ink-2"))
-        room = option.rect.adjusted(_INSET, 0, -_INSET, 0)
+        room = item_rect.adjusted(_INSET, 0, -_INSET, 0)
         fonts = []
         for text, size, weight, token in lines:
             font = QFont(option.font)
@@ -93,8 +152,6 @@ class QueueDelegate(QStyledItemDelegate):
         gap = theme_module.SPACE["xxs"]
         height = sum(metrics.height() for _t, _f, metrics, _c in fonts) + gap * (len(fonts) - 1)
         top = room.top() + (room.height() - height) // 2
-        side = (Qt.AlignmentFlag.AlignRight if option.direction == Qt.LayoutDirection.RightToLeft
-                else Qt.AlignmentFlag.AlignLeft)
         for text, font, metrics, token in fonts:
             painter.setFont(font)
             painter.setPen(colour(token))
@@ -205,7 +262,7 @@ def _sidebar(panel) -> QFrame:
     heading.addWidget(panel.risk_filter.button)
     column.addSpacing(theme_module.SPACE["xs"])
 
-    panel.list = QueueList(panel._row_payload)
+    panel.list = QueueList(panel._row_payload, section_of=panel._row_section)
     panel.list.setObjectName("reviewQueue")
     panel.list.setItemDelegate(QueueDelegate(panel.list))
     panel.list.setAccessibleName(i18n.tr('审校队列'))

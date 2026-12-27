@@ -245,3 +245,64 @@ def test_the_focus_ring_appears_only_for_the_keyboard(panel, app):
     queue.clearFocus()
     queue.setFocus(Qt.FocusReason.TabFocusReason)
     assert ringed()
+
+
+def test_same_segment_blocker_and_pending_review_group_and_differentiate(app):
+    """UI-06: 同段阻断与待审按问题类型分组，重复待审项用段号和原文摘录区分，导航计数一致。"""
+    code = i18n.language()
+    i18n.set_language("zh-CN")
+    panel = review_panel.ReviewPanel()
+    try:
+        items = [
+            {
+                "id": "finding:block5", "kind": "finding", "finding_id": "b5",
+                "list_group": "must", "filter_group": "pending", "priority": 2,
+                "segment_index": 4, "segment_number": 5, "decidable": True,
+                "severity": "blocking", "severity_label": "必须处理",
+                "summary": "脚注编号不匹配", "source": "Numbered footnotes must match anchors.",
+            },
+            {
+                "id": "missing:segment:0", "kind": "missing", "finding_id": "",
+                "list_group": "must", "filter_group": "pending", "priority": 3,
+                "segment_index": 0, "segment_number": 1, "decidable": False,
+                "identity_detail": "尚未审校", "summary": "当前译文尚未完成独立审校",
+                "source": "First paragraph about archival craft.",
+            },
+            {
+                "id": "missing:segment:4", "kind": "missing", "finding_id": "",
+                "list_group": "must", "filter_group": "pending", "priority": 3,
+                "segment_index": 4, "segment_number": 5, "decidable": False,
+                "identity_detail": "尚未审校", "summary": "当前译文尚未完成独立审校",
+                "source": "Numbered footnotes must match anchors.",
+            },
+        ]
+        panel.apply(_view(items))
+        app.processEvents()
+        assert panel.list.count() == 3
+        sections = panel.list.model().sections()
+        assert [(row, label, count) for row, label, count, _tone in sections] == [
+            (0, "交付阻断", 1),
+            (1, "待审校", 2),
+        ]
+        # 同段的阻断与待审分别独立可选；两条待审项用段号与原文区分。
+        row1 = panel.list.item(1).text()
+        row2 = panel.list.item(2).text()
+        assert row1.startswith("第 1 段 · 尚未审校\n")
+        assert "First paragraph about archival craft." in row1
+        assert row2.startswith("第 5 段 · 尚未审校\n")
+        assert "Numbered footnotes must match anchors." in row2
+        assert row1 != row2
+        # 导航和位置计数与总条目数严格一致。
+        assert panel.selected_item()["id"] == "finding:block5"
+        assert panel.action_bar.position.text() == "第 1 项，共 3 项"
+        panel._step(1)
+        assert panel.selected_item()["id"] == "missing:segment:0"
+        assert panel.action_bar.position.text() == "第 2 项，共 3 项"
+        panel._step(1)
+        assert panel.selected_item()["id"] == "missing:segment:4"
+        assert panel.action_bar.position.text() == "第 3 项，共 3 项"
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+        i18n.set_language(code)
