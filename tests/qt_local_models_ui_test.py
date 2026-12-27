@@ -159,7 +159,7 @@ def test_background_detection_role_menus_and_offline_doc_link(
         assert lib.role_models["translation"] == "qwen3:8b"
         assert lib.role_models["reviewer"] == "mystery-model:latest"
         assert lib.role_models["auxiliary"] == "qwen3:8b"
-        assert "本地 · 0 费用" in panel.feedback_label.text()
+        assert "（本地）" in panel.feedback_label.text()
         assert any(label.text() == "翻译 · 辅助" for label in panel.findChildren(QLabel))
 
         # Reloaded EngineConfig preserves all three roles and needs no API key.
@@ -171,18 +171,19 @@ def test_background_detection_role_menus_and_offline_doc_link(
         dlg.close()
 
 
-def test_setup_panel_displays_local_zero_cost_when_local_model_active(app, isolated_env):
+def test_setup_panel_labels_only_translation_as_local(app, isolated_env):
     panel = TaskSetupPanel()
     panel.set_choices(adapter.setup_choices())
     try:
         panel._size_job = "job-local"
         panel._source_size_ready("job-local", {"segments": 24, "chars": 4800, "approximate": False})
-        assert "本地（0 费用）" not in panel.mode_summary.text()
+        assert "翻译使用本地连接" not in panel.mode_summary.text()
 
         panel.set_local_cost(True)
-        assert "本地（0 费用）" in panel.mode_summary.text()
+        assert "翻译使用本地连接" in panel.mode_summary.text()
         standard_estimate = panel.mode_selector.button("标准").estimate()
-        assert "本地（0 费用）" in standard_estimate
+        assert "翻译使用本地连接" in standard_estimate
+        assert "0 费用" not in standard_estimate + panel.mode_summary.text()
     finally:
         panel.close()
 

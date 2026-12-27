@@ -739,6 +739,7 @@ class EngineDialog(QDialog):
 
     def _sync_usage_cap_example(self) -> None:
         mode = str(self.usage_cap_mode.value() or "off")
+        self.usage_cap_hint.setVisible(mode != "off")
         if mode not in ("1.5", "2"):
             self.usage_cap_example.setVisible(False)
             return

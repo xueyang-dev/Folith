@@ -164,3 +164,16 @@ def test_usage_segments_keep_small_categories_and_mirror_tooltips(app):
     bar.set_usage({})
     assert not list(bar._segments())
     bar.close()
+
+
+def test_storage_legend_exposes_small_shares_and_resets(app):
+    page = settings_pages.StoragePage(None)
+    page.apply(dict(jobs=99999, logs=1, total=100000))
+    logs = page.usage_chips["logs"]
+    assert logs.toolTip() == logs.accessibleName()
+    assert "1 B" in logs.toolTip() and "<0.1%" in logs.toolTip()
+    page.apply(dict(jobs=75, logs=25, total=100))
+    assert "25.0%" in logs.toolTip()
+    page.apply({})
+    assert "%" not in logs.toolTip()
+    page.close()

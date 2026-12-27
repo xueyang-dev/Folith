@@ -3609,7 +3609,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         local_review = local_models.config_uses_local_model(self.config, "reviewer")
         estimate = adapter.review_cost_estimate(state, indexes, is_local=local_review)
         prompt = (
-            i18n.tr('将把全部 {v0} 段（原文与译文）发送给本机审校模型（本地 · 0 费用），预计处理约 {v1} 个 token。\n\n确定继续吗？',
+            i18n.tr('将把全部 {v0} 段（原文与译文）发送给本机审校模型，预计处理约 {v1} 个 token。\n\n确定继续吗？',
                     v0=estimate["segments"], v1=f"{estimate['tokens']:,}")
             if local_review else
             i18n.tr('将把全部 {v0} 段（原文与译文）发送给审校模型，预计至少消耗约 {v1} 个 token。'

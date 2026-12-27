@@ -670,7 +670,7 @@ class ConnectionLibrary(QWidget):
             self.refresh()
             role_label = dict(self.ROLES).get(role, role)
             self.local_models_panel.show_feedback(
-                i18n.tr('已将 {v0} 设为{v1}连接（本地 · 0 费用）',
+                i18n.tr('已将 {v0} 设为{v1}连接（本地）',
                         v0=model_id, v1=i18n.tr(role_label)),
                 "done",
             )
@@ -740,7 +740,7 @@ class ConnectionLibrary(QWidget):
             head.addWidget(style.Chip(i18n.tr('自定义'), "muted"), 0,
                            Qt.AlignmentFlag.AlignVCenter)
         elif local:
-            head.addWidget(style.Chip(i18n.tr('本地 · 0 费用'), "muted"), 0,
+            head.addWidget(style.Chip(i18n.tr('本地'), "muted"), 0,
                            Qt.AlignmentFlag.AlignVCenter)
         head.addStretch(1)
         models = list(dict.fromkeys([p["model"], *p.get("models", [])]))

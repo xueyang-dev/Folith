@@ -135,26 +135,23 @@ class _ProjectChoice(QWidget):
         self._toggled(self.project_id, bool(checked))
 
 
-class _AccessCard(style_module.Surface):
+class _AccessSection(QWidget):
     """One independent integration, with its controls beside the heading."""
 
     def __init__(self, icon: str, name: str, protocol: str, description: str):
-        super().__init__(elevation="flat")
+        super().__init__()
         space = theme_module.SPACE
         self.body = QVBoxLayout(self)
-        pad = space["lg"]
-        self.body.setContentsMargins(pad, pad, pad, pad)
+        self.body.setContentsMargins(0, 0, 0, 0)
         self.body.setSpacing(space["md"])
         self.heading = QHBoxLayout()
         self.body.addLayout(self.heading)
         self.heading.setSpacing(space["sm"])
         self.heading.addWidget(components.IconBadge(icon, size=34, icon_size=20))
-        title = components.RowLabel(name)
+        title = components.RowLabel(f"{name} ({protocol})")
         title.setWordWrap(True)
         style_module.set_text_role(title, "card-title")
-        self.heading.addWidget(title)
-        self.heading.addWidget(style_module.Chip(protocol), 0, Qt.AlignmentFlag.AlignVCenter)
-        self.heading.addStretch(1)
+        self.heading.addWidget(title, 1)
         summary = components.RowLabel(description)
         summary.setObjectName("rowValue")
         summary.setWordWrap(True)
@@ -228,9 +225,9 @@ class AgentAccessPage(QWidget):
 
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(theme_module.SPACE["lg"])
+        column.setSpacing(theme_module.SPACE["xl"])
 
-        cli = _AccessCard("terminal", i18n.tr('终端命令'), "CLI",
+        cli = _AccessSection("terminal", i18n.tr('终端命令'), "CLI",
                           i18n.tr('在终端或脚本中用 folith 批量翻译，无需开启 AI Agent 访问。'))
         column.addWidget(cli)
         self.command_example = _CommandExample()
@@ -248,7 +245,7 @@ class AgentAccessPage(QWidget):
         self.privacy_banner.setVisible(False)
         column.addWidget(self.privacy_banner)
 
-        self.master_group = _AccessCard(
+        self.master_group = _AccessSection(
             "network", i18n.tr('AI Agent 访问'), "MCP",
             i18n.tr('允许 Claude Desktop、Cursor 等客户端读取你勾选的项目。'))
         column.addWidget(self.master_group)

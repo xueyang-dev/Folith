@@ -1766,7 +1766,7 @@ class TaskSetupPanel(QWidget):
                                     v2=_duration(estimate["minutes"]))
             line = "" if mode else estimate_text
             if self._local_cost and not mode:
-                line += " · " + i18n.tr('本地（0 费用）')
+                line += " · " + i18n.tr('翻译使用本地连接')
             if base.get("input_tokens") and any(
                     self._strategy_value(key) != value for key, value in standard.items()
                     if key in _MANAGED_STRATEGY_KEYS):
@@ -1775,7 +1775,7 @@ class TaskSetupPanel(QWidget):
                     line += (i18n.tr('（约为「标准」的 {v0} 倍）', v0=ratio) if line
                              else i18n.tr('约为「标准」的 {v0} 倍', v0=ratio))
             if self._local_cost and mode:
-                local_note = i18n.tr('本地（0 费用）')
+                local_note = i18n.tr('翻译使用本地连接')
                 line = f"{local_note} · {line}" if line else local_note
             if line:
                 text += "\n" + line
@@ -1820,7 +1820,7 @@ class TaskSetupPanel(QWidget):
             on_error=lambda *_args: None)
 
     def set_local_cost(self, is_local: bool) -> None:
-        """当前翻译连接是否为本机模型：为真时预估标注「本地（0 费用）」。"""
+        """只描述翻译连接。审校和辅助用途可能另用付费服务。"""
         flag = bool(is_local)
         if flag == self._local_cost:
             return
@@ -1831,7 +1831,7 @@ class TaskSetupPanel(QWidget):
         self._sync_mode_summary()
 
     def _apply_mode_estimates(self) -> None:
-        local_suffix = (" · " + i18n.tr('本地（0 费用）')) if self._local_cost else ""
+        local_suffix = (" · " + i18n.tr('翻译使用本地连接')) if self._local_cost else ""
         self.mode_selector.set_estimates({
             key: (i18n.tr('{v0} token', v0=_compact_count(value["input_tokens"])) + local_suffix,
                   _duration(value["minutes"]),

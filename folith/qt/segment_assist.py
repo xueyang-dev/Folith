@@ -460,6 +460,7 @@ class TermChip(QFrame):
 class TermList(QWidget):
     """本段命中的术语（见 :class:`TermChip`）。"""
 
+    matchesChanged = Signal()
     insertRequested = Signal(str)
     hovered = Signal(object)        # 术语 dict 或 None
     activated = Signal(object)      # 术语 dict：全文定位
@@ -488,6 +489,7 @@ class TermList(QWidget):
         self._key = key
         self.terms = terms
         self._empty.setVisible(not terms)
+        self.matchesChanged.emit()
         for position, term in enumerate(terms):
             count = counts.get(str(term.get("source") or ""))
             if position == len(self._slots):
@@ -833,6 +835,7 @@ class TMCandidateBox(QWidget):
     在分组标题的末端（``label`` 与 ``adopt_button`` 由右侧栏摆放），其余各条自带一个。
     """
 
+    matchesChanged = Signal()
     insertRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -871,9 +874,9 @@ class TMCandidateBox(QWidget):
         """Replace the cards; identical content is not rebuilt (no flicker)."""
         items = list(items or [])
         key = self._card_key(items, truncated)
-        if not error and key == self._key:
+        if key == self._key and not error:
             return
-        self._key = key
+        self._key = None if error else key
         _clear(self._cards_layout)
         self._matches = []
         self._items = items
@@ -881,6 +884,7 @@ class TMCandidateBox(QWidget):
         self.empty_label.setVisible(not error and not items)
         self.truncated_label.setVisible(not error and bool(truncated))
         self.adopt_button.setVisible(not error and bool(items))
+        self.matchesChanged.emit()
         if error or not items:
             return
         for position, candidate in enumerate(items):
@@ -963,6 +967,7 @@ class TMCandidateBox(QWidget):
         self.empty_label.setVisible(True)
         self.error_label.setVisible(False)
         self.truncated_label.setVisible(False)
+        self.matchesChanged.emit()
 
 
 class NoteBox(QWidget):

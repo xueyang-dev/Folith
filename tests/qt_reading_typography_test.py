@@ -201,3 +201,16 @@ def test_wrapped_height_grows_without_cjk_glyphs():
     long = segment_editor._wrapped_height(text, _NoGlyphMetrics(), 600, 14)
     assert long > short, (short, long)
     assert long >= 2 * 20, long
+
+
+def test_reading_page_only_warns_when_the_saved_font_is_missing(app):
+    from folith.qt.settings_pages import ReadingPage
+
+    page = ReadingPage()
+    page.set_family("")
+    assert page.note.isHidden()
+    page.set_family("Unavailable-Folith-Test-Font")
+    assert not page.note.isHidden()
+    page.set_family("")
+    assert page.note.isHidden()
+    page.close()

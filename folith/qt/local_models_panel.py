@@ -423,7 +423,7 @@ class LocalModelsPanel(QWidget):
                 assigned.append(i18n.tr(label))
                 action.setIcon(icons.icon("check", 14, "accent"))
             action.setToolTip(
-                i18n.tr('无需密钥，将 {v0} 设为{v1}连接（本地 · 0 费用）',
+                i18n.tr('无需密钥，将 {v0} 设为{v1}连接（本地）',
                         v0=model.id, v1=i18n.tr(label)))
             action.triggered.connect(
                 lambda _checked=False, s=service, mid=model.id, r=role:
@@ -446,8 +446,7 @@ class LocalModelsPanel(QWidget):
                 persistent.hide()
                 persistent.setParent(self)
         self.group.clear()
-        self.group.add_header(i18n.tr('本地模型'), style.Chip(i18n.tr('本地 · 0 费用'), "muted"),
-                              self.port_toggle, self.refresh_button)
+        self.group.add_header(i18n.tr('本地模型'), self.port_toggle, self.refresh_button)
         self.group.add_row(self.ports)
         self.group.add_row(self._build_privacy_hint(), line=False)
         self.refresh_button.show()

@@ -120,11 +120,18 @@ class StorageBar(QWidget):
             start += width + gap
             used += size
 
+    @staticmethod
+    def summary(label, size, total):
+        text = f"{i18n.tr(label)} · {support.human_size(size)}"
+        if not total:
+            return text
+        share = "<0.1%" if 0 < size / total < 0.001 else f"{size / total:.1%}"
+        return f"{text} · {share}"
+
     def mouseMoveEvent(self, event):  # noqa: N802
         for rect, _, label, size, total in self._segments():
             if rect.left() <= event.position().x() < rect.right():
-                share = "<0.1%" if size / total < 0.001 else f"{size / total:.1%}"
-                self.setToolTip(f"{i18n.tr(label)} · {support.human_size(size)} · {share}")
+                self.setToolTip(self.summary(label, size, total))
                 return
         self.setToolTip("")
 
@@ -180,6 +187,7 @@ class StoragePage(QWidget):
         legend = FlowRow(spacing=8, fill=False)
         usage_body.addLayout(legend)
         self.usage_values = {"total": total}
+        self.usage_chips = {}
         for key, label, color in self.usage_bar.categories:
             chip = QFrame()
             chip.setObjectName("storageChip")
@@ -197,6 +205,7 @@ class StoragePage(QWidget):
             value = QLabel(i18n.tr("计算中…"))
             value.setObjectName("rowHint")
             row.addWidget(value)
+            self.usage_chips[key] = chip
             chip.setToolTip(i18n.tr(label))
             self.usage_values[key] = value
         self.clear_button = QPushButton(i18n.tr('清理缓存…'))
@@ -307,6 +316,12 @@ class StoragePage(QWidget):
         from .storage_location import saved_data_dir
 
         self.usage_bar.set_usage(self._view)
+        total = sum(size for size, _ in self.usage_bar.sizes)
+        for key, name, _ in self.usage_bar.categories:
+            chip = self.usage_chips[key]
+            summary = self.usage_bar.summary(name, self._view.get(key, 0), total)
+            chip.setToolTip(summary)
+            chip.setAccessibleName(summary)
         for key, label in self.usage_values.items():
             value = support.human_size(self._view.get(key, 0))
             if key == "jobs":
@@ -1219,23 +1234,18 @@ class ReadingPage(QWidget):
         self.font_box.setCurrentIndex(index if index >= 0 else 0)
         self.font_box.setAccessibleName(i18n.tr('阅读字体'))
         self.font_box.currentIndexChanged.connect(self._font_changed)
-        # 行距规则与代价写在页面上，不藏在 tooltip 里：这是用户唯一能看到的
-        # "为什么阅读区和以前排得不一样"的说明。
         fonts = components.FormGroup()
-        self.explanation = fonts.add_row(components.FormRow(
-            i18n.tr('阅读字体'), self.font_box, hint=i18n.tr(
-                '长文按拉丁 1.5、中文 1.7 的行距排版；同样的窗口一屏会少看到几段，'
-                '长时间审校更省力。'))).hint_label
+        fonts.add_row(components.FormRow(i18n.tr('阅读字体'), self.font_box))
         layout.addWidget(fonts)
 
         card, body = _panel(i18n.tr('预览'))
         self.preview = ReadingPreview()
-        self.preview.set_family(self.current_family)
         body.addWidget(self.preview)
         self.note = QLabel(i18n.tr('没安装的字体会自动回退到界面字体与中文字体。'))
         self.note.setObjectName("rowHint")
         self.note.setWordWrap(True)
         body.addWidget(self.note)
+        self._sync_preview()
         layout.addWidget(card)
         layout.addStretch(1)
 
@@ -1247,7 +1257,13 @@ class ReadingPage(QWidget):
             self.font_box.blockSignals(True)
             self.font_box.setCurrentIndex(index)
             self.font_box.blockSignals(False)
+        self._sync_preview()
+
+    def _sync_preview(self) -> None:
+        from PySide6.QtGui import QFontDatabase
+
         self.preview.set_family(self.current_family)
+        self.note.setVisible(bool(self.current_family) and self.current_family not in QFontDatabase.families())
 
     def _font_changed(self, _index: int) -> None:
         from PySide6.QtWidgets import QApplication
@@ -1255,5 +1271,5 @@ class ReadingPage(QWidget):
         family = str(self.font_box.currentData() or "")
         self.current_family = style_module.apply_reading_font(
             QApplication.instance(), family)
-        self.preview.set_family(self.current_family)
+        self._sync_preview()
         self.changed.emit()
