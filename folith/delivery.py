@@ -1225,12 +1225,27 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
     source = request["source"]
     preserve_lines = bool(request.get("preserve_lines"))
     source_links = request.get("source_links") or None
-    target = core.translate_batch(
-        [source], request["context_prev"], request["context_next"], glossary_text,
+    from . import epub_emphasis_keep as _emp_keep
+    prompt_source, expected_markers, whole_tags = _emp_keep.prepare_retranslation_source(
+        state, int(request.get("segment_index") or 0), source)
+    call_packet = (
+        {**context_packet, "current_batch": [prompt_source]}
+        if isinstance(context_packet, dict) and prompt_source != source
+        else context_packet
+    )
+    raw_target = core.translate_batch(
+        [prompt_source], request["context_prev"], request["context_next"], glossary_text,
         style_rules, target_lang, provider, api_key, model,
-        context_packet=context_packet, **capped)[0]
+        context_packet=call_packet, **capped)[0]
+    cleaned_raw = core.clean_xml_chars(raw_target)
+    plain_target, cand_spans, cand_whole, cand_fallback = _emp_keep.extract_retranslation_emphasis(
+        cleaned_raw, expected_markers, whole_tags, source=source)
     target = _segmentation.target_line_text(
-        source, core.clean_xml_chars(target), preserve_lines=preserve_lines)
+        source, plain_target, preserve_lines=preserve_lines)
+    if cand_spans and target != plain_target:
+        cand_spans, dropped = _emp_keep.reproject_target_spans(plain_target, target, cand_spans)
+        if not cand_spans and dropped:
+            cand_fallback = {"reason": "edited_after_translation", "dropped_count": dropped}
     def _candidate_findings(candidate: str) -> List[Dict[str, Any]]:
         found = core.check_translation_batch(
             [source], [candidate], glossary, target_lang,
@@ -1252,13 +1267,18 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                                      api_key, model, **capped)
         if repaired and repaired[0].strip() \
                 and not core.is_incomplete_translation(source, repaired[0]):
+            repaired_clean = _emp_keep._clean_leaked_markers(core.clean_xml_chars(repaired[0]), source)
             candidate = _segmentation.target_line_text(
-                source, core.clean_xml_chars(repaired[0]),
+                source, repaired_clean,
                 preserve_lines=preserve_lines)
             if core._repair.adoptable_repaired(source, target, candidate, target_lang, core.is_incomplete_translation, glossary):
+                if cand_spans:
+                    cand_spans, dropped = _emp_keep.reproject_target_spans(target, candidate, cand_spans)
+                    if not cand_spans and dropped:
+                        cand_fallback = {"reason": "edited_after_translation", "dropped_count": dropped}
                 target = candidate
     remaining = _candidate_findings(target)
-    return {
+    payload: Dict[str, Any] = {
         "candidate_target": target,
         "checks": {
             "blocking": sum(1 for item in remaining
@@ -1269,6 +1289,13 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                                  if item.get("severity") == "informational"),
         },
     }
+    if cand_spans:
+        payload["inline_styles"] = cand_spans
+    if cand_whole:
+        payload["whole_paragraph_styles"] = cand_whole
+    if cand_fallback and not cand_spans:
+        payload["inline_styles_fallback"] = cand_fallback
+    return payload
 
 
 def retranslate_segments(
@@ -1355,7 +1382,7 @@ def retranslate_segments(
                     state=state, call_llm_fn=capped_call)
                 if not str(result["candidate_target"] or "").strip():
                     raise ValueError("模型没有返回译文")
-                drafts.append({
+                draft_entry: Dict[str, Any] = {
                     **request,
                     "candidate_target": result["candidate_target"],
                     "checks": result["checks"],
@@ -1365,7 +1392,11 @@ def retranslate_segments(
                     "model": model,
                     "usage": {"unknown": True},
                     "finding_ids": list(finding_ids or []),
-                })
+                }
+                for style_key in ("inline_styles", "whole_paragraph_styles", "inline_styles_fallback"):
+                    if style_key in result:
+                        draft_entry[style_key] = result[style_key]
+                drafts.append(draft_entry)
                 if on_caption:
                     on_caption(
                         f"段 {index + 1} 已生成候选（{len(request['source'])} -> "

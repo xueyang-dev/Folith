@@ -11073,7 +11073,7 @@ def save_translation_edit(job_id, index, target, actor="user", *,
     returns).  Any mismatch/deleted task falls back to the authoritative load;
     a deleted task can never be recreated from a stale hint.
     """
-    from folith import delivery as _delivery
+    from folith import epub_emphasis_keep as _emp_keep
 
     state = None
     if isinstance(state_hint, dict) and state_signature:
@@ -11116,7 +11116,7 @@ def save_translation_edit(job_id, index, target, actor="user", *,
             "human_accepted": pair.get("human_accepted"),
             "accepted_by_human": pair.get("accepted_by_human"),
         }
-    pair["target"] = new_target
+    _emp_keep.apply_manual_target_edit(pair, new_target)
     from folith.source_update.retranslation import mark_segment_resolved
     mark_segment_resolved(state, pair)
     pair["human_edited"] = True

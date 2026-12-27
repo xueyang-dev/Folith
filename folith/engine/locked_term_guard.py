@@ -167,7 +167,8 @@ def apply_reviewer_target(pair: Dict[str, Any], target: str) -> None:
     """
     if not isinstance(pair, dict):
         return
-    pair["target"] = str(target)
+    from folith import epub_emphasis_keep as _emp_keep
+    _emp_keep.apply_target_update_preserving_emphasis(pair, str(target))
     if pair.get("from_tm"):
         pair["from_tm"] = False
         pair["target_provenance"] = "reviewed"

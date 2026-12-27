@@ -174,6 +174,9 @@ def _stage_drafts_in_state(
             truth_version=draft.get("truth_version", truth_version),
             checks=draft.get("checks"),
         )
+        for style_key in ("inline_styles", "whole_paragraph_styles", "inline_styles_fallback"):
+            if style_key in draft:
+                record[style_key] = draft[style_key]
         conflict = _cand.baseline_conflict(record, pair)
         if conflict is not None:
             # A late result never becomes the working text: it stays visible as
@@ -585,7 +588,8 @@ def apply_candidate_in_state(
     pair.setdefault("_translation_edit_restore", {
         key: pair.get(key)
         for key in ("target", "reviewed", "review_status", "target_provenance", "from_tm")})
-    pair["target"] = candidate_target
+    from folith import epub_emphasis_keep as _emp_keep
+    _emp_keep.apply_candidate_emphasis(pair, candidate_target, record)
     from folith.source_update.retranslation import mark_segment_resolved
     mark_segment_resolved(state, pair)
     # Provenance says what this text is: model output a human chose.  Calling it

@@ -185,9 +185,10 @@ def run_deterministic_repair(
                 "blind_trace": blind_trace,
             })
             promoted = _repair.promoted_targets(overlay)
+            from . import epub_emphasis_keep as _emp_keep
             for j, pair in enumerate(batch_pairs):
                 if not pair["from_tm"]:
-                    pair["target"] = promoted[j]
+                    _emp_keep.apply_target_update_preserving_emphasis(pair, promoted[j])
                     _line_break.mark_if_mismatch(
                         pair, batch_sources[j], pair["target"])
         batch_targets = [p["target"] for p in batch_pairs]
