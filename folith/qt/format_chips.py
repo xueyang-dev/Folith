@@ -73,14 +73,14 @@ class FormatChip(style_module.CheckBox):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(theme_module.qcolor(tokens[fill]))
             painter.drawRoundedRect(rect, radius, radius)
-        else:       # 选不了的：没有底，只剩一圈淡边（和停用的按钮同一条规则）
-            painter.setPen(QPen(theme_module.qcolor(tokens["border-subtle"]), 1))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(.5, .5, -.5, -.5), radius, radius)
-        if self.isChecked() and (self.underMouse() or self.isDown()):
-            edge = theme_module.qcolor(tokens[ink])
-            edge.setAlphaF(.55 if self.isDown() else .3)
-            painter.setPen(QPen(edge, 1))
+            if self.isChecked():
+                edge = theme_module.qcolor(tokens[ink])
+                edge.setAlphaF(.55 if self.isDown() else (.38 if self.underMouse() else .24))
+                painter.setPen(QPen(edge, 1))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(rect.adjusted(.5, .5, -.5, -.5), radius, radius)
+        else:       # 选不了的：虚线轮廓 + 禁用横杠，不靠颜色就能与未选区分
+            painter.setPen(QPen(theme_module.qcolor(tokens["border-subtle"]), 1, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(rect.adjusted(.5, .5, -.5, -.5), radius, radius)
 
@@ -88,7 +88,10 @@ class FormatChip(style_module.CheckBox):
         left = self.width() - self.PAD - self.MARK if rtl else self.PAD
         middle = self.height() / 2
         colour = theme_module.qcolor(tokens[mark])
-        if self.isChecked():
+        if not self.isEnabled():
+            painter.setPen(QPen(colour, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(QPointF(left + 1.5, middle), QPointF(left + self.MARK - 1.5, middle))
+        elif self.isChecked():
             pen = QPen(colour, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                        Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)

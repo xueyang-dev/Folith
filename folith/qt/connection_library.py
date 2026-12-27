@@ -346,6 +346,7 @@ class ConnectionLibrary(QWidget):
         body.addWidget(dialog.test_label)
 
         footer = QHBoxLayout()
+        footer.setSpacing(theme_module.SPACE["sm"])
         shell.addLayout(footer)
         footer.addStretch(1)
         cancel = QPushButton(i18n.tr('取消'))
@@ -353,6 +354,7 @@ class ConnectionLibrary(QWidget):
         cancel.clicked.connect(self.close_editor)
         self.cancel_button = cancel
         self.force_save_button = QPushButton(i18n.tr('仍然保存'))
+        style.set_button(self.force_save_button, "secondary", large=True)
         self.force_save_button.setVisible(False)
         self.force_save_button.clicked.connect(lambda: self.save() and self.close_editor())
         self.save_button = QPushButton(i18n.tr('测试并添加'))

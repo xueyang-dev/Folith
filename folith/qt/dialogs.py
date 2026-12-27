@@ -410,9 +410,10 @@ class EngineDialog(QDialog):
         row.setSpacing(theme_module.SPACE["sm"])
         # 页面底部只有一个动作：用途改了以后「测试并保存」（阶段 1 画布）。
         apply_button = QPushButton(i18n.tr('测试并保存') if page == "models" else i18n.tr('保存'))
-        style_module.mark_primary(apply_button)
+        style_module.set_button(apply_button, "primary", large=True)
         apply_button.clicked.connect(self.apply_connection)
         force = QPushButton(i18n.tr('仍然应用'))
+        style_module.set_button(force, "secondary", large=True)
         force.setToolTip(i18n.tr('不等测试通过就保存这份连接（未配置好之前无法启动翻译）。'))
         force.setVisible(False)
         force.clicked.connect(lambda: self._commit_connection(self._collect(), tested=False))

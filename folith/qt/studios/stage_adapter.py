@@ -24,6 +24,7 @@ from .projection import (
 from .scene import SeatState
 
 _ACTIVE_RUNTIME_STATUSES = ("running", "waiting_external", "starting")
+_PAUSED_RUNTIME_STATUSES = ("paused", "interrupted", "cancelled", "stalled", "pausing", "cancelling")
 _EXTERNAL_PATH_RE = re.compile(r"(?:<external>[\\/]|~[\\/])[^\s\"'<>]+")
 
 
@@ -372,6 +373,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
     trans_conn, review_conn = _role_connections(bench)
     role = _working_role(bench, snapshot)
     running = (snapshot.status or "") in _ACTIVE_RUNTIME_STATUSES
+    paused = (snapshot.status or "") in _PAUSED_RUNTIME_STATUSES
 
     terms_view = {} if loading else (bench.terms_panel._view or {})
     term_rows = None if loading else terms_view.get("rows")
@@ -544,7 +546,15 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         event_active = bool(event is not None and event.status == "running")
         failed = _needs_chief(snap_seat)
         latest = None
-        book_progress = i18n.tr("{v0}/{v1} 段", v0=translated_rows, v1=total_rows)
+        start = (snap_seat.segment_range[0] + 1) if snap_seat and snap_seat.segment_range else None
+        end = (snap_seat.segment_range[1] + 1) if snap_seat and snap_seat.segment_range else None
+        seg_detail = (i18n.tr("负责第 {a}–{b} 段", a=start, b=end)
+                      if start is not None and end is not None else "")
+        chapter_range = str(getattr(snap_seat, "chapter_range", "") or "") if snap_seat else ""
+        chapter_bit = f" · {chapter_range}" if chapter_range else ""
+        # 全局进度集中在顶部概览条；译员工位详情只呈现本席位的模型、当前批次、负责段落和状态。
+        source_heading = i18n.tr("当前批次")
+        target_heading = i18n.tr("工位说明")
         if loading:
             active = False
             failed = False
@@ -558,58 +568,65 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             active = False
             hint_text = _hint_value(snap_seat, i18n.tr("失败"))
             progress_text = hint_text
-            scope = i18n.tr("翻译工区 · 并发配置 {n} 路", n=capacity)
+            scope = " · ".join(filter(None, (
+                i18n.tr("批次 {b}", b=batch_no) if batch_no is not None else "",
+                seg_detail,
+            ))) or hint_text
+            source_heading = i18n.tr("负责段落") if seg_detail else i18n.tr("当前批次")
+            sample_source = seg_detail or (i18n.tr("批次 {b}", b=batch_no) if batch_no is not None else "—")
             sample_target = i18n.tr("该工位出现运行错误，请打开工作台查看并重试。")
-            sample_source = book_progress
             pill = f"{name} · {progress_text}"
             tone = "error" if (snap_seat and snap_seat.tone == "danger") else "attention"
-        elif batch_no is not None:
+        elif paused and not event_active:
+            active = False
+            progress_text = i18n.tr("已暂停")
+            scope = i18n.tr("当前未分配在途批次")
+            source_heading = i18n.tr("当前批次")
+            target_heading = i18n.tr("负责段落")
+            sample_source = "—"
+            sample_target = "—"
+            pill = f"{name} · {progress_text}"
+            tone = "idle"
+        elif batch_no is not None and (running or event_active):
             active = bool(_working(snap_seat) and (running or event_active)) or (
                 snap_seat is None and batch_no is not None and running)
             progress_text = i18n.tr("处理批次 #{b}", b=batch_no)
-            chapter_range = str(getattr(snap_seat, "chapter_range", "") or "") if snap_seat else ""
-            chapter_bit = f" · {chapter_range}" if chapter_range else ""
-            start = (snap_seat.segment_range[0] + 1) if snap_seat and snap_seat.segment_range else None
-            end = (snap_seat.segment_range[1] + 1) if snap_seat and snap_seat.segment_range else None
-            detail = (i18n.tr("负责第 {a}–{b} 段", a=start, b=end)
-                      if start is not None else "")
             latest = _latest_row_for(getattr(snap_seat, "segment_range", None))
-            scope = (detail or i18n.tr(
-                "在途批次 #{b} · 全书已译 {done}/{total} 段",
-                b=batch_no, done=translated_rows, total=total_rows,
-            )) + chapter_bit
+            batch_label = i18n.tr("批次 {b}", b=batch_no)
+            scope = " · ".join(filter(None, (batch_label, seg_detail))) + chapter_bit
             if latest is not None:
-                if detail:
-                    scope += f" · {i18n.tr('全书')} {book_progress}"
+                source_heading = i18n.tr("原文")
+                target_heading = i18n.tr("译文")
                 sample_source = latest.source
                 sample_target = latest.target
             else:
-                sample_source = book_progress
-                sample_target = i18n.tr("翻译工区 · {k}/{n} 路在途",
-                                        k=len(in_flight), n=capacity)
-            pill = f"{name} · " + i18n.tr("批次 {b}", b=batch_no)
+                source_heading = i18n.tr("当前批次")
+                target_heading = i18n.tr("负责段落")
+                sample_source = " · ".join(filter(None, (batch_label, chapter_range)))
+                sample_target = seg_detail or i18n.tr("翻译中")
+            pill = f"{name} · {batch_label}"
             tone = "active" if active else ("done" if all_translated else "idle")
-        elif role == "translate" and not in_flight and i == 0:
+        elif (role == "translate" and (running or event_active)) and not in_flight and i == 0:
             active = True
             progress_text = i18n.tr("翻译中")
-            scope = i18n.tr("翻译工区 · 并发配置 {n} 路 · 已译 {done}/{total} 段",
-                            n=capacity, done=translated_rows, total=total_rows)
-            sample_source = book_progress
-            sample_target = i18n.tr(
-                "翻译任务运行中（配置并发 {n} 路）；进入工作台可实时查看已落盘译文。", n=capacity
-            )
+            scope = i18n.tr("翻译中")
+            source_heading = i18n.tr("当前批次")
+            target_heading = i18n.tr("负责段落")
+            sample_source = i18n.tr("翻译中")
+            sample_target = "—"
             pill = name
             tone = "active"
         else:
             active = False
             progress_text = i18n.tr("已完成") if all_translated else i18n.tr("待机")
-            scope = i18n.tr("翻译工区 · 并发配置 {n} 路 · 已译 {done}/{total} 段",
-                            n=capacity, done=translated_rows, total=total_rows)
-            sample_source = book_progress
+            scope = i18n.tr("已完成") if all_translated else i18n.tr("当前未分配在途批次")
+            source_heading = i18n.tr("当前批次")
+            target_heading = i18n.tr("当前状态") if all_translated else i18n.tr("负责段落")
+            sample_source = i18n.tr("已完成") if all_translated else "—"
             sample_target = (
                 i18n.tr("全书译文已全部就绪，可进入工作台审阅或精修。")
                 if all_translated
-                else i18n.tr("当前该工位未分配在途批次（并发配置 {n} 路）；进入工作台可查看或编辑段落。", n=capacity)
+                else "—"
             )
             pill = f"{name} · {progress_text}"
             tone = "done" if all_translated else "idle"
@@ -625,8 +642,8 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             scope=scope,
             connection=trans_conn,
             progress_text=progress_text,
-            source_heading=i18n.tr("原文") if latest is not None else f"{i18n.tr('全书')} · {i18n.tr('翻译进度')}",
-            target_heading=i18n.tr("译文") if latest is not None else i18n.tr("工位说明"),
+            source_heading=source_heading,
+            target_heading=target_heading,
             sample_source=sample_source,
             sample_target=sample_target,
             primary_cta=i18n.tr("查看实时译文") if active else i18n.tr("查看译文"),
@@ -634,7 +651,9 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             target_page="translate",
             phase_offset=(.1 + i * 0.25) % 1.0,
         ))
-        seats[-1] = _with_role_event(seats[-1], event, bench)
+        # 等待、暂停、已完成态不沿用过时的历史角色事件段落。
+        if active or failed:
+            seats[-1] = _with_role_event(seats[-1], event, bench)
 
 
     # 4. Dynamic parallel reviewer seats — 0..4 mapped from StudioSnapshot.
@@ -683,18 +702,31 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
                     pending_label if is_primary_alert else
                     i18n.tr("待处理") if assigned else i18n.tr("待核")
                 )
+            elif paused and not rev_working:
+                progress_text = i18n.tr("已暂停")
             else:
                 progress_text = (i18n.tr("审校中") if rev_working else
                                  i18n.tr("已完成") if review_done else i18n.tr("待机"))
-            scope = (i18n.tr("共享审校队列 · 必须处理 {v0}", v0=must)
-                     if is_primary_alert else i18n.tr("独立审校复核"))
+            rev_batch = snap_seat.batches[0] if (snap_seat and snap_seat.batches) else None
+            rev_batch_text = i18n.tr("批次 {b}", b=rev_batch) if rev_batch is not None else ""
             if isinstance(seg_idx, int):
                 segment = i18n.tr("第 {v0} 段", v0=seg_idx + 1)
-                scope = f"{segment} · {scope}"
+                scope = " · ".join(filter(None, (segment, rev_batch_text)))
                 pill = f"{name} · {segment}"
-            sample_source = row.source if row else i18n.tr("共享审校队列")
+            elif rev_batch_text:
+                scope = rev_batch_text
+            elif paused and not rev_working:
+                scope = i18n.tr("已暂停")
+            else:
+                scope = i18n.tr("独立审校复核")
+            sample_source = row.source if row else "—"
             translation_text = row.target if row and reason else ""
-            sample_target = reason or (row.target if row else i18n.tr("当前无必须处理的审校问题。"))
+            sample_target = (
+                reason if reason else
+                row.target if row else
+                i18n.tr("已暂停") if (paused and not rev_working) else
+                i18n.tr("当前无必须处理的审校问题。")
+            )
             review_id = str(assigned.get("id") or "") if assigned and row else ""
             segment_index = seg_idx if isinstance(seg_idx, int) else None
             primary_cta = (
@@ -715,7 +747,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             scope=scope,
             connection=review_conn,
             progress_text=progress_text,
-            source_heading=i18n.tr("待核原文") if row else i18n.tr("审校队列"),
+            source_heading=i18n.tr("待核原文") if row else i18n.tr("负责段落"),
             target_heading=(i18n.tr("审校说明") if reason else
                             i18n.tr("当前译文") if row else i18n.tr("当前状态")),
             sample_source=sample_source,
@@ -727,7 +759,8 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             target_page="review",
             phase_offset=0.15 + i * 0.35,
         ))
-        seats[-1] = _with_role_event(seats[-1], event, bench)
+        if rev_working or rev_needs_chief:
+            seats[-1] = _with_role_event(seats[-1], event, bench)
 
     # 5. Delivery Specialist (交付专员 -> walks to Chief's Desk ONLY when frozen snapshot exists)
     delivery_snaps = snapshot.delivery_seats

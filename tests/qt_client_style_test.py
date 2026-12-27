@@ -224,3 +224,34 @@ def test_appearance_drag_commits_once_on_release_and_supports_arrows(app, rtl, m
         assert picker.button("light").isChecked()
     finally:
         picker.close()
+
+
+@pytest.mark.parametrize("name", ["light", "dark"])
+def test_buttons_use_solid_states_and_calibrated_heights(app, name):
+    from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
+
+    from folith.qt import button_style, style, theme
+
+    style.apply_theme(app, name)
+    qss = button_style.rules(theme.tokens(name), control_box=lambda k, *, pad_y, border=1: max(0, theme.CONTROL[k] - 2 * pad_y - 2 * border))
+    assert "qlineargradient" not in qss
+    stops = button_style.primary_stops(theme.tokens(name))
+    assert stops["rest"][0] == stops["rest"][1]
+    assert stops["rest"][0] != stops["hover"][0] != stops["pressed"][0]
+
+    host = QWidget()
+    row = QHBoxLayout(host)
+    normal = QPushButton("普通按钮")
+    primary = QPushButton("主要操作")
+    style.set_button(normal, "secondary")
+    style.set_button(primary, "primary", large=True)
+    row.addWidget(normal)
+    row.addWidget(primary)
+    host.show()
+    app.processEvents()
+    try:
+        assert 30 <= normal.height() <= 34
+        assert 34 <= primary.height() <= 38
+        assert primary.height() >= normal.height()
+    finally:
+        host.close()

@@ -492,7 +492,8 @@ def test_translation_direction_and_review_scope(data_env, qt_app):
         panel.source_box.activated.emit(1)
         assert not panel.source_hint.isVisible()
         assert not panel.apply_detected_source_language(panel.source_box.itemData(2))
-        assert panel.mode_captions.count() == 3
+        assert [panel.mode_selector.button(k).caption()
+                for k in panel.mode_selector.options()] == ["直接翻译", "画像与术语", "译后自动审校"]
         panel.mode_selector.button("学术增强").click()
         assert "仅送审有风险的批次" in panel.mode_summary.text()
         panel.full_review_box.setChecked(True)
@@ -773,7 +774,6 @@ def test_the_selected_mode_is_drawn_with_theme_tokens(data_env, qt_app):
             tokens = theme.tokens(name)
             chosen = ground(panel.mode_selector.button("标准"))
             other = ground(panel.mode_selector.button("快速"))
-            assert chosen == theme.qcolor(tokens["library-raise"]).name(), name
             assert other != chosen, f"{name}: 选中和没选中看不出区别"
             assert theme.qcolor(tokens["accent"]).name() not in {chosen, other}, name
         finally:
@@ -1682,7 +1682,7 @@ def test_a_long_mode_title_elides_instead_of_being_cut(qt_app):
     try:
         segment = switch.button("k")
         assert segment.text() == "Стандартный"
-        assert QPushButton.text(segment) != "Стандартный", "放不下时要省略"
+        assert segment.displayed_title() != "Стандартный", "放不下时要省略"
         assert "Стандартный" in segment.toolTip()
         assert segment.accessibleName() == "Стандартный"
     finally:

@@ -414,3 +414,48 @@ def test_delivery_is_always_expanded_and_prioritized_above_secondary_settings(qa
     finally:
         panel.close()
         panel.deleteLater()
+
+
+@pytest.mark.parametrize("filename,is_pdf,is_docx,delivery", [
+    ("book.docx", False, True, {
+        "deliver_plain_docx": True, "deliver_bilingual_docx": True,
+        "enable_annotate": True, "deliver_original_docx": True,
+        "deliver_terms_xlsx": True,
+    }),
+    ("scan.pdf", True, False, {
+        "deliver_plain_docx": True, "deliver_original_pdf": True,
+        "deliver_original_docx": True,  # unavailable on PDF -> excluded in both
+        "deliver_tbx": True, "deliver_jsonl": True,
+    }),
+    ("novel.epub", False, False, {
+        "deliver_epub": True, "deliver_bilingual_epub": True,
+        "deliver_tmx": True,
+    }),
+])
+def test_setup_preview_count_matches_planned_delivery_manifest(
+        qapp, filename, is_pdf, is_docx, delivery):
+    """UI-08: 相同任务配置下，译前预告文件数量与交付清单计划文件数严格一致，且缩略图分组正确。"""
+    from folith.application.delivery_plan import planned_outputs
+
+    panel = _panel(qapp, filename=filename, is_pdf=is_pdf, is_docx=is_docx, delivery=delivery)
+    try:
+        selector = panel.delivery_selector
+        # 主要成品与辅助产物分组存在，且每行挂载缩略图预览。
+        assert selector.primary_group.isAncestorOf(selector.rows["plain"])
+        assert selector.primary_group.isAncestorOf(selector.rows["bilingual"])
+        assert selector.primary_group.isAncestorOf(selector.rows["original"])
+        assert selector.supporting_group.isAncestorOf(selector.rows["annotate"])
+        assert selector.supporting_group.isAncestorOf(selector.rows["assets"])
+        assert set(selector.previews) >= {"plain", "bilingual", "original", "annotate", "assets"}
+
+        cfg = selector.config()
+        planned = planned_outputs({
+            "filename": filename,
+            "delivery_config": cfg,
+            "enable_annotate": cfg.get("enable_annotate", False),
+        })
+        assert selector.file_count() == len(planned)
+        assert f"将生成 {len(planned)} 个文件" in selector.file_summary()
+    finally:
+        panel.close()
+        panel.deleteLater()
