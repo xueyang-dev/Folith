@@ -580,3 +580,156 @@ def test_200_random_non_footnote_pdfs_produce_verbatim_identical_ir():
         )
         assert actual["references"] == []
         assert actual == expected, f"IR drifted on random non-footnote PDF #{seed_idx}"
+
+
+# ---------------------------------------------------------------------------
+# 8. VLM enumeration guards, ambiguous relation parity, & numeric ref sorting
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("body_text,footnotes", [
+    (
+        "(1) First condition holds. (2) Second condition also holds.",
+        ["1. Footnote one.", "2. Footnote two."],
+    ),
+    (
+        "原因如下：（1）成本较低；（2）速度更快。",
+        ["1. 注释一。", "2. 注释二。"],
+    ),
+    (
+        "步骤包括：①准备材料；②开始实验；③记录结果。",
+        ["1. 注释一。", "2. 注释二。", "3. 注释三。"],
+    ),
+    (
+        "We consider (1) the first option alone.",
+        ["1. Footnote one."],
+    ),
+    (
+        "Introductory line.\n(1) Line-start enumerated item.",
+        ["1. Footnote one."],
+    ),
+    (
+        "①段落开头的列举项。",
+        ["1. 注释一。"],
+    ),
+    (
+        "要点如下（1）第一条正文内容。",
+        ["1. 注释一。"],
+    ),
+    (
+        "要点如下①第一条正文内容。",
+        ["1. 注释一。"],
+    ),
+    (
+        "史料①、第一条说明。",
+        ["1. 注释一。"],
+    ),
+    (
+        "Points(1) First item in the list.",
+        ["1. Footnote one."],
+    ),
+    (
+        "We discuss (1) alpha and (2) beta in detail.",
+        ["1. Footnote one only."],
+    ),
+    (
+        "同一段同时出现结论①和后续结论②。",
+        ["1. 注释一。", "2. 注释二。"],
+    ),
+])
+def test_vlm_enumeration_parentheses_and_circled_markers_never_auto_match(body_text, footnotes):
+    blocks = [SemanticBlock("paragraph", body_text)] + [
+        SemanticBlock("footnote", fn) for fn in footnotes
+    ]
+    doc = _vlm_ir([blocks])
+    assert [r for r in doc["references"] if r["status"] == "matched"] == []
+    source_refs = [r for r in doc["references"] if r["source_block_id"] is not None]
+    assert len(source_refs) == len(footnotes)
+    assert all(r["status"] == "needs_review" for r in source_refs)
+
+
+@pytest.mark.parametrize("body_text,fn_text", [
+    ("This historical claim(1).", "1. Attached parenthesized note before period."),
+    ("This historical claim is verified.(1)", "1. Attached parenthesized note after period."),
+    ("First claim verified.(1) Next sentence continues.", "1. Note at sentence end."),
+    ("该史料有明确记载①。", "1. 圈码紧跟在词后且后接句号。"),
+    ("该史料有明确记载。①", "1. 圈码紧跟在句末标点后。"),
+    ("参见既有研究（1），详见附录。", "1. 全角括号紧跟词后且后接逗号。"),
+])
+def test_vlm_attached_non_enumeration_parentheses_and_circled_still_match(body_text, fn_text):
+    doc = _vlm_ir([[
+        SemanticBlock("paragraph", body_text),
+        SemanticBlock("footnote", fn_text),
+    ]])
+    matched = [r for r in doc["references"] if r["status"] == "matched"]
+    assert len(matched) == 1
+    assert matched[0]["marker"]["normalized"] == "1"
+
+
+def test_vlm_square_bracket_matches_when_attached_but_not_at_paragraph_start():
+    attached_doc = _vlm_ir([[
+        SemanticBlock("paragraph", "First claim[1] and second claim.[2]"),
+        SemanticBlock("footnote", "1. First bracket note."),
+        SemanticBlock("footnote", "2. Second bracket note."),
+    ]])
+    attached_matched = [r for r in attached_doc["references"] if r["status"] == "matched"]
+    assert [r["marker"]["normalized"] for r in attached_matched] == ["1", "2"]
+
+    start_doc = _vlm_ir([[
+        SemanticBlock("paragraph", "[1] Leading reference entry at paragraph start."),
+        SemanticBlock("paragraph", "Intro line.\n[2] Leading entry at line start."),
+        SemanticBlock("footnote", "1. First note."),
+        SemanticBlock("footnote", "2. Second note."),
+    ]])
+    assert [r for r in start_doc["references"] if r["status"] == "matched"] == []
+    source_refs = [r for r in start_doc["references"] if r["source_block_id"] is not None]
+    assert len(source_refs) == 2
+    assert all(r["status"] == "needs_review" for r in source_refs)
+
+
+def test_vlm_ambiguous_target_writes_cites_footnote_relation_matching_native():
+    doc = _vlm_ir([[
+        SemanticBlock("paragraph", "Body text citing an ambiguous note.¹"),
+        SemanticBlock("footnote", "1. Left-column note one."),
+        SemanticBlock("footnote", "1. Right-column duplicate note one."),
+    ]])
+    amb_refs = [r for r in doc["references"] if r["status"] == "ambiguous"]
+    assert len(amb_refs) == 1
+    ref = amb_refs[0]
+    assert ref["reason"] == "ambiguous_target"
+    src_block = next(b for b in doc["blocks"] if b["block_id"] == ref["source_block_id"])
+    rels = [r for r in (src_block.get("relations") or []) if r.get("type") == "cites_footnote"]
+    assert rels == [{
+        "type": "cites_footnote",
+        "ref_id": ref["ref_id"],
+        "target_block_id": None,
+        "status": "ambiguous",
+    }]
+
+
+def test_references_sort_numerically_beyond_ten_in_build_and_mixed_pdf():
+    body = " ".join(f"Claim[{i}]." for i in range(1, 13))
+    vlm_blocks = [SemanticBlock("paragraph", body)] + [
+        SemanticBlock("footnote", f"{i}. Note number {i}.") for i in range(1, 13)
+    ]
+    vlm_doc = _vlm_ir([vlm_blocks])
+    expected_ids = [f"fnref-p1-{i}" for i in range(12)]
+    assert [r["ref_id"] for r in vlm_doc["references"]] == expected_ids
+
+    # Also verify understand_mixed_pdf sorts numerically when a page has >= 11 references.
+    def p1_native(p):
+        p.insert_text((72, 120), "Plain native opening page without notes.", fontsize=12.0)
+
+    def p2_scanned(p):
+        p.insert_text((72, 120), "Placeholder scanned page.", fontsize=12.0)
+
+    data = _make_pdf([p1_native, p2_scanned])
+
+    class _TwelveNoteProvider:
+        def understand_page(self, page: PageEnvelope) -> PageUnderstanding:
+            return PageUnderstanding(blocks=vlm_blocks, provider="stub-vlm")
+
+    _, mixed_doc = document_understanding.understand_mixed_pdf(
+        "mixed-12.pdf", data, [1], _TwelveNoteProvider(), workers=1,
+    )
+    assert [r["ref_id"] for r in mixed_doc["references"]] == [f"fnref-p2-{i}" for i in range(12)]
+

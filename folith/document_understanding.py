@@ -1119,6 +1119,7 @@ def understand_mixed_pdf(filename, data, visual_indices, provider, **kwargs):
         b = blocks[bid]
         return (min((pages[s['page_id']] for s in b['source_anchor']['source_spans']),default=len(pages)), b['reading_order'])
     document['translation_block_ids'].sort(key=order)
-    document['references'].sort(key=lambda r: (pages.get(str(r.get('page_id') or ''), len(pages)), str(r.get('ref_id') or '')))
+    from folith.footnote_links import reference_sort_key
+    document['references'].sort(key=lambda r: reference_sort_key(r, pages, default_page_rank=len(pages)))
     document['provenance'] = {'provider':'mixed', 'page_diagnostics':visual['provenance']['page_diagnostics']}
     return [blocks[bid]['text'] for bid in document['translation_block_ids']], document

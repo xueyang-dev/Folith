@@ -64,9 +64,11 @@ _MATH_UNIT_PREFIXES = frozenset({"x", "y", "z", "n", "m", "r", "t", "a", "b", "c
 
 # Scanned/VLM Tier-1 (explicit superscript / bracket / circled / symbol / non-excluded post-punct digit)
 _VLM_SUPERSCRIPT_RE = re.compile(r"([⁰¹²³⁴-⁹]+)")
-_VLM_BRACKET_RE = re.compile(
-    r"[\[\(（［〔【](\d{1,3}|[*†‡§])[\]\)）］〕】]"
+_VLM_SQUARE_BRACKET_RE = re.compile(
+    r"\[(\d{1,3}|[*†‡§])\]|［(\d{1,3}|[*†‡§])］|〔(\d{1,3}|[*†‡§])〕|【(\d{1,3}|[*†‡§])】"
 )
+_VLM_PAREN_DIGIT_RE = re.compile(r"\((\d{1,3})\)|（(\d{1,3})）|([⑴-⒇])")
+_VLM_PAREN_SYMBOL_RE = re.compile(r"\(([*†‡§])\)|（([*†‡§])）")
 _VLM_CIRCLED_RE = re.compile(r"([①-⑳])")
 _VLM_SYMBOL_RE = re.compile(r"(?<=[^\s])([*†‡§])(?=$|[\s.,;:?!。！？；：”’\"」』）\])])")
 _VLM_POST_PUNCT_DIGIT_RE = re.compile(
@@ -78,6 +80,27 @@ _VLM_STANDALONE_DIGIT_RE = re.compile(r"(?<!\S)(\d{1,3})(?!\S)")
 _PRECEDING_WORD_DOT_RE = re.compile(r"([A-Za-z]+)\.\s*$")
 _VERSION_PREFIX_RE = re.compile(r"\bv\d+$", re.IGNORECASE)
 _DECIMAL_OR_VERSION_BEFORE_RE = re.compile(r"\d\.$")
+_REF_ID_SEQ_RE = re.compile(r"^(.*-)(\d+)$")
+_SENTENCE_END_CHARS = frozenset(".!?。！？…؟۔")
+_CLOSING_ATTACH_CHARS = frozenset("\"'”’»」』》")
+_ENUM_DELIM_AFTER_CHARS = frozenset("、:：")
+_POST_MARKER_PUNCT_CHARS = frozenset(".,;!?。，；！？\"'”’»」』》)]）］】〕—–-")
+
+
+def reference_sort_key(
+    ref: Mapping[str, Any],
+    page_order: Mapping[str, int] | None = None,
+    *,
+    default_page_rank: int = 10**9,
+) -> tuple[int, str, int, str]:
+    """Return a deterministic numeric sort key for a DocumentIR footnote reference."""
+    page_id = str(ref.get("page_id") or "")
+    page_rank = page_order.get(page_id, default_page_rank) if page_order is not None else default_page_rank
+    ref_id = str(ref.get("ref_id") or "")
+    match = _REF_ID_SEQ_RE.match(ref_id)
+    if match:
+        return (page_rank, match.group(1), int(match.group(2)), ref_id)
+    return (page_rank, ref_id, -1, ref_id)
 
 
 @dataclass(frozen=True)
@@ -408,16 +431,87 @@ def _is_excluded_bare_digit(text: str, start: int, end: int) -> bool:
     return False
 
 
+def _is_at_paragraph_or_line_start(text: str, start: int) -> bool:
+    line_start = max(text.rfind("\n", 0, start), text.rfind("\r", 0, start))
+    return not text[line_start + 1 : start].strip()
+
+
+def _is_attached_after_word_or_sentence_punct(text: str, start: int) -> bool:
+    if start <= 0 or _is_at_paragraph_or_line_start(text, start):
+        return False
+    prev = text[start - 1]
+    if prev.isspace():
+        return False
+    return prev.isalpha() or prev in _SENTENCE_END_CHARS or prev in _CLOSING_ATTACH_CHARS
+
+
+def _is_cjk_char(ch: str) -> bool:
+    return "\u4e00" <= ch <= "\u9fff" or "\u3400" <= ch <= "\u4dbf"
+
+
+def _is_followed_by_enumeration_body(text: str, start: int, end: int) -> bool:
+    after = text[end:]
+    if not after or after[0] in "\r\n":
+        return False
+    first = after[0]
+    if first in _ENUM_DELIM_AFTER_CHARS:
+        return True
+    if first in _POST_MARKER_PUNCT_CHARS:
+        return False
+    prev = text[start - 1] if start > 0 else ""
+    prev_is_sentence_end = prev in _SENTENCE_END_CHARS
+    if first.isspace():
+        rest = after.lstrip(" \t")
+        if not rest or rest[0] in "\r\n":
+            return False
+        if prev_is_sentence_end:
+            return False
+        return rest[0].isupper() or _is_cjk_char(rest[0])
+    # Immediately followed by word/CJK/digit characters with no intervening punctuation
+    if not prev_is_sentence_end and (first.isalpha() or first.isdigit()):
+        return True
+    return False
+
+
+def _has_ascending_sequence(values: Sequence[int]) -> bool:
+    for idx, val in enumerate(values):
+        for later in values[idx + 1 :]:
+            if later == val + 1:
+                return True
+    return False
+
+
 def _scan_vlm_block_candidates(
     text: str,
     page_fn_labels: set[str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Scan one VLM body block for Tier-1 (explicit) and Tier-2 (bare) footnote marks."""
+    """Scan one VLM body block for Tier-1 (explicit) and Tier-2 (uncertain/bare) footnote marks."""
     tier1: list[dict[str, Any]] = []
+    tier2: list[dict[str, Any]] = []
     used_spans: list[tuple[int, int]] = []
 
     def overlaps(s: int, e: int) -> bool:
         return any(not (e <= us or s >= ue) for us, ue in used_spans)
+
+    # Pre-scan all parenthesized and circled numerals in this paragraph to detect
+    # ascending enumerations like (1) ... (2) ... or ① ... ② ... even if not all
+    # numbers have a corresponding footnote on the page.
+    paren_matches = list(_VLM_PAREN_DIGIT_RE.finditer(text))
+    paren_nums: list[int] = []
+    for m in paren_matches:
+        inner = m.group(1) or m.group(2) or m.group(3) or ""
+        norm, _ = normalize_marker_label(inner)
+        if norm.isdigit():
+            paren_nums.append(int(norm))
+    paren_is_series = _has_ascending_sequence(paren_nums)
+
+    circled_matches = list(_VLM_CIRCLED_RE.finditer(text))
+    circled_nums: list[int] = []
+    for m in circled_matches:
+        norm, _ = normalize_marker_label(m.group(1))
+        if norm.isdigit():
+            circled_nums.append(int(norm))
+    circled_is_series = _has_ascending_sequence(circled_nums)
 
     # 1a. Unicode superscript digits
     for m in _VLM_SUPERSCRIPT_RE.finditer(text):
@@ -430,29 +524,92 @@ def _scan_vlm_block_candidates(
         tier1.append({"raw": m.group(1), "normalized": norm, "style": style, "start": s, "end": e})
         used_spans.append((s, e))
 
-    # 1b. Bracketed markers: [1], (1), 〔1〕, etc.
-    for m in _VLM_BRACKET_RE.finditer(text):
+    # 1b. Square / corner bracketed markers: [1], ［1］, 〔1〕, 【1】
+    # Attached after word/punctuation -> Tier-1 matched; at paragraph/line start -> needs_review.
+    for m in _VLM_SQUARE_BRACKET_RE.finditer(text):
         s, e = m.start(0), m.end(0)
         if overlaps(s, e):
             continue
-        norm, _ = normalize_marker_label(m.group(1))
+        inner = m.group(1) or m.group(2) or m.group(3) or m.group(4) or ""
+        norm, _ = normalize_marker_label(inner)
         if norm not in page_fn_labels:
             continue
-        tier1.append({"raw": m.group(0), "normalized": norm, "style": "bracket", "start": s, "end": e})
+        if _is_at_paragraph_or_line_start(text, s):
+            tier2.append({
+                "raw": m.group(0), "normalized": norm, "style": "bracket",
+                "start": s, "end": e, "bare_kind": "demoted_marker",
+            })
+        else:
+            tier1.append({"raw": m.group(0), "normalized": norm, "style": "bracket", "start": s, "end": e})
         used_spans.append((s, e))
 
-    # 1c. Circled numerals
-    for m in _VLM_CIRCLED_RE.finditer(text):
+    # 1c. Parenthesized digits: (1), （1）, ⑴-⒇
+    # Strict enumeration guard: only Tier-1 when immediately attached after a word or
+    # sentence-ending punctuation, NOT followed by enumeration body text, and NOT part
+    # of an ascending numbered series in the same paragraph.
+    for m in paren_matches:
+        s, e = m.start(0), m.end(0)
+        if overlaps(s, e):
+            continue
+        inner = m.group(1) or m.group(2) or m.group(3) or ""
+        norm, _ = normalize_marker_label(inner)
+        if norm not in page_fn_labels:
+            continue
+        can_match = (
+            not paren_is_series
+            and _is_attached_after_word_or_sentence_punct(text, s)
+            and not _is_followed_by_enumeration_body(text, s, e)
+        )
+        if can_match:
+            tier1.append({"raw": m.group(0), "normalized": norm, "style": "bracket", "start": s, "end": e})
+        else:
+            tier2.append({
+                "raw": m.group(0), "normalized": norm, "style": "bracket",
+                "start": s, "end": e, "bare_kind": "demoted_marker",
+            })
+        used_spans.append((s, e))
+
+    # 1c'. Parenthesized symbols: (*), (†), etc.
+    for m in _VLM_PAREN_SYMBOL_RE.finditer(text):
+        s, e = m.start(0), m.end(0)
+        if overlaps(s, e):
+            continue
+        inner = m.group(1) or m.group(2) or ""
+        norm, _ = normalize_marker_label(inner)
+        if norm not in page_fn_labels:
+            continue
+        if _is_at_paragraph_or_line_start(text, s):
+            tier2.append({
+                "raw": m.group(0), "normalized": norm, "style": "bracket",
+                "start": s, "end": e, "bare_kind": "demoted_marker",
+            })
+        else:
+            tier1.append({"raw": m.group(0), "normalized": norm, "style": "bracket", "start": s, "end": e})
+        used_spans.append((s, e))
+
+    # 1d. Circled numerals: ①-⑳ (same strict enumeration guard as parenthesized digits)
+    for m in circled_matches:
         s, e = m.start(1), m.end(1)
         if overlaps(s, e):
             continue
         norm, style = normalize_marker_label(m.group(1))
         if norm not in page_fn_labels:
             continue
-        tier1.append({"raw": m.group(1), "normalized": norm, "style": style, "start": s, "end": e})
+        can_match = (
+            not circled_is_series
+            and _is_attached_after_word_or_sentence_punct(text, s)
+            and not _is_followed_by_enumeration_body(text, s, e)
+        )
+        if can_match:
+            tier1.append({"raw": m.group(1), "normalized": norm, "style": style, "start": s, "end": e})
+        else:
+            tier2.append({
+                "raw": m.group(1), "normalized": norm, "style": style,
+                "start": s, "end": e, "bare_kind": "demoted_marker",
+            })
         used_spans.append((s, e))
 
-    # 1d. Explicit symbols (*, †, ‡, §)
+    # 1e. Explicit symbols (*, †, ‡, §)
     for m in _VLM_SYMBOL_RE.finditer(text):
         s, e = m.start(1), m.end(1)
         if overlaps(s, e):
@@ -463,7 +620,7 @@ def _scan_vlm_block_candidates(
         tier1.append({"raw": m.group(1), "normalized": norm, "style": style, "start": s, "end": e})
         used_spans.append((s, e))
 
-    # 1e. Digit immediately after sentence/clause punctuation (excluding decimals, versions, abbrevs)
+    # 1f. Digit immediately after sentence/clause punctuation (excluding decimals, versions, abbrevs)
     for m in _VLM_POST_PUNCT_DIGIT_RE.finditer(text):
         s, e = m.start(1), m.end(1)
         if overlaps(s, e):
@@ -478,7 +635,6 @@ def _scan_vlm_block_candidates(
 
     # Tier 2: bare digits attached to words (word1., COVID19., H2.) or standalone numbers.
     # These are NEVER auto-matched — only surfaced as needs_review / ambiguous.
-    tier2: list[dict[str, Any]] = []
     for kind, pattern in (("word_bare", _VLM_BARE_WORD_DIGIT_RE), ("standalone", _VLM_STANDALONE_DIGIT_RE)):
         for m in pattern.finditer(text):
             s, e = m.start(1), m.end(1)
@@ -895,9 +1051,15 @@ def build_footnote_links(
                     "target_placement": None,
                     "extraction_source": "vlm",
                 })
+                add_relation(bid, {
+                    "type": "cites_footnote",
+                    "ref_id": ref_id,
+                    "target_block_id": None,
+                    "status": "ambiguous",
+                })
 
-        # Tier-2 bare digits: NEVER matched; emit needs_review (single word_bare)
-        # or ambiguous (multiple bare candidates for an unmatched label).
+        # Tier-2 demoted markers & bare digits: NEVER matched; emit needs_review
+        # or ambiguous (never auto-linked).
         tier2_by_label: dict[str, list[tuple[Mapping[str, Any], dict[str, Any]]]] = defaultdict(list)
         for block, cand in page_tier2:
             if cand["normalized"] not in tier1_labels_matched:
@@ -908,19 +1070,26 @@ def build_footnote_links(
             if not targets:
                 continue
             cand_ids = [str(t["footnote_id"]) for t in targets]
+            demoted_entries = [e for e in entries if e[1]["bare_kind"] == "demoted_marker"]
             word_bare_entries = [e for e in entries if e[1]["bare_kind"] == "word_bare"]
-            # If only standalone ordinary numbers exist (no word_bare), leave footnote unreferenced.
-            if not word_bare_entries:
+            if demoted_entries:
+                emit_entries = demoted_entries
+                status = "ambiguous" if len(targets) > 1 else "needs_review"
+                reason = "ambiguous_target" if len(targets) > 1 else "scan_uncertain_position"
+            elif word_bare_entries:
+                emit_entries = word_bare_entries
+                is_ambiguous = len(entries) > 1 or len(targets) > 1
+                status = "ambiguous" if is_ambiguous else "needs_review"
+                reason = (
+                    "ambiguous_target" if len(targets) > 1
+                    else "ambiguous_marker" if len(entries) > 1
+                    else "scan_uncertain_position"
+                )
+            else:
+                # If only standalone ordinary numbers exist, leave footnote unreferenced.
                 continue
-            is_ambiguous = len(entries) > 1 or len(targets) > 1
-            status = "ambiguous" if is_ambiguous else "needs_review"
-            reason = (
-                "ambiguous_target" if len(targets) > 1
-                else "ambiguous_marker" if len(entries) > 1
-                else "scan_uncertain_position"
-            )
             referenced_fn_ids.update(cand_ids)
-            for block, cand in word_bare_entries:
+            for block, cand in emit_entries:
                 bid = str(block.get("block_id") or "")
                 ref_id = next_ref_id(page_id)
                 spans = (block.get("source_anchor") or {}).get("source_spans") or []
@@ -978,7 +1147,7 @@ def build_footnote_links(
                 "extraction_source": "vlm",
             })
 
-    references.sort(key=lambda r: (page_order.get(str(r.get("page_id") or ""), 10**9), r["ref_id"]))
+    references.sort(key=lambda r: reference_sort_key(r, page_order))
     summary = {
         "matched": sum(1 for r in references if r["status"] == "matched"),
         "needs_review": sum(1 for r in references if r["status"] == "needs_review"),
