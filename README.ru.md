@@ -330,7 +330,7 @@ CLI также поддерживает `init` (подготовка папки 
 (Большинство документов в репозитории на китайском.)
 
 - [Официальный сайт (folith.de)](https://folith.de) · [Онлайн-руководство](https://folith.de/guide/) · [Конфиденциальность](https://folith.de/privacy/)
-- [Примечания к последнему выпуску (v0.9.0.1)](docs/release-notes-0.9.0.1.md)
+- [Примечания к последнему выпуску (v0.9.1)](docs/release-notes-0.9.1.md)
 - [Границы поддержки двуязычных файлов](docs/v0.9.0-acceptance/support-boundary.md)
 - [План выпуска](docs/release-plan.md)
 - [Проекты и долговременная память](docs/project-memory.md)

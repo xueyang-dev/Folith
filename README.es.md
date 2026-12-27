@@ -330,7 +330,7 @@ Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (
 (La mayoría de los documentos del repositorio están en chino.)
 
 - [Sitio web oficial (folith.de)](https://folith.de) · [Guía rápida en línea](https://folith.de/guide/) · [Privacidad](https://folith.de/privacy/)
-- [Notas de la última versión (v0.9.0.1)](docs/release-notes-0.9.0.1.md)
+- [Notas de la última versión (v0.9.1)](docs/release-notes-0.9.1.md)
 - [Declaración de límites de soporte para archivos bilingües](docs/v0.9.0-acceptance/support-boundary.md)
 - [Plan de publicación](docs/release-plan.md)
 - [Proyectos y memoria a largo plazo](docs/project-memory.md)
