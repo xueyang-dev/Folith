@@ -8,19 +8,19 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QRadioButton, QSizePolicy, QV
 from . import branding, i18n, icons, preferences, style, theme
 
 
-class WorkspaceOption(QRadioButton):
+class IllustratedOption(QRadioButton):
     """A native radio button whose whole preview, name and description are clickable."""
 
     _pad = theme.SPACE["md"]
     _mark = 16
     _flags = Qt.AlignmentFlag.AlignLeading | Qt.TextFlag.TextWordWrap
 
-    def __init__(self, key: str, title: str, description: str, parent: QWidget):
+    def __init__(self, preview: QPixmap, title: str, description: str, parent: QWidget):
         super().__init__(title, parent)
         self.setAccessibleName(title)
         self.setAccessibleDescription(description)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.preview = QPixmap(str(branding.asset_path(f"folith/resources/brand/workspace-{key}.png")))
+        self.preview = preview
         policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
@@ -69,7 +69,10 @@ class WorkspaceOption(QRadioButton):
         selected = self.isChecked()
         p = QPainter(self)
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-        border = "accent" if selected or self.underMouse() or self.hasFocus() else "border-subtle"
+        if not self.isEnabled():
+            p.setOpacity(0.62)
+        highlighted = self.isEnabled() and (self.underMouse() or self.hasFocus())
+        border = "accent" if selected or highlighted else "border-subtle"
         p.setPen(QPen(color(border), 2 if selected else 1))
         p.setBrush(color("accent-soft" if selected else "bg-surface"))
         radius = theme.RADIUS["md"]
@@ -121,10 +124,13 @@ class WorkspacePicker(QWidget):
         row = QHBoxLayout()
         column.addLayout(row)
         row.setSpacing(theme.SPACE["md"])
-        self.workbench = WorkspaceOption("workbench", i18n.tr("传统 CAT"),
-                                         i18n.tr("逐段对照，专注编辑"), self)
-        self.studio = WorkspaceOption("studio", i18n.tr("译社"),
-                                      i18n.tr("查看分工，跟踪进度"), self)
+
+        def option(key, title, description):
+            path = branding.asset_path(f"folith/resources/brand/workspace-{key}.png")
+            return IllustratedOption(QPixmap(str(path)), title, description, self)
+
+        self.workbench = option("workbench", i18n.tr("传统 CAT"), i18n.tr("逐段对照，专注编辑"))
+        self.studio = option("studio", i18n.tr("译社"), i18n.tr("查看分工，跟踪进度"))
         row.addWidget(self.workbench, 1)
         row.addWidget(self.studio, 1)
         store = preferences.settings()

@@ -370,3 +370,60 @@ def test_untested_connection_has_visible_status_text(app):
                    for state in statuses)
     finally:
         dialog.close()
+
+
+def test_scan_choices_follow_backend_mode_and_model_changes(app, monkeypatch):
+    monkeypatch.setattr(adapter.core, "_find_tesseract", lambda: "tesseract")
+    monkeypatch.setattr(adapter.core, "_ocr_backend_version", lambda *_: "5.5")
+    monkeypatch.setattr(adapter.core, "installed_ocr_languages", lambda: ["eng", "osd"])
+    dialog = _dialog(app, ocr_backend="online", ocr_language="eng")
+    try:
+        library = dialog.connection_library
+        library.local_models_panel.set_results({})
+        dialog.show_page("vision")
+        assert dialog.vision_option.isChecked()
+        assert dialog.ocr_language_row.isHidden()
+        dialog.local_option.click()
+        assert dialog._collect().ocr_backend == "tesseract"
+        assert not dialog.ocr_language_row.isHidden()
+        dialog.ocr_mode_picker.button("off").click()
+        assert dialog.ocr_language_row.isHidden()
+        dialog.ocr_mode_picker.button("force").click()
+        assert dialog._collect().ocr_language == "eng"
+        assert not dialog.ocr_language_row.isHidden()
+        dialog.vision_option.click()
+        assert dialog._collect().ocr_backend == "online"
+        assert dialog.ocr_language_row.isHidden()
+        dialog.configure_vision.click()
+        assert dialog.current_page() == "models"
+        assert library.welcome.isVisible() and library.role_group.isHidden()
+        assert not library.add_button.isVisible() and dialog.models_apply_button.isVisible()
+        library.profiles = [dict(id="a", name="A", provider="OpenAI", model="gpt-4.1",
+                                 api_key="", base_url="")]
+        library.roles["translation"] = "a"
+        library.refresh()
+        assert library.welcome.isHidden() and library.role_group.isVisible()
+        dialog.show_page("vision")
+        assert dialog.vision_detail.fullText() == "A · gpt-4.1"
+        dialog.configure_vision.click()
+        assert dialog.vision_connection_box.hasFocus()
+    finally:
+        dialog.close()
+
+
+def test_custom_api_editor_only_shows_catalog_after_adding_a_model(app):
+    dialog = _dialog(app)
+    library = dialog.connection_library
+    try:
+        library.open_editor()
+        library.kind.set_value("custom")
+        library.change_kind("custom")
+        assert dialog.base_edit.placeholderText().startswith("https://")
+        assert library.model_list.isHidden()
+        library.models.setText("example-vlm")
+        library.add_model()
+        assert not library.model_list.isHidden()
+        assert dialog.model_box.currentText() == "example-vlm"
+    finally:
+        library.editor.close()
+        dialog.close()

@@ -35,7 +35,7 @@ from .style import Card
 from .settings_nav import SettingsNav, SettingsPlane, fit_minimum_width, titled
 from . import theme as theme_module
 from .workers import TaskRunner
-from .workspace_picker import WorkspacePicker
+from .workspace_picker import IllustratedOption, WorkspacePicker
 from folith.application.task_setup import calls_cap_for_multiplier
 
 
@@ -270,6 +270,8 @@ class EngineDialog(QDialog):
             self.tab_buttons[key].setFocus()
         label = next(text for value, _icon, text in self.PAGES if value == key)
         self.setWindowTitle(i18n.tr(label))
+        if key == "vision":
+            self._sync_vision_detail()
         if key == "storage":
             self.storage_page.refresh()
         if key == "agent":
@@ -826,7 +828,7 @@ class EngineDialog(QDialog):
         """扫描件怎么读：读取方式 · 何时识别 ·（本机 OCR 时）识别语言。
 
         视觉模型在「模型 › 用途」里选，这里只显示用的是哪一个。读取方式和何时识别的下拉框仍是
-        数据来源（窗口、准备页与测试读它们），界面上看到的是分段开关。
+        数据来源（窗口、准备页与测试读它们），界面上看到的是图卡和分段开关。
         """
         page = QWidget()
         page_layout = QVBoxLayout(page)
@@ -859,77 +861,113 @@ class EngineDialog(QDialog):
         if not command and self.ocr_backend_box.currentData() == "tesseract":
             self.ocr_backend_box.setCurrentIndex(self.ocr_backend_box.findData("online"))
 
-        # 读取方式：视觉理解（默认）/ 本机 OCR（可选附加，未安装时不可选）。
-        self.ocr_backend_picker = style_module.SegmentedControl(
-            [("online", i18n.tr('视觉理解')), ("tesseract", i18n.tr('本机 OCR'))])
-        self.vision_option = self.ocr_backend_picker.button("online")
-        self.local_option = self.ocr_backend_picker.button("tesseract")
+        from .scan_preview import scan_preview
+
+        heading = QLabel(i18n.tr('读取方式'))
+        heading.setObjectName("groupHeader")
+        page_layout.addWidget(heading)
+        choices = QGridLayout()
+        page_layout.addLayout(choices)
+        choices.setHorizontalSpacing(theme_module.SPACE["md"])
+        choices.setVerticalSpacing(theme_module.SPACE["xs"])
+        self.vision_option = IllustratedOption(
+            scan_preview(local=False), i18n.tr("视觉理解"), i18n.tr("用视觉模型理解图文与版面"), page)
+        self.local_option = IllustratedOption(
+            scan_preview(local=True), i18n.tr("本机 OCR"), i18n.tr("在本机识别印刷文字"), page)
         self.local_option.setEnabled(bool(command))
+        for col, (option, backend) in enumerate(((self.vision_option, "online"),
+                                                (self.local_option, "tesseract"))):
+            choices.setColumnStretch(col, 1)
+            choices.addWidget(option, 0, col)
+            option.clicked.connect(lambda _on, key=backend:
+                                   self.ocr_backend_box.setCurrentIndex(self.ocr_backend_box.findData(key)))
+
+        self.vision_detail = style_module.ElideLabel()
+        self.vision_detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.vision_detail.set_edge("start")
+        self.vision_detail.setObjectName("rowHint")
+        choices.addWidget(self.vision_detail, 1, 0)
+        self.configure_vision = QPushButton(i18n.tr("配置模型"))
+        style_module.set_button(self.configure_vision, "plain", small=True)
+        self.configure_vision.setIcon(icons.icon("settings", 14, "accent"))
+        self.configure_vision.setIconSize(QSize(14, 14))
+        self.configure_vision.clicked.connect(self._configure_vision)
+        choices.addWidget(self.configure_vision, 2, 0, Qt.AlignmentFlag.AlignLeading)
         if command:
-            self._local_detail = ("Tesseract " + adapter.core._ocr_backend_version("tesseract", command)
-                                  + " · " + ", ".join(adapter.core.installed_ocr_languages()))
+            version = adapter.core._ocr_backend_version("tesseract", command)
+            names = {code: i18n.tr(label) for label, code in adapter.ocr_language_choices()}
+            packs = [code for code in adapter.core.installed_ocr_languages() if code != "osd"]
+            languages = style_module.ElideLabel(", ".join(names.get(code, code) for code in packs))
+            languages.set_edge("start")
+            languages.setObjectName("rowHint")
+            choices.addWidget(languages, 2, 1)
+            detail = i18n.tr("Tesseract · {v0} 个语言包", v0=len(packs))
+            self.local_option.setToolTip(f"Tesseract {version}")
         else:
-            self._local_detail = i18n.tr('未安装')
-        self.local_option.setToolTip(self._local_detail)
-        self.ocr_backend_picker.changed.connect(
-            lambda value: self.ocr_backend_box.setCurrentIndex(self.ocr_backend_box.findData(value)))
-        read_controls = [self.ocr_backend_picker]
-        if not command:
-            install = QPushButton(i18n.tr('如何安装…'))
-            style_module.set_button(install, "plain", small=True)
-            install.setToolTip(i18n.tr('本机 OCR') + " · " + self._local_detail)
-            from .settings_pages import _open_url
+            self.local_option.setCursor(Qt.CursorShape.ArrowCursor)
+            detail = i18n.tr('未安装')
+            from .settings_pages import _link, _open_url
             from .support import TESSERACT_INSTALL_URL
+            install = _link(i18n.tr('如何安装…'))
+            style_module.set_button(install, "plain", small=True)
             install.clicked.connect(lambda: _open_url(TESSERACT_INSTALL_URL))
-            read_controls.insert(0, install)
+            choices.addWidget(install, 2, 1, Qt.AlignmentFlag.AlignLeading)
+        local_detail = style_module.ElideLabel(detail)
+        local_detail.set_edge("start")
+        local_detail.setObjectName("rowHint")
+        choices.addWidget(local_detail, 1, 1)
 
         self.ocr_mode_picker = style_module.SegmentedControl(
             [(mode, i18n.tr(label.split("（")[0])) for label, mode in adapter.OCR_MODE_CHOICES])
-        self.ocr_mode_picker.set_value(str(self.ocr_mode_box.currentData() or "auto"))
         self.ocr_mode_picker.changed.connect(
             lambda value: self.ocr_mode_box.setCurrentIndex(self.ocr_mode_box.findData(value)))
-        self.ocr_mode_box.currentIndexChanged.connect(
-            lambda _i: self.ocr_mode_picker.set_value(str(self.ocr_mode_box.currentData() or "")))
-
-        group = components.FormGroup(i18n.tr('扫描件'))
-        group.header_label.setToolTip(
-            i18n.tr('只影响没有可用文本层的页面（扫描件）；文本层 PDF 与 DOCX 不走这一步。'))
-        self.read_row = group.add_row(_setting_row(i18n.tr('读取方式'), *read_controls))
-        group.add_row(_setting_row(i18n.tr('何时识别'), self.ocr_mode_picker))
+        group = components.FormGroup()
+        mode_row = _setting_row(i18n.tr('何时识别'), self.ocr_mode_picker)
+        group.add_row(mode_row)
         self.ocr_language_row = _setting_row(i18n.tr('识别语言'), self.ocr_language_box)
         group.add_row(self.ocr_language_row)
+        page_layout.addSpacing(theme_module.SPACE["sm"])
         page_layout.addWidget(group)
 
-        def sync_backend(*_args):
-            value = str(self.ocr_backend_box.currentData() or "online")
-            self.ocr_backend_picker.set_value(value)
-            self.ocr_language_row.setVisible(value != "online")
-            self._sync_vision_detail()
-        self.ocr_backend_box.currentIndexChanged.connect(sync_backend)
-        sync_backend()
-        if hasattr(self, "vision_connection_box"):
-            self.vision_connection_box.currentIndexChanged.connect(
-                lambda _i: self._sync_vision_detail())
-            self.connection_library.model_selectors["vision"].currentTextChanged.connect(
-                lambda _t: self._sync_vision_detail())
+        def sync_scan():
+            backend = self.ocr_backend_box.currentData()
+            mode = self.ocr_mode_box.currentData()
+            self.vision_option.setChecked(backend == "online")
+            self.local_option.setChecked(backend == "tesseract")
+            self.ocr_mode_picker.set_value(mode)
+            self.ocr_language_row.setVisible(backend != "online" and mode != "off")
+            if mode == "off":
+                hint = i18n.tr("只读取文字层")
+            elif mode == "force":
+                hint = i18n.tr("每页都按版面理解") if backend == "online" else i18n.tr("每页都用本机 OCR 识别")
+            else:
+                hint = i18n.tr("文字层不可用时才识别")
+            mode_row.set_hint(hint)
+
+        self.ocr_backend_box.currentIndexChanged.connect(sync_scan)
+        self.ocr_mode_box.currentIndexChanged.connect(sync_scan)
+        sync_scan()
+        self._sync_vision_detail()
         return page
 
+    def _configure_vision(self):
+        self.show_page("models")
+        target = (self.vision_connection_box if self.connection_library.profiles
+                  else self.models_apply_button)
+        target.setFocus()
+        if target is self.vision_connection_box:
+            self.pages["models"].ensureWidgetVisible(target)
+
     def _sync_vision_detail(self) -> None:
-        """「读取方式」下面那一行：视觉理解用的是哪个连接 · 模型，本机 OCR 是哪个版本。"""
-        if not hasattr(self, "read_row"):
-            return
-        if self.ocr_backend_box.currentData() != "online":
-            self.read_row.set_hint(self._local_detail)
-            return
-        library = getattr(self, "connection_library", None)
-        selected = library.roles.get("vision") if library else ""
-        profile = next((p for p in (library.profiles if library else [])
-                        if p["id"] == selected), None)
+        library = self.connection_library
+        role = "vision" if library.roles.get("vision") else "translation"
+        selected = library.roles.get(role)
+        profile = next((p for p in library.profiles if p["id"] == selected), None)
         if profile:
-            model = library.role_models.get("vision") or profile["model"]
-            self.read_row.set_hint(f"{profile['name']} · {model}")
+            model = library.role_models.get(role) or profile["model"]
+            self.vision_detail.setText(f"{profile['name']} · {model}")
         else:
-            self.read_row.set_hint(i18n.tr('在「模型 › 用途」里选择视觉模型'))
+            self.vision_detail.setText(i18n.tr("未指定视觉模型"))
 
     def _build_appearance_tab(self) -> QWidget:
         """外观 · 主题色 · 界面语言 · 工作界面，然后是隐私；改了立即生效。
@@ -1055,9 +1093,8 @@ class EngineDialog(QDialog):
         elif models:
             default = self.config.default_model_for(provider) or models[0]
             self.model_box.setCurrentText(default)
-        hint = self.config.provider_hint(provider)
         self.base_edit.setEnabled(True)
-        self.base_edit.setPlaceholderText(hint or "http(s)://主机/v1")
+        self.base_edit.setPlaceholderText("https://…/v1")
         if self.config.needs_base_url(provider):
             self.base_edit.setToolTip(i18n.tr('自定义中转站必须填写 http(s)://…/v1 地址'))
         else:

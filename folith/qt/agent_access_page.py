@@ -26,7 +26,6 @@ from folith.desktop.agent_access import (
 from . import bootstrap, components, i18n, icons, platform_ui, style as style_module
 from . import theme as theme_module
 from .flow_layout import FlowRow
-from .terminal_command_page import TerminalCommandPanel
 
 __all__ = [
     "AgentAccessPage",
@@ -236,9 +235,8 @@ class AgentAccessPage(QWidget):
         column.addWidget(cli)
         self.command_example = _CommandExample()
         cli.body.addWidget(self.command_example)
-        self.terminal_command_panel = None
-        if platform_ui.is_macos():
-            self.terminal_command_panel = TerminalCommandPanel()
+        self.terminal_command_panel = platform_ui.terminal_command_panel()
+        if self.terminal_command_panel is not None:
             cli.body.addWidget(self.terminal_command_panel)
 
         self.privacy_banner = style_module.NoticeStrip("", tone="warn", parent=self)

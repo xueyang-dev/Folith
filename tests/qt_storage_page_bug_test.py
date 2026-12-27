@@ -82,3 +82,21 @@ def test_long_paths_use_middle_elision(app):
     assert "…" in shown, shown
     assert shown.endswith("Folith/data"), shown
     assert shown.startswith("/Volumes/"), shown
+
+
+def test_storage_includes_other_and_keeps_cleanup_paths_collapsed(app):
+    from folith.qt.setup_panel import DisclosureSection
+
+    page = settings_pages.StoragePage(None)
+    page.apply({"jobs": 100, "job_count": 1, "caches": 60, "other": 40, "total": 200})
+    assert page.usage_values["other"].text() == "40 B"
+    assert page.usage_values["total"].text() == "200 B"
+    assert page.clear_button.isEnabled()
+    assert sum(size for size, _ in page.usage_bar.sizes) == 200
+    section = page.findChild(DisclosureSection)
+    assert section.body.isHidden()
+    section.button.click()
+    assert not section.body.isHidden()
+    page.apply({"total": 0})
+    assert not page.clear_button.isEnabled()
+    assert not any(size for size, _ in page.usage_bar.sizes)

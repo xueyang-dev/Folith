@@ -13,8 +13,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QKeySequence
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QVBoxLayout, QWidget, QProgressBar,
@@ -81,6 +81,44 @@ def cleanup_paths(data_dir: str | None = None, log_dir: str | None = None) -> li
     return [str(data), str(logs), settings]
 
 
+class StorageBar(QWidget):
+    """The legend and bar use the same order and theme colors."""
+
+    categories = (("jobs", "任务", "format-doc-fill"), ("projects", "项目、术语与翻译记忆", "info"),
+                  ("caches", "缓存（可清理）", "success"), ("logs", "日志", "warning"),
+                  ("other", "其他", "text-muted"))
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(12)
+        self.sizes = []
+
+    def set_usage(self, view):
+        self.sizes = [(view.get(key, 0), token) for key, _, token in self.categories]
+        self.update()
+
+    def paintEvent(self, event):  # noqa: N802
+        colors = theme_module.tokens(style_module.current_theme())
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), self.height() / 2, self.height() / 2)
+        p.setClipPath(path)
+        p.fillRect(self.rect(), theme_module.qcolor(colors["border-subtle"]))
+        total = sum(size for size, _ in self.sizes)
+        if total:
+            if self.isRightToLeft():
+                p.translate(self.width(), 0)
+                p.scale(-1, 1)
+            start = used = 0
+            for size, token in self.sizes:
+                used += size
+                end = round(self.width() * used / total)
+                p.fillRect(start, 0, end - start, self.height(), theme_module.qcolor(colors[token]))
+                start = end
+        p.end()
+
+
 class StoragePage(QWidget):
     """存储：数据目录的位置与占用、清理缓存、导出全部数据、卸载说明。"""
 
@@ -95,9 +133,46 @@ class StoragePage(QWidget):
         self._view: dict = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(theme_module.SPACE["sm"])
-
-        layout.setSpacing(theme_module.SPACE["xl"])
+        sp = theme_module.SPACE
+        layout.setSpacing(sp["lg"])
+        usage = style_module.Surface(elevation="flat")
+        layout.addWidget(usage)
+        usage_body = QVBoxLayout(usage)
+        usage_body.setContentsMargins(sp["lg"], sp["md"], sp["lg"], sp["md"])
+        usage_body.setSpacing(sp["md"])
+        header = QHBoxLayout()
+        usage_body.addLayout(header)
+        total = QLabel(i18n.tr("计算中…"))
+        total.setObjectName("pageTitle")
+        header.addWidget(total)
+        heading = QLabel(i18n.tr("占用空间"))
+        heading.setObjectName("rowHint")
+        heading.setWordWrap(True)
+        header.addWidget(heading, 1)
+        self.usage_bar = StorageBar()
+        usage_body.addWidget(self.usage_bar)
+        grid = QGridLayout()
+        usage_body.addLayout(grid)
+        grid.setHorizontalSpacing(sp["sm"])
+        grid.setVerticalSpacing(sp["xs"])
+        grid.setColumnStretch(1, 1)
+        self.usage_values = {"total": total}
+        for index, (key, label, color) in enumerate(self.usage_bar.categories):
+            name = QLabel(i18n.tr(label))
+            name.setWordWrap(True)
+            value = QLabel(i18n.tr("计算中…"))
+            value.setAlignment(Qt.AlignmentFlag.AlignTrailing | Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(icons.IconLabel("dot", 18, color), index, 0)
+            grid.addWidget(name, index, 1)
+            grid.addWidget(value, index, 2)
+            self.usage_values[key] = value
+        self.clear_button = QPushButton(i18n.tr('清理缓存…'))
+        self.clear_button.setToolTip(i18n.tr(
+            '删除翻译缓存、知识缓存与扫描件画像缓存。不影响任何任务、译文、术语或翻译记忆；'
+            '以后遇到相同内容时会重新调用模型。') + ' ' + i18n.tr(A65_SCOPE_NOTE))
+        self.clear_button.clicked.connect(self._clear)
+        self.clear_button.setEnabled(False)
+        header.addWidget(self.clear_button)
         where, where_body = _panel(
             i18n.tr('数据位置'),
             i18n.tr('任务、术语、翻译记忆都保存在这台{v0}上；API 密钥只在本机，不会上传。', v0=platform_ui.device_name()))
@@ -123,62 +198,39 @@ class StoragePage(QWidget):
         row.addWidget(self.reset_button)
         layout.addWidget(where)
 
-        usage, usage_body = _panel(i18n.tr('占用空间'))
-        self.usage_grid = QGridLayout()
-        self.usage_grid.setHorizontalSpacing(theme_module.SPACE["lg"])
-        self.usage_grid.setVerticalSpacing(theme_module.SPACE["xs"])
-        self.usage_values: dict[str, QLabel] = {}
-        for row_index, (key, label) in enumerate((
-                ("jobs", i18n.tr('任务')), ("projects", i18n.tr('项目、术语与翻译记忆')),
-                ("caches", i18n.tr('缓存（可清理）')), ("logs", i18n.tr('日志')),
-                ("total", i18n.tr('合计')))):
-            name = QLabel(label)
-            value = QLabel(i18n.tr('计算中…'))
-            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            value.setObjectName("metricInline" if key == "total" else "")
-            self.usage_grid.addWidget(name, row_index, 0)
-            self.usage_grid.addWidget(value, row_index, 1)
-            self.usage_values[key] = value
-        self.usage_grid.setColumnStretch(0, 1)
-        usage_body.addLayout(self.usage_grid)
-        self.clear_button = QPushButton(i18n.tr('清理缓存…'))
-        self.clear_button.setToolTip(i18n.tr(
-            '删除翻译缓存、知识缓存与扫描件画像缓存。不影响任何任务、译文、术语或翻译记忆；'
-            '以后遇到相同内容时会重新调用模型。') + ' ' + i18n.tr(A65_SCOPE_NOTE))
-        self.clear_button.clicked.connect(self._clear)
         self.export_button = QPushButton(i18n.tr('导出全部数据…'))
         self.export_button.setToolTip(i18n.tr(
             '打成一个 zip 备份包；不含模型与视觉连接的配置文件，也不含可能记录了'
             '服务商原始回包的取证文件；备份属于私有数据，边界详见包内 README；'
             '在新机器上恢复后需重新填写连接。'))
         self.export_button.clicked.connect(self._export)
-        actions = FlowRow(fill=False)
-        usage_body.addLayout(actions)
-        actions.addWidget(self.clear_button)
-        actions.addWidget(self.export_button)
+        self.export_button.setIcon(icons.icon("download", 16))
+        layout.addWidget(components.FormRow(
+            i18n.tr("数据备份"), self.export_button,
+            hint=i18n.tr("导出为 ZIP 文件，不含模型连接配置。")))
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.status.setVisible(False)
-        usage_body.addWidget(self.status)
-        layout.addWidget(usage)
+        layout.addWidget(self.status)
 
+        from .setup_panel import DisclosureSection
+        uninstall = DisclosureSection(i18n.tr("卸载"))
+        uninstall_body = uninstall.body_layout
         if sys.platform == "win32":
-            uninstall, uninstall_body = _panel(
-                i18n.tr('卸载'),
-                i18n.tr('在「设置 → 应用」中卸载 Folith 只移除应用本身；任务、术语、'
-                        '翻译记忆和设置都会保留，重新安装后原样可见。'))
+            retention = i18n.tr(
+                '在「设置 → 应用」中卸载 Folith 只移除应用本身；任务、术语、'
+                '翻译记忆和设置都会保留，重新安装后原样可见。')
             cleanup = i18n.tr(
                 '如需完全清除：先退出 Folith，再删除下面两处与注册表项。删除前请先导出需要保留的译文与 TMX/TBX，'
                 '或用上面的「导出全部数据…」做一份备份。')
         else:
-            uninstall, uninstall_body = _panel(
-                i18n.tr('卸载'),
-                i18n.tr('把 Folith.app 拖到废纸篓只移除应用本身；任务、术语、翻译记忆和设置都会保留，'
-                        '重新安装后原样可见。'))
+            retention = i18n.tr(
+                '把 Folith.app 拖到废纸篓只移除应用本身；任务、术语、翻译记忆和设置都会保留，'
+                '重新安装后原样可见。')
             cleanup = i18n.tr(
                 '如需完全清除：先退出 Folith，再删除下面三处。删除前请先导出需要保留的译文与 TMX/TBX，'
                 '或用上面的「导出全部数据…」做一份备份。')
-        steps = QLabel(cleanup)
+        steps = QLabel(retention + "\n" + cleanup)
         steps.setWordWrap(True)
         steps.setObjectName("hint")
         uninstall_body.addWidget(steps)
@@ -210,6 +262,7 @@ class StoragePage(QWidget):
         self.path_label.setText(self._view.get("data_dir") or "")
         from .storage_location import saved_data_dir
 
+        self.usage_bar.set_usage(self._view)
         for key, label in self.usage_values.items():
             value = support.human_size(self._view.get(key, 0))
             if key == "jobs":

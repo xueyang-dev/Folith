@@ -65,6 +65,13 @@ class ConnectionLibrary(QWidget):
         self.search.textChanged.connect(self._filter_rows)
         self.count = QLabel()
         style.set_text_role(self.count, "meta")
+        self.welcome = style.Surface(elevation="flat")
+        layout.addWidget(self.welcome)
+        welcome = QHBoxLayout(self.welcome)
+        welcome.setSpacing(theme_module.SPACE["md"])
+        welcome.addWidget(components.IconBadge("network"))
+        welcome.addWidget(components.FormRow(
+            i18n.tr("还没有连接"), hint=i18n.tr("点击下方「添加连接」，或直接给本地模型分配用途。")), 1)
         self.list_group = components.FormGroup()
         # 把视口的高度上限传给整组，单条连接时不让标题或行分走剩余空间。
         self.list_group.layout().setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
@@ -107,7 +114,7 @@ class ConnectionLibrary(QWidget):
                 self._role_row(role, i18n.tr(label), box, model_box, level_box))
         layout.addWidget(self.role_group)
 
-        # ---- 本地模型：自动检测 Ollama / LM Studio，一键指派给翻译 / 审校 / 辅助（#489）----
+        # ---- 本地模型：自动检测 Ollama / LM Studio，指派给翻译 / 审校 / 辅助（#489）----
         from .local_models_panel import LocalModelsPanel
         self.local_models_panel = LocalModelsPanel(dialog.runner, self)
         self.local_models_panel.assignRequested.connect(self.assign_local_model)
@@ -136,7 +143,12 @@ class ConnectionLibrary(QWidget):
         name = QLabel(title)
         name.setObjectName("rowTitle")
         name.setWordWrap(True)
-        grid.addWidget(name, 1, 0)
+        label = QHBoxLayout()
+        grid.addLayout(label, 1, 0)
+        symbol = {"translation": "translate", "reviewer": "review",
+                  "auxiliary": "sparkles", "vision": "image"}[role]
+        label.addWidget(icons.IconLabel(symbol, 16, "accent"))
+        label.addWidget(name, 1)
         # Keep the same column boundaries when a model inherits its connection.
         for index, stretch in enumerate((20, 26, 26, 28)):
             grid.setColumnStretch(index, stretch)
@@ -244,7 +256,8 @@ class ConnectionLibrary(QWidget):
         # 标来源；没声明的显式「未知」，可点「测试视觉」花一次小图请求实测。
         models_head = QHBoxLayout()
         body.addLayout(models_head)
-        models_label = QLabel(i18n.tr('模型'))
+        models_label = QLabel(i18n.tr('模型与输入类型'))
+        models_label.setWordWrap(True)
         models_label.setObjectName("groupHeader")
         models_head.addWidget(models_label, 1)
         style.set_button(dialog.fetch_button, "plain", small=True)
@@ -261,17 +274,18 @@ class ConnectionLibrary(QWidget):
         self.model_list.setObjectName("modelCatalog")
         self.model_list.setMinimumHeight(132)
         self.model_list.currentItemChanged.connect(self._pick_model)
-        body.addWidget(self.model_list)
         manual = QHBoxLayout()
         body.addLayout(manual)
         self.models = QLineEdit()
         self.models.setPlaceholderText(i18n.tr('手动添加模型（多个用逗号分隔）'))
+        self.models.setToolTip(dialog.config.provider_hint(dialog.provider_box.currentText()))
         self.models.returnPressed.connect(self.add_model)
         add = QPushButton(i18n.tr('添加'))
         style.set_button(add, "secondary", small=True)
         add.clicked.connect(self.add_model)
         manual.addWidget(self.models, 1)
         manual.addWidget(add)
+        body.addWidget(self.model_list)
         # #540 PR-2：推理强度 / 思考两行已移到「用途」区的思考强度列；连接只管地址/密钥/模型。
         dialog.model_box.setParent(self.editor)
         dialog.model_box.hide()          # 数据模型：列表里看到的就是它的条目
@@ -353,6 +367,7 @@ class ConnectionLibrary(QWidget):
         self._catalog_modalities = {}
         # 本地网关不校验密钥：占位提示不能还写着「留空则用环境变量」。
         provider = self.dialog.provider_box.currentText().strip()
+        self.models.setToolTip(self.dialog.config.provider_hint(provider))
         self.dialog.key_edit.setPlaceholderText(
             i18n.tr('可选（本地网关不校验密钥）') if provider == "Local Gateway"
             else i18n.tr('留空则用环境变量'))
@@ -403,6 +418,7 @@ class ConnectionLibrary(QWidget):
         current = box.currentText().strip()
         if current and current not in items:
             items.append(current)
+        self.model_list.setVisible(bool(items))
         self.model_list.blockSignals(True)
         self.model_list.clear()
         for name in items:
@@ -533,6 +549,9 @@ class ConnectionLibrary(QWidget):
         self.change_kind("catalog")
 
     def refresh(self):
+        self.welcome.setVisible(not self.profiles)
+        self.list_group.setVisible(bool(self.profiles))
+        self.role_group.setVisible(bool(self.profiles))
         self.rows.clear()
         self._entries = []
         for profile in self.profiles:
@@ -613,8 +632,7 @@ class ConnectionLibrary(QWidget):
         self.count.setText(f"{shown} / {total}" if needle else str(total))
         self.search.setVisible(total > 1 or bool(needle))
         self.count.setVisible(total > 1 or bool(needle))
-        self.empty.setText(i18n.tr('没有匹配的连接。') if total else
-                           i18n.tr('还没有连接。点「添加连接」填写提供商和密钥。'))
+        self.empty.setText(i18n.tr('没有匹配的连接。'))
         self.empty.setVisible(not shown)
         self.list_scroll.verticalScrollBar().setValue(0)
 
@@ -629,6 +647,11 @@ class ConnectionLibrary(QWidget):
         row = QHBoxLayout(holder)
         row.setContentsMargins(0, theme_module.SPACE["sm"], 0, theme_module.SPACE["sm"])
         row.setSpacing(theme_module.SPACE["md"])
+        from folith import local_models
+        local = local_models.is_local_connection(p.get("provider", ""), p.get("base_url", ""))
+        symbol = "network" if local else "code" if p.get("custom") else "globe"
+        row.addWidget(components.IconBadge(symbol, "info" if local else "accent",
+                                           size=32, icon_size=17))
         # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
         copy = QVBoxLayout()
         row.addLayout(copy, 1)
@@ -650,11 +673,9 @@ class ConnectionLibrary(QWidget):
         elif p.get("custom"):
             head.addWidget(style.Chip(i18n.tr('自定义'), "muted"), 0,
                            Qt.AlignmentFlag.AlignVCenter)
-        else:
-            from folith import local_models
-            if local_models.is_local_connection(p.get("provider", ""), p.get("base_url", "")):
-                head.addWidget(style.Chip(i18n.tr('本地 · 0 费用'), "muted"), 0,
-                               Qt.AlignmentFlag.AlignVCenter)
+        elif local:
+            head.addWidget(style.Chip(i18n.tr('本地 · 0 费用'), "muted"), 0,
+                           Qt.AlignmentFlag.AlignVCenter)
         head.addStretch(1)
         models = list(dict.fromkeys([p["model"], *p.get("models", [])]))
         provider = i18n.tr('OpenAI 兼容') if p.get("custom") else i18n.tr_dynamic(p["provider"])
@@ -675,7 +696,6 @@ class ConnectionLibrary(QWidget):
         style.set_text_role(meta, "meta")
         copy.addWidget(meta)
         state = components.StatusLabel(i18n.tr(self.STATE_TEXT.get(status["state"], "")), tone)
-        state.dot.hide()
         state.label.setMinimumWidth(state.label.sizeHint().width())
         state.setToolTip(i18n.tr_dynamic(status["message"]))
         row.addWidget(state, 0, Qt.AlignmentFlag.AlignVCenter)

@@ -1,9 +1,9 @@
-"""Settings section for one-click Ollama / LM Studio local model integration (#489)."""
+"""Settings section for Ollama / LM Studio local model integration (#489)."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy,
                                QSpinBox, QVBoxLayout, QWidget)
 
 from folith import local_models
@@ -62,12 +62,12 @@ def _service_reason_text(service: local_models.ServiceDetection) -> str:
 
 
 class LocalModelsPanel(QWidget):
-    """设置 · 模型页中的「本地模型」区：检测 Ollama / LM Studio 并一键指派用途。"""
+    """设置 · 模型页中的「本地模型」区：检测 Ollama / LM Studio 并指派用途。"""
 
     assignRequested = Signal(object, str, str)  # (ServiceDetection, model_id, role)
     detectionFinished = Signal(dict)
 
-    ROLE_BUTTONS = (
+    ROLES = (
         ("translation", "翻译"),
         ("reviewer", "审校"),
         ("auxiliary", "辅助"),
@@ -108,6 +108,14 @@ class LocalModelsPanel(QWidget):
         self.ollama_port_box.editingFinished.connect(self._on_ports_changed)
         self.lm_studio_port_box.editingFinished.connect(self._on_ports_changed)
 
+        self.ports = self._build_ports_row()
+        self.port_toggle = QPushButton()
+        self.port_toggle.setCheckable(True)
+        self.port_toggle.setIcon(icons.icon("sliders", 16, "accent"))
+        self.port_toggle.setAccessibleName(i18n.tr("端口设置"))
+        self.port_toggle.setToolTip(self.port_toggle.accessibleName())
+        style.set_button(self.port_toggle, "plain", small=True)
+        self.port_toggle.toggled.connect(self.ports.setVisible)
         self.group = components.FormGroup()
         layout.addWidget(self.group)
 
@@ -147,10 +155,10 @@ class LocalModelsPanel(QWidget):
 
     def set_active_bindings(self, profiles: list[dict], roles: dict,
                             role_models: dict) -> None:
-        """Highlight buttons whose (base_url, model_id) is already bound to a role."""
+        """Show the roles already assigned to each local model."""
         bindings: dict[str, tuple[str, str]] = {}
         by_id = {str(p.get("id") or ""): p for p in (profiles or [])}
-        for role, _label in self.ROLE_BUTTONS:
+        for role, _label in self.ROLES:
             profile = by_id.get(str((roles or {}).get(role) or ""))
             if not profile:
                 continue
@@ -296,16 +304,16 @@ class LocalModelsPanel(QWidget):
         head.setSpacing(theme_module.SPACE["sm"])
 
         if service.reason_key == "privacy_blocked":
-            tone = "attention"
+            tone = "warn"
             state_text = i18n.tr('隐私模式已拦截')
         elif service.running and service.models:
-            tone = "done"
+            tone = "ok"
             state_text = i18n.tr('运行中 · {v0} 个模型', v0=len(service.models))
         elif service.running:
-            tone = "attention"
+            tone = "warn"
             state_text = i18n.tr('运行中 · 无模型')
         else:
-            tone = "idle"
+            tone = "muted"
             state_text = i18n.tr('未启动')
 
         name_label = QLabel(service.name)
@@ -318,10 +326,7 @@ class LocalModelsPanel(QWidget):
         style.set_text_role(endpoint, "meta")
         head.addWidget(endpoint, 1, Qt.AlignmentFlag.AlignVCenter)
 
-        state = QLabel(state_text)
-        style.set_text_role(state, "status")
-        state.setStyleSheet(
-            f"color: {style.text_color(theme_module.STATUS_TONES[tone])};")
+        state = style.Chip(state_text, tone)
         head.addWidget(state, 0, Qt.AlignmentFlag.AlignVCenter)
 
         if not service.running or not service.models:
@@ -402,40 +407,51 @@ class LocalModelsPanel(QWidget):
         info.addWidget(meta_label)
 
         norm_base = service.base_url.rstrip("/")
-        for role, label in self.ROLE_BUTTONS:
-            bound = self._active_bindings.get(role) == (norm_base, model.id)
-            btn_text = i18n.tr('用于{v0}', v0=i18n.tr(label))
-            btn = QPushButton(btn_text)
-            btn.setObjectName(f"localAssign_{service.service_id}_{role}")
-            btn.setProperty("localModelId", model.id)
-            style.set_button(btn, "secondary", small=True)
-            if bound:
-                btn.setIcon(icons.icon("check", 12, "accent"))
-                btn.setIconSize(QSize(12, 12))
-            btn.setToolTip(
+        assign = QPushButton(i18n.tr("分配用途"))
+        style.set_button(assign, "secondary", small=True)
+        assign.setIcon(icons.icon("chevron-down", 12, "text-secondary"))
+        assign.setIconSize(QSize(12, 12))
+        assign.setAccessibleDescription(model.id)
+        menu = QMenu(assign)
+        assigned = []
+        for role, label in self.ROLES:
+            action = menu.addAction(i18n.tr("用于{v0}", v0=i18n.tr(label)))
+            action.setObjectName(f"localAssign_{service.service_id}_{role}")
+            action.setProperty("localModelId", model.id)
+            if self._active_bindings.get(role) == (norm_base, model.id):
+                assigned.append(i18n.tr(label))
+                action.setIcon(icons.icon("check", 14, "accent"))
+            action.setToolTip(
                 i18n.tr('无需密钥，将 {v0} 设为{v1}连接（本地 · 0 费用）',
                         v0=model.id, v1=i18n.tr(label)))
-            btn.clicked.connect(
+            action.triggered.connect(
                 lambda _checked=False, s=service, mid=model.id, r=role:
                 self.assignRequested.emit(s, mid, r))
-            row.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        if assigned:
+            roles = QLabel(" · ".join(assigned))
+            roles.setWordWrap(True)
+            style.set_text_role(roles, "meta")
+            info.addWidget(roles)
+        menu.setToolTipsVisible(True)
+        assign.setMenu(menu)
+        row.addWidget(assign, 0, Qt.AlignmentFlag.AlignVCenter)
         return holder
 
     def _render(self) -> None:
         # Preserve persistent controls across FormGroup.clear() by temporarily detaching
         # them only after hiding (satisfies hide-before-detach invariant).
-        for persistent in (self.refresh_button, self.ollama_port_box, self.lm_studio_port_box):
+        for persistent in (self.refresh_button, self.port_toggle, self.ports):
             if persistent.parent() is not None and persistent.parent() is not self:
                 persistent.hide()
                 persistent.setParent(self)
         self.group.clear()
         self.group.add_header(i18n.tr('本地模型'), style.Chip(i18n.tr('本地 · 0 费用'), "muted"),
-                              self.refresh_button)
-        self.group.add_row(self._build_ports_row())
+                              self.port_toggle, self.refresh_button)
+        self.group.add_row(self.ports)
         self.group.add_row(self._build_privacy_hint(), line=False)
         self.refresh_button.show()
-        self.ollama_port_box.show()
-        self.lm_studio_port_box.show()
+        self.port_toggle.show()
+        self.ports.setVisible(self.port_toggle.isChecked())
 
         if self._busy:
             holder = QWidget()
