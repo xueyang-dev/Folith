@@ -210,10 +210,10 @@ def _paint_mode_illustration(painter: QPainter, rect: QRectF, kind: str, *,
 class ModeSegment(QAbstractButton):
     """一张翻译模式可视化选择卡：顶部示意图 + 模式名 + 单选标记 + 流程摘要 + 预估。"""
 
-    _PAD = theme_module.SPACE["sm"] + 2       # 10px
-    _ILLUS_H = 62
-    _MARK = 16
-    _CARD_H = 140
+    _PAD = theme_module.SPACE["xs"] + 2       # 6px
+    _ILLUS_H = 46
+    _MARK = 15
+    _CARD_H = 112
 
     def __init__(self, key: str, label: str, description: str = "",
                  steps: tuple[tuple[str, bool], ...] = (), parent: QWidget | None = None) -> None:
@@ -334,13 +334,13 @@ class ModeSegment(QAbstractButton):
                               max(2.0, radius - 3.5))
 
         # Top illustration area
-        inset = 6.0
+        inset = 5.0
         illus_rect = QRectF(inset, inset, max(20.0, self.width() - 2 * inset), self._ILLUS_H)
         _paint_mode_illustration(p, illus_rect, self._kind, selected=selected, rtl=rtl)
 
         # Text region below illustration
-        pad = self._PAD
-        y = int(illus_rect.bottom()) + 8
+        pad = self._PAD + 2
+        y = int(illus_rect.bottom()) + 5
         inner_w = max(1, self.width() - 2 * pad)
         align = (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft) \
             | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter
@@ -372,7 +372,7 @@ class ModeSegment(QAbstractButton):
                                 dpr=self.devicePixelRatioF())
             p.drawPixmap(mark_x + 2, mark_y + 2, tick)
 
-        y += title_h + 4
+        y += title_h + 2
 
         # Workflow difference caption
         cap_font = QFont(self.font())

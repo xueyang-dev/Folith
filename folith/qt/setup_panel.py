@@ -433,7 +433,7 @@ class TaskSetupPanel(QWidget):
         self.body = QWidget()
         self.body.setObjectName("transparent")
         page = QHBoxLayout(self.body)
-        page.setContentsMargins(theme_module.SPACE["xl"], theme_module.SPACE["lg"],
+        page.setContentsMargins(theme_module.SPACE["xl"], theme_module.SPACE["md"],
                                 theme_module.SPACE["xl"], theme_module.SPACE["xl"])
         page.setSpacing(theme_module.SPACE["xl"])
         # 两栏作为一个整体居中：宽屏上左右留白对称，内容不贴在一边。
@@ -447,8 +447,8 @@ class TaskSetupPanel(QWidget):
         page.addStretch(1)
         column = QVBoxLayout(content)
         # 封面四周给影子留了一圈，右栏从同样的高度开始，第一行才和封面顶边对齐。
-        column.setContentsMargins(0, theme_module.SPACE["sm"], 0, 0)
-        column.setSpacing(theme_module.SPACE["xl"])
+        column.setContentsMargins(0, theme_module.SPACE["xs"], 0, 0)
+        column.setSpacing(theme_module.SPACE["md"])
 
         self.target_box = LanguageComboBox()
         self.target_box.setEditable(True)
@@ -780,7 +780,7 @@ class TaskSetupPanel(QWidget):
         card = QWidget()
         body = QVBoxLayout(card)
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(theme_module.SPACE["sm"])
+        body.setSpacing(theme_module.SPACE["xs"] + 2)
         heading = QLabel(i18n.tr('翻译模式'))
         heading.setObjectName("groupHeader")
         body.addWidget(heading)
@@ -1243,6 +1243,8 @@ class TaskSetupPanel(QWidget):
         body.setSpacing(theme_module.SPACE["sm"])
         self.delivery_title_label = QLabel(i18n.tr('交付内容'))
         self.delivery_title_label.setObjectName("groupHeader")
+        # 交付选择内部已分「主要成品」与「辅助产物」两组小标题，不再叠加重复总标题。
+        self.delivery_title_label.hide()
         body.addWidget(self.delivery_title_label)
         # #759: the setup page keeps exactly one summary line — in the footer.
         self.delivery_summary_row = DeliverySummaryRow()

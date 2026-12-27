@@ -15,10 +15,12 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtCore import QRectF, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from . import components, i18n, preferences
+from . import components, file_tiles, i18n, preferences, theme as theme_module
+from .delivery_model import TECHNICAL_KEY
 from .delivery_summary import DeliverySummaryRow
 from .format_chips import ChipRow, FormatChip
 
@@ -29,6 +31,21 @@ _CONTENT_ROWS = (
     ("annotate", "标记术语与翻译难点"),
     ("original", "保留原格式"),
 )
+#: 主要成品与辅助产物分组顺序（渲染分组，键名与 _CONTENT_ROWS 完全一致）。
+_PRIMARY_ROWS = ("plain", "bilingual", "original")
+_SUPPORT_ROWS = ("annotate",)
+_ROW_PATTERNS: dict[str, str] = {
+    "plain": "translation",
+    "bilingual": "bilingual",
+    "original": "translation",
+    "annotate": "bilingual",
+    "assets": "terms",
+    "research": TECHNICAL_KEY,
+}
+_ROW_HINTS: dict[str, str] = {
+    "plain": "完整文档",
+    "bilingual": "原文译文并列",
+}
 _FORMATS = ("DOCX", "PDF", "EPUB")
 
 #: Cells the backend can actually produce: (content, format) -> delivery key.
@@ -89,8 +106,42 @@ def _structural_reason(content: str, fmt: str, *, is_pdf: bool, is_docx: bool) -
     return ""
 
 
+class _OutputPreview(QWidget):
+    """Compact delivery file thumbnail reusing :func:`file_tiles.paint_thumbnail`."""
+
+    WIDTH = 24
+    HEIGHT = 30
+
+    def __init__(self, pattern: str, fmt: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._pattern = pattern
+        self._fmt = fmt
+        self._active = False
+        self._available = True
+        self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_visual(self, pattern: str, fmt: str, *, active: bool, available: bool) -> None:
+        state = (pattern, fmt, bool(active), bool(available))
+        if state != (self._pattern, self._fmt, self._active, self._available):
+            self._pattern, self._fmt, self._active, self._available = state
+            self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if not self._available:
+            painter.setOpacity(0.38)
+        elif not self._active:
+            painter.setOpacity(0.68)
+        file_tiles.paint_thumbnail(
+            painter, QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0),
+            self._pattern, self._fmt, broken=False)
+        painter.end()
+
+
 class DeliverySelector(QWidget):
-    """Choose delivery outputs: contents down the side, format chips on the right."""
+    """Choose delivery outputs: primary deliverables & supporting outputs with live thumbnails."""
 
     changed = Signal()
 
@@ -102,6 +153,7 @@ class DeliverySelector(QWidget):
         self.summary_row.chevron.hide()
         self.buttons: dict[str, FormatChip] = {}
         self.rows: dict[str, components.FormRow] = {}
+        self.previews: dict[str, _OutputPreview] = {}
         self._items: dict[str, dict] = {}
         self._research_keys: set[str] = set()
         self._config: dict = {key: False for key in _ALL_KEYS}
@@ -113,33 +165,64 @@ class DeliverySelector(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        group = components.FormGroup()
-        layout.addWidget(group)
-        for content, title in _CONTENT_ROWS:
+        layout.setSpacing(theme_module.SPACE["sm"])
+
+        titles = dict(_CONTENT_ROWS)
+        self.primary_group = components.FormGroup(i18n.tr('主要成品'))
+        self.supporting_group = components.FormGroup(i18n.tr('辅助产物'))
+        layout.addWidget(self.primary_group)
+        layout.addWidget(self.supporting_group)
+
+        def _compact_row(row: components.FormRow) -> components.FormRow:
+            row.setMinimumHeight(36)
+            row.layout().setContentsMargins(0, theme_module.SPACE["xxs"] + 1, 0, theme_module.SPACE["xxs"] + 1)
+            return row
+
+        def _add_content_row(group: components.FormGroup, content: str) -> None:
             chips = ChipRow()
+            first_fmt = "DOCX"
             for fmt in _FORMATS:
                 key = _CELL_KEYS.get((content, fmt))
                 if key:
+                    if first_fmt == "DOCX" and content == "original":
+                        first_fmt = fmt
                     label = i18n.tr('{v0} 实验', v0=fmt) if key in _EXPERIMENTAL_KEYS else fmt
                     chips.add(self._chip(key, label, fmt))
-            row = components.FormRow(i18n.tr(title), chips)
+            hint = i18n.tr(_ROW_HINTS[content]) if content in _ROW_HINTS else ""
+            row = _compact_row(components.FormRow(i18n.tr(titles[content]), chips, hint=hint))
+            preview = _OutputPreview(_ROW_PATTERNS.get(content, "translation"), first_fmt, row)
+            row.layout().insertWidget(0, preview, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.previews[content] = preview
             # Formats the backend never produces have no chip; the row says why.
             missing = "\n".join(f"{fmt}：{i18n.tr(_CELL_REASONS[(content, fmt)])}"
                                 for fmt in _FORMATS if (content, fmt) in _CELL_REASONS)
             row.title_label.setToolTip(missing)
             row.title_label.setAccessibleDescription(missing)
             self.rows[content] = group.add_row(row)
+
+        for content in _PRIMARY_ROWS:
+            _add_content_row(self.primary_group, content)
+        for content in _SUPPORT_ROWS:
+            _add_content_row(self.supporting_group, content)
+
         assets = ChipRow()
         for key, title, fmt in _ASSETS:
             # The glossary is what people look for by name; the others by format.
             chip = assets.add(self._chip(key, i18n.tr(title) if fmt == "XLSX" else fmt, fmt))
             chip.setAccessibleName(i18n.tr('{v0}（{v1}）', v0=i18n.tr(title), v1=fmt))
-        self.rows["assets"] = group.add_row(components.FormRow(i18n.tr('语言资产'), assets))
+        assets_row = _compact_row(components.FormRow(i18n.tr('语言资产'), assets))
+        assets_preview = _OutputPreview("terms", "XLSX", assets_row)
+        assets_row.layout().insertWidget(0, assets_preview, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.previews["assets"] = assets_preview
+        self.rows["assets"] = self.supporting_group.add_row(assets_row)
+
         # Research products appear only with the research presets.
         self._research_row = ChipRow()
-        self.rows["research"] = group.add_row(
-            components.FormRow(i18n.tr('研究产物'), self._research_row))
+        research_row = _compact_row(components.FormRow(i18n.tr('研究产物'), self._research_row))
+        research_preview = _OutputPreview(TECHNICAL_KEY, "JSONL", research_row)
+        research_row.layout().insertWidget(0, research_preview, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.previews["research"] = research_preview
+        self.rows["research"] = self.supporting_group.add_row(research_row)
         self._research_holder = self.rows["research"]
         self._research_holder.hide()
 
@@ -259,9 +342,52 @@ class DeliverySelector(QWidget):
             name = chip.accessibleName() or chip.text()
             chip.setToolTip("\n".join(part for part in (name, detail) if part))
             chip.setAccessibleDescription(detail)
+        self._sync_previews()
         self.summary_row.set_detail(self.file_summary())
 
+    def _sync_previews(self) -> None:
+        """Keep each row's miniature thumbnail synced with its active/available formats."""
+        for content in (*_PRIMARY_ROWS, *_SUPPORT_ROWS):
+            preview = self.previews.get(content)
+            if preview is None:
+                continue
+            row_cells = [(fmt, _CELL_KEYS[(content, fmt)]) for fmt in _FORMATS
+                         if (content, fmt) in _CELL_KEYS]
+            checked_fmt = next((fmt for fmt, k in row_cells if self._config.get(k)), "")
+            enabled_fmt = next((fmt for fmt, k in row_cells
+                                if k in self.buttons and self.buttons[k].isEnabled()), "")
+            fmt = checked_fmt or enabled_fmt or (row_cells[0][0] if row_cells else "DOCX")
+            preview.set_visual(_ROW_PATTERNS.get(content, "translation"), fmt,
+                               active=bool(checked_fmt), available=bool(enabled_fmt))
+        # Language assets thumbnail reflects glossary table vs structured technical data.
+        assets_preview = self.previews.get("assets")
+        if assets_preview is not None:
+            checked = next(((k, fmt) for k, _t, fmt in _ASSETS if self._config.get(k)), None)
+            enabled = any(k in self.buttons and self.buttons[k].isEnabled() for k, _t, _f in _ASSETS)
+            if checked:
+                key, fmt = checked
+                pattern = "terms" if key in ("deliver_terms_xlsx", "deliver_tbx") else TECHNICAL_KEY
+            else:
+                fmt, pattern = "XLSX", "terms"
+            assets_preview.set_visual(pattern, fmt, active=bool(checked), available=enabled)
+        research_preview = self.previews.get("research")
+        if research_preview is not None:
+            active_research = any(self._config.get(k) for k in self._research_keys)
+            enabled_research = any(k in self.buttons and self.buttons[k].isEnabled()
+                                   for k in self._research_keys)
+            research_preview.set_visual(TECHNICAL_KEY, "JSONL",
+                                        active=active_research, available=enabled_research)
+
     # ----------------------------------------------------------------- summary
+    def file_count(self) -> int:
+        total = 0
+        hidden = self._research_holder.isHidden()
+        for key, item in self._items.items():
+            if not self._config.get(key) or (hidden and key in self._research_keys):
+                continue
+            for _kind, amount in item.get("file_units") or []:
+                total += amount
+        return total
     def file_summary(self, *, formats: bool = True) -> str:
         counts: dict[str, int] = {}
         hidden = self._research_holder.isHidden()
