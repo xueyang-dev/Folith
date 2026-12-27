@@ -29,7 +29,7 @@ def build_repair_user_prompt(
 ) -> str:
     """Build repair_batch user prompt aligned with the active response format."""
     numbered = "\n".join(
-        f"{i + 1}. 原文：{s}\n   译文：{t}" for i, (s, t) in enumerate(zip(sources, targets)))
+        f"【段落 {i + 1}】原文：{s}\n   译文：{t}" for i, (s, t) in enumerate(zip(sources, targets)))
     issues = "\n".join(f"- 段落 {f['segment_index'] + 1}: [{f['severity']}] {f['reason']}"
                        for f in findings)
     output_desc = (

@@ -4389,7 +4389,7 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
     untouched.
     """
     from folith.engine import quality_tuning as _qt, translation_retry_helpers as _retry_helpers
-    numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(segments))
+    numbered = "\n".join(_context.prompt_item(i, s) for i, s in enumerate(segments))
     source_sample = "\n".join(str(s or "") for s in segments)
     response_format = _native_translation_response_format(provider, model, len(segments))
     fmt_mode = _retry_helpers.format_mode_for_response(response_format)
@@ -7669,6 +7669,19 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 state.setdefault("review_evidence", []).extend(bundle["review_evidence"])
             _log_sink.traversed(len(state.get("context_packet_log") or []))
 
+        # Follow-ups refer to the retained translation. Attach them to its
+        # existing receipt so edits and later reviews supersede them normally.
+        blind_rows = list(_repair.blind_followups(
+            bundle.get("repair_overlays") or [], batch_pairs, offset, formal_records))
+        formal_input = ((review_trace or {}).get("translation_core") or {}).get(
+            "final_consumed_input_fingerprint")
+        for row in blind_rows:
+            if review_succeeded and formal_input and row["segment_id"] in formal_segment_ids:
+                row["input_fingerprint"] = formal_input
+                formal_records.append(_review_finding_record(row, review_event_id))
+            else:
+                findings_all.append(row)
+
         if enable_review and usage_cap_stop:
             for rec in formal_records:
                 findings_all.append(rec)
@@ -7772,6 +7785,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             for finding in (rfindings if enable_review and review_succeeded else [])
             if finding.get("severity") in ("blocking", "actionable")
         }
+        review_bad_segments.update(row["segment_id"] for row in blind_rows)
         for j, pair in enumerate(batch_pairs):
             if j in blocked_local_indexes:
                 continue

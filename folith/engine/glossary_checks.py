@@ -1428,6 +1428,9 @@ _AMOUNT_SCALES = {
 #: the spelled-out US forms below) pin USD.  A symbol such as ``¥`` is
 #: deliberately read as CNY rather than guessed per context.
 _AMOUNT_CURRENCIES = {
+    "franc": "FRANC", "francs": "FRANC", "法郎": "FRANC",
+    "swiss francs": "CHF", "swiss franc": "CHF", "瑞士法郎": "CHF", "chf": "CHF",
+    "french francs": "FRF", "french franc": "FRF", "法国法郎": "FRF", "frf": "FRF",
     "us$": "USD", "$": "$", "usd": "USD", "dollar": "USD", "dollars": "USD",
     "us dollar": "USD", "us dollars": "USD", "u.s. dollar": "USD",
     "u.s. dollars": "USD", "美元": "USD", "美金": "USD",
@@ -1666,6 +1669,26 @@ def _amount_findings(src_amounts, tgt_amounts, segment_index):
     return findings
 
 
+# Short finance abbreviations (m, k, ...) are ambiguous without currency.
+_COUNT_SCALE = _alternation(k for k in _AMOUNT_SCALES if not k.isascii() or len(k) > 2)
+_SCALED_COUNT = re.compile(
+    rf"(?<![A-Za-z0-9_.])(?P<sign>{_AMOUNT_SIGN})?\s*(?P<number>{_AMOUNT_NUMBER})"
+    rf"\s*(?P<scale>{_COUNT_SCALE})", re.IGNORECASE)
+
+
+def _expand_counts(text, amounts):
+    # Remove amounts first so their digits cannot satisfy a second quantity.
+    for item in reversed(amounts):
+        text = text[:item["start"]] + " " + text[item["end"]:]
+
+    def expand(match):
+        value = Decimal(match["number"].replace(",", "")) * _AMOUNT_SCALES[match["scale"].casefold()]
+        sign = "-" if match["sign"] in _AMOUNT_NEGATIVE_SIGNS else ""
+        return " " + sign + format(value.normalize(), "f") + " "
+
+    return _SCALED_COUNT.sub(expand, text)
+
+
 def check_number_structure(src, tgt, target_lang, segment_index=0):
     """Report source numbers/amounts that no longer occur in the target.
 
@@ -1684,23 +1707,30 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     src_amounts = _collect_amounts(src_clean)
     tgt_amounts = _collect_amounts(tgt_clean)
     findings.extend(_amount_findings(src_amounts, tgt_amounts, segment_index))
+    src_clean = _expand_counts(src_clean, src_amounts)
+    tgt_clean = _expand_counts(tgt_clean, tgt_amounts)
     unit_spans = [(m.start(), m.end()) for m in _UNIT_TOKEN_RE.finditer(src_clean)]
 
     def _inside_unit(position):
         return any(start <= position < end for start, end in unit_spans)
 
-    def _inside_amount(position, amounts):
-        return any(item["start"] <= position < item["end"] for item in amounts)
+    def signed_token(match):
+        prefix = match.string[match.start()-1:match.start()]
+        token = match.group(0)
+        if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", token):
+            token = token.replace(",", "")
+        if prefix in _AMOUNT_NEGATIVE_SIGNS and (
+                match.start() < 2 or not match.string[match.start()-2].isdigit()):
+            return "-" + token
+        return token
 
-    src_numbers = [(m.group(0), m.start()) for m in _NUMBER_TOKEN_RE.finditer(src_clean)
-                   if not _inside_unit(m.start())
-                   and not _inside_amount(m.start(), src_amounts)]
+    src_numbers = [(signed_token(m), m.start()) for m in _NUMBER_TOKEN_RE.finditer(src_clean)
+                   if not _inside_unit(m.start())]
     if not src_numbers:
         return findings
     target_counts = _multiset(
-        _c._numerals.fold_digits(m.group(0), target_lang)
-        for m in _NUMBER_TOKEN_RE.finditer(tgt_clean)
-        if not _inside_amount(m.start(), tgt_amounts))
+        _c._numerals.fold_digits(signed_token(m), target_lang)
+        for m in _NUMBER_TOKEN_RE.finditer(tgt_clean))
     missing = {}
     for token, _position in src_numbers:
         folded = _c._numerals.fold_digits(token, target_lang)

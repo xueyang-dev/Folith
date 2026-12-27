@@ -449,6 +449,15 @@ def _term_morph_pattern(term: str) -> "re.Pattern[str]":
     return _cache_term_pattern(cache_key, pattern)
 
 
+def _name_instead_of_acronym(term, text, start, end):
+    # Ai Weiwei vs AI. Preserve normal case-insensitive matching elsewhere.
+    return (term.isascii() and term.isalpha() and term.isupper() and len(term) >= 2
+            and text[start:end].istitle() and _NAME_PART.match(text, end))
+
+
+_NAME_PART = re.compile(r"[ \t]+[A-Z][a-z]+\b")
+
+
 def _pattern_morph_spans(pattern: "re.Pattern[str]", term: str, text: str,
                          exact_forms: Optional[Iterable[str]] = None
                          ) -> List[Tuple[int, int]]:
@@ -457,6 +466,8 @@ def _pattern_morph_spans(pattern: "re.Pattern[str]", term: str, text: str,
     exact = None
     spans: List[Tuple[int, int]] = []
     for match in pattern.finditer(text):
+        if _name_instead_of_acronym(term, text, match.start(), match.end()):
+            continue
         matched_key = match.group(0).casefold()
         if matched_key != term_key:
             if exact is None:
@@ -2553,7 +2564,8 @@ class _SegmentMatcher:
                                     and text[i:end] != hit_term):
                                 rejected_sensitive.append((i, end, hit_term))
                                 continue
-                            word_hits.append((i, end, hit_term))
+                            if not _name_instead_of_acronym(hit_term, text, i, end):
+                                word_hits.append((i, end, hit_term))
                     next_active.extend(children)
                 if not next_active:
                     break
@@ -4209,9 +4221,9 @@ def detect_glossary_conflicts(
         if status != "locked" and not is_core_concept_entry(e) \
                 and matched < CORE_CONCEPT_MIN_OCCURRENCES:
             continue
-        conflict = bool(
-            len(usages) > 1
-            or (nonpreferred and (matched >= 2 or status != "locked")))
+        # Missing the locked form is already checked per segment. Absence
+        # alone cannot establish two different translations.
+        conflict = len(usages) > 1 or (nonpreferred and status != "locked")
         if not conflict:
             continue
         source_label = "锁定术语" if status == "locked" else "核心概念术语"
@@ -4220,18 +4232,22 @@ def detect_glossary_conflicts(
                 "禁止" if key.startswith("forbidden:") else "其他")
             for i in segs:
                 label = labels.get(i, preferred)
+                if len(usages) == 1:
+                    summary = f"术语「{e['source']}」未使用首选译名「{preferred}」"
+                else:
+                    summary = f"术语「{e['source']}」在同一范围内出现多种译法"
                 findings.append({
                     "type": "glossary", "severity": "actionable",
                     "entry_id": e["id"], "segment_id": i, "conflict": True,
                     "category": "terminology_consistency",
-                    "summary": f"术语「{e['source']}」在同一范围内出现多种译法",
+                    "summary": summary,
                     "source_span": e["source"], "target_span": label,
                     "preferred_target": preferred,
-                    "explanation": f"同一范围内的术语「{e['source']}」出现了不同译法，可能破坏项目术语的一致性。",
+                    "explanation": summary,
                     "recommendation": "检查这些译法是否由语境差异造成；若无明确理由，请统一为项目术语表中的译法。",
                     "confidence": None, "detector": "Terminology QA",
                     "diagnostic_version": 1,
-                    "reason": f"{source_label}「{e['source']}」在同一范围内出现多种译法"
+                    "reason": f"{source_label}：{summary}"
                               f"（段 {i} 为{kind}译法「{label}」），需人工统一",
                 })
     return findings

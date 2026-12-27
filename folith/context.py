@@ -1578,6 +1578,13 @@ def _section_digest_notes(digest: Mapping[str, Any]) -> List[str]:
     return filter_unit_translation_notes(digest.get("translation_notes"))
 
 
+def prompt_item(index, source):
+    """Keep a real footnote/list number separate from the prompt ordinal."""
+    if re.match(r"^\s*[(（\[]?\d+", source):
+        return f"【段落 {index + 1}，标识勿译】\n{source}"
+    return f"{index + 1}. {source}"
+
+
 def _render_grouped_batch(current: Sequence[str], paragraphs: Sequence[Any]) -> str:
     """按自然段分组显示待译句子；序号连续，返回格式不变。"""
     lines = [CURRENT_BATCH_TITLE, GROUPED_BATCH_NOTE]
@@ -1588,7 +1595,7 @@ def _render_grouped_batch(current: Sequence[str], paragraphs: Sequence[Any]) -> 
             group += 1
             lines.append(f"【第 {group} 段】")
             previous = paragraph
-        lines.append(f"{index + 1}. {source}")
+        lines.append(prompt_item(index, source))
     return "\n".join(lines)
 
 
@@ -1913,7 +1920,7 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
         current_section = _render_grouped_batch(current, paragraphs)
     else:
         current_section = CURRENT_BATCH_TITLE + "\n" + "\n".join(
-            f"{index + 1}. {source}" for index, source in enumerate(current))
+            prompt_item(index, source) for index, source in enumerate(current))
     rendered = "\n\n".join([prefix_text, current_section]) if prefix_text \
         else current_section
     # Coarse prompt-cost buckets.  Character counts, not tokens: the caller

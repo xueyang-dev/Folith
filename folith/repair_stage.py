@@ -13,6 +13,29 @@ from . import translation_evidence as _translation_evidence
 from . import usage_caps
 
 
+def repair_chunks(findings, groups):
+    """Never split a sentence across repair requests."""
+    by_segment = {}
+    for item in findings:
+        bucket = by_segment.setdefault(item["segment_index"], [])
+        if item not in bucket:
+            bucket.append(item)
+    chunks, current = [], []
+    for group in groups:
+        items = [f for i in group for f in by_segment.get(i, ())]
+        if len(items) > 8:
+            for item in items:
+                item["repair_skip_reason"] = "sentence_group_over_limit"
+            continue
+        if len(current) + len(items) > 8:
+            chunks.append(current)
+            current = []
+        current.extend(items)
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def run_deterministic_repair(
     *,
     bi: int,
@@ -73,50 +96,60 @@ def run_deterministic_repair(
         "review_evidence": review_evidence_to_record,
         "cap_stop": None,
     }
-    if not fixable or len(fixable) > 8:
+    if not fixable:
         return outcome
     try:
+        groups = core._sentence_review_groups(
+            batch_pairs, reviewable_local_indexes, blocked_local_indexes,
+            limit=len(batch_pairs))
+        chunks = repair_chunks(fixable, groups)
+        if not chunks:
+            return outcome
         if on_caption:
             on_caption(f"批次 {bi + 1} 发现 {len(fixable)} 个确定性问题，正在自动修复...")
-        repair_local_indexes = [
-            index for index in range(len(batch_pairs))
-            if index not in blocked_local_indexes
-        ]
-        repair_local_position = {
-            local_index: position
-            for position, local_index in enumerate(repair_local_indexes)
-        }
-        repair_findings = [
-            {**finding,
-             "segment_index": repair_local_position[finding["segment_index"]]}
-            for finding in fixable
-        ]
-        repaired = core.repair_batch(
-            [batch_sources[index] for index in repair_local_indexes],
-            [batch_targets[index] for index in repair_local_indexes],
-            repair_findings, glossary_text,
-            style_rules, target_lang,
-            translator_config["provider"],
-            translator_config["api_key"],
-            translator_config["model"],
-            call_llm_fn=translator_call,
-            context_packet=context_packet,
-            ctx_prev=ctx_prev, ctx_next=ctx_next,
-            legacy_policy=legacy_policy)
-        if repaired and len(repaired) == len(repair_local_indexes):
-            formal_targets = list(batch_targets)
-            shadow_targets, repair_decisions = _repair.apply_repair_candidates(
-                formal_targets, repaired, repair_local_indexes,
-                batch_pairs, findings=fixable, sources=batch_sources,
+        formal_targets = list(batch_targets)
+        shadow_targets = list(formal_targets)
+        repair_decisions = []
+        attempted = []
+        for chunk in chunks:
+            # Keep the full context for ordinary batches. Large batches send
+            # only the affected sentence groups, with request-local indexes.
+            hit = {f["segment_index"] for f in chunk}
+            indexes = (list(reviewable_local_indexes) if len(fixable) <= 8 else
+                       [i for group in groups if hit.intersection(group) for i in group])
+            positions = {idx: pos for pos, idx in enumerate(indexes)}
+            local = [{**f, "segment_index": positions[f["segment_index"]]} for f in chunk]
+            try:
+                repaired = core.repair_batch(
+                    [batch_sources[i] for i in indexes], [batch_targets[i] for i in indexes],
+                    local, glossary_text, style_rules, target_lang,
+                    translator_config["provider"], translator_config["api_key"],
+                    translator_config["model"], call_llm_fn=translator_call,
+                    context_packet=context_packet, ctx_prev=ctx_prev, ctx_next=ctx_next,
+                    legacy_policy=legacy_policy)
+            except Exception as exc:
+                if (_privacy_mode.is_privacy_blocked_error(exc) or usage_caps.is_cap_stop(exc)
+                        or "任务已请求取消" in str(exc) or len(chunks) == 1):
+                    raise
+                repair_overlays_to_record.append({
+                    "batch": bi, "offset": offset, "source": "deterministic",
+                    "status": "rejected", "rejection": "repair_error",
+                    "finding_segment_ids": [offset + i for i in sorted(hit)],
+                    "error": str(exc)[:240],
+                })
+                continue
+            if not repaired or len(repaired) != len(indexes):
+                continue
+            shadow_targets, decisions = _repair.apply_repair_candidates(
+                shadow_targets, repaired, indexes, batch_pairs,
+                findings=chunk, sources=batch_sources,
                 is_incomplete=is_incomplete_translation,
                 target_lang=target_lang, glossary_entries=glossary,
                 normalise=lambda value, source: _segmentation.target_line_text(
                     source, core.clean_xml_chars(value), preserve_lines=preserve_lines))
-            overlay = _repair.create_overlay(
-                formal_targets, shadow_targets, fixable, "deterministic",
-                sources=batch_sources,
-                finding_segment_ids=[offset + f["segment_index"] for f in fixable],
-                repair_decisions=repair_decisions)
+            repair_decisions.extend(decisions)
+            attempted.extend(chunk)
+        if attempted:
             shadow_findings = core.check_translation_batch(
                 batch_sources, shadow_targets, glossary, target_lang,
                 section_profile=section_profile,
@@ -131,10 +164,26 @@ def run_deterministic_repair(
                     and finding["segment_index"] - offset
                     not in blocked_local_indexes)
             ]
+            bad = {f["segment_index"] - offset for f in shadow_findings
+                   if f["severity"] in ("blocking", "actionable")}
+            by_index = {d["segment_index"]: d for d in repair_decisions}
+            for group in groups:
+                if bad.intersection(group) or any(
+                        by_index.get(i, {}).get("status") == "needs_review" for i in group):
+                    for i in group:
+                        decision = by_index.get(i)
+                        if decision and decision["status"] == "accepted":
+                            decision.update(status="rejected", reason="deterministic_qa",
+                                            candidate=shadow_targets[i])
+                            shadow_targets[i] = formal_targets[i]
+            overlay = _repair.create_overlay(
+                formal_targets, shadow_targets, attempted, "deterministic",
+                sources=batch_sources,
+                finding_segment_ids=[offset + f["segment_index"] for f in attempted],
+                repair_decisions=repair_decisions)
             blind_findings, blind_failed, blind_trace = [], False, None
-            if enable_review and not any(
-                    f["severity"] in ("blocking", "actionable")
-                    for f in shadow_findings):
+            if enable_review and (not bad or any(
+                    d["status"] == "accepted" for d in repair_decisions)):
                 with _critical_path.phase("repair_shadow_state_copy") as _copy_sink:
                     # #656: bind the live lists; the evidence index views them
                     # read-only and freezes its own length, so no copy (and no
@@ -179,7 +228,8 @@ def run_deterministic_repair(
                         "batch": bi, "phase": "shadow_repair", **blind_trace})
             overlay = _repair.evaluate_overlay(
                 overlay, shadow_findings, blind_findings, blind_failed,
-                review_identity=(blind_trace or {}).get("review_identity"))
+                review_identity=(blind_trace or {}).get("review_identity"),
+                groups=groups, offset=offset)
             repair_overlays_to_record.append({
                 "batch": bi, "offset": offset, **overlay,
                 "blind_trace": blind_trace,
@@ -202,7 +252,7 @@ def run_deterministic_repair(
         findings.extend(_project_style.check_state_batch(
             batch_sources, batch_targets, state))
     except Exception as exc:
-        if _privacy_mode.is_privacy_blocked_error(exc):
+        if _privacy_mode.is_privacy_blocked_error(exc) or "任务已请求取消" in str(exc):
             raise
         if usage_caps.is_cap_stop(exc):
             repair_overlays_to_record.append({
