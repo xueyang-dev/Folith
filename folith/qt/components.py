@@ -3184,3 +3184,7 @@ def enable_menu_enter(button) -> None:
     filt = _MenuEnterFilter(button)
     button.installEventFilter(filt)
     button._menu_enter_filter = filt  # noqa: SLF001 - keep the filter alive
+
+
+from .rolling_counter import RollingCounter  # noqa: E402, F401
+

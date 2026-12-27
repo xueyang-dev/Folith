@@ -384,7 +384,7 @@ def test_opening_another_task_rebuilds_every_control(data_env, qt_app):
         assert panel.target_box.currentData() == "日本語"
         assert panel.mode_selector.value() == "快速"
         assert panel.seg_mode_seg.value() == "paragraph"
-        assert panel.concurrency_box.currentData() == 2
+        assert panel.concurrency_box.value() == 2
         assert panel.batch_seg.value() == "均衡"
         assert panel.review_box.isChecked() is False
         assert panel.strict_terms_box.isChecked() is False
@@ -565,7 +565,7 @@ def test_each_mode_loads_its_own_configuration(data_env, qt_app):
             assert panel.strict_terms_box.isChecked() == \
                 preset["strict_terminology_governance"], key
             assert panel.seg_mode_seg.value() == preset["segmentation_mode"], key
-            assert panel.concurrency_box.currentData() == \
+            assert panel.concurrency_box.value() == \
                 preset["translation_concurrency"], key
             assert panel.batch_seg.value() == preset["batch_profile"], key
             # 选项上的摘要说的就是这套配置在做的事。

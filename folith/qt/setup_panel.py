@@ -25,8 +25,8 @@
 * **显示名可以翻译，取值一个都不许动**：目录里的标签统一经 ``i18n.tr()`` 显示，
   写回任务/序列化的永远是键或 ``currentData()``；语言自称与项目名（用户数据）
   刻意不过 i18n。
-* 并发数与批次档用下拉框而**不是** QSpinBox：一是 Web 端本来就是 selectbox，
-  二是仓库的 QSS 没有给 QSpinBox 上样式，直接放会露出原生控件。
+* 并发数用 :class:`components.RollingCounter`（主题化滚轮数字调节器，支持点击、
+  长按加速、上下拖拽甩动与键盘调节），不再使用原生 QSpinBox 或离散下拉框。
 """
 from __future__ import annotations
 
@@ -528,7 +528,7 @@ class TaskSetupPanel(QWidget):
         # 里的那段话，所以走一个同时管两件事的槽。
         self.understanding_box.stateChanged.connect(self._on_understanding_changed)
         self.seg_mode_seg.changed.connect(self._on_advanced_changed)
-        self.concurrency_box.currentIndexChanged.connect(self._on_advanced_changed)
+        self.concurrency_box.valueChanged.connect(self._on_advanced_changed)
         self.batch_seg.changed.connect(self._on_advanced_changed)
 
     # ================= 构建 =================
@@ -863,13 +863,9 @@ class TaskSetupPanel(QWidget):
             i18n.tr('每批译完后记下专名与候选术语，保持前后译名一致；关闭可省约 15% token'),
             self.knowledge_box))
 
-        self.concurrency_box = style_module.ComboBox()
-        for value in CONCURRENCY_OPTIONS:
-            self.concurrency_box.addItem(str(value), value)
-        # 按内容宽度摆：它只有 1/2/4/6/8，拉满整行会读成"这里要填一段话"。
-        self.concurrency_box.setSizePolicy(QSizePolicy.Policy.Fixed,
-                                          QSizePolicy.Policy.Fixed)
-        self.concurrency_box.setMinimumWidth(76)
+        self.concurrency_box = components.RollingCounter(
+            4, minimum=1, maximum=16, step=1, size="md", show_separator=False)
+        self.concurrency_box.setAccessibleName(i18n.tr('并发请求数'))
         advanced.addWidget(_setting_row(
             i18n.tr('并发请求数'), self.concurrency_box,
             i18n.tr('同时请求的批次数；提高并发可能加速，也可能影响上下文衔接。重视连续性可选 1。')))
@@ -1429,8 +1425,8 @@ class TaskSetupPanel(QWidget):
                 self.strict_terms_box.setChecked(
                     bool(strategy.get("strict_terminology_governance")))
                 self.knowledge_box.setChecked(bool(strategy.get("knowledge_feedback", True)))
-                self._set_combo_data(self.concurrency_box,
-                                     int(strategy.get("translation_concurrency") or 4))
+                self.concurrency_box.setValue(
+                    int(strategy.get("translation_concurrency") or 4), animate=False)
                 is_txt_source = str(self._view.get("filename") or "").lower().endswith(".txt")
                 lines_button = self.seg_mode_seg.button("lines")
                 if lines_button is not None:
@@ -1677,8 +1673,8 @@ class TaskSetupPanel(QWidget):
             bool(preset.get("strict_terminology_governance")))
         self.knowledge_box.setChecked(bool(preset.get("knowledge_feedback", True)))
         self.seg_mode_seg.set_value(str(preset.get("segmentation_mode") or "sentence"))
-        self._set_combo_data(self.concurrency_box,
-                             int(preset.get("translation_concurrency") or 4))
+        self.concurrency_box.setValue(
+            int(preset.get("translation_concurrency") or 4))
         self.batch_seg.set_value(str(preset.get("batch_profile") or "保守"))
         self._sync_batch_hint()
         self._sync_research_visibility()
@@ -1886,7 +1882,7 @@ class TaskSetupPanel(QWidget):
             "full_review": self.full_review_box.isChecked(),
             "strict_terminology_governance": self.strict_terms_box.isChecked(),
             "segmentation_mode": self.seg_mode_seg.value(),
-            "translation_concurrency": int(self.concurrency_box.currentData() or 4),
+            "translation_concurrency": int(self.concurrency_box.value() or 4),
             "batch_profile": self.batch_seg.value(),
             "knowledge_feedback": self.knowledge_box.isChecked(),
         }.get(key)
@@ -2029,7 +2025,7 @@ class TaskSetupPanel(QWidget):
                                     and self.full_review_box.isChecked()),
                 "strict_terminology_governance": self.strict_terms_box.isChecked(),
                 "segmentation_mode": str(self.seg_mode_seg.value() or "sentence"),
-                "translation_concurrency": int(self.concurrency_box.currentData() or 4),
+                "translation_concurrency": int(self.concurrency_box.value() or 4),
                 "batch_profile": str(self.batch_seg.value() or "保守"),
                 "knowledge_feedback": self.knowledge_box.isChecked(),
             },
