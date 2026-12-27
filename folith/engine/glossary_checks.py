@@ -2150,7 +2150,10 @@ def check_list_marker_structure(src, tgt, segment_index=0, target_lang=""):
 def _check_german_context(src, tgt, segment_index):
     """Context may justify these choices. Ask the reviewer before changing them."""
     findings = []
-    if (re.search(r"\b(?:Bruder|Schwester|Geschwister)\b", src)
+    # Flag explicit possessive relationships, not every narrative mention of
+    # “die Schwester” after a character has already been introduced.
+    if (re.search(r"\b(?:mein|dein|sein|ihr|unser|euer|eur)(?:e[rmns]?)?\s+"
+                  r"(?:Bruder|Schwester|Geschwister)\b", src, re.I)
             and not re.search(r"\b(?:älter|jünger|klein|groß)\w*", src, re.I)
             and re.search(r"哥哥|姐姐|弟弟|妹妹|兄妹|姐弟", tgt)):
         findings.append(_deterministic_finding(

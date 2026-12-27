@@ -29,3 +29,4 @@ def test_question_context_without_forcing_kinship_changes():
     assert not check("Ihr jüngerer Bruder kam.", "她的弟弟来了。", "简体中文")
     assert check("Anmerkungen und Literatur", "注释与文学", "简体中文")
     assert not check("Anmerkungen und Literatur", "注释与参考文献", "简体中文")
+    assert not check("Die Schwester kam.", "妹妹来了。", "简体中文")
