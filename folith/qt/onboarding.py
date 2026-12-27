@@ -555,7 +555,7 @@ class CoachMarks:
         got = QPushButton(i18n.tr('知道了'))
         style_module.mark_primary(got)
         off = QPushButton(i18n.tr('不再显示提示'))
-        style_module.set_button(off, "plain")
+        style_module.set_button(off, "quiet")
         row = QHBoxLayout()
         column.addLayout(row)
         row.addWidget(off)
@@ -566,7 +566,7 @@ class CoachMarks:
         heading = QLabel(i18n.tr(title), self.parent)
         heading.setObjectName("sectionTitle")
         heading.ensurePolished()
-        close_width = 32 + 2 * theme_module.SPACE["sm"]
+        close_width = 32 + 28 + 3 * theme_module.SPACE["sm"]
         buttons = (off.sizeHint().width() + got.sizeHint().width()
                    + 2 * theme_module.SPACE["sm"])
         tip_width = max(360, buttons + frame,
@@ -576,7 +576,7 @@ class CoachMarks:
         # Fit the whole wrapped tip: the old fixed 320x150 clipped line two.
         tip_height = max(160, int(body.sizeHint().height()) + 88)
         popover = components.Popover(i18n.tr(title), body, self.parent,
-                                     size=QSize(tip_width, tip_height))
+                                     size=QSize(tip_width, tip_height), symbol="lightbulb")
         got.clicked.connect(popover.close)
         off.clicked.connect(self.disable_all)
         self._popover = popover

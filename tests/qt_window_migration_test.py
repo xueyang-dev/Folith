@@ -386,7 +386,10 @@ def test_terminology_preview_apply_and_undo_from_window(client, monkeypatch):
     assert seen and '旧墓碑' in seen[0] and '草之墓碑' in seen[0]
     assert adapter.load_state('wmtermreplace001')['pairs'][1]['target'] == '旧墓碑'
     assert _pump(client['app'], 5, lambda: not window.workbench.operation_active('wmtermreplace001'))
-    window.undo_terminology_replacement()
+    notice = window.toast.newest()
+    assert notice.action_button.isVisible() and notice.action_button.text() == "撤销"
+    notice.action_button.click()
+    assert notice.isHidden()
     assert _pump(client['app'], 15, lambda: adapter.load_state('wmtermreplace001')['pairs'][0]['target'] == '旧墓碑')
 
 

@@ -112,6 +112,7 @@ class LocalModelsPanel(QWidget):
         self.port_toggle = QPushButton()
         self.port_toggle.setCheckable(True)
         self.port_toggle.setIcon(icons.icon("sliders", 16, "accent"))
+        self.port_toggle.setIconSize(QSize(16, 16))
         self.port_toggle.setAccessibleName(i18n.tr("端口设置"))
         self.port_toggle.setToolTip(self.port_toggle.accessibleName())
         style.set_button(self.port_toggle, "plain", small=True)
@@ -408,7 +409,7 @@ class LocalModelsPanel(QWidget):
 
         norm_base = service.base_url.rstrip("/")
         assign = QPushButton(i18n.tr("分配用途"))
-        style.set_button(assign, "secondary", small=True)
+        style.set_button(assign, "secondary")
         assign.setIcon(icons.icon("chevron-down", 12, "text-secondary"))
         assign.setIconSize(QSize(12, 12))
         assign.setAccessibleDescription(model.id)

@@ -354,7 +354,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         self.stack.currentChanged.connect(self._sync_sidebar)
 
         from .notifications import ToastStack
-        self.toast = ToastStack(self)   # #520：最多三条堆叠，最新在最下
+        self.toast = ToastStack(self)
+        self.stack.currentChanged.connect(self.toast.dismiss_actions)
         self._last_notice = ""
 
         self._current_job_id = ""
@@ -963,7 +964,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         return self._last_notice
 
     def _notice(self, message: str, *, error: bool = False,
-                task: bool = True, job_id: str | None = None, detail: str = "") -> None:
+                task: bool = True, job_id: str | None = None, detail: str = "",
+                action: str = "", on_action=None, tone: str = "") -> None:
         self._last_notice = message = i18n.tr_dynamic(message)
         target = (self._current_job_id if job_id is None else job_id) if task else ""
         if target:
@@ -973,12 +975,15 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             except OSError as exc:
                 recorded = False
                 self._log(f"notice log unavailable: {exc}")
+            if action and target == self._current_job_id and self.stack.currentWidget() is self.workbench:
+                self.toast.present(message, tone=tone, action=action, on_action=on_action)
+                return
             if target == self.workbench.job_id:
                 self.workbench.set_task_notice(message, error=error)
             # A background task result must remain visible on the library too.
             if recorded and self.stack.currentWidget() is self.workbench and target == self.workbench.job_id:
                 return
-        self.toast.present(message, error=error, detail=detail)
+        self.toast.present(message, error=error, detail=detail, tone=tone)
 
     def _mark_dirty_status(self, text: str) -> None:
         # Unsaved keystrokes are already marked beside the editor; don't log each one.
@@ -1133,7 +1138,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
                 self._notice(i18n.tr('{v0} 条已处理，{v1} 条未处理：{v2}', v0=ok, v1=len(bad), v2=bad[0]),
                              error=not ok, task=False)
             else:
-                self._notice(i18n.tr('已确认 {v0} 条术语。', v0=ok), task=False)
+                self._notice(i18n.tr('已确认 {v0} 条术语。', v0=ok), task=False, tone='success')
             self.refresh_projects()
 
         self._run_with_busy(i18n.tr('确认候选'), i18n.tr('正在记录确认决定…'),
@@ -1146,7 +1151,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
                 yes=i18n.tr('清空'), no=i18n.tr('取消'), tone="danger"):
             return
         adapter.clear_project_memory(project_id)
-        self._notice(i18n.tr('已清空该项目的翻译记忆。'), task=False)
+        self._notice(i18n.tr('已清空该项目的翻译记忆。'), task=False, tone='success')
         self.refresh_projects()
 
     def open_library_job(self, job_id: str, index: int) -> None:
@@ -1660,6 +1665,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         self._cancel_save_projection()
         self._cancel_workbench_warmup()
         if job_id != self._current_job_id:
+            self.toast.dismiss_actions()
             self.workbench.setup_panel.reset_style_profile()
             # #525 item 4: a different task is a different cache universe.
             cache = getattr(self, "_explain_cache", None)
@@ -1956,7 +1962,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         # 否则回到首页看不到新项目。`set_projects` 会保留当前筛选，不会串页。
         self.refresh_home()
         self._notice(i18n.tr('已创建项目「{v0}」，已选为本次任务的归属。',
-                             v0=project.get('name')), task=False)
+                             v0=project.get('name')), task=False, tone='success')
 
     def open_external_files(self, paths: list[str]) -> None:
         """处理**应用外部**交来的文档（Finder 打开方式 / Dock 拖放 / `open -a` / argv）。
@@ -3373,10 +3379,18 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         if self.workbench.has_unsaved_editor_text() or self.edits_pending():
             self._failure(i18n.tr('无法替换术语'), i18n.tr('请先保存或放弃正在编辑的译文。'))
             return
+        self.toast.dismiss_actions()
         self._run_with_busy(i18n.tr('术语替换'), i18n.tr('正在应用术语替换…'),
                             adapter.apply_terminology_replacement, job_id, preview,
-                            on_done=lambda count: self._notice(
-                                i18n.tr('已修改 {v0} 段，可在术语管理中撤销。', v0=count), job_id=job_id))
+                            on_done=lambda count: self._terminology_replaced(job_id, count))
+
+    def _terminology_replaced(self, job_id, count):
+        def undo():
+            if self._current_job_id == job_id and self.stack.currentWidget() is self.workbench:
+                self.undo_terminology_replacement()
+
+        self._notice(i18n.tr('已替换 {v0} 段中的术语', v0=count), job_id=job_id,
+                     tone="success", action=i18n.tr("撤销") if count else "", on_action=undo)
 
     def undo_terminology_replacement(self) -> None:
         job_id = self._current_job_id
@@ -3385,6 +3399,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         if self.workbench.has_unsaved_editor_text() or self.edits_pending():
             self._failure(i18n.tr('无法撤销术语替换'), i18n.tr('请先保存或放弃正在编辑的译文。'))
             return
+        self.toast.dismiss_actions()
         self._run_with_busy(i18n.tr('撤销术语替换'), i18n.tr('正在撤销术语替换…'),
                             adapter.undo_terminology_replacement, job_id,
                             on_done=lambda count: self._notice(

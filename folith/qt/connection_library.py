@@ -239,14 +239,22 @@ class ConnectionLibrary(QWidget):
         self.protocol.setFixedWidth(width)
         self.protocol.addItem("OpenAI Chat Completions", "openai_compat")
         self.protocol_row = _setting_row(i18n.tr('API 协议'), self.protocol)
+        self.id_error = components.FieldError(self.provider_id)
+        self.address_error = components.FieldError(dialog.base_edit)
         for row in (self.provider_row, self.id_row, _setting_row(i18n.tr('名称'), self.name),
                     _setting_row(i18n.tr('API 密钥'), dialog.key_field),
                     self.address_row, self.may_forward_row, self.protocol_row):
             fields.add_row(row)
+            if row is self.id_row or row is self.address_row:
+                error = self.id_error if row is self.id_row else self.address_error
+                error.setFixedWidth(width)
+                fields.add_row(error, line=False)
+                fields.layout().setAlignment(error, Qt.AlignmentFlag.AlignTrailing)
         body.addWidget(fields)
         self.custom_settings = QPushButton(i18n.tr('使用其他 API 地址'))
         self.custom_settings.setCheckable(True)
         style.set_button(self.custom_settings, "plain", small=True)
+        self.custom_settings.toggled.connect(self.address_error.clear)
         self.custom_settings.toggled.connect(lambda on: self.address_row.setVisible(
             on or self.kind.value() == "custom"))
         body.addWidget(self.custom_settings, 0, Qt.AlignmentFlag.AlignLeft)
@@ -285,7 +293,10 @@ class ConnectionLibrary(QWidget):
         add.clicked.connect(self.add_model)
         manual.addWidget(self.models, 1)
         manual.addWidget(add)
+        self.model_error = components.FieldError(self.models)
+        body.addWidget(self.model_error)
         body.addWidget(self.model_list)
+        dialog.model_box.currentTextChanged.connect(self.model_error.clear)
         # #540 PR-2：推理强度 / 思考两行已移到「用途」区的思考强度列；连接只管地址/密钥/模型。
         dialog.model_box.setParent(self.editor)
         dialog.model_box.hide()          # 数据模型：列表里看到的就是它的条目
@@ -306,13 +317,14 @@ class ConnectionLibrary(QWidget):
         shell.addLayout(footer)
         footer.addStretch(1)
         cancel = QPushButton(i18n.tr('取消'))
+        style.set_button(cancel, large=True)
         cancel.clicked.connect(self.close_editor)
         self.cancel_button = cancel
         self.force_save_button = QPushButton(i18n.tr('仍然保存'))
         self.force_save_button.setVisible(False)
         self.force_save_button.clicked.connect(lambda: self.save() and self.close_editor())
         self.save_button = QPushButton(i18n.tr('测试并添加'))
-        style.mark_primary(self.save_button)
+        style.set_button(self.save_button, "primary", large=True)
         self.save_button.clicked.connect(self.test_and_save)
         footer.addWidget(cancel)
         footer.addWidget(self.force_save_button)
@@ -364,6 +376,7 @@ class ConnectionLibrary(QWidget):
 
     def _provider_changed(self, _text) -> None:
         """换了提供商：上一家目录声明过的输入模态不再可信，清掉重画。"""
+        self._clear_errors()
         self._catalog_modalities = {}
         # 本地网关不校验密钥：占位提示不能还写着「留空则用环境变量」。
         provider = self.dialog.provider_box.currentText().strip()
@@ -456,6 +469,9 @@ class ConnectionLibrary(QWidget):
         """首次引导：面板不弹出，直接作为页面的一部分（没有标题和「取消」）。"""
         self._embedded = True
         self.editor.setWindowFlags(Qt.WindowType.Widget)
+        # The welcome page already provides the top and bottom page insets.
+        self.editor.layout().setContentsMargins(20, theme_module.SPACE["sm"],
+                                                20, theme_module.SPACE["sm"])
         self.editor_title.hide()
         self.cancel_button.hide()
         # 屏幕矮、要滚动时，看得出下面还有。
@@ -469,10 +485,11 @@ class ConnectionLibrary(QWidget):
 
     def test_and_save(self):
         from .dialogs import _set_status, connection_error_text
-        profile = self._editor_profile(quiet=True)
-        if profile is None:
-            self._editor_profile()          # 把原因写到状态行
-            _set_status(self.dialog.test_label, self.dialog._status.text(), "danger")
+        _set_status(self.dialog.test_label, "")
+        self.force_save_button.hide()
+        if not self.dialog.model_box.currentText().strip() and self.models.text().strip():
+            self.add_model()
+        if self._editor_profile() is None:
             return
         config = self.dialog._editor_config()
         self.save_button.setEnabled(False)
@@ -515,7 +532,13 @@ class ConnectionLibrary(QWidget):
         self.dialog.base_edit.setText(config.base_url)
         self.custom_settings.setChecked(bool(config.base_url))
 
+    def _clear_errors(self):
+        self.id_error.clear()
+        self.address_error.clear()
+        self.model_error.clear()
+
     def change_kind(self, kind):
+        self._clear_errors()
         custom = kind == "custom"
         self.id_row.setVisible(custom)
         self.protocol_row.setVisible(custom)
@@ -990,17 +1013,31 @@ class ConnectionLibrary(QWidget):
 
     def _editor_profile(self, quiet=False):
         """把编辑区读成一条连接；填得不完整时返回 None（``quiet`` 时不写状态）。"""
-        from .dialogs import _set_status
+        if not quiet:
+            self._clear_errors()
 
-        def fail(message):
-            if not quiet:
-                _set_status(self.dialog._status, message, "danger")
+        def fail(error, message):
+            if quiet:
+                return
+            if error is self.address_error and self.address_row.isHidden():
+                self.custom_settings.setChecked(True)
+            error.report(message)
+
+            # Showing a new row changes the scroll range on the next layout pass.
+            def reveal():
+                if error.isVisible():
+                    self.editor_scroll.ensureWidgetVisible(error, 0, theme_module.SPACE["sm"])
+
+            QTimer.singleShot(0, error, reveal)
 
         custom = self.kind.value() == "custom"
         provider_id = self.provider_id.text().strip()
-        if custom and (not provider_id or any(p.get("provider_id") == provider_id
-                and p["id"] != self.editing for p in self.profiles)):
-            fail(i18n.tr('提供商 ID 必须填写且不能重复'))
+        if custom and not provider_id:
+            fail(self.id_error, i18n.tr("请填写提供商 ID。"))
+            return None
+        if custom and any(p.get("provider_id") == provider_id and p["id"] != self.editing
+                          for p in self.profiles):
+            fail(self.id_error, i18n.tr("这个提供商 ID 已被使用，请换一个。"))
             return None
         if not self.editing and not self._pending_id:
             self._pending_id = uuid.uuid4().hex
@@ -1034,15 +1071,18 @@ class ConnectionLibrary(QWidget):
             # 否则任何一次保存都会替连接记下显式默认值，把 FOLITH_REASONING_MODE
             # 这个出口一起盖掉。
             del p["reasoning_mode"]
-        if not p["model"] or (custom and not p["base_url"]):
-            fail(i18n.tr('请填写模型和 API 地址'))
+        if custom and not p["base_url"]:
+            fail(self.address_error, i18n.tr("请填写 API 地址，例如 https://api.example.com/v1"))
+            return None
+        if not p["model"]:
+            fail(self.model_error, i18n.tr('尚未填写模型名称'))
             return None
         try:
             if p["base_url"]:
                 p["base_url"] = adapter.core.normalize_openai_base_url(p["base_url"])
             adapter.core.resolve_openai_base_url(p["provider"], p["base_url"])
         except ValueError as exc:
-            fail(str(exc))
+            fail(self.address_error, i18n.tr_dynamic(str(exc)))
             return None
         return p
 

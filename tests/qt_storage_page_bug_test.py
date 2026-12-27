@@ -100,3 +100,42 @@ def test_storage_includes_other_and_keeps_cleanup_paths_collapsed(app):
     page.apply({"total": 0})
     assert not page.clear_button.isEnabled()
     assert not any(size for size, _ in page.usage_bar.sizes)
+
+
+def test_storage_feedback_stays_with_its_action(app, monkeypatch, tmp_path):
+    from folith.qt import bootstrap, prompts, support
+
+    class Runner:
+        def submit(self, fn, *args, on_done, on_error, label):
+            self.done = on_done
+            self.failed = on_error
+
+    runner = Runner()
+    page = settings_pages.StoragePage(runner)
+    monkeypatch.setattr(bootstrap, "automation", lambda: False)
+    monkeypatch.setattr(prompts.ConfirmDialog, "ask", lambda *a, **kw: True)
+    archive = str(tmp_path / "Folith.zip")
+    monkeypatch.setattr(settings_pages.QFileDialog, "getSaveFileName", lambda *a: (archive, "Zip"))
+    revealed = []
+    page.revealRequested.connect(revealed.append)
+    page.apply(dict(caches=2048, jobs=3072, total=5120))
+    page._clear()
+    assert not page.clear_button.isEnabled() and not page.cache_status.isHidden()
+    runner.done(2048)
+    runner.done(dict(jobs=3072, total=3072))
+    assert support.human_size(2048) in page.cache_status.text()
+    assert not page.clear_button.isEnabled()
+    page._export()
+    assert not page.export_button.isEnabled()
+    runner.done(dict(files=3, path=archive, bytes=1024, skipped_snapshot_versions=["v1"]))
+    assert page.export_button.isEnabled() and page.backup_status._tone == "warn"
+    assert "Folith.zip" in page.backup_status.text() and "跳过" in page.backup_status.text()
+    button = page.backup_status.action_button()
+    button.click()
+    assert revealed == [archive]
+    page._export()
+    runner.failed("磁盘空间不足", "")
+    assert button.isHidden() and page.export_button.isEnabled()
+    assert page.backup_status._tone == "danger"
+    button.click()
+    assert revealed == [archive]

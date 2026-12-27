@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
                                QStackedWidget, QTableWidget, QToolButton, QVBoxLayout, QWidget)
 
 
-from . import platform_ui, i18n, popup_guard
+from . import feedback_style, platform_ui, i18n, popup_guard
 from . import icons
 from . import motion
 from . import style as style_module
@@ -2327,7 +2327,8 @@ class Popover(QFrame):
     closed = Signal()
 
     def __init__(self, title: str, content: QWidget, parent: QWidget | None = None, *,
-                 size: QSize = QSize(440, 380), header: bool = True) -> None:
+                 size: QSize = QSize(440, 380), header: bool = True,
+                 symbol: str = "") -> None:
         # 不要系统窗口阴影：投影是自己画的。macOS 的阴影按第一帧（展开动画里那一小条）
         # 算出来再跟着窗口拉伸，刚展开时卡片外面会套一圈灰框（试用反馈的照片）。
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
@@ -2369,13 +2370,15 @@ class Popover(QFrame):
             head = QHBoxLayout()
             layout.addLayout(head)
             head.setContentsMargins(0, 0, 0, 0)
+            if symbol:
+                head.addWidget(IconBadge(symbol, size=28, icon_size=16))
             head_text = QVBoxLayout()
             head.addLayout(head_text, 1)
             head_text.setContentsMargins(0, 0, 0, 0)
             head_text.setSpacing(0)
             head_text.addWidget(self.title_label)
             head_text.addWidget(self.subtitle_label)
-            head.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignTop)
+            head.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
         else:
             # 小卡（侧栏连接浮窗）：内容自己说清楚是什么，点外面或 Esc 关闭，不要 ×。
             for widget in (self.title_label, self.subtitle_label, self.close_button):
@@ -2988,6 +2991,46 @@ class RowLabel(QLabel):
             self._align()
 
 
+class FieldError(QWidget):
+    """An error under its input. Keep the input's normal description when cleared."""
+
+    def __init__(self, field: QLineEdit):
+        super().__init__()
+        self.field = field
+        self._description = ""
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, theme_module.SPACE["xs"])
+        row.setSpacing(theme_module.SPACE["xs"])
+        row.addWidget(icons.IconLabel("alert-circle", 14, "danger"), 0, Qt.AlignmentFlag.AlignTop)
+        self.label = QLabel()
+        self.label.setObjectName("fieldError")
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.label.setWordWrap(True)
+        self.label.setBuddy(field)
+        row.addWidget(self.label, 1)
+        self.hide()
+        field.textChanged.connect(self.clear)
+
+    def report(self, message: str):
+        if self.isHidden():
+            self._description = self.field.accessibleDescription()
+        self.label.setText(message)
+        self.field.setAccessibleDescription(message)
+        self.field.setProperty("invalid", True)
+        repolish(self.field)
+        self.show()
+        self.field.setFocus()
+
+    def clear(self):
+        if self.isHidden():
+            return
+        self.hide()
+        self.label.clear()
+        self.field.setAccessibleDescription(self._description)
+        self.field.setProperty("invalid", False)
+        repolish(self.field)
+
+
 class FormRow(QWidget):
     """一行设置：标题（+ 一行说明）+（取值）+ 右侧控件。
 
@@ -3094,54 +3137,56 @@ class FormGroup(QWidget):
 
 
 class CountBadge(QWidget):
-    """计数小药丸：18px 高、半高圆角、11px 半粗体（侧栏「项目」与项目列表的待审核数）。
-
-    自己画，不走 QLabel 的芯片 QSS：那一套带 10px 横向内边距和描边，数字会被撑成方块。
-    ``tone``：``info``（强调色浅底）/ ``warn``（琥珀浅底，等人处理）/ ``muted``（中性）。
-    """
+    """Counts on a quiet surface in lists, or a small solid badge over a toolbar icon."""
 
     HEIGHT = 18
 
-    def __init__(self, text: str = "", tone: str = "info", parent: QWidget | None = None) -> None:
+    def __init__(self, text: str = "", tone: str = "info", parent: QWidget | None = None,
+                 *, compact: bool = False) -> None:
         super().__init__(parent)
-        self._text = str(text)
+        self._compact = compact
         self._tone = tone
-        self.setFixedHeight(self.HEIGHT)
+        self.setFixedHeight(14 if compact else self.HEIGHT)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self._fit()
+        self.setText(text)
 
     def _font(self):
         font = self.font()
-        font.setPixelSize(11)
+        font.setPixelSize(theme_module.FONT_SIZES["micro"])
         font.setWeight(font.Weight.DemiBold)
         return font
 
-    def _fit(self) -> None:
-        from PySide6.QtGui import QFontMetrics
-
-        width = QFontMetrics(self._font()).horizontalAdvance(self._text) + 12
-        self.setFixedWidth(max(self.HEIGHT + 4, width))
+    def set_tone(self, tone: str) -> None:
+        if self._tone != tone:
+            self._tone = tone
+            self.update()
 
     def setText(self, text: str) -> None:  # noqa: N802 - Qt 命名
+        from PySide6.QtGui import QFontMetrics
+
         self._text = str(text)
-        self._fit()
+        self.setAccessibleName(self._text)
+        width = QFontMetrics(self._font()).horizontalAdvance(self._text)
+        self.setFixedWidth(max(self.height(), width + (6 if self._compact else 12)))
         self.update()
 
     def text(self) -> str:
         return self._text
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        tokens = theme_module.tokens(style_module.current_theme())
-        fill, ink = ((tokens["accent-soft"], tokens["accent"]) if self._tone == "info"
-                     else (tokens["warning-soft"], tokens["library-warn"]) if self._tone == "warn"
-                     else (tokens["bg-subtle"] if "bg-subtle" in tokens else tokens["border-hairline"],
-                           tokens["text-secondary"]))
+        tokens = _tokens()
+        if self._tone == "muted":
+            fill, ink = tokens["bg-surface-sunken"], tokens["text-secondary"]
+        else:
+            _, color, soft = feedback_style.TONES[self._tone]
+            fill, ink = ((tokens[color], tokens["text-on-status"]) if self._compact
+                         else (tokens[soft], tokens[color]))
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(theme_module.qcolor(fill))
-        painter.drawRoundedRect(QRectF(self.rect()), self.HEIGHT / 2, self.HEIGHT / 2)
+        painter.drawRoundedRect(QRectF(self.rect()), self.height() / 2, self.height() / 2)
         painter.setFont(self._font())
         painter.setPen(theme_module.qcolor(ink))
         painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, self._text)

@@ -272,9 +272,7 @@ class CheckStatusButton(QToolButton):
         self.setCheckable(True)
         self.setIcon(icons.icon("shield-check", 16, "text-secondary"))
         self.setIconSize(QSize(16, 16))
-        self.badge = QLabel("", self)
-        self.badge.setObjectName("countBadge")
-        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.badge = components.CountBadge(parent=self, compact=True)
         self.badge.setVisible(False)
         self._tone = ""
         self._motion = motion.Motion(self)
@@ -285,6 +283,7 @@ class CheckStatusButton(QToolButton):
         if tone != self._tone:
             self._tone = tone
             self.setProperty("check", tone)
+            self.badge.set_tone("warn" if tone == "warning" else "danger")
             token = {"warning": "warning", "danger": "danger"}.get(tone, "text-secondary")
             self.setIcon(icons.icon("shield-check", 16, token))
             style_module.repolish(self)
@@ -292,7 +291,6 @@ class CheckStatusButton(QToolButton):
                 self._motion.nod("check-tone", self)
         self.badge.setText("99+" if count > 99 else str(count) if count else "")
         self.badge.setVisible(bool(count))
-        self.badge.adjustSize()
         self.badge.move(0 if self.layoutDirection() == Qt.LayoutDirection.RightToLeft
                         else self.width() - self.badge.width(), 0)
         label = i18n.tr('检查与修复')

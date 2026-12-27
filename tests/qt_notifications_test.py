@@ -299,3 +299,20 @@ def test_hiding_bottom_toast_reflows_the_stack(window, app):  # noqa: F811  # no
     assert len(remaining) == 2
     lowest = max(remaining, key=lambda t: t.y())
     assert abs(lowest.y() + lowest.height() - (main.height() - 24)) <= 1
+
+
+def test_terminology_undo_shortcut_never_follows_a_different_task(window, monkeypatch):
+    main, core = window['window'], window['core']
+    for name in ('undo-a', 'undo-b'):
+        _job(core, name)
+    open_job_and_wait(main, 'undo-a')
+    calls = []
+    monkeypatch.setattr(main, 'undo_terminology_replacement', lambda: calls.append(True))
+    main._terminology_replaced('undo-a', 2)
+    toast = main.toast.newest()
+    assert toast.action_button.isVisible()
+    open_job_and_wait(main, 'undo-b')
+    assert toast.isHidden()
+    main._terminology_replaced('undo-a', 3)
+    assert not main.toast.newest().action_button.isVisible()
+    assert not calls

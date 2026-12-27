@@ -101,3 +101,29 @@ def test_screen_bound_wins_when_window_is_off_screen():
     point = notice_placement.place_within(anchor, QSize(320, 150), window, screen)
     rect = QRect(point, QSize(320, 150))
     assert not notice_placement.clipped(rect, screen)
+
+
+def test_actionable_toast_fits_and_cannot_replay_a_dismissed_action(app):
+    parent = QWidget()
+    parent.resize(360, 320)
+    parent.show()
+    stack = notifications.ToastStack(parent)
+    calls = []
+    try:
+        sticky = stack.present("连接失败", error=True)
+        short = stack.present("已保存", tone="success")
+        action = stack.present("术语替换" * 60, action="撤销", on_action=lambda: calls.append(1))
+        app.processEvents()
+        assert short.width() < action.width() < parent.width()
+        assert "…" in action.label.text() and action.action_button.isVisible()
+        action.action_button.click()
+        assert action.isHidden() and calls == [1]
+        action.action_button.click()
+        assert calls == [1]
+        other = stack.present("已修改", action="撤销", on_action=lambda: calls.append(2))
+        stack.dismiss_actions()
+        assert other.isHidden() and sticky.isVisible()
+        other.action_button.click()
+        assert calls == [1]
+    finally:
+        parent.close()

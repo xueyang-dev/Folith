@@ -92,10 +92,25 @@ class StorageBar(QWidget):
         super().__init__()
         self.setFixedHeight(12)
         self.sizes = []
+        self.setMouseTracking(True)
 
     def set_usage(self, view):
+        self.setToolTip("")
         self.sizes = [(view.get(key, 0), token) for key, _, token in self.categories]
         self.update()
+
+    def mouseMoveEvent(self, event):  # noqa: N802
+        total = sum(size for size, _ in self.sizes)
+        x = event.position().x()
+        if self.isRightToLeft():
+            x = self.width() - x
+        used = 0
+        for (_, label, _), (size, _) in zip(self.categories, self.sizes):
+            used += size
+            if total and x < round(self.width() * used / total):
+                self.setToolTip(f"{i18n.tr(label)} · {support.human_size(size)} · {size / total:.1%}")
+                return
+        self.setToolTip("")
 
     def paintEvent(self, event):  # noqa: N802
         colors = theme_module.tokens(style_module.current_theme())
@@ -126,10 +141,9 @@ class StoragePage(QWidget):
 
     def __init__(self, runner, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        from .dialogs import _panel, _set_status
+        from .dialogs import _panel
 
         self.runner = runner
-        self._set_status = _set_status
         self._view: dict = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -173,6 +187,8 @@ class StoragePage(QWidget):
         self.clear_button.clicked.connect(self._clear)
         self.clear_button.setEnabled(False)
         header.addWidget(self.clear_button)
+        self.cache_status = style_module.NoticeStrip()
+        usage_body.addWidget(self.cache_status)
         where, where_body = _panel(
             i18n.tr('数据位置'),
             i18n.tr('任务、术语、翻译记忆都保存在这台{v0}上；API 密钥只在本机，不会上传。', v0=platform_ui.device_name()))
@@ -191,11 +207,13 @@ class StoragePage(QWidget):
         self.reset_button = QPushButton(i18n.tr('恢复默认位置'))
         self.reset_button.clicked.connect(self._reset_location)
         self.reset_button.setEnabled(False)
-        row = FlowRow(fill=False)       # 长语言里放不下就折行，不把整页撑宽
+        row = FlowRow(fill=False, spacing=sp["sm"])  # 长语言里放不下就折行，不把整页撑宽
         where_body.addLayout(row)
         row.addWidget(self.reveal_button)
         row.addWidget(self.change_button)
         row.addWidget(self.reset_button)
+        self.status = style_module.NoticeStrip()
+        where_body.addWidget(self.status)
         layout.addWidget(where)
 
         self.export_button = QPushButton(i18n.tr('导出全部数据…'))
@@ -205,13 +223,15 @@ class StoragePage(QWidget):
             '在新机器上恢复后需重新填写连接。'))
         self.export_button.clicked.connect(self._export)
         self.export_button.setIcon(icons.icon("download", 16))
+        self.export_button.setIconSize(QSize(16, 16))
+        for button in (self.reveal_button, self.change_button, self.reset_button,
+                       self.clear_button, self.export_button):
+            style_module.set_button(button, large=True)
         layout.addWidget(components.FormRow(
             i18n.tr("数据备份"), self.export_button,
             hint=i18n.tr("导出为 ZIP 文件，不含模型连接配置。")))
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
-        self.status.setVisible(False)
-        layout.addWidget(self.status)
+        self.backup_status = style_module.NoticeStrip()
+        layout.addWidget(self.backup_status)
 
         from .setup_panel import DisclosureSection
         uninstall = DisclosureSection(i18n.tr("卸载"))
@@ -254,10 +274,14 @@ class StoragePage(QWidget):
             self.apply(support.storage_view())
             return
         self.runner.submit(support.storage_view, on_done=self.apply,
-                           on_error=lambda message, _d: self._show(message, "danger"),
+                           on_error=lambda message, _d: self.cache_status.show_feedback(
+                               i18n.tr_dynamic(message), "danger", action=i18n.tr("重试"),
+                               on_action=self.refresh),
                            label="storage-view")
 
     def apply(self, view: dict) -> None:
+        if self.cache_status.action_button().text():
+            self.cache_status.show_feedback("")
         self._view = dict(view or {})
         self.path_label.setText(self._view.get("data_dir") or "")
         from .storage_location import saved_data_dir
@@ -279,9 +303,6 @@ class StoragePage(QWidget):
 
         self.reset_button.setEnabled(bool(saved_data_dir()))
 
-    def _show(self, text: str, tone: str = "muted") -> None:
-        self._set_status(self.status, text, tone)
-
     def _change_location(self) -> None:
         from . import bootstrap
         from .storage_location import inside_application_dir, set_saved_data_dir
@@ -289,7 +310,7 @@ class StoragePage(QWidget):
         if bootstrap.automation():
             return
         if self.runner is not None and getattr(self.runner, "busy", False):
-            self._show(i18n.tr('任务运行时不能更改数据位置。'), "danger")
+            self.status.show_feedback(i18n.tr('任务运行时不能更改数据位置。'), "danger")
             return
         current = self._view.get("data_dir") or str(support.data_dir())
         chosen = QFileDialog.getExistingDirectory(
@@ -298,25 +319,25 @@ class StoragePage(QWidget):
             return
         if inside_application_dir(chosen):
             # Upgrading or replacing the application rewrites its own folder.
-            self._show(i18n.tr('不能把数据放在 Folith 应用文件夹里：升级或替换应用时会被覆盖。'
+            self.status.show_feedback(i18n.tr('不能把数据放在 Folith 应用文件夹里：升级或替换应用时会被覆盖。'
                                '请选择应用文件夹以外的位置。'), "danger")
             return
         set_saved_data_dir(chosen)
         self.path_label.setText(chosen)
         self.reset_button.setEnabled(True)
-        self._show(i18n.tr('数据与输出位置已改为 {v0}，重启 Folith 后生效；'
+        self.status.show_feedback(i18n.tr('数据与输出位置已改为 {v0}，重启 Folith 后生效；'
                            '现有任务仍保留在原位置。', v0=chosen), "ok")
 
     def _reset_location(self) -> None:
         from .storage_location import clear_saved_data_dir
 
         if self.runner is not None and getattr(self.runner, "busy", False):
-            self._show(i18n.tr('任务运行时不能更改数据位置。'), "danger")
+            self.status.show_feedback(i18n.tr('任务运行时不能更改数据位置。'), "danger")
             return
         clear_saved_data_dir()
         self.path_label.setText(str(support.data_dir()))
         self.reset_button.setEnabled(False)
-        self._show(i18n.tr('已恢复默认数据与输出位置，重启 Folith 后生效。'), "ok")
+        self.status.show_feedback(i18n.tr('已恢复默认数据与输出位置，重启 Folith 后生效。'), "ok")
 
     def _clear(self) -> None:
         size = support.human_size(self._view.get("caches", 0))
@@ -327,18 +348,23 @@ class StoragePage(QWidget):
                 yes=i18n.tr('清理'), no=i18n.tr('取消'), tone="warn"):
             return
 
+        self.clear_button.setEnabled(False)
+        self.cache_status.show_feedback(i18n.tr("正在清理缓存…"))
+
         def done(freed: int) -> None:
-            self._show(i18n.tr('已释放 {v0}。', v0=support.human_size(freed)), "ok")
+            self.cache_status.show_feedback(
+                i18n.tr("已释放 {v0}。", v0=support.human_size(freed)), "ok")
             self.refresh()
 
+        def failed(message: str, _detail: str) -> None:
+            self.clear_button.setEnabled(True)
+            self.cache_status.show_feedback(i18n.tr_dynamic(message), "danger")
+
         self.runner.submit(support.clear_caches, on_done=done,
-                           on_error=lambda message, _d: self._show(
-                               i18n.tr_dynamic(message), "danger"),
-                           label="clear-caches")
+                           on_error=failed, label="clear-caches")
 
     def _export(self) -> None:
         from datetime import date
-        from pathlib import Path
 
         from . import bootstrap
 
@@ -350,20 +376,25 @@ class StoragePage(QWidget):
         if not path:
             return
         self.export_button.setEnabled(False)
-        self._show(i18n.tr('正在打包…'))
+        self.backup_status.show_feedback(i18n.tr('正在打包…'))
 
         def done(result: dict) -> None:
             self.export_button.setEnabled(True)
             skipped = len(result.get("skipped_snapshot_versions") or ())
             note = (i18n.tr('；已跳过 {v0} 个含当前密钥的交付快照版本', v0=skipped)
                     if skipped else '')
-            self._show(i18n.tr('已导出 {v0} 个文件（{v1}）：{v2}{v3}',
-                               v0=result["files"], v1=support.human_size(result["bytes"]),
-                               v2=result["path"], v3=note), "ok")
+            archive = str(result["path"])
+            self.backup_status.show_feedback(
+                i18n.tr('已导出 {v0} 个文件（{v1}）：{v2}{v3}',
+                        v0=result["files"], v1=support.human_size(result["bytes"]),
+                        v2=Path(archive).name, v3=note),
+                "warn" if skipped else "ok", action=i18n.tr("打开文件夹"),
+                on_action=lambda: self.revealRequested.emit(archive))
+            self.backup_status.action_button().setToolTip(archive)
 
         def failed(message: str, _detail: str) -> None:
             self.export_button.setEnabled(True)
-            self._show(i18n.tr('导出失败：{v0}', v0=i18n.tr_dynamic(message)), "danger")
+            self.backup_status.show_feedback(i18n.tr('导出失败：{v0}', v0=i18n.tr_dynamic(message)), "danger")
 
         self.runner.submit(support.export_all_data, path, on_done=done, on_error=failed,
                            label="export-all-data")

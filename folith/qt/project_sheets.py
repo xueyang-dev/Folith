@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 from folith import language_assets as assets
 from folith import source_languages
 
-from . import adapter
+from . import adapter, components
 from . import i18n
 from .language_picker import LanguageComboBox
 from . import style as style_module
@@ -38,7 +38,7 @@ def _dir(label: str) -> str:
                       for part in str(label).split("→"))
 
 
-def _sheet_base(dialog: QDialog, title: str, width: int) -> QVBoxLayout:
+def _sheet_base(dialog: QDialog, title: str, width: int, symbol: str) -> QVBoxLayout:
     dialog.setObjectName("promptDialog")
     dialog.setWindowTitle(title)
     dialog.setMinimumWidth(width)
@@ -47,6 +47,11 @@ def _sheet_base(dialog: QDialog, title: str, width: int) -> QVBoxLayout:
     layout.setContentsMargins(theme_module.SPACE["xl"], theme_module.SPACE["lg"],
                               theme_module.SPACE["xl"], theme_module.SPACE["lg"])
     layout.setSpacing(theme_module.SPACE["md"])
+    head = QHBoxLayout()
+    layout.addLayout(head)
+    head.setSpacing(theme_module.SPACE["sm"])
+    head.addWidget(components.IconBadge(symbol, size=32))
+    head.addWidget(_label(title, "card-title", wrap=True), 1)
     return layout
 
 
@@ -128,8 +133,7 @@ class NewProjectDialog(QDialog):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        layout = _sheet_base(self, i18n.tr('新建项目'), 460)
-        layout.addWidget(_label(i18n.tr('新建项目'), "card-title"))
+        layout = _sheet_base(self, i18n.tr('新建项目'), 460, "folder")
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText(i18n.tr('项目名称'))
         self.pair = LanguagePair()
@@ -138,22 +142,22 @@ class NewProjectDialog(QDialog):
         grid.setVerticalSpacing(10)
         grid.addWidget(_label(i18n.tr('项目名称'), "label"), 0, 0)
         grid.addWidget(self.name_edit, 0, 1)
-        grid.addWidget(_label(i18n.tr('语言方向'), "label"), 1, 0)
-        grid.addWidget(self.pair, 1, 1)
+        self.error = components.FieldError(self.name_edit)
+        grid.addWidget(self.error, 1, 1)
+        grid.addWidget(_label(i18n.tr('语言方向'), "label"), 2, 0)
+        grid.addWidget(self.pair, 2, 1)
         grid.setColumnStretch(1, 1)
         layout.addLayout(grid)
         layout.addWidget(_label(
             i18n.tr('术语库和翻译记忆只在同一方向的任务之间复用。不确定时可以不选，第一个移进来的任务会决定方向。'),
             "meta", wrap=True))
-        self.error = _label("", "status")
-        self.error.setVisible(False)
-        layout.addWidget(self.error)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel = QPushButton(i18n.tr('取消'))
+        style_module.set_button(cancel, large=True)
         cancel.clicked.connect(self.reject)
         self.ok_button = QPushButton(i18n.tr('新建项目'))
-        style_module.mark_primary(self.ok_button)
+        style_module.set_button(self.ok_button, "primary", large=True)
         self.ok_button.setDefault(True)
         self.ok_button.clicked.connect(self._accept)
         buttons.addWidget(cancel)
@@ -164,8 +168,7 @@ class NewProjectDialog(QDialog):
 
     def _accept(self) -> None:
         if not self.name_edit.text().strip():
-            self.error.setText(i18n.tr('项目名称不能为空。'))
-            self.error.setVisible(True)
+            self.error.report(i18n.tr('项目名称不能为空。'))
             return
         self.accept()
 
@@ -180,8 +183,7 @@ class DirectionDialog(QDialog):
 
     def __init__(self, source: str, target: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        layout = _sheet_base(self, i18n.tr('设置语言方向'), 440)
-        layout.addWidget(_label(i18n.tr('设置语言方向'), "card-title"))
+        layout = _sheet_base(self, i18n.tr('设置语言方向'), 440, "translate")
         self.pair = LanguagePair(source, target)
         layout.addWidget(self.pair)
         layout.addWidget(_label(
@@ -190,9 +192,10 @@ class DirectionDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel = QPushButton(i18n.tr('取消'))
+        style_module.set_button(cancel, large=True)
         cancel.clicked.connect(self.reject)
         ok = QPushButton(i18n.tr('保存'))
-        style_module.mark_primary(ok)
+        style_module.set_button(ok, "primary", large=True)
         ok.clicked.connect(self.accept)
         buttons.addWidget(cancel)
         buttons.addWidget(ok)
@@ -207,8 +210,7 @@ class BatchAcceptDialog(QDialog):
 
     def __init__(self, plan: dict, project_name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        layout = _sheet_base(self, i18n.tr('批量确认'), 520)
-        layout.addWidget(_label(i18n.tr('批量确认'), "card-title"))
+        layout = _sheet_base(self, i18n.tr('批量确认'), 520, "check-circle")
         layout.addWidget(_label(
             i18n.tr('确认之后，这些术语会进入项目「{v0}」的术语库，新任务会自动使用。先看一下会发生什么。', v0=project_name),
             "meta", wrap=True))
@@ -236,9 +238,10 @@ class BatchAcceptDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel = QPushButton(i18n.tr('取消'))
+        style_module.set_button(cancel, large=True)
         cancel.clicked.connect(self.reject)
         self.ok_button = QPushButton(i18n.tr('确认 {v0} 条', v0=len(add)))
-        style_module.mark_primary(self.ok_button)
+        style_module.set_button(self.ok_button, "primary", large=True)
         self.ok_button.clicked.connect(self.accept)
         buttons.addWidget(cancel)
         buttons.addWidget(self.ok_button)
@@ -262,15 +265,11 @@ class MoveToProjectSheet(QDialog):
             if any(s["project_name"] == "未分类" for s in self._summaries) else []
         self._extra_checks: dict[str, style_module.CheckBox] = {}
         self._preview: dict = {}
-        layout = _sheet_base(self, i18n.tr('移到项目'), 600)
+        layout = _sheet_base(self, i18n.tr('移到项目'), 600, "folder")
         layout.setSpacing(theme_module.SPACE["md"] + 2)
 
-        head = QVBoxLayout()
-        head.setSpacing(2)
-        head.addWidget(_label(i18n.tr('移到项目'), "card-title"))
         self.subtitle = _label("", "meta", wrap=True)
-        head.addWidget(self.subtitle)
-        layout.addLayout(head)
+        layout.addWidget(self.subtitle)
 
         # ---- 目标 -------------------------------------------------------------
         self.mode = style_module.SegmentedControl(
@@ -385,9 +384,10 @@ class MoveToProjectSheet(QDialog):
                                   "time", wrap=True)
         footer.addWidget(self.footer_note, 1)
         cancel = QPushButton(i18n.tr('取消'))
+        style_module.set_button(cancel, large=True)
         cancel.clicked.connect(self.reject)
         self.ok_button = QPushButton("")
-        style_module.mark_primary(self.ok_button)
+        style_module.set_button(self.ok_button, "primary", large=True)
         self.ok_button.setDefault(True)
         self.ok_button.clicked.connect(self._accept)
         footer.addWidget(cancel)

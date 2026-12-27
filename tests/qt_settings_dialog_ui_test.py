@@ -427,3 +427,37 @@ def test_custom_api_editor_only_shows_catalog_after_adding_a_model(app):
     finally:
         library.editor.close()
         dialog.close()
+
+
+def test_connection_errors_point_to_the_field_and_clear_on_edit(app):
+    dialog = _dialog(app)
+    lib = dialog.connection_library
+    try:
+        lib.open_editor()
+        lib.editor.show()
+        lib.kind.button("custom").click()
+        lib.test_and_save()
+        assert lib.id_error.isVisible()
+        assert lib.provider_id.property("invalid")
+        assert lib.editor.focusWidget() is lib.provider_id
+        lib.provider_id.setText("studio")
+        assert lib.id_error.isHidden()
+        lib.models.setText("example-vlm")
+        lib.test_and_save()
+        assert lib.address_error.isVisible()
+        assert lib.editor.focusWidget() is dialog.base_edit
+        assert "API" in dialog.base_edit.accessibleDescription()
+        assert not lib.model_error.isVisible()
+        assert dialog.model_box.currentText() == "example-vlm"
+        dialog.base_edit.setText("https://api.example.com/v1")
+        assert lib.address_error.isHidden()
+        assert not dialog.base_edit.property("invalid")
+        assert lib._editor_profile()["model"] == "example-vlm"
+        lib.profiles.append({"id": "duplicate", "provider_id": "studio"})
+        lib.test_and_save()
+        assert "已被使用" in lib.id_error.label.text()
+        lib.kind.button("catalog").click()
+        assert lib.id_error.isHidden()
+    finally:
+        lib.editor.close()
+        dialog.close()
