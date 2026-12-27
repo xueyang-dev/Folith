@@ -22,6 +22,21 @@ def test_counts(source, good, bad):
     assert check_number_structure(source, bad, "简体中文")
 
 
+@pytest.mark.parametrize("source,good,bad,language", [
+    ("7 million", "7 millones", "8 millones", "Español"),
+    ("1.7 billion users", "1,7 milliard d’utilisateurs", "17 milliards d’utilisateurs", "Français"),
+    ("7 million", "7 миллионов", "70 миллионов", "Русский"),
+    ("7 million", "٧ ملايين", "٨ ملايين", "العربية"),
+    ("2 trillion", "2 Billionen", "3 Billionen", "Deutsch"),
+    ("-5 degrees", "零下 5 度", "5 度", "简体中文"),
+    ("90 million", "9000 万", "90", "简体中文"),
+    ("90 million", "9000 万", "90 个", "简体中文"),
+])
+def test_counts_keep_scale_words_of_other_languages(source, good, bad, language):
+    assert not check_number_structure(source, good, language)
+    assert check_number_structure(source, bad, language)
+
+
 def test_acronym_count_and_prompt():
     terms = [dict(source="AI", target="人工智能", locked=True,
                   preferred="人工智能", behavior="translate", status="locked")]
@@ -135,6 +150,8 @@ def test_missing_preferred_does_not_prove_multiple_translations():
     ("78 Millionen Zugvögel", "7800万只候鸟", "78亿只候鸟"),
     ("300 Milliarden US-Dollar bei 110 000 Mitarbeitern", "3000亿美元，员工11万人", "3000亿美元，员工110人"),
     ("5,1 Prozent", "5.1%", "51%"),
+    ("1,5 Billionen Euro", "1.5万亿欧元", "15亿欧元"),
+    ("rund 2 Billionen Zellen", "约2万亿个细胞", "约20亿个细胞"),
 ])
 def test_german_counts(source, good, bad):
     assert not check_number_structure(source, good, "简体中文")

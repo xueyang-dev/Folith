@@ -9,6 +9,7 @@ import importlib
 import io
 import os
 import re
+import unicodedata
 from decimal import Decimal, InvalidOperation
 from defusedxml import ElementTree as ET
 from pathlib import Path
@@ -1406,6 +1407,7 @@ _AMOUNT_SCALES = {
     "millionen": Decimal(10 ** 6),
     "milliarde": Decimal(10 ** 9),
     "milliarden": Decimal(10 ** 9),
+    "billionen": Decimal(10 ** 12),
     "billion": Decimal(10 ** 9),
     "trillion": Decimal(10 ** 12),
     # Finance abbreviations; they only count next to an explicit currency, so
@@ -1688,7 +1690,8 @@ _SCALED_COUNT = re.compile(
     rf"\s*(?P<scale>{_COUNT_SCALE})", re.IGNORECASE)
 
 
-def _expand_counts(text, amounts):
+def _expand_counts(text, amounts, written=None):
+    """Spell out scaled counts; ``written`` collects value -> number as written."""
     # Remove amounts first so their digits cannot satisfy a second quantity.
     for item in reversed(amounts):
         text = text[:item["start"]] + " " + text[item["end"]:]
@@ -1696,9 +1699,32 @@ def _expand_counts(text, amounts):
     def expand(match):
         value = Decimal(match["number"].replace(",", "")) * _AMOUNT_SCALES[match["scale"].casefold()]
         sign = "-" if match["sign"] in _AMOUNT_NEGATIVE_SIGNS else ""
-        return " " + sign + format(value.normalize(), "f") + " "
+        token = sign + format(value.normalize(), "f")
+        if written is not None:
+            written[token] = match["number"]
+        return " " + token + " "
 
     return _SCALED_COUNT.sub(expand, text)
+
+
+_CJK_IDEOGRAPH = re.compile(r"[\u3400-\u9fff]")
+_ZH_NEGATIVE = re.compile(r"[负負]|零下|冰点以下")
+
+
+def _scale_word_kept(number, tgt):
+    """``7 million`` -> ``7 millones``: same number, a scale word we do not know.
+
+    Chinese scales are all known, so a bare number there still counts as lost.
+    """
+    folded = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in tgt)
+    digits = re.escape(number).replace(r"\.", "[.,\u066b]")
+    return any(not _CJK_IDEOGRAPH.match(m[1]) for m in re.finditer(
+        rf"(?<![\d.,]){digits}\s*([^\W\d_])", folded))
+
+
+def _sign_in_words(tgt):
+    """Only a Chinese target has a known, closed set of words for a minus."""
+    return not _CJK_IDEOGRAPH.search(tgt) or bool(_ZH_NEGATIVE.search(tgt))
 
 
 def check_number_structure(src, tgt, target_lang, segment_index=0):
@@ -1718,8 +1744,8 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     tgt_clean = _strip_preserved(tgt)
     # Normalize German decimal commas before parsing the whole amount.
     # Three digits after a comma could also be a thousands group.
-    if re.search(r"\b(?:Millionen|Milliarden?|Prozent|Euro|US-Dollar)\b", src_clean):
-        src_clean = re.sub(r"(?<![\d.,])(\d+),(\d{1,2})(?=\s+(?:Millionen|Milliarden?|Prozent|Euro|US-Dollar)\b)",
+    if re.search(r"\b(?:Millionen|Milliarden?|Billionen|Prozent|Euro|US-Dollar)\b", src_clean):
+        src_clean = re.sub(r"(?<![\d.,])(\d+),(\d{1,2})(?=\s+(?:Millionen|Milliarden?|Billionen|Prozent|Euro|US-Dollar)\b)",
                            r"\1.\2", src_clean)
         src_clean = re.sub(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)",
                            lambda m: "".join(m[0].split()), src_clean)
@@ -1727,7 +1753,8 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     src_amounts = _collect_amounts(src_clean)
     tgt_amounts = _collect_amounts(tgt_clean)
     findings.extend(_amount_findings(src_amounts, tgt_amounts, segment_index))
-    src_clean = _expand_counts(src_clean, src_amounts)
+    written = {}
+    src_clean = _expand_counts(src_clean, src_amounts, written)
     tgt_clean = _expand_counts(tgt_clean, tgt_amounts)
     unit_spans = [(m.start(), m.end()) for m in _UNIT_TOKEN_RE.finditer(src_clean)]
 
@@ -1756,6 +1783,11 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
         folded = _c._numerals.fold_digits(token, target_lang)
         if target_counts.get(folded, 0) > 0:
             target_counts[folded] -= 1
+        elif folded.startswith("-") and target_counts.get(folded[1:], 0) > 0 \
+                and _sign_in_words(tgt):
+            target_counts[folded[1:]] -= 1
+        elif token in written and _scale_word_kept(written[token], tgt_clean):
+            continue
         else:
             missing[token] = missing.get(token, 0) + 1
     for token, count in missing.items():
