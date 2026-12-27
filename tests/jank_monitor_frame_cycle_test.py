@@ -19,7 +19,13 @@ import threading
 
 from PySide6.QtCore import QObject
 
-from folith.qt.jank_monitor import capture_other_thread_frames
+import folith.qt.jank_monitor as jank_monitor
+from folith.qt.jank_monitor import OTHER_THREADS_BUDGET_MS, capture_other_thread_frames
+
+# Generous budget for tests that exercise frame/GC correctness rather than
+# wall-clock cutoff; slow CI machines can exceed the 4 ms default before the
+# first thread is inspected.
+_GENEROUS_BUDGET_MS = 1000.0
 
 
 def _garbage_qobjects() -> list[str]:
@@ -48,7 +54,7 @@ def test_capturing_other_thread_frames_does_not_pin_their_locals() -> None:
     thread.start()
     assert ready.wait(5.0)
 
-    frames, _truncated = capture_other_thread_frames()
+    frames, _truncated = capture_other_thread_frames(budget_ms=_GENEROUS_BUDGET_MS)
     assert frames, "the sampler saw no other thread"
 
     release.set()
@@ -73,7 +79,7 @@ def test_the_snapshot_itself_still_describes_the_other_thread() -> None:
     thread.start()
     assert ready.wait(5.0)
     try:
-        frames, truncated = capture_other_thread_frames()
+        frames, truncated = capture_other_thread_frames(budget_ms=_GENEROUS_BUDGET_MS)
     finally:
         release.set()
         thread.join(5.0)
@@ -83,3 +89,41 @@ def test_the_snapshot_itself_still_describes_the_other_thread() -> None:
     assert "p21-frame-worker-2" in names
     assert isinstance(truncated, bool)
     assert all(isinstance(row.frame, str) for row in frames.values())
+
+
+def test_default_budget_truncates_cleanly_without_pinning_locals(monkeypatch) -> None:
+    """默认预算到期时应立刻截断返回，且同样不留下引用线程局部对象的循环垃圾。"""
+    gc.collect()
+    assert OTHER_THREADS_BUDGET_MS > 0
+    ready = threading.Event()
+    release = threading.Event()
+
+    def worker() -> None:
+        payload = QObject()  # noqa: F841 - 验证截断路径同样不钉住局部 QObject
+        ready.set()
+        release.wait(5.0)
+
+    thread = threading.Thread(target=worker, name="p21-default-budget-worker")
+    thread.start()
+    assert ready.wait(5.0)
+    try:
+        # First monotonic() computes deadline = 100.0 + OTHER_THREADS_BUDGET_MS / 1000;
+        # second monotonic() steps strictly past the default budget.
+        past_deadline = 100.0 + OTHER_THREADS_BUDGET_MS / 1000.0 + 0.001
+        ticks = iter([100.0, past_deadline, past_deadline])
+        monkeypatch.setattr(
+            jank_monitor,
+            "time",
+            type("_Clock", (), {"monotonic": staticmethod(lambda: next(ticks))}),
+        )
+        frames, truncated = capture_other_thread_frames()
+    finally:
+        monkeypatch.undo()
+        release.set()
+        thread.join(5.0)
+
+    assert frames == {}
+    assert truncated is True
+    assert not thread.is_alive()
+    found = _garbage_qobjects()
+    assert found == [], f"default-budget cutoff left cyclic garbage: {found}"
