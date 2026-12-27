@@ -2147,9 +2147,30 @@ def check_list_marker_structure(src, tgt, segment_index=0, target_lang=""):
         reason=f"译文新增列表标记 {shown}")]
 
 
+def _check_german_context(src, tgt, segment_index):
+    """Context may justify these choices. Ask the reviewer before changing them."""
+    findings = []
+    if (re.search(r"\b(?:Bruder|Schwester|Geschwister)\b", src)
+            and not re.search(r"\b(?:älter|jünger|klein|groß)\w*", src, re.I)
+            and re.search(r"哥哥|姐姐|弟弟|妹妹|兄妹|姐弟", tgt)):
+        findings.append(_deterministic_finding(
+            segment_index, "informational", "accuracy",
+            "亲属长幼需结合上下文确认", "本句德文未直接说明长幼，中文译文区分了年龄顺序。",
+            "核对相邻段落及人物关系。有依据时保留，否则用姓名或中性称谓。",
+            kind="kinship_order"))
+    if (re.search(r"\bAnmerkungen\b.*\bLiteratur\b", src)
+            and "文学" in tgt and len(src) < 80):
+        findings.append(_deterministic_finding(
+            segment_index, "informational", "accuracy",
+            "请核对 Literatur 在标题中的含义", "注释与 Literatur 并列时可能指参考文献。",
+            "检查后文是否为书目，若是则用参考文献。", kind="bibliography_heading"))
+    return findings
+
+
 def check_token_structure(src, tgt, target_lang, segment_index=0):
     """All #101 deterministic structure checks for one segment."""
     return (check_number_structure(src, tgt, target_lang, segment_index)
             + check_unit_structure(src, tgt, target_lang, segment_index)
             + check_tag_structure(src, tgt, segment_index)
+            + _check_german_context(src, tgt, segment_index)
             + check_list_marker_structure(src, tgt, segment_index, target_lang))
