@@ -73,7 +73,6 @@ _THEORY_CHOICES: tuple[tuple[str, str], ...] = (
     ("生态翻译学 (Hu Gengshen)", "生态翻译学 (Hu Gengshen)"),
 )
 
-CONCURRENCY_OPTIONS: tuple[int, ...] = (1, 2, 4, 6, 8)
 
 #: 面板能改的策略字段。预设之间的差异**只在这些字段上比较** —— 预设里若有这个
 #: 面板没暴露的键（未来的新开关），把它算成"用户改过"会让"已自定义"常年亮着。
