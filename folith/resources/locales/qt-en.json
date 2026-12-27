@@ -1040,6 +1040,7 @@
   "启动时在后台向 GitHub 查询新版本。关闭后仍可手动检查，隐私模式下不会联网。": "Check GitHub in the background at startup. You can still check manually if this is off. Privacy mode blocks online checks.",
   "启动时检查更新": "Check for updates on launch",
   "和术语库不一致": "Differs from glossary",
+  "跟随翻译": "Follow translation",
   "和翻译一样": "Same as translation",
   "和项目「{v0}」术语库里的译名不一致，已放进待确认，没有覆盖": "Differs from the translation in the glossary of “{v0}”; put in the to-confirm list, nothing overwritten",
   "商务邮件": "Business email",

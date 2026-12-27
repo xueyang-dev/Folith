@@ -367,6 +367,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
                                blocking=int(blocking or 0) or None,
                                must=must or None)
     must = must or int(snapshot.must_review_count or 0)
+    pending_label = bench.review_panel.pending_label(must) if must and not loading else ""
     blocking = blocking or int(snapshot.blocking_count or 0)
     trans_conn, review_conn = _role_connections(bench)
     role = _working_role(bench, snapshot)
@@ -579,7 +580,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             )) + chapter_bit
             if latest is not None:
                 if detail:
-                    scope += f" · {book_progress}"
+                    scope += f" · {i18n.tr('全书')} {book_progress}"
                 sample_source = latest.source
                 sample_target = latest.target
             else:
@@ -624,7 +625,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             scope=scope,
             connection=trans_conn,
             progress_text=progress_text,
-            source_heading=i18n.tr("原文") if latest is not None else i18n.tr("翻译进度"),
+            source_heading=i18n.tr("原文") if latest is not None else f"{i18n.tr('全书')} · {i18n.tr('翻译进度')}",
             target_heading=i18n.tr("译文") if latest is not None else i18n.tr("工位说明"),
             sample_source=sample_source,
             sample_target=sample_target,
@@ -661,7 +662,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         row = bench._rows_by_index.get(seg_idx) if isinstance(seg_idx, int) else None
         reason = str(assigned.get("reason") or "") if isinstance(assigned, dict) else ""
         if is_primary_alert:
-            pill = i18n.tr("{name} · {count} 待核", name=name, count=must)
+            pill = f"{name} · {pending_label}"
         elif rev_needs_chief and hint_text:
             pill = f"{name} · {hint_text}"
         else:
@@ -679,7 +680,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         else:
             if rev_needs_chief:
                 progress_text = hint_text or (
-                    i18n.tr("{count} 待核", count=must) if is_primary_alert else
+                    pending_label if is_primary_alert else
                     i18n.tr("待处理") if assigned else i18n.tr("待核")
                 )
             else:
@@ -748,7 +749,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         deliver_block_reason = i18n.tr("{v0} 段未完成", v0=review_failed)
         deliver_pill = i18n.tr("交付 · {v0}", v0=deliver_block_reason)
     elif deliver_blocked and must:
-        deliver_block_reason = i18n.tr("{count} 待核", count=must)
+        deliver_block_reason = pending_label
         deliver_pill = i18n.tr("交付 · {v0}", v0=deliver_block_reason)
     else:
         deliver_block_reason = ""
@@ -840,7 +841,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             i18n.tr("失败") if snapshot.failed else
             i18n.tr("必须处理 {v0}", v0=snapshot.blocking_count)
             if (snapshot.blocking_count or 0) > 0 else
-            i18n.tr("{count} 待核", count=snapshot.must_review_count)
+            pending_label
         )
     elif loading:
         tray_sub = "—"
@@ -849,7 +850,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
     tray_target_page = "deliver" if (delivered or can_freeze) else "translate"
 
     if must:
-        review_status, review_tone = i18n.tr("{count} 待核", count=must), "attention"
+        review_status, review_tone = pending_label, "attention"
     elif skipped or snapshot.review_enabled is False:
         review_status, review_tone = i18n.tr("未启用"), "idle"
     elif review_done:

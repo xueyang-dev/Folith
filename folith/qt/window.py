@@ -550,7 +550,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         self.workbench.reportExportRequested.connect(self.export_report)
         self.workbench.findReplaceRequested.connect(self.find_replace)
         self.workbench.excludeFragmentsRequested.connect(self.exclude_fragments)
-        self.workbench.connectionSettingsRequested.connect(self.open_settings)
+        self.workbench.connectionSettingsRequested.connect(self._repair_setup_connection)
         self.workbench.saveAllDraftsRequested.connect(self.save_all_drafts)
         self.workbench.discardAllDraftsRequested.connect(self.discard_all_drafts)
         self.workbench.askAgentRequested.connect(self.ask_agent)
@@ -3491,6 +3491,9 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         else:
             message = i18n.tr('已确认问题解决。该决定已记录。')
         self._notice(message)
+        if action != adapter.RESOLVE_CONFIRMED_OPEN:
+            # A human decision can clear a blocker inside the preview throttle interval.
+            self.workbench._mark_delivery_stale()
         self.refresh_workbench(force=True)
         # 连续处理（#98）：只有动作**成功**才前进到下一项；失败时提示留在
         # 队列里，未处理的发现项不会被跳过。
@@ -4131,6 +4134,20 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         self._notice(result.get("detail") or i18n.tr('已用默认应用打开。'), task=False)
 
     # ================= settings / diagnostics =================
+    def _repair_setup_connection(self) -> None:
+        self.open_settings("models")
+        library = self._settings_window.connection_library
+        if library.editor.isVisible():
+            library.editor.raise_()
+            return
+        role, field, reason = self.config.connection_issue()
+        if not role:
+            return
+        key = library.dialog.config.connection_roles.get(role, "")
+        if not any(p["id"] == key for p in library.profiles):
+            key = ""
+        library.open_editor(key, repair=(field, reason))
+
     def open_settings(self, page: str = "") -> None:
         """设置是非模态窗口（macOS 设置的形态）：已经开着就带到前面并切到 ``page``。"""
         page = page if isinstance(page, str) else ""   # menu actions pass `checked`

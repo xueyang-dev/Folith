@@ -112,6 +112,10 @@ def test_review_breakdown_and_missing_delivery_link(client):
         {"finding_id": "f1", "segment_index": 5, "severity": "blocking",
          "reason": "请核对译名", "resolved": False},
     ])
+    overview = b.studio.stage.overview.pages
+    assert overview["review"].detail == "待审校 6 段"
+    assert overview["deliver"].detail == "1 项阻断"
+    assert b.studio.members["review"].accessibleName() == "审校 · 待审校 6 段"
     b.studio.enter_workbench("review")
     client["app"].processEvents()
     assert "待审校 6 段" in b.review_panel.queue_summary.text()
@@ -126,6 +130,16 @@ def test_review_breakdown_and_missing_delivery_link(client):
     assert b.delivery.locate_missing.isVisible()
     b.delivery.locate_missing.click()
     assert b.current_page_id() == "translate" and b.current_index() == 6
+
+    _quiesce_poll(client["window"], client["app"])
+    client["window"].resolve_findings(["f1"], client["adapter"].RESOLVE_CONFIRMED, "")
+    _quiesce_poll(client["window"], client["app"])
+    b.studio.show_panorama()
+    client["app"].processEvents()
+    assert overview["review"].detail == "待审校 6 段"
+    assert "阻断" not in overview["deliver"].detail
+    assert b.review_panel.queue_summary.text() == "待审校 6 段"
+    assert "交付阻断" not in b.delivery._status[2]
 
 
 def test_queue_and_gate_stay_visible_while_browsing(client):
@@ -672,7 +686,7 @@ def test_living_studio_panorama_concurrency_and_inspection(client):
     stage._seats["translate-2"].click()
     assert stage.selected_seat_id() == "translate-2"
     assert studio.inspector.title.fullText() == "译员 3"
-    assert studio.inspector.src_heading.text() == "翻译进度"
+    assert studio.inspector.src_heading.text() == "全书 · 翻译进度"
     assert studio.inspector.tgt_heading.text() == "工位说明"
     assert studio.inspector.locate_btn.text() == "查看实时译文"
     assert studio.inspector.src_body.text() not in ("", "—")

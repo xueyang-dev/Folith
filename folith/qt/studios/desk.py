@@ -541,7 +541,7 @@ class StudioDesk(QWidget):
                     button.present(str(count), tone="done" if terms.get("frozen") else "idle",
                                    fraction=float(bool(terms.get("frozen"))))
             elif role == "review" and must:
-                button.present(i18n.tr("{count} 待核", count=must), tone="attention")
+                button.present(b.review_panel.pending_label(must), tone="attention")
             elif role == "review" and skipped:
                 button.present(i18n.tr("未启用"))
             elif role == "deliver" and blocking and not snapshot.get("current"):

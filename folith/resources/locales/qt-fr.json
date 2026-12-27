@@ -1042,6 +1042,7 @@
   "启动时在后台向 GitHub 查询新版本。关闭后仍可手动检查，隐私模式下不会联网。": "Rechercher les mises à jour sur GitHub en arrière-plan au démarrage. La vérification manuelle reste possible si cette option est désactivée. Le mode privé bloque les connexions réseau.",
   "启动时检查更新": "Rechercher les mises à jour au démarrage",
   "和术语库不一致": "Diffère du glossaire",
+  "跟随翻译": "Suivre la traduction",
   "和翻译一样": "Comme pour la traduction",
   "和项目「{v0}」术语库里的译名不一致，已放进待确认，没有覆盖": "Diffère de la traduction dans le glossaire de « {v0} » ; placé en attente de confirmation, rien n’a été écrasé",
   "商务邮件": "Courriel professionnel",
