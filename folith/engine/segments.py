@@ -2249,6 +2249,8 @@ def mutate_translation_segments(
         if original_ids:
             left["glossary_entry_ids"] = list(original_ids)
             right["glossary_entry_ids"] = list(original_ids)
+        from folith.epub_emphasis import project_split_pair_styles
+        project_split_pair_styles(current, left, right)
         insert = {"pairs": [left, right], "paras": [left_source, right_source]}
         for column in ("segment_source_spans", "segment_source_marks"):
             values = state.get(column)
@@ -2297,6 +2299,8 @@ def mutate_translation_segments(
         merged["merged_segment_count"] = int(
             current.get("merged_segment_count") or 1) + int(
                 following.get("merged_segment_count") or 1)
+        from folith.epub_emphasis import project_merge_pair_styles
+        project_merge_pair_styles(current, following, merged)
         insert = {"pairs": [merged], "paras": [merged_source]}
         for column in ("segment_source_spans", "segment_source_marks"):
             values = state.get(column)

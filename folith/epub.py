@@ -840,6 +840,8 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
     global_anchor_spans: dict[tuple[str, str], tuple[int, int]] = {}
     explicit_footnote_refs: set[int] = set()
     source_inline_styles: dict[int, list[dict]] = {}
+    emphasis_cache: dict = {}
+    from .epub_inline_css import build_epub_emphasis_resolver
 
     def skip(reason: str) -> None:
         skipped[reason] = int(skipped.get(reason, 0)) + 1
@@ -867,6 +869,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
             # be absent while one element carries its own background.
             decorations = _background_resolver(rules, path)
             hidden = _epub_hidden_resolver(path, stylesheets, display_cache)
+            emphasis_resolver = build_epub_emphasis_resolver(path, stylesheets, emphasis_cache)
             hidden_anchor_names: set[str] = set()
             anchor_spans: dict[str, tuple[int, int]] = {}
             chapter_inline_links: list[dict] = []
@@ -880,6 +883,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
                 verbatim=verbatim_blocks, inline_links=chapter_inline_links,
                 footnote_paragraphs=chapter_footnote_refs,
                 inline_styles=chapter_inline_styles,
+                emphasis_resolver=emphasis_resolver,
                 translate_pre_quotes=translate_pre_quotes)
             offset = len(paragraphs)
             for local_idx, spans in enumerate(chapter_inline_styles):
@@ -1592,22 +1596,29 @@ def _visible_group_target(group: dict, hidden_refs: set) -> tuple[str, bool]:
 
 
 def _join_group_emphasis(group: dict, target_text: str) -> tuple[list[dict], list[str]]:
-    """Project per-pair validated emphasis spans onto a group's joined target text."""
-    from .epub_emphasis import valid_pair_spans
+    """Project per-pair validated emphasis spans and whole-paragraph styles onto joined target text."""
+    from .epub_emphasis import EMPHASIS_TAGS, _drop_crossing_spans, valid_pair_spans
 
     pairs = group.get("pairs") or []
     result = ""
     projected: list[dict] = []
     fallback_reasons: list[str] = []
+    pair_whole_tags: list[tuple[int, int, list[str]]] = []
+    non_empty_pair_count = 0
     for pair in pairs:
         raw_target = str(pair.get("target") or "")
         spans, fb_reason = valid_pair_spans(pair, raw_target)
         if fb_reason:
             fallback_reasons.append(fb_reason)
+        whole_tags = [
+            str(t) for t in (pair.get("whole_paragraph_styles") or ())
+            if str(t) in EMPHASIS_TAGS
+        ]
         cleaned = _text(raw_target)
         value = cleaned.strip()
         if not value:
             continue
+        non_empty_pair_count += 1
         leading = len(cleaned) - len(cleaned.lstrip())
         if _ORPHAN_PUNCT_RE.match(value):
             if result and value == "." and result[-1] in _SENTENCE_END:
@@ -1619,6 +1630,8 @@ def _join_group_emphasis(group: dict, target_text: str) -> tuple[list[dict], lis
                 result += " "
             base = len(result)
             result += value
+        if whole_tags:
+            pair_whole_tags.append((base, base + len(value), whole_tags))
         for sp in spans:
             s = base + max(0, sp["start"] - leading)
             e = base + min(len(value), sp["end"] - leading)
@@ -1626,7 +1639,19 @@ def _join_group_emphasis(group: dict, target_text: str) -> tuple[list[dict], lis
                 projected.append({"tag": sp["tag"], "start": s, "end": e})
     if result != target_text:
         return [], fallback_reasons or ["group_join_mismatch"]
-    return projected, fallback_reasons
+    whole_spans: list[dict] = []
+    if pair_whole_tags:
+        if (len(pair_whole_tags) == non_empty_pair_count
+                and len({tuple(tags) for _b, _e, tags in pair_whole_tags}) == 1
+                and target_text):
+            for tag in pair_whole_tags[0][2]:
+                whole_spans.append({"tag": tag, "start": 0, "end": len(target_text)})
+        else:
+            for base, end_pos, tags in pair_whole_tags:
+                if 0 <= base < end_pos <= len(target_text):
+                    for tag in tags:
+                        whole_spans.append({"tag": tag, "start": base, "end": end_pos})
+    return _drop_crossing_spans(whole_spans + projected), fallback_reasons
 
 
 def _markup(value: Any) -> str:
@@ -1854,6 +1879,44 @@ def _visible_group_source(group: dict, hidden_refs: set) -> str:
     if any(ref in hidden_refs for ref in group["refs"]):
         return ""
     return _join_targets(group.get("sources") or [group.get("source") or ""])
+
+
+def _render_group_source_markup(
+    source_text: str,
+    visible_refs: list[int],
+    paragraphs: list[str],
+    node_by_ref: dict[int, dict],
+) -> str:
+    """Render bilingual source text preserving source-book inline emphasis when aligned."""
+    from .epub_emphasis import _drop_crossing_spans, render_inline_markup
+
+    if not source_text or not visible_refs:
+        return _markup(source_text)
+    projected: list[dict] = []
+    cursor = 0
+    for ref in visible_refs:
+        if not (0 <= ref < len(paragraphs)):
+            continue
+        ref_text = paragraphs[ref]
+        ref_spans = node_by_ref.get(ref, {}).get("source_inline_styles") or []
+        pos = source_text.find(ref_text, cursor)
+        if pos >= 0:
+            for sp in ref_spans:
+                ns = pos + int(sp["start"])
+                ne = pos + int(sp["end"])
+                if 0 <= ns < ne <= len(source_text):
+                    projected.append({"tag": sp["tag"], "start": ns, "end": ne})
+            cursor = pos + len(ref_text)
+    safe = _drop_crossing_spans(projected)
+    if not safe:
+        return _markup(source_text)
+    return render_inline_markup(
+        source_text,
+        emphasis_spans=safe,
+        noterefs=(),
+        backlinks=(),
+        markup_fn=_markup,
+    )
 
 
 def _bilingual_book_title(title: str, language: str, direction: str,
@@ -2137,10 +2200,13 @@ def _build_epub(
                             source_text = _visible_group_source(groups[index], hidden_refs)
                             if source_text:
                                 src_dir = text_direction(source_text, source_lang_raw)
+                                vis_refs_missing = [r for r in groups[index]["refs"] if r not in hidden_refs]
+                                src_markup = _render_group_source_markup(
+                                    source_text, vis_refs_missing, paragraphs, node_by_ref)
                                 current_parts.append(
                                     f'<p class="bilingual-source" lang="{source_language}" '
                                     f'xml:lang="{source_language}" dir="{src_dir}">'
-                                    f'{_markup(source_text)}</p>')
+                                    f'{src_markup}</p>')
                         current_parts.append(f'<p class="missing" aria-label="{words["missing"]}"></p>')
                     continue
                 heading = node["role"] == "heading"
@@ -2238,6 +2304,8 @@ def _build_epub(
                 is_footnote_unit = (index in footnote_groups) and not heading
                 if bilingual:
                     source_text = _visible_group_source(groups[index], hidden_refs)
+                    src_markup = _render_group_source_markup(
+                        source_text, visible_refs, paragraphs, node_by_ref) if source_text else ""
                     tgt_dir = text_direction(shown, target_lang_raw)
                     if heading:
                         current_parts.append(
@@ -2248,7 +2316,7 @@ def _build_epub(
                             current_parts.append(
                                 f'<p class="bilingual-heading-source" lang="{source_language}" '
                                 f'xml:lang="{source_language}" dir="{src_dir}">'
-                                f'{_markup(source_text)}</p>')
+                                f'{src_markup}</p>')
                     elif is_footnote_unit:
                         fn_inner = []
                         if source_text:
@@ -2256,7 +2324,7 @@ def _build_epub(
                             fn_inner.append(
                                 f'<p class="bilingual-source" lang="{source_language}" '
                                 f'xml:lang="{source_language}" dir="{src_dir}">'
-                                f'{_markup(source_text)}</p>')
+                                f'{src_markup}</p>')
                         fn_inner.append(
                             f'<p class="bilingual-target" lang="{language}" '
                             f'xml:lang="{language}" dir="{tgt_dir}">{markup}</p>')
@@ -2270,7 +2338,7 @@ def _build_epub(
                             current_parts.append(
                                 f'<p class="bilingual-source" lang="{source_language}" '
                                 f'xml:lang="{source_language}" dir="{src_dir}">'
-                                f'{_markup(source_text)}</p>')
+                                f'{src_markup}</p>')
                         current_parts.append(
                             f'<p id="unit-{index}" class="bilingual-target" '
                             f'lang="{language}" xml:lang="{language}" dir="{tgt_dir}">'
