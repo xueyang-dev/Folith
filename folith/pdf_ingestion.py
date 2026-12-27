@@ -329,6 +329,7 @@ def _bold_share(spans: Sequence[Dict[str, Any]]) -> float:
 # 但字号与正文相同的一类 span。
 SUPERSCRIPT_FLAG = 1
 MARKER_TEXT_RE = re.compile(r"^\d{1,3}$")
+MARKER_SYMBOL_RE = re.compile(r"^[*†‡§]$")
 MARKER_SIZE_RATIO_MAX = 0.82
 MARKER_RAISE_EM_MIN = 0.12
 # 文档级准入：真正的脚注角标数量多、编号基本递增、并在正文中分散出现；
@@ -342,7 +343,8 @@ MARKER_RAISE_EM_MAX = 1.5
 
 
 def _marker_evidence(span: Dict[str, Any], body_size: float,
-                     baselines: Sequence[float]) -> Optional[Dict[str, Any]]:
+                     baselines: Sequence[float],
+                     *, allow_symbols: bool = False) -> Optional[Dict[str, Any]]:
     """单个 span 的角标证据；不是角标时返回 None。
 
     ``baselines`` 是所在页正文行的基线（升序）。角标总是坐在它所属正文行的
@@ -351,7 +353,9 @@ def _marker_evidence(span: Dict[str, Any], body_size: float,
     退化成零抬升，从而漏检。
     """
     text = str(span.get("text") or "").strip()
-    if not MARKER_TEXT_RE.fullmatch(text):
+    is_numeric = bool(MARKER_TEXT_RE.fullmatch(text))
+    is_symbol = allow_symbols and bool(MARKER_SYMBOL_RE.fullmatch(text))
+    if not (is_numeric or is_symbol):
         return None
     size = float(span.get("size") or 0.0)
     if size <= 0 or body_size <= 0:
@@ -660,6 +664,8 @@ def extract_layout_blocks(
                 all_spans = []
                 pending_lines = []
                 superscripts: List[str] = []
+                superscript_candidates: List[Dict[str, Any]] = []
+                raw_block_cursor = 0
                 for line_number, line in enumerate(raw.get("lines") or []):
                     spans = [
                         span
@@ -672,11 +678,25 @@ def extract_layout_blocks(
                     line_box = _bbox(line.get("bbox"))
                     size, flags, fonts = _font_metrics(spans)
                     evidence: Dict[int, Dict[str, Any]] = {}
+                    raw_line_cursor = 0
                     for index, span in enumerate(spans):
-                        found = _marker_evidence(span, page_body_size, baselines)
-                        if found:
-                            evidence[index] = found
-                            superscripts.append(found["text"])
+                        span_text = str(span.get("text") or "")
+                        found_any = _marker_evidence(
+                            span, page_body_size, baselines, allow_symbols=True
+                        )
+                        if found_any:
+                            superscripts.append(found_any["text"])
+                            cand_rec = dict(found_any)
+                            cand_rec["page_number"] = page_number + 1
+                            cand_rec["block_id"] = block_id
+                            cand_rec["line_id"] = f"{block_id}-l{line_number}"
+                            cand_rec["char_start"] = raw_line_cursor
+                            cand_rec["text_offset"] = raw_block_cursor + raw_line_cursor
+                            superscript_candidates.append(cand_rec)
+                            if MARKER_TEXT_RE.fullmatch(found_any["text"]):
+                                evidence[index] = found_any
+                        raw_line_cursor += len(span_text)
+                    raw_block_cursor += len(text) + 1
                     clean_text, marks = _strip_markers(spans, evidence)
                     for item in marks:
                         item["page_number"] = page_number + 1
@@ -742,6 +762,7 @@ def extract_layout_blocks(
                         "marks": [],
                         # 与文档级准入无关的原始角标证据，供脚注判定核对编号。
                         "superscript_markers": superscripts,
+                        "superscript_candidates": superscript_candidates,
                         "rule_above": _rule_above(block_box, rules, page_body_size),
                         "ocr_overlay": ocr_overlay,
                         "page_line_height": page_line_height,

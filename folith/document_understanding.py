@@ -522,6 +522,12 @@ def native_pdf_document(filename, data, paragraphs, *, paragraph_records=None, l
                                    'source_anchor':{'source_spans':spans}, 'provenance':{'provider':'native_pdf'}})
         document['translation_block_ids'].append(bid)
     document['provenance'] = {'provider':'native_pdf'}
+    from folith.footnote_links import apply_footnote_links, build_footnote_links, collect_native_footnotes
+    native_footnotes = collect_native_footnotes(layouts)
+    apply_footnote_links(
+        document,
+        build_footnote_links(document, native_footnotes=native_footnotes, native_layouts=layouts),
+    )
     return document
 
 
@@ -1059,6 +1065,8 @@ class VisualDocumentAssembler:
         self._body_tail = None
         self._footnote_tail = None
         self.document['provenance'] = {'provider':'vlm', 'page_diagnostics':self.diagnostics}
+        from folith.footnote_links import apply_footnote_links, build_footnote_links
+        apply_footnote_links(self.document, build_footnote_links(self.document))
         return self.paragraphs, self.document
 
 
@@ -1103,6 +1111,7 @@ def understand_mixed_pdf(filename, data, visual_indices, provider, **kwargs):
     _, visual = understand_visual_pdf(filename,data,provider,page_indices=visual_indices,**kwargs)
     document['blocks'].extend(visual['blocks'])
     document['assets'].extend(visual['assets'])
+    document['references'].extend(visual.get('references') or [])
     document['translation_block_ids'].extend(visual['translation_block_ids'])
     pages = {p['page_id']:p['page_index'] for p in document['pages']}
     blocks = {b['block_id']:b for b in document['blocks']}
@@ -1110,5 +1119,6 @@ def understand_mixed_pdf(filename, data, visual_indices, provider, **kwargs):
         b = blocks[bid]
         return (min((pages[s['page_id']] for s in b['source_anchor']['source_spans']),default=len(pages)), b['reading_order'])
     document['translation_block_ids'].sort(key=order)
+    document['references'].sort(key=lambda r: (pages.get(str(r.get('page_id') or ''), len(pages)), str(r.get('ref_id') or '')))
     document['provenance'] = {'provider':'mixed', 'page_diagnostics':visual['provenance']['page_diagnostics']}
     return [blocks[bid]['text'] for bid in document['translation_block_ids']], document

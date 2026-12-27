@@ -291,6 +291,9 @@ class ScanStream:
                 "provider": "vlm",
                 "page_diagnostics": copy.deepcopy(self._assembler.diagnostics),
             }
+            if not self.finished:
+                from folith.footnote_links import apply_footnote_links, build_footnote_links
+                apply_footnote_links(document, build_footnote_links(document))
             return {
                 "paragraphs": list(paragraphs[:committed]),
                 "paragraph_pages": list(self._assembler.paragraph_pages[:committed]),
