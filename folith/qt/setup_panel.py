@@ -1312,16 +1312,6 @@ class TaskSetupPanel(QWidget):
                 label = self.mode_captions.takeAt(0).widget()
                 label.hide()
                 label.deleteLater()
-            for key in self.mode_selector.options():
-                config = self._preset_config(key)
-                text = (i18n.tr('译后自动审校') if config.get("enable_review") else
-                        i18n.tr('画像与术语') if config.get("enable_understanding") else
-                        i18n.tr('直接翻译'))
-                label = QLabel(text)
-                label.setObjectName("rowHint")
-                label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                label.setWordWrap(True)
-                self.mode_captions.addWidget(label, 1)
             self.batch_seg.set_options([
                 (str(profile["key"]),
                  i18n.tr(str(profile.get("label") or profile["key"])))
