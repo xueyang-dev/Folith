@@ -585,10 +585,8 @@ def apply_candidate_in_state(
     # undone as a *new* change instead of being irreversible.  Captured before
     # the mutation, and ``setdefault`` keeps the earliest one: undo returns to
     # the text before the first edit of this segment.
-    pair.setdefault("_translation_edit_restore", {
-        key: pair.get(key)
-        for key in ("target", "reviewed", "review_status", "target_provenance", "from_tm")})
     from folith import epub_emphasis_keep as _emp_keep
+    _emp_keep.capture_translation_edit_restore(pair)
     _emp_keep.apply_candidate_emphasis(pair, candidate_target, record)
     from folith.source_update.retranslation import mark_segment_resolved
     mark_segment_resolved(state, pair)

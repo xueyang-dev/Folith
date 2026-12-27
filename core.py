@@ -8191,7 +8191,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 if rev_res.accepted_suggestions:
                     for idx, suggested in rev_res.accepted_suggestions.items():
                         pair = bundle["batch_pairs"][idx]
-                        pair["target"] = suggested
+                        _locked_terms.apply_reviewer_target(pair, suggested)
                         _line_break.mark_if_mismatch(
                             pair, bundle["batch_sources"][idx], suggested)
 
@@ -11103,20 +11103,7 @@ def save_translation_edit(job_id, index, target, actor="user", *,
         raise ValueError("请先解锁段落再编辑译文。")
     assign_missing_segment_uids(state, job_id=job_id)
     new_target = str(target or "").strip()
-    if not pair.get("human_edited"):
-        pair["_translation_edit_restore"] = {
-            "target": pair.get("target") or "",
-            "reviewed": bool(pair.get("reviewed")),
-            "review_status": pair.get("review_status", "not_reviewed"),
-            "target_provenance": pair.get("target_provenance", "generated"),
-            "from_tm": bool(pair.get("from_tm")),
-            # A rewrite replaces the accepted text; keep what it replaced so an
-            # undo can put the acceptance back instead of silently dropping it.
-            "accepted_target": pair.get("accepted_target"),
-            "human_accepted": pair.get("human_accepted"),
-            "accepted_by_human": pair.get("accepted_by_human"),
-        }
-    _emp_keep.apply_manual_target_edit(pair, new_target)
+    _emp_keep.apply_manual_target_edit_with_restore(pair, new_target)
     from folith.source_update.retranslation import mark_segment_resolved
     mark_segment_resolved(state, pair)
     pair["human_edited"] = True
@@ -15259,13 +15246,8 @@ def apply_entity_repair_skipping_readonly(job_id, source_form, target, preview, 
             if pair.get("readonly"):
                 skipped += 1
                 continue
-            pair.setdefault("_translation_edit_restore", {
-                key: pair.get(key) for key in (
-                    "target", "reviewed", "review_status", "target_provenance", "from_tm")})
-            pair.update(target=change["after"], human_edited=True, reviewed=False,
-                        review_status="not_reviewed", target_provenance="human_edit", from_tm=False)
-            for key in ("accepted_target", "human_accepted", "accepted_by_human"):
-                pair.pop(key, None)
+            from folith import epub_emphasis_keep as _emp_keep
+            _emp_keep.apply_human_replacement_with_restore(pair, change["after"])
             indexes.append(index)
         if indexes:
             _recount_reviewed_segments(state)

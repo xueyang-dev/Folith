@@ -11,10 +11,69 @@ Invariants:
 """
 from __future__ import annotations
 
+import copy
 import difflib
 from typing import Any, Mapping, Sequence
 
 from . import epub_emphasis as _emp
+
+EMPHASIS_RESTORE_KEYS: tuple[str, ...] = (
+    "inline_styles",
+    "inline_styles_hash",
+    "inline_styles_fallback",
+    "whole_paragraph_styles",
+)
+
+
+def _emphasis_restore_fields(pair: Mapping[str, Any]) -> dict[str, Any]:
+    """Capture the 4 emphasis side-table keys (``None`` when originally absent)."""
+    return {
+        key: (copy.deepcopy(pair[key]) if key in pair else None)
+        for key in EMPHASIS_RESTORE_KEYS
+    }
+
+
+def capture_translation_edit_restore(
+    pair: dict[str, Any],
+    *,
+    include_acceptance: bool = False,
+    overwrite_if_not_human_edited: bool = False,
+) -> None:
+    """Record ``_translation_edit_restore`` (including emphasis keys) before mutating *pair*."""
+    snapshot: dict[str, Any] = {
+        "target": pair.get("target") or "",
+        "reviewed": bool(pair.get("reviewed")),
+        "review_status": pair.get("review_status", "not_reviewed"),
+        "target_provenance": pair.get("target_provenance", "generated"),
+        "from_tm": bool(pair.get("from_tm")),
+    }
+    if include_acceptance:
+        snapshot["accepted_target"] = pair.get("accepted_target")
+        snapshot["human_accepted"] = pair.get("human_accepted")
+        snapshot["accepted_by_human"] = pair.get("accepted_by_human")
+    snapshot.update(_emphasis_restore_fields(pair))
+    if overwrite_if_not_human_edited:
+        if not pair.get("human_edited"):
+            pair["_translation_edit_restore"] = snapshot
+    else:
+        pair.setdefault("_translation_edit_restore", snapshot)
+
+
+def restore_emphasis_from_snapshot(
+    pair: dict[str, Any],
+    restore: Mapping[str, Any] | None,
+) -> None:
+    """Restore emphasis keys saved in ``_translation_edit_restore``; no-op for legacy snapshots."""
+    if not isinstance(restore, Mapping):
+        return
+    if not any(key in restore for key in EMPHASIS_RESTORE_KEYS):
+        return
+    for key in EMPHASIS_RESTORE_KEYS:
+        value = restore.get(key)
+        if value is not None:
+            pair[key] = copy.deepcopy(value)
+        else:
+            pair.pop(key, None)
 
 
 def reproject_target_spans(
@@ -125,6 +184,38 @@ def apply_manual_target_edit(pair: dict[str, Any], new_target: str) -> None:
     pair["target"] = target_text
 
 
+def apply_manual_target_edit_with_restore(pair: dict[str, Any], new_target: str) -> None:
+    """Capture first-edit restore snapshot (including emphasis) and apply manual target edit."""
+    capture_translation_edit_restore(
+        pair, include_acceptance=True, overwrite_if_not_human_edited=True
+    )
+    apply_manual_target_edit(pair, new_target)
+
+
+def apply_human_replacement_with_restore(
+    pair: dict[str, Any],
+    new_target: str,
+    *,
+    overwrite_if_not_human_edited: bool = False,
+) -> None:
+    """Capture restore snapshot, preserve emphasis on *new_target*, and mark human edit."""
+    capture_translation_edit_restore(
+        pair,
+        include_acceptance=False,
+        overwrite_if_not_human_edited=overwrite_if_not_human_edited,
+    )
+    apply_target_update_preserving_emphasis(pair, str(new_target or ""))
+    pair.update(
+        human_edited=True,
+        reviewed=False,
+        review_status="not_reviewed",
+        target_provenance="human_edit",
+        from_tm=False,
+    )
+    for key in ("accepted_target", "human_accepted", "accepted_by_human"):
+        pair.pop(key, None)
+
+
 def apply_target_update_preserving_emphasis(
     pair: dict[str, Any],
     new_target: str,
@@ -149,14 +240,21 @@ def prepare_retranslation_source(
     state: Mapping[str, Any] | None,
     segment_index: int,
     source: str,
+    *,
+    emphasis_map: Mapping[int, list[dict]] | None = None,
 ) -> tuple[str, list[dict], list[str]]:
     """Return ``(prompt_source, expected_markers, whole_tags)`` for targeted retranslation.
 
     Whole-paragraph italic/bold styles are NOT injected as prompt markers.
     """
-    if not isinstance(state, dict) or not source:
+    if not source:
         return source, [], []
-    seg_map = _emp.segment_emphasis_map(state)
+    if emphasis_map is not None:
+        seg_map = emphasis_map
+    elif isinstance(state, dict):
+        seg_map = _emp.segment_emphasis_map(state)
+    else:
+        return source, [], []
     spans = seg_map.get(int(segment_index))
     if not spans:
         return source, [], []

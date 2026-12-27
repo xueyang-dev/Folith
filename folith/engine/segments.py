@@ -2658,6 +2658,8 @@ def restore_translation_edit(job_id, index, actor="user"):
         return state
     restore = restore or {}
     pair["target"] = restore.get("target") or pair.get("initial_target") or ""
+    from folith import epub_emphasis_keep as _emp_keep
+    _emp_keep.restore_emphasis_from_snapshot(pair, restore)
     pair["reviewed"] = False
     pair["review_status"] = "not_reviewed"
     # Provenance describes who wrote the text that is current now, and stays in

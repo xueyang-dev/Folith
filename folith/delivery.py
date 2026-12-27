@@ -1206,7 +1206,8 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                              context_packet: Optional[Dict[str, Any]] = None,
                              document_profile: Optional[Dict[str, Any]] = None,
                              state: Optional[Mapping[str, Any]] = None,
-                             call_llm_fn=None) -> Dict[str, Any]:
+                             call_llm_fn=None,
+                             emphasis_map: Optional[Mapping[int, List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
     """One model call plus the existing integrity pass; returns text and counts.
 
     ``context_packet`` is the compiled page of context for this one segment
@@ -1227,7 +1228,8 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
     source_links = request.get("source_links") or None
     from . import epub_emphasis_keep as _emp_keep
     prompt_source, expected_markers, whole_tags = _emp_keep.prepare_retranslation_source(
-        state, int(request.get("segment_index") or 0), source)
+        state, int(request.get("segment_index") or 0), source,
+        emphasis_map=emphasis_map)
     call_packet = (
         {**context_packet, "current_batch": [prompt_source]}
         if isinstance(context_packet, dict) and prompt_source != source
@@ -1364,8 +1366,10 @@ def retranslate_segments(
     drafts: List[Dict[str, Any]] = []
     failures: List[Dict[str, Any]] = []
     stopped = None
+    from folith import epub_emphasis as _epub_emphasis  # noqa: PLC0415
     from folith import usage_caps  # noqa: PLC0415
 
+    precomputed_emphasis_map = _epub_emphasis.segment_emphasis_map(state)
     with usage_caps.direct_calls(job_id, "translation") as capped_call:
         for request in requests:
             index = request["segment_index"]
@@ -1379,7 +1383,8 @@ def retranslate_segments(
                     scoped_glossary_text, style_rules, glossary, section_profile,
                     context_packet=context_packet,
                     document_profile=state.get("document_profile"),
-                    state=state, call_llm_fn=capped_call)
+                    state=state, call_llm_fn=capped_call,
+                    emphasis_map=precomputed_emphasis_map)
                 if not str(result["candidate_target"] or "").strip():
                     raise ValueError("模型没有返回译文")
                 draft_entry: Dict[str, Any] = {
