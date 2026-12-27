@@ -3889,16 +3889,9 @@ class WorkbenchView(QWidget):
             frozen and bool(self._state.get("p2_done"))
             and not snapshot.get("current"))
         show_gate = (not frozen) or diverged
-        pending_review = int(getattr(self.review_panel, "pending_segments", 0) or 0)
-        if not pending_review:
-            readiness = preview.get("review_readiness") or {}
-            if isinstance(readiness, dict) and not readiness.get("ready", True):
-                pending_ids = (
-                    set(readiness.get("missing_segment_ids") or ())
-                    | set(readiness.get("stale_segment_ids") or ())
-                    | set(readiness.get("failed_segment_ids") or ())
-                )
-                pending_review = len(pending_ids)
+        # The review page may not have been opened yet; the gate knows the count either way.
+        pending_review = int(getattr(self.review_panel, "pending_segments", 0)
+                             or preview.get("pending_review_segments") or 0)
         missing_text = delivery_panel.missing_summary(missing) if missing else ""
         other_issues = delivery_panel.checklist_other_issues(
             preview, self._state, len(blocking), pending_review)

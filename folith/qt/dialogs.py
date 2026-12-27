@@ -1096,7 +1096,7 @@ class EngineDialog(QDialog):
             default = self.config.default_model_for(provider) or models[0]
             self.model_box.setCurrentText(default)
         self.base_edit.setEnabled(True)
-        self.base_edit.setPlaceholderText("https://…/v1")
+        self.base_edit.setPlaceholderText("https://api.example.com/v1")
         if self.config.needs_base_url(provider):
             self.base_edit.setToolTip(i18n.tr('自定义中转站必须填写 http(s)://…/v1 地址'))
         else:

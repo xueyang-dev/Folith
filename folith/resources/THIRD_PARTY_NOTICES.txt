@@ -2,7 +2,7 @@ Source code adapted in Folith from other projects. Installed Python packages kee
 their own licences.
 
 Rolling counter (folith/qt/rolling_counter.py)
-https://bencho.dev/blocks/rolling-counter
+bencho.dev/blocks/rolling-counter
 
 MIT License
 

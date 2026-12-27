@@ -1,6 +1,6 @@
 """Rolling counter — odometer-style numeric stepper for the Qt client.
 
-Adapted from Bencho's "Rolling counter" (https://bencho.dev/blocks/rolling-counter)
+Adapted from Bencho's "Rolling counter" (bencho.dev/blocks/rolling-counter)
 to PySide6 / QPainter and Folith's design tokens. Copyright (c) 2026 Lorenzo Cabra,
 MIT licence; full text in ``folith/resources/THIRD_PARTY_NOTICES.txt``.
 

@@ -54,4 +54,5 @@ def render_review(view, *, allow_hidden: bool = False) -> None:
     # 原文可能刚被改过（补读 / 重新扫描）：定位要按新的状态来。
     view.review_panel.set_source_state(view._state or {})
     view.terms_panel.set_review_items(view._review_items)
-    view.review_panel.apply({**review_view, "delivery_blockers": view.blocking_count()})
+    view.review_panel.apply(
+        {**review_view, "delivery_blockers": view.blocking_count()} if review_view else review_view)

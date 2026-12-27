@@ -4522,6 +4522,7 @@ def delivery_preview(job_id: str, config: Any | None = None, *,
         "snapshot": precheck["snapshot"],
         "asset_names": names,
         "review_gate": precheck["review_gate"],
+        "pending_review_segments": precheck["pending_review_segments"],
         "can_deliver": precheck["can_deliver"],
     }
     # QA triage supplies explanation, never permission.  Add the key only when
