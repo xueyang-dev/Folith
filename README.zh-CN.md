@@ -10,7 +10,7 @@
 
 理解全文、带着上下文翻译、由人掌控审校，可靠交付。
 
-[**官方网站 (folith.de)**](https://folith.de/zh/) · [**下载 Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [快速上手](#-快速上手) · [观看演示](https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8)
+[**官方网站 (folith.de)**](https://folith.de/zh/) · [**下载 Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [快速上手](#-快速上手) · [观看演示](https://github.com/user-attachments/assets/0c04173e-7778-41c7-ad55-6ec6ae0ac2f9)
 
 [![官方网站](https://img.shields.io/badge/Website-folith.de-0052fe)](https://folith.de/zh/) [![最新版本](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
 
@@ -38,9 +38,9 @@ Folith 将文档准备、模型辅助翻译、人工审校和交付连成持续�
 
 ## 🎬 一分钟了解 Folith
 
-https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8
+https://github.com/user-attachments/assets/0c04173e-7778-41c7-ad55-6ec6ae0ac2f9
 
-从导入、准备、翻译、人工审校到交付，一分钟走完一本书的流程。视频里的界面画面用合成的公版示例书（《卡拉马佐夫兄弟》）从 Folith 客户端离屏截取，不含真实用户文件；标注「示意」的画面是动画说明。视频录制于 0.9.0 界面改版之前，流程相同，画面与现在的版本有差别。
+从导入、翻译、改译名、全书回修到交付，一分多钟走完一本书的流程。画面是 Folith 客户端的真实录屏，译的是公版书《傲慢与偏见》前五章，等待时间已剪去，不含真实用户文件。办公室画面是[译页翻译社](#译页翻译社可选视图)，属于可选视图。
 
 ---
 

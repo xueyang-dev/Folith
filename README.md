@@ -8,7 +8,7 @@
 
 Understand the whole document. Translate with context. Review with control. Deliver with confidence.
 
-[**Website (folith.de)**](https://folith.de) · [**Download Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [Get started](#-quick-start) · [Watch the demo](https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8)
+[**Website (folith.de)**](https://folith.de) · [**Download Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [Get started](#-quick-start) · [Watch the demo](https://github.com/user-attachments/assets/4861f16e-bd8b-4e9f-8b5f-c5fdb9340c5a)
 
 [![Website](https://img.shields.io/badge/Website-folith.de-0052fe)](https://folith.de) [![Latest Release](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25162975-0052fe)](https://doi.org/10.5281/zenodo.25162975) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
 
@@ -36,9 +36,9 @@ Folith brings **document preparation, model-assisted translation, human review, 
 
 ## 🎬 Folith in one minute
 
-https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8
+https://github.com/user-attachments/assets/4861f16e-bd8b-4e9f-8b5f-c5fdb9340c5a
 
-One book, from import through preparation, translation and human review to delivery, in about a minute. The interface footage was captured offscreen from the Folith client using a synthetic public-domain sample book (*The Brothers Karamazov*) and contains no real user files; shots marked "Illustration" are animated explanations. It was recorded before the 0.9.0 redesign: the workflow is the same, but the screens look different now.
+One book, from import through translation, term changes and consistency repair to delivery, in about a minute. This is a real screen recording of the Folith client translating the opening chapters of *Around the World in Eighty Days*, a public-domain book, from French to English; waiting time is cut, and no real user files are shown. The office scene is the [Folio Editorial Studio](#folio-editorial-studio-optional-view), an optional view.
 
 ---
 
