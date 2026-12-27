@@ -801,6 +801,7 @@ class WorkbenchView(QWidget):
         panel.deliverRequested.connect(self.deliverRequested.emit)
         panel.deliverWithRiskRequested.connect(self.deliverWithRiskRequested.emit)
         panel.fixBlockingRequested.connect(self._go_fix_blocking)
+        panel.openReviewRequested.connect(lambda: self.show_page("review"))
         panel.locate_missing.clicked.connect(self._go_missing)
         panel.exportCopyRequested.connect(self.exportRequested.emit)
         panel.savePackageRequested.connect(self._save_snapshot)
@@ -3887,7 +3888,27 @@ class WorkbenchView(QWidget):
         diverged = bool(snapshot.get("diverged")) or (
             frozen and bool(self._state.get("p2_done"))
             and not snapshot.get("current"))
-        panel.locate_missing.setVisible(bool(missing) and (not frozen or diverged))
+        show_gate = (not frozen) or diverged
+        pending_review = int(getattr(self.review_panel, "pending_segments", 0) or 0)
+        if not pending_review:
+            readiness = preview.get("review_readiness") or {}
+            if isinstance(readiness, dict) and not readiness.get("ready", True):
+                pending_ids = (
+                    set(readiness.get("missing_segment_ids") or ())
+                    | set(readiness.get("stale_segment_ids") or ())
+                    | set(readiness.get("failed_segment_ids") or ())
+                )
+                pending_review = len(pending_ids)
+        missing_text = delivery_panel.missing_summary(missing) if missing else ""
+        other_issues = delivery_panel.checklist_other_issues(
+            preview, self._state, len(blocking), pending_review)
+        panel.set_checklist(
+            active=show_gate,
+            missing_text=missing_text,
+            pending_review=pending_review,
+            blocking_count=len(blocking),
+            other_text=" · ".join(other_issues),
+        )
         panel.set_gate(
             frozen=frozen, diverged=diverged,
             status=status, tone=delivery_tone,
@@ -3898,7 +3919,7 @@ class WorkbenchView(QWidget):
             show_risk=bool(preview.get("can_accept_risk")) or show_fix,
             note_enabled=bool(preview.get("can_deliver")
                               or preview.get("can_accept_risk")),
-            show_gate=(not frozen) or diverged)
+            show_gate=show_gate)
         self.export_button.setEnabled(bool(self._state.get("p2_done")))
         self.save_snapshot_button.setEnabled(latest is not None)
         # 补生成只在"交付已是当前版本"或"现在就能交付"时出现：其余时候点了也会被
