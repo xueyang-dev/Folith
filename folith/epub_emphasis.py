@@ -1167,6 +1167,64 @@ def valid_pair_spans(pair: dict, target_text: str) -> tuple[list[dict], str | No
     return [], None
 
 
+_INDEX_LOCATOR_RE = re.compile(
+    r"^(?:\d{1,5}(?:\s*[-–—]\s*\d{1,5})?(?:[a-z]|ff?\.?)?|"
+    r"[ivxlcdm]{1,6}(?:\s*[-–—]\s*[ivxlcdm]{1,6})?|"
+    r"\d+(?:\.\d+)+)$",
+    re.IGNORECASE,
+)
+
+
+def _find_index_sequence_spans(
+    text: str,
+    locators: Sequence[str],
+    occupied: list[tuple[int, int]],
+) -> list[tuple[int, int]] | None:
+    """Match an ordered sequence of index page/section locators (e.g. ``1, 2, 3``) in *text*.
+
+    Returns the exact list of ``(start, end)`` spans only when EVERY locator in
+    the sequence matches left-to-right on alphanumeric word boundaries without
+    overlapping *occupied*.  Never guesses partial or out-of-order matches.
+    """
+    if not text or not locators:
+        return None
+    occupied_starts = {os_ for os_, _oe in occupied}
+    occupied_ends = {oe_ for _os, oe_ in occupied}
+    local_occ = list(occupied)
+    matched: list[tuple[int, int]] = []
+    cursor = 0
+    for raw_loc in locators:
+        needle = str(raw_loc or "").strip()
+        if not needle:
+            return None
+        need_left = needle[0].isascii() and needle[0].isalnum()
+        need_right = needle[-1].isascii() and needle[-1].isalnum()
+        found_span: tuple[int, int] | None = None
+        for m in re.finditer(re.escape(needle), text[cursor:]):
+            s = cursor + m.start()
+            e = cursor + m.end()
+            if any(not (e <= os_ or s >= oe_) for os_, oe_ in local_occ):
+                continue
+            if need_left and s > 0 and s not in occupied_ends:
+                prev_ch = text[s - 1]
+                if prev_ch.isascii() and prev_ch.isalnum():
+                    continue
+            if need_right and e < len(text) and e not in occupied_starts:
+                next_ch = text[e]
+                if next_ch.isascii() and next_ch.isalnum():
+                    continue
+            found_span = (s, e)
+            break
+        if found_span is None:
+            return None
+        matched.append(found_span)
+        local_occ.append(found_span)
+        occupied_starts.add(found_span[0])
+        occupied_ends.add(found_span[1])
+        cursor = found_span[1]
+    return matched
+
+
 def _find_inline_link_span(
     text: str,
     link_text: str,
@@ -1287,14 +1345,35 @@ def render_inline_markup(
 
     inline_in_place = 0
     inline_inferred = 0
-    for il in inline_links or ():
+    il_list = [
+        il for il in (inline_links or ())
+        if isinstance(il, dict) and str(il.get("href") or "").strip()
+    ]
+    index_matched_spans: dict[int, tuple[int, int]] = {}
+    # Detect index-entry multi-page locator groups (e.g. "Alpha, 1, 2, 3")
+    internal_locator_indices = [
+        idx for idx, il in enumerate(il_list)
+        if il.get("kind") == "internal"
+        and _INDEX_LOCATOR_RE.match(str(il.get("text") or "").strip())
+    ]
+    if len(internal_locator_indices) >= 2:
+        seq_spans = _find_index_sequence_spans(
+            shown,
+            [str(il_list[idx].get("text") or "").strip() for idx in internal_locator_indices],
+            occupied,
+        )
+        if seq_spans is not None:
+            for idx, sp in zip(internal_locator_indices, seq_spans):
+                index_matched_spans[idx] = sp
+
+    for idx, il in enumerate(il_list):
         href_raw = str(il.get("href") or "").strip()
-        if not href_raw:
-            continue
         href = escape(href_raw, quote=True)
         link_text = str(il.get("text") or "").strip()
         raw_title = str(il.get("title") or "").strip()
-        span = _find_inline_link_span(shown, link_text, occupied)
+        span = index_matched_spans.get(idx)
+        if span is None:
+            span = _find_inline_link_span(shown, link_text, occupied)
         if span is not None:
             title_attr = f' title="{escape(raw_title, quote=True)}"' if raw_title else ""
             tag = f'<a href="{href}"{title_attr}>{markup_fn(shown[span[0]:span[1]])}</a>'

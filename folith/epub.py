@@ -1098,7 +1098,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None,
             handled_inline_hrefs.setdefault(ref, set()).add(href)
             continue
         destination = _epub_link_destination(raw["path"], href, documents)
-        if destination is not None and destination not in hidden_paragraphs:
+        if destination is not None:
             inline_links_by_ref.setdefault(ref, []).append({
                 "kind": "internal",
                 "target_ref": destination,
@@ -2058,7 +2058,13 @@ def _build_epub(
             continue
         ref = visible[0]
         destination_ref = source_links.get(ref)
-        if destination_ref is None or destination_ref in hidden_refs:
+        if destination_ref is None:
+            continue
+        if destination_ref in hidden_refs:
+            unmapped_target_links.append({
+                "paragraph": ref, "href_ref": destination_ref,
+                "reason": "target_hidden",
+            })
             continue
         destinations = [candidate for candidate in groups_by_ref.get(destination_ref, [])
                         if candidate in emitting]
@@ -2114,6 +2120,10 @@ def _build_epub(
                 else:
                     dest_ref = il["target_ref"]
                     if dest_ref in hidden_refs:
+                        unmapped_target_links.append({
+                            "paragraph": ref, "href_ref": dest_ref,
+                            "reason": "target_hidden",
+                        })
                         continue
                     dests = [c for c in groups_by_ref.get(dest_ref, []) if c in emitting]
                     if dests:
@@ -2162,6 +2172,10 @@ def _build_epub(
             for nr in node.get("noterefs") or ():
                 dest_ref = nr["target_ref"]
                 if dest_ref in hidden_refs:
+                    unmapped_target_links.append({
+                        "paragraph": ref, "href_ref": dest_ref,
+                        "reason": "target_hidden",
+                    })
                     continue
                 dests = [c for c in groups_by_ref.get(dest_ref, [])
                          if c in emitting and c != index]
@@ -2481,18 +2495,30 @@ def _build_epub(
         raise EpubExportError("EPUB 有译文无法定位到原文，已停止导出以避免遗漏。")
     if not chapters:
         raise EpubExportError("EPUB 尚无可导出的译文或图片。")
+    dangling_links_removed: list[dict] = []
+    _a_internal_re = re.compile(
+        r'<a\b([^>]*?)\bhref="(epub-(?:unit|anchor):[^"]+)"([^>]*)>(.*?)</a>',
+        re.DOTALL,
+    )
+
     def _resolve_epub_hrefs(body: str) -> str:
-        body = re.sub(
-            r'href="epub-unit:(\d+)"',
-            lambda match: f'href="{unit_locations[int(match[1])]}"',
-            body,
-        )
-        body = re.sub(
-            r'href="epub-anchor:([^"]+)"',
-            lambda match: f'href="{anchor_locations[match[1]]}"',
-            body,
-        )
-        return body
+        def _repl(match: re.Match[str]) -> str:
+            pre, token, post, inner = match.group(1), match.group(2), match.group(3), match.group(4)
+            if token.startswith("epub-unit:"):
+                uid = int(token.split(":", 1)[1])
+                resolved = unit_locations.get(uid)
+                if resolved is not None:
+                    return f'<a{pre}href="{resolved}"{post}>{inner}</a>'
+                dangling_links_removed.append({"href": token, "reason": "unresolved_unit_anchor"})
+                return inner
+            aid = token.split(":", 1)[1]
+            resolved = anchor_locations.get(aid)
+            if resolved is not None:
+                return f'<a{pre}href="{resolved}"{post}>{inner}</a>'
+            dangling_links_removed.append({"href": token, "reason": "unresolved_anchor"})
+            return inner
+
+        return _a_internal_re.sub(_repl, body)
 
     chapters = [(label, _resolve_epub_hrefs(body)) for label, body in chapters]
     for detail in inline_link_render_stats.get("inferred_details") or ():
@@ -2585,6 +2611,22 @@ def _build_epub(
     if cover:
         toc += f'<nav epub:type="landmarks" hidden="hidden"><ol><li><a epub:type="cover" href="cover.xhtml">{_markup(cover_label)}</a></li></ol></nav>'
     files["nav.xhtml"] = _xhtml(toc_heading, toc, language, direction)
+    static_dangling = sanitize_epub_internal_hrefs(files)
+    if static_dangling:
+        dangling_links_removed.extend(static_dangling)
+    if dangling_links_removed:
+        unmapped_target_links.extend(dangling_links_removed)
+        unmapped_links = list(stats.get("unmapped_links") or []) + unmapped_target_links
+        report["unmapped_link_count"] = len(unmapped_links)
+        report["unmapped_links"] = unmapped_links[:20]
+        report["unmapped_target_links"] = unmapped_target_links[:20]
+        warnings.append(
+            f"{len(dangling_links_removed)} 处悬空内部链接已自动移除（文字完整保留，详见导出报告的 dangling_links_removed）。"
+        )
+        report["warnings"] = list(dict.fromkeys(warnings))
+    report["dangling_links_removed_count"] = len(dangling_links_removed)
+    report["dangling_links_removed"] = dangling_links_removed[:20]
+    report["unmapped_target_links"] = unmapped_target_links[:20]
     files["style.css"] = (
         (_BASE_EPUB_CSS + _BILINGUAL_EPUB_CSS) if bilingual else _BASE_EPUB_CSS
     ).encode("utf-8")
@@ -2623,6 +2665,101 @@ def _build_epub(
         for name, (data, _) in media.items():
             archive.writestr("EPUB/" + name, data)
     return output.getvalue(), report
+
+
+def _unwrap_xhtml_element(parent, index: int, elem) -> None:
+    """Replace *elem* at ``parent[index]`` with its text, children, and tail."""
+    tail = elem.tail or ""
+    children = list(elem)
+    if children:
+        children[-1].tail = (children[-1].tail or "") + tail
+        if elem.text:
+            if index > 0:
+                parent[index - 1].tail = (parent[index - 1].tail or "") + elem.text
+            else:
+                parent.text = (parent.text or "") + elem.text
+        parent.remove(elem)
+        for offset, child in enumerate(children):
+            parent.insert(index + offset, child)
+    else:
+        combined = (elem.text or "") + tail
+        if combined:
+            if index > 0:
+                parent[index - 1].tail = (parent[index - 1].tail or "") + combined
+            else:
+                parent.text = (parent.text or "") + combined
+        parent.remove(elem)
+
+
+def sanitize_epub_internal_hrefs(files: dict[str, bytes]) -> list[dict]:
+    """Validate every internal XHTML ``href`` across *files* in place.
+
+    Any dangling relative ``href`` (missing target file or missing target ``id``)
+    has its ``<a>`` wrapper stripped while preserving all inner text and child
+    markup.  Never raises on dangling links; returns records of removed links.
+    """
+    from xml.etree import ElementTree as _ET
+
+    xhtml_ns = "http://www.w3.org/1999/xhtml"
+    epub_ns = "http://www.idpf.org/2007/ops"
+    _ET.register_namespace("", xhtml_ns)
+    _ET.register_namespace("epub", epub_ns)
+    anchor_tag = f"{{{xhtml_ns}}}a"
+
+    roots: dict[str, _ET.Element] = {}
+    ids_by_file: dict[str, set[str]] = {}
+    for name, raw in files.items():
+        if not name.endswith(".xhtml"):
+            continue
+        try:
+            root = _ET.fromstring(raw)
+        except Exception:  # noqa: BLE001 - malformed xhtml handled elsewhere
+            continue
+        roots[name] = root
+        ids_by_file[name] = {str(el.get("id")) for el in root.iter() if el.get("id")}
+
+    removed: list[dict] = []
+
+    def _walk(parent: _ET.Element, file_name: str, base_dir: str) -> bool:
+        changed = False
+        idx = 0
+        while idx < len(parent):
+            child = parent[idx]
+            if _walk(child, file_name, base_dir):
+                changed = True
+            if child.tag == anchor_tag:
+                href = str(child.get("href") or "").strip()
+                if href and not href.startswith(("http://", "https://", "mailto:", "tel:", "data:")):
+                    target_part, sep, fragment = href.partition("#")
+                    target_part = unquote(target_part)
+                    fragment = unquote(fragment)
+                    if target_part:
+                        resolved = posixpath.normpath(posixpath.join(base_dir, target_part)) if base_dir else posixpath.normpath(target_part)
+                    else:
+                        resolved = file_name
+                    reason = None
+                    if resolved not in files:
+                        reason = "dangling_file"
+                    elif sep and fragment and fragment not in ids_by_file.get(resolved, set()):
+                        reason = "dangling_fragment"
+                    if reason is not None:
+                        removed.append({
+                            "file": file_name,
+                            "href": href,
+                            "text": "".join(child.itertext()),
+                            "reason": reason,
+                        })
+                        _unwrap_xhtml_element(parent, idx, child)
+                        changed = True
+                        continue
+            idx += 1
+        return changed
+
+    for name, root in roots.items():
+        base_dir = posixpath.dirname(name)
+        if _walk(root, name, base_dir):
+            files[name] = _ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return removed
 
 
 def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> tuple[bytes, dict]:
