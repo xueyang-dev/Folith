@@ -30,6 +30,8 @@
 - 导入 Word 时，内容控件里没有进入翻译的文字现在会在导入范围里说明。
 - Windows：保存任务的瞬间程序被强行结束，任务不再丢失。
 - 任务库重新显示原书封面：EPUB 用书里的封面，PDF 用第一页。
+- 下拉列表按最长的一项显示，选项文字不再被切掉。
+- 命令行换用另一个已保存的连接时，使用该连接自己的模型；此前沿用默认连接的模型名，请求会被服务商拒绝。
 
 ### 升级须知
 - 从 0.9.0.1 起可在应用内一键更新（Windows 便携版需手动下载）。升级前请退出 Folith 并备份整个数据文件夹。
@@ -39,6 +41,7 @@
 - 已交付的版本和文件不变；要给它补生成其他格式，得先改好被指出的段落。
 
 ### 已知限制
+- **人名、术语很多的长书，改一段后台要存约 35 秒**（在一本约 2,500 段的书上测得）；短的任务不受影响。下一版 0.9.2 会修复。
 - **按原格式导出 Word**：译文段落沿用原来的段落样式，但直接加在文字上的字体、字号和颜色不会带过来；夹在句子中间的图片、公式和内容控件会移到段末；表格、脚注、页眉页脚和内容控件里的文字仍不翻译。
 - **真实客户端未验收**：MCP 只用本机脚本验证过，尚未在 Claude Desktop、Cursor、Cherry Studio 里实测。
 - **Windows 黑窗闪现没法确认**：自动检查无法判断客户端启动 `folith` 时屏幕上是否闪过控制台窗口。
@@ -79,6 +82,8 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - When importing Word, text inside content controls that is not translated is now listed in the import scope.
 - Windows: force-quitting the app at the moment a task is saved no longer loses the task.
 - The task library shows real book covers again: the EPUB's own cover, or the first page of a PDF.
+- Drop-down lists are as wide as their longest option, so the text is no longer cut off.
+- When the command line uses another saved connection, it uses that connection's own model. Before, it kept the default connection's model name and the provider rejected the request.
 
 ### Upgrading
 - From 0.9.0.1 the app can update itself in one click (the Windows portable ZIP still needs a manual download). Quit Folith and back up the whole data folder first.
@@ -88,6 +93,7 @@ This release lets AI agents and terminals use Folith: the installers ship a comm
 - Delivered versions and files are unchanged; to add another format to one, fix the named segment first.
 
 ### Known limitations
+- **In a long book with many names and terms, saving one edited segment takes about 35 seconds in the background** (measured on a book of about 2,500 segments); short tasks are not affected. The next version, 0.9.2, fixes this.
 - **Word export in the original format**: fonts, sizes and colours set directly on text (rather than through a style) are not carried over to translated paragraphs; pictures, formulas and content controls inside a sentence move to the end of the paragraph; text in tables, footnotes, headers, footers and content controls is still not translated.
 - **Not yet tried with real clients**: MCP was verified with a local script only, not in Claude Desktop, Cursor or Cherry Studio.
 - **Console flash on Windows not confirmed**: automated checks cannot tell whether a console window flashes when a client starts `folith`.
