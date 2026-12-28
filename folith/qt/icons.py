@@ -468,6 +468,16 @@ class ThemedIconEngine(QIconEngine):
         return "folith-themed"
 
 
+def engine_icon(engine: QIconEngine) -> QIcon:
+    """用 Python 图标引擎建 QIcon，返回的包装对象不再"持有"这个引擎。
+
+    ``QIcon(engine)`` 会让引擎成为这个 Python 对象的子对象；它若落在引用环里被垃圾回收，
+    PySide 先释放引擎、再析构 QIcon，引擎就被释放两次（Windows 上报 0xC0000374）。
+    复制一份只留 C++ 侧的引用计数，没有这个问题。
+    """
+    return QIcon(QIcon(engine))
+
+
 def icon(name: str, size: int = 16, color: str | QColor = "text-secondary", *,
          duotone: bool = False, stroke: float | None = None,
          color_on: str | QColor | None = None,
@@ -476,8 +486,8 @@ def icon(name: str, size: int = 16, color: str | QColor = "text-secondary", *,
 
     ``size`` 只是兼容旧调用；引擎按实际绘制尺寸出图，不受它限制。
     """
-    return QIcon(ThemedIconEngine(name, color, duotone=duotone, stroke=stroke,
-                                  color_on=color_on, duotone_on=duotone_on))
+    return engine_icon(ThemedIconEngine(name, color, duotone=duotone, stroke=stroke,
+                                        color_on=color_on, duotone_on=duotone_on))
 
 
 def pixmap(name: str, size: int = 16, color: str | QColor = "text-secondary",

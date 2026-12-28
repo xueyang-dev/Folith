@@ -7,7 +7,7 @@ All checks are deterministic, language-general, and free of model calls.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from . import list_markers as _list_markers
 from . import numerals as _numerals
@@ -231,12 +231,12 @@ def _normalized_key(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
 
 
-def _source_jaccard(left: str, right: str) -> float:
-    a = set(re.findall(r"[^\W_]+", str(left or "").casefold(), re.UNICODE))
-    b = set(re.findall(r"[^\W_]+", str(right or "").casefold(), re.UNICODE))
-    if not a or not b:
-        return 0.0
-    return len(a & b) / len(a | b)
+def _word_set(text: str) -> FrozenSet[str]:
+    return frozenset(re.findall(r"[^\W_]+", str(text or "").casefold(), re.UNICODE))
+
+
+def _jaccard(a: FrozenSet[str], b: FrozenSet[str]) -> float:
+    return len(a & b) / len(a | b) if a and b else 0.0
 
 
 def _has_anchor(anchor_kind: str, token: str, target: str, target_lang: str = "") -> bool:
@@ -520,10 +520,18 @@ def detect_batch_alignment_issues(
         for key, group in by_norm.items():
             if len(group) < 2 or len(key) < 6:
                 continue
+            # Word sets are built once per segment, and compared once per distinct
+            # pair: a bulk replacement can leave hundreds of identical targets.
+            words = [_word_set(src_list[idx]) for idx in group]
+            distinct = {word_set: pos for pos, word_set in enumerate(dict.fromkeys(words))}
+            if len(distinct) == 1 and words[0]:
+                continue
+            similar = [[_jaccard(a, b) >= 0.4 for b in distinct] for a in distinct]
+            kinds = [distinct[word_set] for word_set in words]
             for pos_a in range(len(group)):
                 for pos_b in range(pos_a + 1, len(group)):
                     ia, ib = group[pos_a], group[pos_b]
-                    if _source_jaccard(src_list[ia], src_list[ib]) >= 0.4:
+                    if similar[kinds[pos_a]][kinds[pos_b]]:
                         continue
                     anchor_backed = bool(
                         target_hits_owner[ia] or target_hits_owner[ib]

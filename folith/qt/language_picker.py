@@ -6,7 +6,7 @@ from PySide6.QtGui import QFont, QIcon, QIconEngine, QPainter, QPixmap
 
 from folith.ocr_language import OCR_LANGUAGE_REGISTRY, try_resolve_ocr_language
 
-from . import style, theme
+from . import icons, style, theme
 from .setting_rows import RowPicker
 
 _SIDE = 22
@@ -55,7 +55,7 @@ def language_code(value: str) -> str:
 
 def _badge(value: str) -> QIcon:
     code = language_code(value)
-    return QIcon(_LanguageBadge(code)) if code else QIcon()
+    return icons.engine_icon(_LanguageBadge(code)) if code else QIcon()
 
 
 def _fit_menu(box) -> None:
