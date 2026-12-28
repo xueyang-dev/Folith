@@ -1,0 +1,75 @@
+## 中文
+
+# Folith 0.9.2
+
+本版主题是「译者判断与决策记忆」：Folith 开始记住你为什么这样译——同一概念在不同语境下的译法、确认理由与重复修改形成的新风格规则，可以沉淀到项目里并在下一本书复用；同时完成了界面改版与一批来自真实长书翻译的质量和性能修复。
+
+### 新功能
+- **语境化概念决策**：同一个概念可以为不同语境保留多种译法，并记录确认理由；不再只能在「强制统一」和「完全放开」之间二选一。
+- **跨任务决策记忆**：任务里确认过的概念决策和理由会沉淀到所属项目中；同一项目新建下一本书时，译前准备页会列出可沿用的历史判断，由你勾选并在点击开始翻译后才会生效，不会静默套用。
+- **从人工修改提炼风格规则**：你在审校或工作台里反复做出的同类修改，会自动汇总为风格规则候选，按书逐条交由你确认后再加入项目风格规则。
+
+### 界面与交互
+- **视觉与按钮统一**：全局按钮改用纯色交互状态并统一字重、圆角与高度，统一日间与夜间模式的通知、提示、确认框、表单报错与三档外观切换胶囊；语言选择器在名称前显示浅色缩写方块。
+- **翻译模式卡与准备页**：译前准备与「设置 › 任务默认值」共用三张带原创流程示意图的模式卡（快速 / 标准 / 精细），并排显示原文与目标语言、清晰标注工作范围与独立审校范围，全书设定集审批开关移至模式下方。
+- **审校与交付**：审校问题列表按问题类型分组并用段号与原文摘录区分条目；交付页将未译段落、待审校与交付阻断整合为可操作的检查清单，合并连续未译段并支持一键定位；译前交付选择复用文件缩略图并区分主要成品与辅助产物。
+- **译社视图**：全书全局进度集中在顶部概览条，右侧工位详情仅展示当前选中成员的模型、批次、负责段落与实际状态，窄窗口保留角色简称，人工解决问题后立即刷新交付状态。
+- **设置重组与错误引导**：译前连接报错可直接跳到对应连接并定位出错字段；「视觉与识别」「存储」「模型」「关于」「CLI 与 MCP」页面重排，首次配置模型时只展示单一入口，支持在「设置 › 通用」和引导中预览并切换「传统 CAT」与「译社」。
+
+### 质量与性能修复
+- **长书改译保存大幅提速**：修复人名和术语很多的长书在修改一段译文后全书一致性核对过慢的问题（实测 2,538 段、1,150 个名称的书，核对耗时从约 35 秒降到约 2 秒）。
+- **批次错位检测与定向恢复**：模型把批次内相邻段落译错位、合并或重复时会被自动检出，并且只重译受影响的段落，不波及正常段落。
+- **审校时效与局部修改应用**：审校完成后不再立刻被误标为过期，未确认术语仅作为参考展示而不触发过期；审校只给出局部改法时，仅当对应片段在译文中唯一出现才应用。
+- **数字、词形与误报修复**：
+  - 译文中的中文数字、德文数字格式（如 `1.000`、`2,5`）、德文日期和常见缩写、其他语言量级词及文字负号不再被误报为漏译数字。
+  - 注释里的网址带有人名或片名时，不再误报「锁定术语残留原文」并阻断导出。
+  - `making`、`writing` 等词形变化术语恢复正常命中；批量替换术语后可直接从提示条撤销。
+- **旧任务续跑兼容**：0.9.2 之前开始的任务在继续翻译时保留原有的请求策略。
+
+### 升级须知
+- 从 0.9.0.1 起可在应用内一键更新（Windows 便携版需手动下载）。升级前请退出 Folith 并备份整个数据文件夹。
+- 新版概念决策与项目先例记忆已对旧版本读写做备份保护，但仍不建议跨版本反复降级使用同一数据目录。
+
+### 已知限制
+- **审校修复拒绝后不自动二次修复**：单次修复被判定未通过或拒绝后，不会自动触发第二轮修复。
+- **特定数字与重复文本边界**：德文钟点写法、跨段落重复文本以及紧贴句号前的数字暂未纳入专项检查。
+- **部分原定规划项延后**：译后跨段语义回查（后文定义、回指与隐喻呼应）尚未包含在本版；真实书籍的能力评测基线尚未完成，故本版发布说明不对整书翻译质量提升幅度做量化宣称。
+- [0.9.1 发布说明](https://github.com/xueyang-dev/Folith/blob/v0.9.2/docs/release-notes-0.9.1.md) 与 [0.9.0 发布说明](https://github.com/xueyang-dev/Folith/blob/v0.9.2/docs/release-notes-0.9.0.md) 中未标注已修复的已知限制仍然适用。
+
+## English
+
+# Folith 0.9.2
+
+This release focuses on **Translator Judgment & Decision Memory**: Folith now remembers why a translation choice was made—context-specific term translations, rationales, and style rules distilled from repeated edits—so they carry over to later chapters and the next book in a project, alongside a broad interface rework and pipeline fixes from real long-book runs.
+
+### New
+- **Contextual concept decisions**: A concept can keep multiple translations tied to the context each belongs to, along with the reason it was chosen, rather than forcing an all-or-nothing lock.
+- **Cross-task decision memory**: Confirmed concept choices and rationales are saved to the project and offered on the prepare page of the next job. Nothing is applied silently until you tick it and start the translation.
+- **Style-rule candidates from human edits**: Repeated manual edits are surfaced as style-rule candidates for you to review and confirm, one book at a time.
+
+### Interface and workflow
+- **Consistent controls and themes**: Buttons now use solid interactive states with uniform weights, radii and heights; notices, confirmations, form errors, badges and the three-stop theme switcher (Auto / Light / Dark) are unified across light and dark modes, and language pickers display compact code badges.
+- **Visual mode cards and prepare page**: The prepare page and Settings › Task defaults share three illustrated translation mode cards (Fast / Standard / Thorough) showing pipeline scope and review coverage, with side-by-side source/target language pickers and the Book Bible approval toggle placed directly below the mode cards.
+- **Review and delivery**: Review findings are grouped by issue type with segment numbers and source excerpts; the delivery page turns untranslated segments, pending reviews and delivery blockers into an actionable checklist with merged untranslated ranges and direct jump links; pre-translation delivery options reuse file thumbnails and separate primary deliverables from supporting outputs.
+- **Editorial Studio view**: Book-wide progress is consolidated in the top overview bar, while the seat inspector shows only the selected member's own model, batch, assigned segments and live status; narrow windows keep compact role labels, and resolving an issue manually refreshes delivery readiness immediately.
+- **Settings and setup guidance**: Connection errors on the prepare page link straight to the offending field; Vision & OCR, Storage, Model, About, and CLI & MCP pages are reorganised, with side-by-side previews to switch between Classic CAT and Editorial Studio.
+
+### Quality and performance fixes
+- **Much faster saving on long books with many names**: Checking book-wide consistency after editing a segment no longer re-scans every name over the whole text (measured on a 2,538-segment book with 1,150 names: ~35 s down to ~2 s).
+- **Batch alignment detection and targeted recovery**: Misaligned, merged or duplicated outputs inside a batch are detected automatically, and only the affected segments are retranslated.
+- **Fresh review receipts and safer partial fixes**: Reviews no longer turn stale right after finishing, and unconfirmed terms stay advisory without invalidating freshness; partial reviewer fixes are applied only when the passage matches a single unique location in the translation.
+- **Numbers, morphology and false-alarm fixes**:
+  - Chinese numerals, German number notation (`1.000`, `2,5`), German dates and common abbreviations, multilingual scale words and spelled-out minus signs are no longer reported as missing numbers.
+  - URLs inside notes that contain a person's name or title no longer trigger a false "locked term left untranslated" delivery blocker.
+  - Inflected terms (such as *making* and *writing*) match again, and batch term replacements can be undone straight from the notification bar.
+- **Resume compatibility**: Jobs started before 0.9.2 keep their original request policy when resumed.
+
+### Upgrading
+- From 0.9.0.1 the app can update itself in one click (the Windows portable ZIP still needs a manual download). Quit Folith and back up the whole data folder first.
+- New decision-memory fields include round-trip backup protection against older versions, but repeatedly downgrading on the same data folder is still not recommended.
+
+### Known limitations
+- **No automatic second repair pass**: If a repair attempt is rejected, no second repair is triggered automatically.
+- **Specific numeric and repetition boundaries**: German clock times, text repeated across paragraphs, and numbers placed directly before a full stop are not yet handled specifically.
+- **Deferred items**: A post-draft cross-paragraph semantic retrospective pass is not included in this release, and the real-book capability evaluation baseline is still pending, so these notes make no quantitative claim of overall translation quality gain.
+- Unresolved known limitations listed in the [0.9.1 release notes](https://github.com/xueyang-dev/Folith/blob/v0.9.2/docs/release-notes-0.9.1.md) and [0.9.0 release notes](https://github.com/xueyang-dev/Folith/blob/v0.9.2/docs/release-notes-0.9.0.md) still apply.
