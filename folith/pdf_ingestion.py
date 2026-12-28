@@ -1992,6 +1992,48 @@ def _open_paragraph_behind(
     return target
 
 
+def _index_layout(blocks):
+    """Keep hanging continuations with their entry, including across columns."""
+    pages = {}
+    for block in blocks:
+        pages.setdefault(block.get("page_number"), []).append(block)
+    active = False
+    for page in pages.values():
+        title = next((b for b in page if b.get("role") == "heading"
+                      and str(b.get("text", "")).strip().casefold() in
+                      {"index", "索引", "register", "sachregister"}), None)
+        rows = [b for b in page if b.get("role") in {"body", "quote"} and b.get("lines")]
+        lines = [line for b in rows for line in b["lines"]]
+        if not (active or title) or not lines or sum(
+                bool(re.search(r"[,，] *\d+(?:[–-]\d+)?[, ]*$", line.get("text", "")))
+                for line in lines) * 2 < len(lines):
+            active = False
+            yield from page
+            continue
+        active = True
+        if title:
+            yield title
+        # Infer margins from the gap between columns, before sorting by baseline.
+        margins = sorted({round(line["x0"]) for line in lines})
+        starts = [margins[0]]
+        for left, right in zip(margins, margins[1:]):
+            if right - left > 4 * float(rows[0].get("font_size") or 10):
+                starts.append(right)
+        ordered = []
+        for block in rows:
+            for line in block["lines"]:
+                x = round(line["x0"])
+                margin = max(v for v in starts if v <= x)
+                key = (margin, line.get("y0", block.get("y0", 0)))
+                ordered.append((key, dict(block, lines=[line], index_row=True,
+                                          continuation=x - margin > 3)))
+        for _, row in sorted(ordered, key=lambda item: item[0]):
+            yield row
+        for block in page:
+            if block is not title and block not in rows:
+                yield block
+
+
 def reconstruct_paragraph_records(
     blocks: Sequence[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
@@ -2009,7 +2051,7 @@ def reconstruct_paragraph_records(
         if item.get("role") == "image"
     )
     last_kept_order = None
-    for block in ordered_blocks:
+    for block in _index_layout(ordered_blocks):
         role = block.get("role") or "body"
         if role in SKIPPED_ROLES:
             continue
@@ -2054,6 +2096,29 @@ def reconstruct_paragraph_records(
                 "rotated_text": bool(group.get("rotated_text")),
                 "marks": [dict(item) for item in (group.get("marks") or [])],
             }
+            previous = records[-1] if records else None
+            if block.get("index_row"):
+                if block["continuation"] and previous and previous["role"] != "heading":
+                    previous["text"] = _join_text(previous["text"], current["text"])
+                    for key in ("page_numbers", "block_ids", "marks"):
+                        previous[key].extend(current[key])
+                    previous["last_y1"] = current["last_y1"]
+                else:
+                    records.append(current)
+                last_kept_order = current_order
+                continue
+            if (previous and current["page_numbers"] == [1]
+                    and previous["page_numbers"][-1] == 1
+                    and previous["role"] == current["role"] in {"quote", "heading"}
+                    and current["text"][:1].islower()
+                    and abs(previous["font_size"] - current["font_size"]) < 1
+                    and not _is_sentence_terminal(previous["text"])):
+                previous["text"] = _join_text(previous["text"], current["text"])
+                previous["block_ids"].extend(current["block_ids"])
+                previous["marks"].extend(current["marks"])
+                previous["last_y1"] = current["last_y1"]
+                last_kept_order = current_order
+                continue
             overlay = bool(group.get("ocr_overlay"))
             if overlay:
                 current.update({

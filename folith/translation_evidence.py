@@ -581,6 +581,8 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
         status = "failed"
     elif stale_ids or any(item["status"] == "stale" for item in decision_errors):
         status = "stale"
+    elif skipped_ids and state.get("review_mode") == "always":
+        status = "missing"
     elif blocking_ids or (missing_ids and current_ids):
         status = "missing"
     elif missing_ids:

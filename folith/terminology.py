@@ -1809,7 +1809,7 @@ def _extract_system_prompt(target_lang: str, n_windows: int) -> str:
     请严格输出合法的 JSON 数组格式，绝对不要包含任何其他多余的解释文字，格式如下：
     [
         {{"Source": "英文专业术语1", "Target": "{_example_translation(target_lang)}",
-          "domain": "可选：所属领域", "scope": "可选：document 或 section:<id>"}}
+          "domain": "可选：所属领域"}}
     ]"""
 
 
@@ -2428,7 +2428,7 @@ def extract_auto_terms_v2(
             entry = models.normalize_glossary_entry({
                 "source": src, "target": tgt,
                 "domain": str(item.get("domain") or "").strip() or profile_domain,
-                "scope": str(item.get("scope") or "").strip(),
+                "scope": _assign_scope({"occurrences": occurrences}, sections),
                 "status": "candidate",
                 "source_status": (
                     "unapproved"

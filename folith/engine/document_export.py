@@ -661,20 +661,33 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
     return out, report
 
 
-def translations_to_pdf(pairs, target_lang=None):
+def translations_to_pdf(pairs, target_lang=None, *, state=None):
     """Render a paginated, Unicode-aware translation PDF with PyMuPDF Story."""
     # Full-width paragraphs, not one-row tables: MuPDF does not split a table
     # row across pages, so a paragraph taller than the page used to be cut off
     # (about 37% of a six-page paragraph was lost). ``width: 100%`` keeps the
     # start-edge alignment that the table cell previously provided.
-    paragraphs = "".join(
-        f'<pre class="verbatim">'
-        f'{html_escape(str(pair.get("target") or pair.get("source") or ""))}</pre>'
-        if (pair or {}).get("verbatim") else
-        f'<p class="entry" dir="{text_direction(pair.get("target"), target_lang)}" '
-        'style="text-align: start">'
-        f'{html_escape(str(pair.get("target") or ""))}</p>'
-        for pair in pairs or [])
+    from folith import docx_marks as marks
+
+    blocks = marks.document_blocks_by_id(state)
+    glossary = _export_glossary(state)
+    rows = []
+    index = 0
+    for pair in pairs or []:
+        text = str(pair.get("target") or "")
+        if pair.get("verbatim"):
+            rows.append(f'<pre class="verbatim">{html_escape(text or pair.get("source") or "")}</pre>')
+            continue
+        edits, _ = _pair_mark_edits(pair, index, state, blocks, glossary)
+        index += 1
+        rendered = html_escape(text)
+        if edits:
+            rendered = "".join(
+                f"<sup>{html_escape(chunk)}</sup>" if raised else html_escape(chunk)
+                for chunk, _, raised in marks.render_segments_with_marks(text, edits))
+        rows.append(f'<p class="entry" dir="{text_direction(text, target_lang)}" '
+                    f'style="text-align: start">{rendered}</p>')
+    paragraphs = "".join(rows)
     html = f'<article><h1>{_labels(target_lang)["translation"]}</h1>{paragraphs}</article>'
     css = (
         "@page { size: A4; } "

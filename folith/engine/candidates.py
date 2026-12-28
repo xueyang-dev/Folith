@@ -29,6 +29,8 @@ being generated; it is invalidated only when that segment moved underneath it.
 from __future__ import annotations
 
 import copy
+import re
+from collections import Counter
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from folith import translation_candidates as _cand
@@ -445,6 +447,44 @@ def _conflict_reason(code: str, record: Mapping[str, Any]) -> str:
     return reason
 
 
+def _candidate_regression(state, index, before, after):
+    """Reject newly introduced losses, not unrelated pre-existing findings."""
+    from folith import terminology
+    from folith.engine.glossary_checks import check_number_structure
+
+    pairs = state["pairs"]
+    source = pairs[index].get("source") or ""
+    lang = state.get("target_lang") or ""
+    marks = r"〔\d+〕|\[\d+\]|[⁰¹²³⁴⁵⁶⁷⁸⁹]+"
+    if Counter(re.findall(marks, before)) - Counter(re.findall(marks, after)):
+        return "候选删除了注号，请逐项核对"
+    if len(after.strip()) >= 16:
+        for n in (index - 1, index + 1):
+            if (0 <= n < len(pairs) and pairs[n].get("source") != source
+                    and after.strip() == str(pairs[n].get("target") or "").strip()):
+                return "候选与相邻异文段译文重复，请核对段落对齐"
+    frozen = state.get("glossary_frozen")
+    glossary = frozen.get("entries") if isinstance(frozen, Mapping) else None
+    if glossary is None:
+        glossary = state.get("glossary") or []
+    section = _c._batch_section_profile(state.get("document_profile") or {}, index, 1)
+
+    def issues(text):
+        result = set()
+        if glossary:
+            for finding in terminology.check_glossary_compliance(
+                    source, text, glossary, segment_id=index, section_profile=section,
+                    target_lang=lang, concept_decisions=state.get("concept_decisions"), state=state):
+                if finding.get("type") == "glossary":
+                    result.add("锁定术语 " + str(finding.get("source_span") or finding["entry_id"]))
+        for finding in check_number_structure(source, text, lang, index):
+            result.add("数字 " + str(finding.get("summary") or finding.get("source_span")))
+        return result
+
+    new = issues(after) - issues(before)
+    return "候选引入新的冲突，请核对" + "、".join(sorted(new)) if new else ""
+
+
 def apply_candidate_in_state(
     state: Dict[str, Any],
     job_id: str,
@@ -544,6 +584,12 @@ def apply_candidate_in_state(
 
     candidate_target = str(record.get("candidate_target") or "")
     current_target = str(pair.get("target") or "")
+    if candidate_target != current_target:
+        reason = _candidate_regression(state, index, current_target, candidate_target)
+        if reason:
+            return {"committed": False, "already_adopted": False,
+                    "candidate": _view(record, pair), "conflict": "candidate_regression",
+                    "reason": reason}, False
     truth = dict(state.get("translation_truth") or {})
     revision = int(truth.get("version") or 0)
     resolved_at = _cand.now_iso()
@@ -586,6 +632,24 @@ def apply_candidate_in_state(
         key: pair.get(key)
         for key in ("target", "reviewed", "review_status", "target_provenance", "from_tm")})
     pair["target"] = candidate_target
+    if pair.get("glossary_evidence"):
+        from folith import terminology
+        old = pair["glossary_evidence"]
+        frozen = state.get("glossary_frozen")
+        if not isinstance(frozen, Mapping):
+            frozen = {}
+        evidence = terminology.build_segment_glossary_evidence(
+            pair.get("source") or "", candidate_target,
+            frozen.get("entries", state.get("glossary") or []),
+            segment_id=index, document_profile=state.get("document_profile"),
+            prompt_entry_ids=old.get("prompt_entry_ids") or (),
+            concept_decisions=state.get("concept_decisions"),
+            glossary_hash=frozen.get("glossary_hash") or "", checked=True)
+        reasons = old.get("uninjected_reasons") or {}
+        evidence["uninjected_reasons"] = {
+            eid: reasons.get(eid, "not_in_original_prompt")
+            for eid in evidence["uninjected_matched_entry_ids"]}
+        pair["glossary_evidence"] = evidence
     from folith.source_update.retranslation import mark_segment_resolved
     mark_segment_resolved(state, pair)
     # Provenance says what this text is: model output a human chose.  Calling it

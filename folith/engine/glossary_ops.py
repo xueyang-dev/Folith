@@ -739,6 +739,20 @@ def _freeze_glossary_state(job_id, state, entries=None, *, frozen_by='user'):
     was_final = state.get("delivery_status") == "final"
     norm = normalize_glossary(entries if entries is not None
                               else state.get("glossary") or [])
+    from folith import terminology as _terminology
+
+    # Older extraction prompts allowed sample ranges as section identifiers.
+    sections = (state.get("document_profile") or {}).get("sections") or []
+    valid = {sec.get("section_id") for sec in sections}
+    edited = human_modified_glossary_ids(state)
+    for entry in norm:
+        scope = entry.get("scope", "")
+        if (scope.startswith("section:") and scope[8:] not in valid
+                and entry.get("id") not in edited
+                and (entry.get("origin") == "auto_frozen"
+                     or entry.get("source_status") == "auto")
+                and entry.get("occurrences")):
+            entry["scope"] = _terminology._assign_scope(entry, sections)
     versions = state.get("glossary_versions") or []
     if versions and isinstance(versions[-1], dict) \
             and _models.entries_equal(versions[-1].get("entries") or [], norm):

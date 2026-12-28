@@ -44,7 +44,7 @@ def review_batch_with_isolation(
     review_context: Dict[str, Any],
     formal_packet: Optional[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
-    """Run formal batch review; isolate non-fatal schema failures by halving once.
+    """Run formal batch review; isolate non-fatal schema failures by halving down to individual segments.
 
     Transport errors, packet/language mismatches, privacy blocks, usage caps and
     fatal provider failures are never split-retried.  Healthy batches make the
@@ -82,8 +82,6 @@ def review_batch_with_isolation(
     sub_outcomes: List[Dict[str, Any]] = []
     for part_ids in (ids[:mid], ids[mid:]):
         part_pairs = [batch_pairs[sid - offset] for sid in part_ids]
-        part_sources = [batch_sources[sid - offset] for sid in part_ids]
-        part_targets = [batch_targets[sid - offset] for sid in part_ids]
         part_id_set = set(part_ids)
         part_checks = [
             f for f in deterministic_checks
@@ -107,21 +105,15 @@ def review_batch_with_isolation(
             deterministic_checks=part_checks,
             review_context=part_context,
         ) if formal_packet is not None else None
-        p_findings, p_failed, p_trace = (
-            _translation_evidence.review_translation_batch_with_evidence(
-                part_sources, part_targets, glossary_text, style_rules,
-                target_lang, reviewer_config["provider"],
-                reviewer_config["api_key"], reviewer_config["model"],
-                evidence_index, call_llm=reviewer_call,
-                segment_ids=part_ids, translation_core_packet=part_packet,
-            )
+        children, _ = review_batch_with_isolation(
+            state_ref=state_ref, batch_pairs=batch_pairs, batch_sources=batch_sources,
+            batch_targets=batch_targets, offset=offset, formal_segment_ids=part_ids,
+            deterministic_checks=part_checks, glossary=glossary, glossary_text=glossary_text,
+            style_rules=style_rules, target_lang=target_lang, reviewer_config=reviewer_config,
+            reviewer_call=reviewer_call, evidence_index=evidence_index,
+            review_context=part_context, formal_packet=part_packet,
         )
-        sub_outcomes.append({
-            "segment_ids": part_ids,
-            "findings": p_findings,
-            "failed": bool(p_failed),
-            "trace": p_trace,
-        })
+        sub_outcomes.extend(children)
     return sub_outcomes, review_trace
 
 

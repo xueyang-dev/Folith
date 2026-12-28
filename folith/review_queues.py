@@ -284,7 +284,7 @@ def classify(state: Mapping[str, Any],
             reasons.append("review_failed")
         if index in stale:
             reasons.append("review_stale")
-        if index in missing:
+        if index in missing or (index in skipped and state.get("review_mode") == "always"):
             reasons.append("review_missing")
         if not str(pair.get("target") or "").strip():
             reasons.append("malformed_output")

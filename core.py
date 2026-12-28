@@ -7699,13 +7699,24 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     segment_id=offset + idx,
                     document_profile=document_profile,
                     section_profile=section_profile,
-                    prompt_entry_ids=(() if idx in blocked_local_indexes else _ev_prompt_ids),
+                    prompt_entry_ids=(() if idx in blocked_local_indexes or pair.get("from_tm")
+                                      else _ev_prompt_ids),
                     checked=(idx not in blocked_local_indexes),
                     concept_decisions=state.get("concept_decisions"),
                     glossary_hash=str(frozen_hash or ""),
                     entries=_ev_norm,
                     matcher=_ev_matcher,
                 )
+                evidence = pair["glossary_evidence"]
+                missing = evidence["uninjected_matched_entry_ids"]
+                if missing:
+                    evidence["uninjected_reasons"] = {
+                        eid: ("source_blocked" if idx in blocked_local_indexes else
+                              "translation_memory" if pair.get("from_tm") else
+                              "prompt_clipped" if eid in bundle.get("dropped_entry_ids", ()) else
+                              "not_selected")
+                        for eid in missing
+                    }
             findings.extend(_project_style.check_state_batch(
                 batch_sources, [p["target"] for p in batch_pairs], state))
 
@@ -11682,7 +11693,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                     state=state))
             if config["deliver_pdf"]:
                 bundle["translation.pdf"] = translations_to_pdf(
-                    pairs, target_lang=state.get("target_lang") or target_lang)
+                    pairs, state=state, target_lang=state.get("target_lang") or target_lang)
             if config["deliver_original_pdf"]:
                 # The original-layout PDF keeps the source document's page
                 # geometry and carries the translated text in place.  It only

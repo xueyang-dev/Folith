@@ -474,19 +474,20 @@ def test_schema_failure_splits_batch_and_isolates_failing_half(
 
     assert review_calls[0] == [0, 1, 2, 3]
     assert [0, 1] in review_calls and [2, 3] in review_calls
+    assert review_calls[-2:] == [[2], [3]]
     statuses = [p["review_status"] for p in result["pairs"]]
-    assert statuses == ["reviewed_clean", "reviewed_clean", "review_failed", "review_failed"]
-    assert [p["reviewed"] for p in result["pairs"]] == [True, True, False, False]
+    assert statuses == ["reviewed_clean", "reviewed_clean", "review_failed", "reviewed_clean"]
+    assert [p["reviewed"] for p in result["pairs"]] == [True, True, False, True]
     assert result["review_stats"]["review_failed"] == 1
-    assert result["review_stats"]["review_failed_segments"] == 2
+    assert result["review_stats"]["review_failed_segments"] == 1
     assert result["review_stats"]["review_failure_reasons"] == {"non_json_response": 1}
     assert any(e.get("phase") == "formal_review_split_parent"
                and e.get("failure_kind") == "invalid_evidence_refs"
                for e in result["review_evidence"])
     readiness = _evidence.translation_review_readiness(result)
     assert readiness["ready"] is False
-    assert readiness["failed_segment_ids"] == [2, 3]
-    assert readiness["current_segment_ids"] == [0, 1]
+    assert readiness["failed_segment_ids"] == [2]
+    assert readiness["current_segment_ids"] == [0, 1, 3]
 
 
 def test_transport_error_does_not_split_batch(tmp_path: Path):

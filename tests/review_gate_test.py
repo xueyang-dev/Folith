@@ -372,6 +372,9 @@ def test_readiness_reports_skipped_segments_separately(tmp_path):
     assert readiness["skipped_reason_counts"] == {
         "clean_deterministic": len(SEGMENTS)}
 
+    state["review_mode"] = _gate.REVIEW_MODE_ALWAYS
+    assert not _evidence.translation_review_readiness(state)["ready"]
+
 
 def test_readiness_in_always_mode_still_requires_every_segment(tmp_path):
     provider = ScriptedProvider(targets=dict(zip(SEGMENTS, TARGETS)))
