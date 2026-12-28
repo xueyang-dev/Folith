@@ -603,6 +603,9 @@ def _make_docx(texts):
 
 def _numbered_sources(user_prompt):
     """从翻译/修复 prompt 中提取编号段落（按序号排序）。"""
+    labelled = re.findall(r'^【段落 (\d+)，标识勿译】\n(.+)$', user_prompt, re.M)
+    if labelled:
+        return [(int(index), source.strip()) for index, source in labelled]
     segs = [(int(m.group(1)), m.group(2).strip())
             for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
     segs.sort(key=lambda x: x[0])

@@ -991,8 +991,15 @@ def _normalize_initialism_dots(match):
 def _count_sentences(text):
     """粗粒度句数统计：按终结符切分（引号/括号闭合归并到前一句）。"""
     # German examples, era names and ordinal centuries are not sentence ends.
-    text = re.sub(r"\b(?:z\.\s*B|[uv]\.\s*[aä]|[vn]\.\s*Chr|usw)\.", "abbr", text)
-    text = re.sub(r"\b(\d{1,2})\.(?=\s*(?:Jahrhundert|,\s*\d{1,2}\.))", r"\1", text)
+    text = re.sub(
+        r"\b(?:z\.\s*(?:B|Th)|[uv]\.\s*[aä]|[vn]\.\s*Chr|d\.\s*[hi]|"
+        r"u\.\s*(?:s\.\s*w|e\.\s*a|dgl|A)|a\.\s*a\.\s*O|usw)\.", "abbr", text)
+    text = re.sub(r"\b(\d{1,2})\.(?=\s*(?:Jahrhundert|Breite-|,\s*\d{1,2}\.))", r"\1", text)
+    text = re.sub(r"(?<=°)\s*(?:[NS]\.\s*)?Br\.", " latitude", text)
+    # Page locators, dates in parentheses and initials before small-cap surnames.
+    text = re.sub(r"\b(?:[Vv]gl\.\s*)?[pS]\.(?=\s*\d)", "page", text)
+    text = re.sub(r"\b(\d{1,2})\.(?=\),)", r"\1", text)
+    text = re.sub(r"\b(?:[A-Z]{1,3}\.\s+){2,}(?=[A-ZÄÖÜ]{3,}\b)", "initials ", text)
     text = _DOTTED_INITIALISM.sub(_normalize_initialism_dots, text)
     text = _c._ABBREV_RE.sub(" ", text)
     text = _SHARED_SURNAME_INITIALS.sub(lambda match: match.group().replace(".", ""), text)

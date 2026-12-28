@@ -444,9 +444,12 @@ def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
             and after and not after.isspace():
         return False
     word = _token_before(text, index).casefold().rstrip(".")
-    # ``Vgl.`` is a German citation abbreviation; keep the special case scoped
+    # German citation and honorific abbreviations stay scoped
     # to German so other languages keep main's exact behaviour.
-    if word == "vgl" and _dot_ordinal_language(language):
+    if word in {"vgl", "hr"} and _dot_ordinal_language(language):
+        return False
+    if (word == "engl" and _dot_ordinal_language(language)
+            and re.match(r"\s+Meilen?\b", text[index + 1:])):
         return False
     if word in _ABBREVIATIONS:
         if word in _NON_TERMINAL_ABBREVIATIONS:
