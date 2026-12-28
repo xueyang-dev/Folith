@@ -56,8 +56,8 @@ BILINGUAL_MISMATCH_CASES = [
         "agent_bilateral_payer_switch",
         "agent_patient_role",
         "We reached a deal with the sailing club to pay them a third and we bought the sails.",
-        "我们与帆船社说好了，由我们给他们三分之一，船帆由我们购买。",
-        "我们与帆船社说好了，由帆船社付给他们三分之一，船帆由我们购买。",
+        "我们与帆船社约定，由我们给他们三分之一，船帆由我们购买。",
+        "我们与帆船社约定，由帆船社付给他们三分之一，船帆由我们购买。",
         "",
     ),
     (
