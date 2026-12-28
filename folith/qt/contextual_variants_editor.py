@@ -601,8 +601,12 @@ class VariantRow(_FocusFrame):
         self.rationale.textChanged.connect(self._edited)
         self._watch_focus()
         self._apply_active(False)
+        self._align_fields()
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
+        if (watched in (self.target, self.sense, self.rationale)
+                and event.type() == QEvent.Type.Resize):
+            self._align_fields()
         if (watched in (self.target, self.target.viewport())
                 and event.type() in (QEvent.Type.Resize,
                                      QEvent.Type.LayoutRequest,
@@ -620,6 +624,18 @@ class VariantRow(_FocusFrame):
         super().showEvent(event)
         self._place_badge()
         QTimer.singleShot(0, self, self._place_badge)
+
+    def _align_fields(self) -> None:
+        """Centre one-line fields; line up the first lines once a field wraps."""
+        fields = (self.target, self.sense, self.rationale)
+        wrapped = any(
+            field.height() > 2 * field.document().documentMargin()
+            + 1.6 * field.fontMetrics().lineSpacing() for field in fields)
+        wanted = Qt.AlignmentFlag.AlignTop if wrapped else Qt.AlignmentFlag.AlignVCenter
+        for field, layout in zip(fields, (self._target_layout, self._sense_layout,
+                                          self._rationale_layout)):
+            if layout.itemAt(0).alignment() != wanted:
+                layout.setAlignment(field, wanted)
 
     def _on_active_changed(self, active: bool) -> None:
         for field in (self.target, self.sense, self.rationale):

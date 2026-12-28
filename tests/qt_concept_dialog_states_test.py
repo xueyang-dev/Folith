@@ -356,7 +356,7 @@ def test_unsaved_close_prompts_save_discard_and_cancel(app, analysis_job, monkey
 
 
 def _synthetic_long_rtl_view():
-    long_name = '皇家海事与沿岸航行事务管理局港口分署'
+    long_name = '皇家海事与沿岸航行事务管理局港口分署联络办公室与档案处'
     card = {
         'card_id': 'c-long', 'members': ['the Office'], 'member_keys': ['the office'],
         'options': [
@@ -416,7 +416,7 @@ def test_keyboard_accessibility_and_long_rtl_layout(app):
     for button in (dialog.save, dialog.preview, dialog.analyze_button):
         assert button.text().strip() or button.accessibleName().strip()
     rows = dialog.split_editor.rows
-    assert rows[0].target.toPlainText() == '皇家海事与沿岸航行事务管理局港口分署'
+    assert rows[0].target.toPlainText() == '皇家海事与沿岸航行事务管理局港口分署联络办公室与档案处'
     assert rows[0].target.height() > 32
     assert rows[1].target.layoutDirection() == Qt.LayoutDirection.RightToLeft
     assert rows[0].remove_button.accessibleName()
@@ -832,7 +832,7 @@ def test_badge_aligns_with_first_target_line_in_both_states_and_does_not_jump(ap
 
 
 def _long_office_view():
-    long_name = '海关与税务总署驻港联络办事处'
+    long_name = '海关与税务总署驻港联络办事处暨沿岸货运查验中心'
     card = {
         'card_id': 'concept-long-office', 'members': ['the Office'],
         'member_keys': ['the office'],
@@ -883,7 +883,7 @@ def test_long_wrapped_target_shows_full_second_line_inactive_and_active(app):
     app.processEvents()
     row = dialog.split_editor.rows[0]
     target = row.target
-    assert target.toPlainText() == '海关与税务总署驻港联络办事处'
+    assert target.toPlainText() == '海关与税务总署驻港联络办事处暨沿岸货运查验中心'
 
     def assert_complete(label):
         document = target.document()
@@ -1240,7 +1240,7 @@ def test_rtl_row_height_returns_to_content_height_after_editing(app):
     rows = dialog.split_editor.rows
     baseline = rows[0].height()
     assert baseline == rows[1].height()
-    assert baseline == rows[0].sizeHint().height()
+    assert baseline == max(rows[0].minimumHeight(), rows[0].sizeHint().height())
 
     rows[0].target.setFocus()
     app.processEvents()

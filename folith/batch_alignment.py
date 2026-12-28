@@ -269,6 +269,55 @@ def _unique_batch_anchors(
     return per_item
 
 
+_LETTER_RUN_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ]+", re.IGNORECASE)
+#: Letters that ``re.IGNORECASE`` treats as s / i although ``lower()`` does not.
+_LETTER_FOLD = str.maketrans({"ſ": "s", "ı": "i", "İ": "i"})
+
+
+def _foreign_anchor_hits(
+    unique_anchors: Sequence[Sequence[Tuple[str, str]]],
+    targets: Sequence[str],
+    target_lang: str = "",
+) -> List[Dict[int, List[Tuple[str, str]]]]:
+    """For each target, the unique anchors of other segments that it contains.
+
+    The delivery check passes a whole book, so every anchor is looked up through
+    an index instead of being searched in every target (that grows with the
+    square of the segment count and takes minutes on a long book).
+    """
+    by_number: Dict[str, Tuple[int, int]] = {}
+    by_letters: Dict[str, List[Tuple[int, int, str]]] = {}
+    for owner, anchors in enumerate(unique_anchors):
+        for order, (kind, tok) in enumerate(anchors):
+            if kind == "num":
+                by_number[tok] = (owner, order)
+            else:
+                # A whole-word match always contains the anchor's own letter runs.
+                key = max(_LETTER_RUN_RE.findall(tok), key=len)
+                by_letters.setdefault(key, []).append((owner, order, tok))
+
+    result: List[Dict[int, List[Tuple[str, str]]]] = []
+    for idx, tgt in enumerate(targets):
+        found: List[Tuple[int, int, str, str]] = []
+        if by_number:
+            for tok in set(_folded_numbers(tgt, target_lang)):
+                if tok in by_number:
+                    found.append((*by_number[tok], "num", tok))
+        if by_letters:
+            runs = {run.translate(_LETTER_FOLD).lower()
+                    for run in _LETTER_RUN_RE.findall(tgt)}
+            for run in runs:
+                for owner, order, tok in by_letters.get(run, ()):
+                    if owner != idx and _has_anchor("latin", tok, tgt, target_lang):
+                        found.append((owner, order, "latin", tok))
+        hits: Dict[int, List[Tuple[str, str]]] = {}
+        for owner, _order, kind, tok in sorted(found):
+            if owner != idx:
+                hits.setdefault(owner, []).append((kind, tok))
+        result.append(hits)
+    return result
+
+
 def _is_entry_like_segment(text: str) -> bool:
     s = str(text or "").strip()
     if not s:
@@ -399,19 +448,13 @@ def detect_batch_alignment_issues(
     if check_cross_segment and n >= 2:
         unique_anchors = _unique_batch_anchors(src_list[:n], target_lang)
         # Map each segment -> which unique anchors of OTHER segments appear in target[i].
-        target_hits_owner: List[Dict[int, List[Tuple[str, str]]]] = [{} for _ in range(n)]
+        target_hits_owner = _foreign_anchor_hits(unique_anchors, tgt_list[:n], target_lang)
         keeps_own: List[bool] = [True] * n
         for idx in range(n):
             own = unique_anchors[idx]
             tgt = tgt_list[idx]
             if own:
                 keeps_own[idx] = any(_has_anchor(kind, tok, tgt, target_lang) for kind, tok in own)
-            for owner in range(n):
-                if owner == idx:
-                    continue
-                for kind, tok in unique_anchors[owner]:
-                    if _has_anchor(kind, tok, tgt, target_lang):
-                        target_hits_owner[idx].setdefault(owner, []).append((kind, tok))
 
         # 3a) Cross-segment anchor transfer / merge detection.
         strong_transfers: List[Tuple[int, int, List[Tuple[str, str]], bool]] = []
@@ -475,7 +518,7 @@ def detect_batch_alignment_issues(
             if key:
                 by_norm.setdefault(key, []).append(idx)
         for key, group in by_norm.items():
-            if len(group) < 2:
+            if len(group) < 2 or len(key) < 6:
                 continue
             for pos_a in range(len(group)):
                 for pos_b in range(pos_a + 1, len(group)):

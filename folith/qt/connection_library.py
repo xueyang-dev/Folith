@@ -516,8 +516,8 @@ class ConnectionLibrary(QWidget):
         self._embedded = True
         self.editor.setWindowFlags(Qt.WindowType.Widget)
         # The welcome page already provides the top and bottom page insets.
-        self.editor.layout().setContentsMargins(20, theme_module.SPACE["sm"],
-                                                20, theme_module.SPACE["sm"])
+        self.editor.layout().setContentsMargins(20, theme_module.SPACE["xs"],
+                                                20, theme_module.SPACE["xs"])
         self.editor_title.hide()
         self.cancel_button.hide()
         # 屏幕矮、要滚动时，看得出下面还有。

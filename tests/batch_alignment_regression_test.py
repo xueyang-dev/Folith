@@ -5,6 +5,7 @@ All fixtures are synthetic and compact; no model calls or copyrighted book excer
 from __future__ import annotations
 
 import json
+import time
 import pytest
 
 import core
@@ -500,3 +501,17 @@ def test_negative_mid_sentence_split_year_reorder_and_short_labels():
     ]:
         rep = batch_alignment.detect_batch_alignment_issues([src], [tgt], target_lang=lang)
         assert rep["ok"], (src, tgt, lang, rep)
+
+
+def test_cross_segment_check_stays_fast_on_a_whole_book():
+    count = 10_000
+    sources = [f"Sentence number {i} for benchmark." for i in range(count)]
+    targets = [f"这是第 {i} 句的译文。" for i in range(count)]
+    targets[500], targets[900] = targets[900], targets[500]
+    started = time.perf_counter()
+    report = batch_alignment.detect_batch_alignment_issues(
+        sources, targets, target_lang="简体中文")
+    # Comparing every pair took minutes; an indexed lookup takes well under a second.
+    assert time.perf_counter() - started < 15
+    assert {500, 900} <= set(report["affected_indexes"])
+    assert report["error_code"] == "batch_misalignment"
