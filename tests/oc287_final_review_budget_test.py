@@ -199,3 +199,12 @@ def test_usage_ledger_merges_review_usage_without_losing_existing_entries(output
     persisted = core.load_job_state("oc287-usage")["llm_usage"]
     assert persisted["by_role"]["targeted_final_review"]["calls"] == review_slot["calls"]
     assert persisted["by_role"]["translation"]["total_tokens"] == baseline_translation
+
+
+def test_full_review_includes_all_consistency_risks_but_respects_explicit_limits(monkeypatch):
+    monkeypatch.delenv(book_consistency.BUDGET_ENV, raising=False)
+    monkeypatch.delenv(book_consistency.TOKEN_BUDGET_ENV, raising=False)
+    state = dict(_risk_state(40), review_mode="always")
+    assert book_consistency.targeted_final_review_ids(state) == list(range(40))
+    state["targeted_final_review_budget"] = 3
+    assert book_consistency.targeted_final_review_ids(state) == [0, 1, 2]

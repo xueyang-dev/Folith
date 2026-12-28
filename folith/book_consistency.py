@@ -279,6 +279,12 @@ def select_targeted_final_review(
             token_cap = max(0, min(MAX_TOKEN_BUDGET, int(token_budget)))
         except (TypeError, ValueError):
             pass
+    if state.get("review_mode") == "always":
+        # Full review includes the consistency pass. Respect explicit cost caps.
+        if limit is None and _configured_budget(state)[0] is None:
+            budget = len(candidate_ids)
+        if token_budget is None and not os.environ.get(TOKEN_BUDGET_ENV, "").strip():
+            token_cap = sum(estimate_targeted_review_tokens(state, [i]) for i in candidate_ids)
     selected: List[int] = []
     used_tokens = 0
     token_blocked = False

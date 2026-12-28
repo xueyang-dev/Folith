@@ -4512,6 +4512,9 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
             },
             "source_chars": len(numbered),
         }
+    if any(_batch_alignment.is_reference_or_index_item(v) for v in segments):
+        sys_prompt += ("\n书目条目遵循项目体例。没有明确保留原文要求时，翻译作品标题，"
+                       "保留真实注号、年份、页码及作者缩写。逐条对齐，不把下一条的出版信息提前。")
     if legacy_policy:
         temp = _qt.LEGACY_TRANSLATION_TEMPERATURE
     else:
@@ -12825,6 +12828,25 @@ def _run_targeted_final_review(
         }
         save_job_state(job_id, state)
         return state
+    if state.get("review_mode") == "always":
+        _translation_evidence.reconcile_runtime_review_truth(state)
+        readiness = _translation_evidence.translation_review_readiness(state)
+        pending = sorted({i for key in ("stale_segment_ids", "missing_segment_ids",
+                                        "failed_segment_ids", "skipped_segment_ids")
+                          for i in readiness.get(key, [])})
+        if pending:
+            if on_status:
+                on_status(f"【阶段二终检】补审 {len(pending)} 段缺失或失效的审校记录")
+            save_job_state(job_id, state)
+            usage = state.setdefault("llm_usage", _usage.empty_usage())
+            refresh = _model_roles.make_role_call(
+                _usage.tracked_call(call_llm, usage, role="targeted_final_review"), reviewer_config)
+            state, _ = review_translation_segments(
+                job_id, pending, reviewer_config["provider"], reviewer_config["api_key"],
+                reviewer_config["model"], target_lang, style_rules=style_rules,
+                call_llm_fn=refresh, base_url=reviewer_config.get("base_url"))
+            state["llm_usage"] = usage
+            save_job_state(job_id, state)
     selection = _book_consistency.select_targeted_final_review(
         state, blocked_source_indexes=_blocked_source_indexes_for_final_review(state))
     segment_ids = selection.segment_ids

@@ -64,3 +64,31 @@ def test_polysemy_after_rejoining_sentence():
     assert "polysemy_context" in review_gate.semantic_risk_reasons(pair)
     pair["target"] = "不同的订单送达，机器是秩序的标准。"
     assert not review_gate.semantic_risk_reasons(pair)
+
+
+def test_reconcile_only_stales_receipts_that_saw_the_old_target():
+    from folith.translation_evidence import reconcile_runtime_review_truth
+    old, new = [{"phase": "formal_review", "segment_ids": [i], "review_event_id": str(i),
+                 "dependency_segment_ids": [0, 1],
+                 "translation_core": {"dependency_truth": [
+                     {"segment_id": 0, "source": "A", "target": t}]}}
+                for i, t in enumerate(["旧译", "新译"])]
+    state = {"pairs": [{"source": "A", "target": "新译"}], "review_evidence": [old, new]}
+    assert reconcile_runtime_review_truth(state)["events"] == 1
+    assert old["freshness_status"] == "stale"
+    assert "stale_segment_ids" not in new
+
+
+def test_blind_candidate_has_no_unseen_sibling_targets():
+    from folith.translation_evidence import build_runtime_review_packet
+    packet = build_runtime_review_packet(
+        {"paras": ["A", "B"], "pairs": []}, [{"source": "B", "target": "乙"}],
+        [1], [], candidate_targets={1: "新译"}, blind=True,
+        review_context={"_dependency_segment_ids": [0, 1],
+                        "_dependency_target_segment_ids": [0, 1], "target_language": "zh"})
+    assert packet["dependency_target_segment_ids"] == [1]
+
+
+def test_high_frequency_cross_window_phrase_is_sent_to_extractor():
+    assert "collective memory" in terminology._frequent_phrases(
+        [f"Collective memory {i}" for i in range(8)])

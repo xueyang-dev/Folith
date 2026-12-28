@@ -1,6 +1,7 @@
 """Independent formal review of one translated batch, plus suggestion checks."""
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -23,6 +24,47 @@ _ISOLATABLE_REVIEW_FAILURE_KINDS = frozenset({
     "invalid_evidence_requests",
     "evidence_round_exhausted",
 })
+
+
+def _complete_semantic_repairs(findings, pairs, offset, target_lang, config, call):
+    """Send unresolved meaning changes through the normal QA + blind review path."""
+    pending = {}
+    for item in findings:
+        sid = item.get("segment_id")
+        if (item.get("category") not in {"semantic_accuracy", "translation_completion",
+                                         "source_language_residue"}
+                or item.get("severity") == "blocking" or not isinstance(sid, int)
+                or not 0 <= sid - offset < len(pairs)):
+            continue
+        pair = pairs[sid - offset]
+        if pair.get("from_tm"):
+            continue
+        if item.get("severity") == "actionable" and item.get("suggested_target"):
+            continue
+        pending.setdefault(sid, []).append(item)
+    if not pending:
+        return
+    payload = [{"id": sid, "source": pairs[sid-offset]["source"],
+                "target": pairs[sid-offset]["target"],
+                "issues": [item.get("explanation") or item.get("reason") for item in items]}
+               for sid, items in pending.items()]
+    raw = _translation_evidence._call(
+        call, config["provider"], config["api_key"], config["model"],
+        "只复核真实语义错误和整条漏译。核对原文后仅对确有问题的条目给出完整修订译文，"
+        "保留原文数字、注号和专名。风格偏好或不确定时省略。只返回 JSON 对象，"
+        "键为给定的数字 id 字符串，值为完整译文。目标语言为" + target_lang,
+        json.dumps(payload, ensure_ascii=False))
+    try:
+        fixes = json.loads(raw)
+    except (ValueError, TypeError):
+        return
+    if not isinstance(fixes, dict):
+        return
+    for sid, items in pending.items():
+        candidate = fixes.get(str(sid))
+        if (isinstance(candidate, str) and candidate.strip()
+                and candidate.strip() != pairs[sid-offset]["target"]):
+            items[0].update(severity="actionable", suggested_target=candidate.strip())
 
 
 def review_batch_with_isolation(
@@ -59,8 +101,12 @@ def review_batch_with_isolation(
             reviewer_config["provider"], reviewer_config["api_key"],
             reviewer_config["model"], evidence_index, call_llm=reviewer_call,
             segment_ids=ids, translation_core_packet=formal_packet,
+            source_analysis=state_ref.get("review_mode") == "always",
         )
     )
+    if not failed and state_ref.get("review_mode") == "always":
+        _complete_semantic_repairs(rfindings, batch_pairs, offset, target_lang,
+                                   reviewer_config, reviewer_call)
     single_outcome = {
         "segment_ids": ids,
         "findings": rfindings,
