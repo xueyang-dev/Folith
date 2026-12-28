@@ -1026,10 +1026,17 @@ def _resolved_deterministic_blocker_still_fails(state):
     re-evaluated here; checks that need the glossary stay with the gate.  The
     cost is O(blocking findings), not O(pairs).
     """
-    from folith.engine.glossary_checks import is_incomplete_translation
+    from folith.engine.glossary_checks import (
+        cross_segment_reordering_evidence,
+        document_length_ratio_baseline,
+        is_incomplete_translation,
+    )
     from folith.translation_target import is_translation_transport_wrapper
 
     pairs = state.get("pairs") or []
+    sources = None
+    targets = None
+    doc_ratio_baseline = None
     seen = set()
     for finding in state.get("findings") or []:
         if not isinstance(finding, dict):
@@ -1053,7 +1060,13 @@ def _resolved_deterministic_blocker_still_fails(state):
             # either into a blocker here.
             continue
         if is_incomplete_translation(source, target):
-            return True
+            if sources is None:
+                sources = [str(p.get("source") or "") if isinstance(p, dict) else "" for p in pairs]
+                targets = [str(p.get("target") or "") if isinstance(p, dict) else "" for p in pairs]
+                doc_ratio_baseline = document_length_ratio_baseline(sources, targets)
+            if cross_segment_reordering_evidence(
+                    sources, targets, index, doc_median_ratio=doc_ratio_baseline) is None:
+                return True
         if (target.strip() != source.strip()
                 and is_translation_transport_wrapper(target)):
             return True
@@ -1113,7 +1126,9 @@ def task_status_label(state, job_id="", *, blocking: int | None = None):
         # 回到"待审校"——与工作台芯片的"（需重新审校）"同一数据源。
         from folith.translation_evidence import translation_review_readiness
         review = translation_review_readiness(state)
-        if review.get("required") and not review.get("ready"):
+        if review.get("required") and (
+                not review.get("ready")
+                or review.get("stale_unresolved_finding_ids")):
             return "待审校"
         # 首页标签必须与交付门禁同一判据（issue 2）：持久化的交付校验已经
         # 判定阻断时，首页不得承诺"可以冻结交付"。`delivery_validation` 由

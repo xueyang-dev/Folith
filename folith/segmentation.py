@@ -101,6 +101,29 @@ _GERMAN_MONTHS = frozenset({
     "august", "september", "oktober", "november", "dezember",
 })
 _OPENING_PAIRS = {"‘": "’", "“": "”", "«": "»", "「": "」", "『": "』"}
+_PERSONAL_INITIALS_RE = re.compile(r"^[A-Z]\.[A-Z]$")
+_SENTENCE_STARTER_WORDS = frozenset({
+    "It", "The", "This", "That", "These", "Those", "He", "She", "They", "We",
+    "You", "However", "Therefore", "Thus", "But", "And", "Yet", "In", "On",
+    "At", "For", "To", "Of", "With", "By", "From", "As", "A", "An",
+})
+_PAREN_MAX_DISTANCE = 260
+
+
+def _find_close_paren(text: str, start: int,
+                      max_distance: int = _PAREN_MAX_DISTANCE) -> int:
+    """Return the index of the balanced ``)`` matching ``text[start - 1] == '('``."""
+    limit = min(len(text), start + max_distance)
+    depth = 1
+    for pos in range(start, limit):
+        ch = text[pos]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return pos
+    return -1
 
 
 def _find_close_quote(text: str, start: int, open_char: str, close_char: str,
@@ -482,6 +505,15 @@ def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
     # prefix is itself a dotted abbreviation (G.E. in G.E.S.).
     if after and after.isalpha() and text[index + 2:index + 3] == ".":
         return False
+    # Keep personal initials paired with their surname (e.g. "S.M. Miller",
+    # "J.S. Mill") while keeping country/time abbreviations (u.s., u.k., a.m.)
+    # and sentence-starting words untouched.
+    raw_token = _token_before(text, index).rstrip(".")
+    if (word not in _ABBREVIATIONS
+            and _PERSONAL_INITIALS_RE.fullmatch(raw_token)):
+        next_word = _word_after(text, index)
+        if next_word and next_word[:1].isupper() and next_word not in _SENTENCE_STARTER_WORDS:
+            return False
     # Initials such as U.S.A. are covered even when the complete dotted token
     # is longer than the small abbreviation list.
     if re.search(r"(?:[a-z]\.){2,}[a-z]?\s*$",
@@ -666,9 +698,14 @@ def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
     start = 0
     index = 0
     active_quote_close = -1
+    active_paren_close = -1
 
     while index < len(text):
         char = text[index]
+        if char == "(" and index >= active_paren_close:
+            close_pos = _find_close_paren(text, index + 1)
+            if close_pos != -1:
+                active_paren_close = close_pos
         if char in _OPENING_PAIRS and index >= active_quote_close:
             matching_close = _OPENING_PAIRS[char]
             close_pos = _find_close_quote(text, index + 1, char, matching_close)
@@ -683,6 +720,11 @@ def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
             char == "." and _dot_is_boundary(text, index, language))
         if boundary:
             end = _boundary_end(text, index)
+            # Do not split inside a balanced short parenthetical citation
+            # (e.g. "(see Author (1992) Title. City: Press, p.13.)").
+            if active_paren_close != -1 and end <= active_paren_close:
+                index = end
+                continue
             # If we are inside an active quotation that closes LATER than this boundary,
             # do not split inside the quotation!
             if active_quote_close != -1 and end <= active_quote_close:
@@ -701,6 +743,8 @@ def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
             start = end
             index = end
             active_quote_close = -1
+            if index > active_paren_close:
+                active_paren_close = -1
             continue
         index += 1
     tail = text[start:].strip()

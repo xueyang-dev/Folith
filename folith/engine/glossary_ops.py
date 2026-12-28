@@ -1664,6 +1664,7 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
         for item in terminology.check_glossary_compliance(
                 str(pair.get('source') or ''), target, entries, segment_id=index,
                 section_profile={'section_id': section} if section else None,
+                document_profile=profile,
                 entries=entries, matcher=matcher,
                 target_lang=state_target_lang(state),
                 concept_decisions=state.get("concept_decisions"),

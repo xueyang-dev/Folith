@@ -112,10 +112,18 @@ def run_deterministic_repair(
         repair_decisions = []
         attempted = []
         for chunk in chunks:
-            # Keep the full context for ordinary batches. Large batches send
-            # only the affected sentence groups, with request-local indexes.
+            # Keep the full context for ordinary batches. Large batches and
+            # alignment/expansion/tag-leak repairs send only the affected
+            # sentence groups, so repairing one broken item cannot disturb
+            # healthy siblings.
+            from . import batch_alignment as _batch_alignment
             hit = {f["segment_index"] for f in chunk}
-            indexes = (list(reviewable_local_indexes) if len(fixable) <= 8 else
+            has_alignment = any(
+                f.get("kind") in _batch_alignment.ALIGNMENT_ERROR_CODES
+                for f in chunk
+            )
+            indexes = (list(reviewable_local_indexes)
+                       if (len(fixable) <= 8 and not has_alignment) else
                        [i for group in groups if hit.intersection(group) for i in group])
             positions = {idx: pos for pos, idx in enumerate(indexes)}
             local = [{**f, "segment_index": positions[f["segment_index"]]} for f in chunk]
@@ -126,7 +134,7 @@ def run_deterministic_repair(
                     translator_config["provider"], translator_config["api_key"],
                     translator_config["model"], call_llm_fn=translator_call,
                     context_packet=context_packet, ctx_prev=ctx_prev, ctx_next=ctx_next,
-                    legacy_policy=legacy_policy)
+                    legacy_policy=legacy_policy, enforce_alignment=has_alignment)
             except Exception as exc:
                 if (_privacy_mode.is_privacy_blocked_error(exc) or usage_caps.is_cap_stop(exc)
                         or "任务已请求取消" in str(exc) or len(chunks) == 1):

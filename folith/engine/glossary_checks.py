@@ -876,7 +876,7 @@ def glossary_to_terms(glossary):
 def check_glossary_compliance(src, tgt, glossary, segment_id=None,
                               section_profile=None, entries=None, matcher=None,
                               target_lang="", concept_decisions=None, state=None,
-                              concept_section_id=None):
+                              concept_section_id=None, document_profile=None):
     """锁定术语的确定性合规检查（委托 folith.terminology：entry_id/segment_id 级）。
 
     `entries` / `matcher` 可选（Phase 8 §9）：批次内术语表不变时，调用方预派生一次
@@ -886,7 +886,8 @@ def check_glossary_compliance(src, tgt, glossary, segment_id=None,
     return _qa(src, tgt, glossary, segment_id=segment_id,
                section_profile=section_profile, entries=entries, matcher=matcher,
                target_lang=target_lang, concept_decisions=concept_decisions,
-               state=state, concept_section_id=concept_section_id)
+               state=state, concept_section_id=concept_section_id,
+               document_profile=document_profile)
 
 
 def extract_preserved_tokens(text):
@@ -1005,6 +1006,123 @@ def _count_sentences(text):
     text = _SHARED_SURNAME_INITIALS.sub(lambda match: match.group().replace(".", ""), text)
     parts = re.split(r"[.!?…。！？؟۔]+[”\"'’)\]]*", text)
     return sum(1 for p in parts if p.strip())
+
+
+_TERMINAL_PUNCT = frozenset(".!?…:;。！？；：؟۔")
+_CLOSING_WRAPPER_CHARS = "\"'”’»」』）)]】〕 "
+_OPENING_WRAPPER_CHARS = "\"'“‘«「『（([【〔 "
+_HARD_SENTENCE_END = frozenset(".!?。！？؟۔")
+_CJK_SCRIPT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+
+
+def _ends_open(text: str, terminals: frozenset[str] = _TERMINAL_PUNCT) -> bool:
+    stripped = str(text or "").rstrip().rstrip(_CLOSING_WRAPPER_CHARS)
+    return bool(stripped) and stripped[-1] not in terminals
+
+
+def _starts_lowercase(text: str) -> bool:
+    stripped = str(text or "").lstrip().lstrip(_OPENING_WRAPPER_CHARS)
+    return bool(stripped) and stripped[0].isalpha() and stripped[0].islower()
+
+
+def _join_adjacent(left: str, right: str) -> str:
+    left_s, right_s = str(left or "").rstrip(), str(right or "").lstrip()
+    if (left_s and right_s
+            and _CJK_SCRIPT_RE.match(left_s[-1])
+            and _CJK_SCRIPT_RE.match(right_s[0])):
+        return left_s + right_s
+    return f"{left_s} {right_s}".strip()
+
+
+def document_length_ratio_baseline(sources, targets, *, min_samples: int = 10) -> float | None:
+    """Median ``len(tgt) / len(src)`` across substantial translated pairs."""
+    ratios = []
+    for src, tgt in zip(sources or (), targets or ()):
+        s = str(src or "")
+        t = str(tgt or "").strip()
+        if len(s) >= 60 and t:
+            ratios.append(len(t) / len(s))
+    if len(ratios) < min_samples:
+        return None
+    ratios.sort()
+    mid = len(ratios) // 2
+    return (ratios[mid - 1] + ratios[mid]) / 2 if len(ratios) % 2 == 0 else ratios[mid]
+
+
+def _is_cjk_compression_pair(src: str, tgt: str) -> bool:
+    cjk_tgt = len(_CJK_SCRIPT_RE.findall(tgt))
+    cjk_src = len(_CJK_SCRIPT_RE.findall(src))
+    latin_src = sum(1 for ch in src if ch.isascii() and ch.isalpha())
+    return latin_src >= 20 and cjk_src == 0 and cjk_tgt >= 1
+
+
+def cross_segment_reordering_evidence(
+    sources, targets, index: int, *, doc_median_ratio: float | None = None,
+) -> dict | None:
+    """Detect when a short target reflects content moved into an open neighbor.
+
+    Only applies to non-empty targets that fail single-segment
+    ``is_incomplete_translation``.  Requires all of:
+
+    * an open syntactic boundary (neighbor ends without terminal punctuation and
+      continuation starts with a lowercase letter);
+    * an open target boundary (first half's target has not closed the sentence);
+    * combined source/target pass ``is_incomplete_translation``;
+    * the neighbor's target carries a measurable length surplus above the
+      document (or script-pair) baseline, tightened further when the neighbor
+      is much longer than the flagged segment.
+    """
+    if not sources or not targets or not (0 <= index < len(sources)) or index >= len(targets):
+        return None
+    src = str(sources[index] or "")
+    tgt = str(targets[index] or "").strip()
+    if not src.strip() or not tgt:
+        return None
+
+    candidates = []
+    if index > 0:
+        prev_src = str(sources[index - 1] or "")
+        prev_tgt = str(targets[index - 1] or "").strip()
+        if prev_src.strip() and prev_tgt and _ends_open(prev_src) and _starts_lowercase(src) and _ends_open(prev_tgt, _HARD_SENTENCE_END):
+            candidates.append(("previous", index - 1, prev_src, prev_tgt, src, tgt))
+    if index + 1 < len(sources) and index + 1 < len(targets):
+        next_src = str(sources[index + 1] or "")
+        next_tgt = str(targets[index + 1] or "").strip()
+        if next_src.strip() and next_tgt and _ends_open(src) and _starts_lowercase(next_src) and _ends_open(tgt, _HARD_SENTENCE_END):
+            candidates.append(("next", index + 1, src, tgt, next_src, next_tgt))
+
+    for direction, neighbor_idx, first_src, first_tgt, second_src, second_tgt in candidates:
+        neighbor_src = str(sources[neighbor_idx] or "")
+        neighbor_tgt = str(targets[neighbor_idx] or "").strip()
+        combined_src = _join_adjacent(first_src, second_src)
+        combined_tgt = _join_adjacent(first_tgt, second_tgt)
+        if is_incomplete_translation(combined_src, combined_tgt):
+            continue
+        neighbor_ratio = len(neighbor_tgt) / max(1, len(neighbor_src))
+        combined_ratio = len(combined_tgt) / max(1, len(combined_src))
+        large_neighbor = len(neighbor_src) > 3 * max(1, len(src))
+        if doc_median_ratio is not None:
+            min_neighbor = max(0.20, (1.25 if large_neighbor else 1.15) * doc_median_ratio)
+            min_combined = max(0.20, 0.80 * doc_median_ratio)
+        elif _is_cjk_compression_pair(combined_src, combined_tgt):
+            min_neighbor = 0.40 if large_neighbor else 0.35
+            min_combined = 0.25
+        else:
+            min_neighbor = 1.20 if large_neighbor else 1.10
+            min_combined = 0.80
+        if neighbor_ratio >= min_neighbor and combined_ratio >= min_combined:
+            return {
+                "direction": direction,
+                "neighbor_index": neighbor_idx,
+                "segment_src_len": len(src),
+                "segment_tgt_len": len(tgt),
+                "combined_src_len": len(combined_src),
+                "combined_tgt_len": len(combined_tgt),
+                "neighbor_ratio": round(neighbor_ratio, 3),
+                "combined_ratio": round(combined_ratio, 3),
+                "baseline_ratio": round(doc_median_ratio, 3) if doc_median_ratio is not None else None,
+            }
+    return None
 
 
 def is_incomplete_translation(src, tgt):

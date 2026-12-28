@@ -272,6 +272,116 @@ def _normalise_repeat(text: str) -> str:
     return re.sub(r"\d+", "#", _normalise_line(text)).casefold()
 
 
+_ROMAN_NUMERAL_RE = re.compile(
+    r"^(?:m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))$"
+)
+_HEADER_STRUCTURAL_PREFIX_RE = re.compile(
+    r"\b(?:part|chapter|section|appendix|vol(?:ume)?|book|act|scene|"
+    r"table|fig(?:ure)?|tier|phase|level|type|no|pp?)\.?$",
+    re.IGNORECASE,
+)
+_HEADER_BIB_INITIAL_RE = re.compile(r"^(?:[A-Z]\.){1,3}$")
+
+
+def _roman_to_int(token: str) -> Optional[int]:
+    """Parse a valid lowercase Roman numeral (1..150), rejecting ordinary words."""
+    value = str(token or "")
+    if not value or not value.islower() or not _ROMAN_NUMERAL_RE.fullmatch(value):
+        return None
+    digits = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
+    total = 0
+    prev = 0
+    for ch in reversed(value):
+        cur = digits[ch]
+        total += -cur if cur < prev else cur
+        prev = cur
+    return total if 1 <= total <= 150 else None
+
+
+def _extract_edge_page_number(
+    text: str, *, max_number: int = 3000
+) -> Optional[Tuple[str, int, str]]:
+    """Return ``(side, value, kind)`` for a running page number at either edge."""
+    tokens = _normalise_line(text).split()
+    if len(tokens) < 2:
+        return None
+    last = tokens[-1]
+    prev = tokens[-2]
+    # Index entries end with ``, 101`` or ``, 20–1``; citations end with ``p. 13``.
+    if not prev.endswith((",", ";")) and not _HEADER_STRUCTURAL_PREFIX_RE.search(prev):
+        if re.fullmatch(r"\d{1,4}", last):
+            val = int(last)
+            if 1 <= val <= max_number:
+                return ("right", val, "arabic")
+        roman = _roman_to_int(last)
+        if roman is not None:
+            return ("right", roman, "roman")
+    first = tokens[0]
+    second = tokens[1]
+    if not _HEADER_BIB_INITIAL_RE.fullmatch(second):
+        if re.fullmatch(r"\d{1,4}", first):
+            val = int(first)
+            if 1 <= val <= max_number:
+                return ("left", val, "arabic")
+        roman = _roman_to_int(first)
+        if roman is not None:
+            return ("left", roman, "roman")
+    return None
+
+
+def _normalise_header_key(text: str) -> str:
+    """Normalise a margin block for repetition across Arabic and Roman page numbers."""
+    normalised = _normalise_line(text)
+    edge = _extract_edge_page_number(normalised)
+    if edge is not None:
+        tokens = normalised.split()
+        if edge[0] == "left":
+            tokens[0] = "#"
+        else:
+            tokens[-1] = "#"
+        normalised = " ".join(tokens)
+    return re.sub(r"\d+", "#", normalised).casefold()
+
+
+def _line_is_rotated(line: Dict[str, Any]) -> bool:
+    """True when a text line runs vertically (rotated ±90° relative to X axis)."""
+    direction = line.get("dir")
+    if not direction or len(direction) < 2:
+        return False
+    dx, dy = float(direction[0] or 0), float(direction[1] or 0)
+    return abs(dy) > 0.7 and abs(dy) > abs(dx)
+
+
+def _visual_line_rows(lines: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """Group line objects whose vertical extents share the same visual baseline."""
+    rows: List[List[Dict[str, Any]]] = []
+    for line in lines:
+        if not _normalise_line(line.get("text")):
+            continue
+        y0, y1 = float(line.get("y0") or 0), float(line.get("y1") or 0)
+        h = max(0.0, y1 - y0)
+        if rows:
+            prev = rows[-1][-1]
+            py0, py1 = float(prev.get("y0") or 0), float(prev.get("y1") or 0)
+            ph = max(0.0, py1 - py0)
+            min_h = min(h, ph)
+            if min_h > 0 and _overlap(py0, py1, y0, y1) >= 0.5 * min_h:
+                rows[-1].append(line)
+                continue
+        rows.append([line])
+    return rows
+
+
+def _is_single_visual_row(block: Dict[str, Any]) -> bool:
+    """True when every non-empty line in the block shares one visual row."""
+    if block.get("rotated_text"):
+        return False
+    lines = [ln for ln in (block.get("lines") or []) if _normalise_line(ln.get("text"))]
+    if not lines:
+        return False
+    return len(_visual_line_rows(lines)) == 1
+
+
 def _font_metrics(spans: Sequence[Dict[str, Any]]) -> Tuple[float, int, List[str]]:
     sizes = [
         float(span.get("size") or 0)
@@ -661,6 +771,7 @@ def extract_layout_blocks(
                     if not _normalise_line(text):
                         continue
                     line_box = _bbox(line.get("bbox"))
+                    line_rotated = _line_is_rotated(line)
                     size, flags, fonts = _font_metrics(spans)
                     evidence: Dict[int, Dict[str, Any]] = {}
                     for index, span in enumerate(spans):
@@ -694,6 +805,7 @@ def extract_layout_blocks(
                             "font_size": size,
                             "font_flags": flags,
                             "font_style": fonts,
+                            "rotated_text": line_rotated,
                             "marks": [],
                             "clean_text": clean_text,
                         }
@@ -706,6 +818,13 @@ def extract_layout_blocks(
                 text = _normalise_line(
                     " ".join(line["text"] for line in line_records)
                 )
+                total_chars = sum(len(_normalise_line(ln["text"])) for ln in line_records)
+                rotated_chars = sum(
+                    len(_normalise_line(ln["text"]))
+                    for ln in line_records
+                    if ln.get("rotated_text")
+                )
+                block_rotated = bool(total_chars and rotated_chars > total_chars * 0.5)
                 block_pending.append((line_records, pending_lines))
                 blocks.append(
                     {
@@ -735,6 +854,8 @@ def extract_layout_blocks(
                         "superscript_markers": superscripts,
                         "rule_above": _rule_above(block_box, rules, page_body_size),
                         "ocr_overlay": ocr_overlay,
+                        "rotated_text": block_rotated,
+                        "page_rotation": int(original_rotation or 0),
                         "page_line_height": page_line_height,
                         "page_text_x1": page_text_x1,
                         "page_text_x0": page_text_x0,
@@ -1080,6 +1201,363 @@ def _is_bottom_footnote(block, by_page, body_size, markers, page_height) -> bool
     return _footnote_evidence(block, body_size, markers, previous_y1)
 
 
+def _percentile(values: Sequence[float], fraction: float) -> float:
+    ordered = sorted(values)
+    position = int(round(fraction * (len(ordered) - 1)))
+    return ordered[max(0, min(position, len(ordered) - 1))]
+
+
+def _page_body_profiles(
+    text_blocks: Sequence[Dict[str, Any]], body_size: float
+) -> Tuple[Dict[int, float], Dict[int, Tuple[float, float]], Optional[float], Optional[float]]:
+    """Estimate per-page dominant font size and body content vertical extents.
+
+    Used to distinguish true outer-margin running furniture from smaller-font
+    body sections such as indexes, endnotes, and bibliographies.
+    """
+    by_page: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    for block in text_blocks:
+        if block.get("rotated_text"):
+            continue
+        by_page[int(block.get("page_number") or 0)].append(block)
+
+    page_body_size: Dict[int, float] = {}
+    page_content_span: Dict[int, Tuple[float, float]] = {}
+    content_ry0s: List[float] = []
+    content_ry1s: List[float] = []
+
+    for page, items in by_page.items():
+        if not items:
+            continue
+        line_weights: Counter = Counter()
+        total_rows = 0
+        for block in items:
+            size = float(block.get("font_size") or body_size)
+            if size <= 0:
+                continue
+            rows = _visual_line_rows(block.get("lines") or [])
+            weight = max(1, len(rows))
+            total_rows += weight
+            line_weights[round(size, 1)] += weight
+        if line_weights and (len(items) >= 3 or total_rows >= 6):
+            max_w = max(line_weights.values())
+            page_body_size[page] = max(
+                size for size, w in line_weights.items() if w == max_w
+            )
+        p_size = page_body_size.get(page, body_size)
+        ph = float(items[0].get("page_height") or 0)
+        anchors = [
+            block for block in items
+            if (
+                len(_visual_line_rows(block.get("lines") or [])) >= 2
+                or (
+                    len(_normalise_line(block.get("text"))) >= 40
+                    and float(block.get("font_size") or p_size) >= p_size * 0.95
+                )
+            )
+        ]
+        if anchors:
+            cy0 = min(float(block.get("y0") or 0) for block in anchors)
+            cy1 = max(float(block.get("y1") or 0) for block in anchors)
+            page_content_span[page] = (cy0, cy1)
+            if ph > 0:
+                content_ry0s.append(cy0 / ph)
+                content_ry1s.append(cy1 / ph)
+
+    doc_body_y0 = _percentile(content_ry0s, 0.10) if len(content_ry0s) >= 3 else None
+    doc_body_y1 = _percentile(content_ry1s, 0.90) if len(content_ry1s) >= 3 else None
+    return page_body_size, page_content_span, doc_body_y0, doc_body_y1
+
+
+def _outside_content_band(
+    block: Dict[str, Any],
+    side: str,
+    page_content_span: Mapping[int, Tuple[float, float]],
+    doc_body_y0: Optional[float],
+    doc_body_y1: Optional[float],
+) -> bool:
+    """Whether a single-row margin block sits clearly outside the body text band."""
+    ph = float(block.get("page_height") or 0)
+    if ph <= 0:
+        return False
+    font_size = float(block.get("font_size") or 10.0)
+    gap = max(4.0, font_size * 0.4)
+    page = int(block.get("page_number") or 0)
+    span = page_content_span.get(page)
+    if side == "header":
+        if doc_body_y0 is not None:
+            return float(block["y1"]) / ph < doc_body_y0 - 0.008
+        return span is not None and float(block["y1"]) + gap <= span[0]
+    if doc_body_y1 is not None:
+        return float(block["y0"]) / ph > doc_body_y1 + 0.008
+    return span is not None and float(block["y0"]) - gap >= span[1]
+
+
+def _is_protected_page_body_margin(
+    block: Dict[str, Any],
+    side: str,
+    page_body_size: Mapping[int, float],
+    page_content_span: Mapping[int, Tuple[float, float]],
+    doc_body_y0: Optional[float],
+    doc_body_y1: Optional[float],
+) -> bool:
+    """Protect small-font section body text (indexes, bibliographies, notes)."""
+    ph = float(block.get("page_height") or 0)
+    if ph <= 0 or block.get("rotated_text"):
+        return False
+    page = int(block.get("page_number") or 0)
+    p_size = page_body_size.get(page)
+    if p_size is None:
+        return False
+    font_size = float(block.get("font_size") or 0)
+    if font_size < p_size * 0.95:
+        return False
+    span = page_content_span.get(page)
+    # A multi-row block at this page's own dominant body font size (e.g., a
+    # two-column index block reaching the bottom margin on a book whose body
+    # pages are shorter) is body content, not margin furniture.
+    if not _is_single_visual_row(block):
+        return True
+    # Check this page's own content span first so shorter pages elsewhere in
+    # the document cannot expose the first/last line of a full index page.
+    if span is not None:
+        if side == "header" and float(block["y0"]) >= span[0] - 1.0:
+            return True
+        if side == "footer" and float(block["y1"]) <= span[1] + 1.0:
+            return True
+    if _outside_content_band(block, side, page_content_span, doc_body_y0, doc_body_y1):
+        return False
+    if side == "header" and doc_body_y0 is not None and float(block["y0"]) / ph >= doc_body_y0 - 0.008:
+        return True
+    if side == "footer" and doc_body_y1 is not None and float(block["y1"]) / ph <= doc_body_y1 + 0.008:
+        return True
+    return False
+
+
+def _is_consistent_edge_number(
+    candidate_page: int,
+    candidate_edge: Tuple[str, int, str],
+    anchors: Sequence[Tuple[int, Tuple[str, int, str]]],
+) -> bool:
+    """Check whether a singleton header/footer edge number fits surrounding pages."""
+    _cside, cval, ckind = candidate_edge
+    same_kind = [(p, val) for p, (_s, val, k) in anchors if k == ckind and p != candidate_page]
+    if not same_kind:
+        return False
+    before = [item for item in same_kind if item[0] < candidate_page]
+    after = [item for item in same_kind if item[0] > candidate_page]
+    prev_item = max(before, key=lambda item: item[0]) if before else None
+    next_item = min(after, key=lambda item: item[0]) if after else None
+    if prev_item is not None and cval <= prev_item[1]:
+        return False
+    if next_item is not None and cval >= next_item[1]:
+        return False
+    # Nearest confirmed header/footer must stay within a small offset drift
+    # (books occasionally skip blank/unnumbered pages between chapters).
+    nearest = sorted(same_kind, key=lambda item: abs(item[0] - candidate_page))[:2]
+    cand_offset = cval - candidate_page
+    return any(abs(cand_offset - (val - p)) <= 3 for p, val in nearest)
+
+
+def _detect_running_furniture(
+    text_blocks: Sequence[Dict[str, Any]],
+    body_size: float,
+    total_pages: int,
+    repeat_threshold: int,
+    page_body_size: Mapping[int, float],
+    page_content_span: Mapping[int, Tuple[float, float]],
+    doc_body_y0: Optional[float],
+    doc_body_y1: Optional[float],
+) -> Dict[int, Tuple[str, str]]:
+    """Detect running headers/footers via position, repetition, parity and pagination.
+
+    Returns ``{id(block): (role, reason)}``.  Never modifies the global 0.9
+    font-size rule and never flags rotated cover blocks or multi-row body
+    columns (e.g., two-column indexes) sitting inside the content band.
+    """
+    decisions: Dict[int, Tuple[str, str]] = {}
+    candidates_by_side: Dict[str, List[Dict[str, Any]]] = {"header": [], "footer": []}
+
+    for block in text_blocks:
+        if block.get("rotated_text"):
+            continue
+        text = _normalise_line(block.get("text"))
+        ph = float(block.get("page_height") or 0)
+        if not text or ph <= 0 or len(text) >= 120:
+            continue
+        if (
+            ORNAMENT_RE.fullmatch(text)
+            or PAGE_NUMBER_RE.fullmatch(text)
+            or CAPTION_CUE_RE.match(text)
+            or BIBLIOGRAPHY_CUE_RE.match(text)
+            or text.endswith(",")
+        ):
+            continue
+        if not _is_single_visual_row(block):
+            continue
+        ry0 = float(block["y0"]) / ph
+        ry1 = float(block["y1"]) / ph
+        if ry0 < 0.12 and ry1 <= 0.14:
+            candidates_by_side["header"].append(block)
+        elif ry1 > 0.88 and ry0 >= 0.86:
+            candidates_by_side["footer"].append(block)
+
+    for side, candidates in candidates_by_side.items():
+        if not candidates:
+            continue
+        grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for block in candidates:
+            grouped[_normalise_header_key(block.get("text"))].append(block)
+
+        # Pass 1: document-wide repetition in this margin (Arabic or Roman page numbers).
+        for key, items in grouped.items():
+            pages = {int(item.get("page_number") or 0) for item in items}
+            if len(pages) >= repeat_threshold:
+                exact_texts = {_normalise_line(item.get("text")).casefold() for item in items}
+                for item in items:
+                    outside = _outside_content_band(
+                        item, side, page_content_span, doc_body_y0, doc_body_y1
+                    )
+                    # Different numbered labels (e.g. "Section 1" / "Section 2")
+                    # sitting inside the body top/bottom edge are headings, not
+                    # running headers.
+                    if (
+                        len(exact_texts) > 1
+                        and total_pages >= 3
+                        and not outside
+                    ):
+                        continue
+                    if len(_normalise_line(item.get("text"))) < 100 or outside:
+                        decisions[id(item)] = (side, "running_repeat_global")
+
+        # Establish vertical/font bands from Pass 1 hits (for chapter-level checks).
+        def _band_profiles(items: Sequence[Dict[str, Any]]) -> List[Dict[str, float]]:
+            profiles: List[Dict[str, float]] = []
+            clusters: List[List[Dict[str, Any]]] = []
+            for item in items:
+                ph = float(item.get("page_height") or 1.0)
+                pw = float(item.get("page_width") or 1.0)
+                ry0, ry1 = float(item["y0"]) / ph, float(item["y1"]) / ph
+                sz = float(item.get("font_size") or body_size)
+                matched = False
+                for cluster in clusters:
+                    c_ry0 = statistics.median(float(x["y0"]) / float(x.get("page_height") or 1.0) for x in cluster)
+                    c_ry1 = statistics.median(float(x["y1"]) / float(x.get("page_height") or 1.0) for x in cluster)
+                    c_sz = statistics.median(float(x.get("font_size") or body_size) for x in cluster)
+                    if (abs(ry0 - c_ry0) <= 0.015 and abs(ry1 - c_ry1) <= 0.015
+                            and c_sz > 0 and abs(sz - c_sz) <= c_sz * 0.08):
+                        cluster.append(item)
+                        matched = True
+                        break
+                if not matched:
+                    clusters.append([item])
+            for cluster in clusters:
+                if len(cluster) < 2:
+                    continue
+                profiles.append({
+                    "count": float(len(cluster)),
+                    "ry0": statistics.median(float(x["y0"]) / float(x.get("page_height") or 1.0) for x in cluster),
+                    "ry1": statistics.median(float(x["y1"]) / float(x.get("page_height") or 1.0) for x in cluster),
+                    "size": statistics.median(float(x.get("font_size") or body_size) for x in cluster),
+                    "rx0": _percentile([float(x["x0"]) / float(x.get("page_width") or 1.0) for x in cluster], 0.1),
+                    "rx1": _percentile([float(x["x1"]) / float(x.get("page_width") or 1.0) for x in cluster], 0.9),
+                })
+            return profiles
+
+        def _matches_band(block: Dict[str, Any], bands: Sequence[Dict[str, float]],
+                          *, check_x: bool = False) -> bool:
+            ph = float(block.get("page_height") or 1.0)
+            pw = float(block.get("page_width") or 1.0)
+            ry0, ry1 = float(block["y0"]) / ph, float(block["y1"]) / ph
+            rx0, rx1 = float(block["x0"]) / pw, float(block["x1"]) / pw
+            sz = float(block.get("font_size") or body_size)
+            for band in bands:
+                if (abs(ry0 - band["ry0"]) <= 0.015
+                        and abs(ry1 - band["ry1"]) <= 0.015
+                        and band["size"] > 0 and abs(sz - band["size"]) <= band["size"] * 0.08):
+                    if not check_x:
+                        return True
+                    # Opposite-parity running headers often mirror left/right alignment
+                    # or shift with the gutter, so allow either edge or mirror position.
+                    if (abs(rx0 - band["rx0"]) <= 0.05
+                            or abs(rx1 - band["rx1"]) <= 0.05
+                            or abs(rx1 - (1.0 - band["rx0"])) <= 0.08):
+                        return True
+            return False
+
+        # Pass 2: chapter/section-scoped repetition (2 <= pages < repeat_threshold).
+        if total_pages >= 4:
+            bands = _band_profiles([b for b in candidates if id(b) in decisions])
+            for key, items in grouped.items():
+                if all(id(item) in decisions for item in items):
+                    continue
+                pages = sorted({int(item.get("page_number") or 0) for item in items})
+                if len(pages) < 2:
+                    continue
+                ry0s = [float(item["y0"]) / float(item.get("page_height") or 1.0) for item in items]
+                if max(ry0s) - min(ry0s) > 0.02:
+                    continue
+                if any(float(item.get("font_size") or body_size) > body_size * 1.02 for item in items):
+                    continue
+                if not all(
+                    _outside_content_band(item, side, page_content_span, doc_body_y0, doc_body_y1)
+                    for item in items
+                ):
+                    continue
+                numbered = []
+                for item in items:
+                    edge = _extract_edge_page_number(
+                        item.get("text") or "", max_number=total_pages + 100
+                    )
+                    if edge is not None:
+                        numbered.append((int(item.get("page_number") or 0), edge))
+                numbered.sort(key=lambda pair: pair[0])
+                has_sequential_num = (
+                    len(numbered) >= 2
+                    and len({edge[2] for _, edge in numbered}) == 1
+                    and all(b[1][1] > a[1][1] for a, b in zip(numbered, numbered[1:]))
+                    and len({edge[1] - p for p, edge in numbered}) <= 2
+                )
+                same_parity_run = (
+                    len({p % 2 for p in pages}) == 1
+                    and all((b - a) <= 4 for a, b in zip(pages, pages[1:]))
+                )
+                band_match = bool(bands) and all(_matches_band(item, bands) for item in items)
+                if has_sequential_num or same_parity_run or band_match:
+                    for item in items:
+                        if id(item) not in decisions:
+                            decisions[id(item)] = (side, "running_repeat_section")
+
+        # Pass 3: single-occurrence headers/footers (e.g., foreword or index page)
+        # sitting in an established running band with a consistent edge page number.
+        confirmed = [b for b in candidates if id(b) in decisions]
+        strong_bands = [b for b in _band_profiles(confirmed) if b["count"] >= 3]
+        if strong_bands:
+            anchors: List[Tuple[int, Tuple[str, int, str]]] = []
+            for item in confirmed:
+                edge = _extract_edge_page_number(
+                    item.get("text") or "", max_number=total_pages + 100
+                )
+                if edge is not None:
+                    anchors.append((int(item.get("page_number") or 0), edge))
+            for item in candidates:
+                if id(item) in decisions:
+                    continue
+                if not _outside_content_band(item, side, page_content_span, doc_body_y0, doc_body_y1):
+                    continue
+                if not _matches_band(item, strong_bands, check_x=True):
+                    continue
+                edge = _extract_edge_page_number(
+                    item.get("text") or "", max_number=total_pages + 100
+                )
+                if edge is None:
+                    continue
+                if _is_consistent_edge_number(int(item.get("page_number") or 0), edge, anchors):
+                    decisions[id(item)] = (side, "running_band_singleton")
+
+    return decisions
+
+
 def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Assign deterministic roles using typography, position and image relation."""
     out = [dict(block) for block in blocks or []]
@@ -1104,7 +1582,6 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         size for size, count in size_counts.items() if count == max_size_count
     ]
     body_size = max(body_candidates) if body_candidates else 10.0
-    repeated = Counter(_normalise_repeat(block.get("text")) for block in text_blocks)
     image_by_page = defaultdict(list)
     for block in out:
         if block.get("block_type") == "image" and not _is_full_page_image(block):
@@ -1118,28 +1595,51 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         by_page[int(block.get("page_number") or 0)].append(block)
     page_number = len(page_counts)
     repeat_threshold = max(2, math.ceil(page_number * 0.2)) if page_number > 1 else 99
+    page_body_size, page_content_span, doc_body_y0, doc_body_y1 = _page_body_profiles(
+        text_blocks, body_size
+    )
+    running_decisions = _detect_running_furniture(
+        text_blocks,
+        body_size,
+        page_number,
+        repeat_threshold,
+        page_body_size,
+        page_content_span,
+        doc_body_y0,
+        doc_body_y1,
+    )
     for block in out:
         if block.get("block_type") != "text":
             continue
         text = _normalise_line(block.get("text"))
         page_height = float(block.get("page_height") or 0)
         font_size = float(block.get("font_size") or body_size)
-        near_image = any(
+        rotated = bool(block.get("rotated_text"))
+        near_image = False if rotated else any(
             _near_image(block, image, body_size)
             for image in image_by_page.get(block.get("page_number"), [])
         )
+        in_top_margin = (not rotated and page_height > 0 and block["y0"] < page_height * 0.12)
+        in_bottom_margin = (not rotated and page_height > 0 and block["y1"] > page_height * 0.88)
+        margin_side = "header" if in_top_margin else ("footer" if in_bottom_margin else "")
+        protected_body_margin = bool(
+            margin_side
+            and _is_protected_page_body_margin(
+                block, margin_side, page_body_size, page_content_span, doc_body_y0, doc_body_y1
+            )
+        )
+        running_hit = running_decisions.get(id(block))
         role = "body"
+        role_reason = "rotated_non_margin" if rotated else "body"
         if ORNAMENT_RE.fullmatch(text):
-            role = "ornament"
-        elif PAGE_NUMBER_RE.fullmatch(text) and (
-            block["y0"] < page_height * 0.12
-            or block["y1"] > page_height * 0.88
-        ):
-            role = "page_number"
+            role, role_reason = "ornament", "ornament"
+        elif (not rotated and PAGE_NUMBER_RE.fullmatch(text)
+              and (in_top_margin or in_bottom_margin)):
+            role, role_reason = "page_number", "page_number_margin"
         elif bool(CAPTION_CUE_RE.match(text)) and (
             font_size <= body_size * 1.05 and len(text) <= 420
         ):
-            role = "caption"
+            role, role_reason = "caption", "caption_cue"
         elif near_image and (
             bool(CAPTION_CUE_RE.match(text))
             or (
@@ -1148,24 +1648,27 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 and len(block.get("lines") or []) <= 6
             )
         ):
-            role = "caption"
-        elif (font_size <= body_size * FOOTNOTE_FAST_SIZE_RATIO
+            role, role_reason = "caption", "caption_near_image"
+        elif (not rotated and font_size <= body_size * FOOTNOTE_FAST_SIZE_RATIO
               and block["y0"] > page_height * 0.68):
-            role = "footnote"
+            role, role_reason = "footnote", "footnote_small_bottom"
         elif BIBLIOGRAPHY_CUE_RE.match(text) and len(text) <= 700:
-            role = "bibliography"
+            role, role_reason = "bibliography", "bibliography_cue"
+        elif running_hit is not None:
+            role, role_reason = running_hit
         elif (
-            len(text) < 100
-            and (repeated[_normalise_repeat(text)] >= repeat_threshold
-                 # OCR 层的字号是估出来的、逐行抖动，不能当页眉页脚的证据。
-                 or (font_size <= body_size * 0.9
-                     and not block.get("ocr_overlay")))
-            and (block["y0"] < page_height * 0.12
-                 or block["y1"] > page_height * 0.88)
+            not rotated
+            and not protected_body_margin
+            and len(text) < 100
+            # OCR 层的字号是估出来的、逐行抖动，不能当页眉页脚的证据。
+            and font_size <= body_size * 0.9
+            and not block.get("ocr_overlay")
+            and (in_top_margin or in_bottom_margin)
         ):
             role = "header" if block["y0"] < page_height * 0.2 else "footer"
-        elif _is_bottom_footnote(block, by_page, body_size, markers, page_height):
-            role = "footnote"
+            role_reason = "small_margin_furniture"
+        elif (not rotated and _is_bottom_footnote(block, by_page, body_size, markers, page_height)):
+            role, role_reason = "footnote", "footnote_evidence"
         elif (
             (
                 font_size >= body_size * 1.18
@@ -1181,9 +1684,14 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             and (not block.get("ocr_overlay") or _looks_like_title(text))
         ):
             role = "heading"
+            role_reason = "heading_size" if font_size >= body_size * 1.18 else "heading_bold"
         elif block["x0"] > body_x0 + body_size * 2.2 and len(text) <= 700:
             role = "quote"
+            role_reason = "page_body_protected" if protected_body_margin else "quote_indent"
+        elif protected_body_margin:
+            role_reason = "page_body_protected"
         block["role"] = role
+        block["role_reason"] = role_reason
         block["body_x0"] = body_x0
         # 该块自己所属列的左边界。合并判据用它当参照，缩进才有意义——用全文档
         # 左边距会让任何列起点不等于它的内容整列被当成段首缩进。
@@ -1208,6 +1716,82 @@ def _join_text(left: str, right: str) -> str:
     return f"{left} {right}".strip()
 
 
+def _merge_same_baseline_lines(
+    lines: Sequence[Dict[str, Any]], body_size: float
+) -> List[Dict[str, Any]]:
+    """Rejoin word fragments split across the same visual baseline by PyMuPDF.
+
+    Justified inter-word gaps (often ~0.5–1.5em) can split one line into many
+    ``line`` dicts; similarly, a TOC/entry row places a bare right-aligned page
+    number on the same baseline as its label.  Wide column gaps between prose
+    or numeric table cells stay separate.
+    """
+    merged: List[Dict[str, Any]] = []
+    for raw_line in lines:
+        line = dict(raw_line)
+        line["marks"] = [dict(item) for item in (raw_line.get("marks") or [])]
+        if merged:
+            prev = merged[-1]
+            py0, py1 = float(prev.get("y0") or 0), float(prev.get("y1") or 0)
+            y0, y1 = float(line.get("y0") or 0), float(line.get("y1") or 0)
+            min_h = min(max(0.0, py1 - py0), max(0.0, y1 - y0))
+            same_row = min_h > 0 and _overlap(py0, py1, y0, y1) >= 0.5 * min_h
+            dx = float(line.get("x0") or 0) - float(prev.get("x1") or 0)
+            line_size = max(float(prev.get("font_size") or 0),
+                            float(line.get("font_size") or 0), body_size)
+            normal_word_gap = 0.0 <= dx <= max(16.0, line_size * 2.0)
+            prev_text = _normalise_line(prev.get("text"))
+            cur_text = _normalise_line(line.get("text"))
+            toc_page_num = (
+                dx > 0
+                and any(ch.isalpha() for ch in prev_text)
+                and (
+                    bool(PAGE_NUMBER_RE.fullmatch(cur_text))
+                    or _roman_to_int(cur_text) is not None
+                )
+            )
+            if same_row and (normal_word_gap or toc_page_num):
+                prev["text"] = _join_text(prev_text, cur_text)
+                prev["x1"] = max(float(prev.get("x1") or 0), float(line.get("x1") or 0))
+                prev["y0"] = min(py0, y0)
+                prev["y1"] = max(py1, y1)
+                prev["marks"].extend(line["marks"])
+                continue
+        merged.append(line)
+    return merged
+
+
+def _hanging_indent_threshold(
+    lines: Sequence[Dict[str, Any]], min_x0: float, indent_unit: float, body_size: float
+) -> Optional[float]:
+    """Return the outdent threshold for a hanging-indent block, or ``None``.
+
+    Notes/bibliography blocks often right-align 1-digit and 2-digit numbers
+    (e.g. ``1`` at x0=54.1, ``10`` at x0=49.2) while wrapping every continuation
+    at a single right-shifted edge (e.g. x0=64.0).  Measuring outdent against the
+    continuation edge rather than ``min_x0`` keeps both 1- and 2-digit entries
+    intact instead of shattering every line.
+    """
+    if len(lines) < 2:
+        return None
+    step_min = max(6.0, body_size * 0.5)
+    step_max = max(48.0, body_size * 4.5)
+    x0s = [float(ln.get("x0") or 0) for ln in lines]
+    # Group nearby continuation edges (rounded to 1pt) and test candidates
+    # strictly right of min_x0.
+    counts = Counter(round(x, 0) for x in x0s if min_x0 + step_min <= x <= min_x0 + step_max)
+    if not counts:
+        return None
+    cont_x0 = counts.most_common(1)[0][0]
+    outdent_max = cont_x0 - step_min
+    cont_min = cont_x0 - indent_unit
+    for idx in range(len(lines) - 1):
+        if x0s[idx] <= outdent_max and x0s[idx + 1] >= cont_min:
+            if not _is_sentence_terminal(lines[idx].get("text") or ""):
+                return outdent_max
+    return None
+
+
 def _line_groups(block: Dict[str, Any]) -> List[Dict[str, Any]]:
     # Stripping a marker can empty a whole line (a PDF often emits the marker as
     # its own line object).  Those lines must not take their marks with them.
@@ -1230,14 +1814,34 @@ def _line_groups(block: Dict[str, Any]) -> List[Dict[str, Any]]:
         return []
     if block.get("ocr_overlay"):
         return _overlay_rows(block, lines)
-    body_x0 = float(block.get("body_x0") or block.get("x0") or 0)
     body_size = float(
         block.get("body_font_size") or block.get("font_size") or 10
     )
+    rotated = bool(block.get("rotated_text"))
+    visual_lines = lines if rotated else _merge_same_baseline_lines(lines, body_size)
+    indent_unit = max(2.0, body_size * 0.14)
+    # Use the block's own left edge rather than the global body_x0 so verso
+    # gutter offsets, blockquotes, notes and right-hand columns do not shatter
+    # every single line into its own paragraph group.
+    block_base_x0 = (
+        float(block.get("body_x0") or block.get("x0") or 0)
+        if rotated
+        else min(float(ln.get("x0") or 0) for ln in visual_lines)
+    )
+    hanging_outdent_max = (
+        None
+        if rotated
+        else _hanging_indent_threshold(visual_lines, block_base_x0, indent_unit, body_size)
+    )
     groups: List[List[Dict[str, Any]]] = [[]]
-    for line in lines:
-        if groups[-1] and line["x0"] >= body_x0 + max(2.0, body_size * 0.14):
-            groups.append([])
+    for line in visual_lines:
+        lx0 = float(line.get("x0") or 0)
+        if groups[-1]:
+            if hanging_outdent_max is not None:
+                if lx0 <= hanging_outdent_max:
+                    groups.append([])
+            elif lx0 >= block_base_x0 + indent_unit:
+                groups.append([])
         groups[-1].append(line)
     result = []
     for group in groups:
@@ -1253,8 +1857,11 @@ def _line_groups(block: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "page_number": block.get("page_number"),
                 "block_id": block.get("block_id"),
                 "first_line_x0": group[0].get("x0", block.get("x0", 0)),
+                "x1": max(float(item.get("x1") or 0) for item in group),
+                "y0": group[0].get("y0", block.get("y0", 0)),
                 "last_y1": group[-1].get("y1", block.get("y1", 0)),
                 "page_height": block.get("page_height", 0),
+                "rotated_text": rotated,
                 "marks": marks,
             }
         )
@@ -1436,12 +2043,16 @@ def reconstruct_paragraph_records(
                 "page_numbers": [group["page_number"]],
                 "block_ids": [group["block_id"]],
                 "first_line_x0": group["first_line_x0"],
+                "x1": group.get("x1", block.get("x1", 0)),
+                "y0": group.get("y0", block.get("y0", 0)),
                 "last_y1": group["last_y1"],
                 "page_height": group["page_height"],
                 "reading_order": current_order,
                 "column_x0": column_x0,
                 "font_size": float(block.get("font_size") or 0),
                 "body_font_size": float(block.get("body_font_size") or 0),
+                "bold_share": block.get("bold_share"),
+                "rotated_text": bool(group.get("rotated_text")),
                 "marks": [dict(item) for item in (group.get("marks") or [])],
             }
             overlay = bool(group.get("ocr_overlay"))
@@ -1477,6 +2088,48 @@ def reconstruct_paragraph_records(
                 continue
             if records:
                 previous = records[-1]
+                # Never merge rotated text lines (e.g., sideways cover copy) with
+                # upright text blocks using horizontal flow heuristics.
+                if previous.get("rotated_text") != current.get("rotated_text"):
+                    records.append(current)
+                    last_kept_order = current_order
+                    continue
+                if previous.get("rotated_text") and current.get("rotated_text"):
+                    records.append(current)
+                    last_kept_order = current_order
+                    continue
+                # Group standalone chapter/section number headings (e.g. "1") with
+                # the immediately following title heading in the same column so the
+                # ordinal is neither lost nor flagged as an isolated OCR digit.
+                if (
+                    previous["role"] == "heading"
+                    and role == "heading"
+                    and not intervening_image
+                    and previous["page_numbers"][-1] == current["page_numbers"][0]
+                    and re.fullmatch(r"\d{1,3}[.)]?", _normalise_line(previous["text"]))
+                    and not re.fullmatch(r"\d{1,3}[.)]?", _normalise_line(current["text"]))
+                    and current["font_size"] >= previous["font_size"] * 0.95
+                    and not _is_sentence_terminal(current["text"])
+                ):
+                    vgap = float(current.get("y0") or 0) - float(previous.get("last_y1") or 0)
+                    prev_cx = (float(previous["first_line_x0"]) + float(previous.get("x1") or previous["first_line_x0"])) / 2
+                    cur_cx = (float(current["first_line_x0"]) + float(current.get("x1") or current["first_line_x0"])) / 2
+                    aligned = (
+                        abs(float(current["first_line_x0"]) - float(previous["first_line_x0"]))
+                        <= max(12.0, current["font_size"] * 2.0)
+                        or abs(cur_cx - prev_cx) <= max(20.0, current["font_size"] * 3.0)
+                    )
+                    if aligned and -current["font_size"] <= vgap <= max(48.0, current["font_size"] * 3.5):
+                        previous["text"] = _join_text(previous["text"], current["text"])
+                        previous["page_numbers"].extend(current["page_numbers"])
+                        previous["block_ids"].extend(current["block_ids"])
+                        previous["marks"].extend(current["marks"])
+                        previous["last_y1"] = current["last_y1"]
+                        previous["x1"] = max(float(previous.get("x1") or 0), float(current.get("x1") or 0))
+                        previous["font_size"] = max(previous["font_size"], current["font_size"])
+                        previous["reading_order"] = current_order
+                        last_kept_order = current_order
+                        continue
                 bridged = _open_paragraph_behind(records, current)
                 if bridged is not None:
                     previous = bridged
@@ -1512,17 +2165,59 @@ def reconstruct_paragraph_records(
                 close_enough = page_break or gap <= max(
                     220.0, float(block.get("body_font_size") or 10) * 12
                 ) or intervening_image
+                # A wrapped index/list entry whose previous line ends with a comma
+                # and whose continuation starts with digits at a hanging indent in
+                # the same font size (e.g. "..., consumers," -> "31, 34, 39, 58").
+                vgap_blocks = float(current.get("y0") or 0) - float(previous.get("last_y1") or 0)
+                same_font = (
+                    previous["font_size"] > 0 and current["font_size"] > 0
+                    and abs(previous["font_size"] - current["font_size"])
+                    <= max(previous["font_size"], current["font_size"]) * CONTINUATION_SIZE_TOLERANCE
+                )
+                comma_numeric_continuation = (
+                    same_role
+                    and not page_break
+                    and not intervening_image
+                    and same_font
+                    and _normalise_line(previous["text"]).endswith(",")
+                    and bool(re.match(r"^\d", _normalise_line(current["text"])))
+                    and 0.0 <= column_jump <= max(COLUMN_JUMP_MIN, current["font_size"] * COLUMN_JUMP_EM)
+                    and -current["font_size"] <= vgap_blocks <= max(36.0, current["font_size"] * 3.0)
+                )
+                # Do not swallow a wholly-bold smaller subheading into the
+                # unbolded larger body paragraph that follows it.
+                prev_bold = previous.get("bold_share")
+                cur_bold = current.get("bold_share")
+                subheading_to_body = (
+                    prev_bold is not None and cur_bold is not None
+                    and float(prev_bold) >= BOLD_DOMINANCE_MIN
+                    and float(cur_bold) < BOLD_DOMINANCE_MIN
+                    and not same_font
+                )
                 # 两条合并路径。第一条第 role/缩进/长度的原口径（**逐字不变**）；
                 # 第二条认「确定性断行整理」，用来收掉同段文字因版面被切开、
                 # 而 role 口径又够不着的位置（见 _is_obvious_continuation）。
                 role_path = (
                     same_role
+                    and not subheading_to_body
                     and not is_indented
                     and (len(previous["text"]) > 40 or intervening_image)
                 )
                 continuation_path = _is_obvious_continuation(previous, current)
+                # Across a page break, a long open paragraph followed by a
+                # lowercase continuation in the same font size and column is
+                # the same sentence even if the verso/recto edge or first-line
+                # offset shifted.
+                cross_page_continuation = (
+                    page_break
+                    and same_role
+                    and not subheading_to_body
+                    and same_font
+                    and _ends_open(previous["text"])
+                    and _starts_continuation(previous["text"], current["text"])
+                )
                 if (
-                    (role_path or continuation_path)
+                    (role_path or continuation_path or cross_page_continuation or comma_numeric_continuation)
                     and same_column
                     and not _is_sentence_terminal(previous["text"])
                     and close_enough
@@ -1600,6 +2295,36 @@ def readable_omissions(
                        "原文保留在源文件，可在原页核对。"),
             "sample": samples[role][:120],
             "pages": page_list,
+        })
+    return entries
+
+
+def excluded_text_blocks(
+    layouts: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Return traceable metadata for every non-empty text block skipped at import."""
+    entries: List[Dict[str, Any]] = []
+    for block in layouts or []:
+        if block.get("block_type") != "text":
+            continue
+        role = str(block.get("role") or "")
+        if role not in SKIPPED_ROLES:
+            continue
+        text = _normalise_line(block.get("text"))
+        if not text:
+            continue
+        entries.append({
+            "block_id": str(block.get("block_id") or ""),
+            "page_number": int(block.get("page_number") or 0),
+            "role": role,
+            "role_reason": str(block.get("role_reason") or role),
+            "font_size": round(float(block.get("font_size") or 0.0), 3),
+            "body_font_size": round(float(block.get("body_font_size") or 0.0), 3),
+            "bbox": {
+                k: round(float(block.get(k) or 0.0), 2)
+                for k in ("x0", "y0", "x1", "y1")
+            },
+            "sample": text[:120],
         })
     return entries
 

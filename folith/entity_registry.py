@@ -208,6 +208,15 @@ def _wrap_title_target(target: str, record: Optional[Dict[str, Any]] = None) -> 
     return f"{left}{target}{right}"
 
 
+def _has_unbalanced_quotes(value: str) -> bool:
+    """True when an auto-observed target carries truncated/unbalanced quotes."""
+    text = str(value or "")
+    for left, right in (("“", "”"), ("‘", "’"), ("「", "」"), ("『", "』"), ("《", "》")):
+        if text.count(left) != text.count(right):
+            return True
+    return text.count('"') % 2 != 0
+
+
 def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
     """Choose the preferred target from all eligible observations deterministically.
 
@@ -262,6 +271,7 @@ def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
             "count": entry["count"],
             "min_segment": entry["min_segment"],
             "provenances": entry["provenances"],
+            "malformed_quotes": _has_unbalanced_quotes(group["target"]),
             "title_mismatch": (
                 terminology.has_title_marks(group["target"])
                 != (usage == USAGE_WORK_TITLE)),
@@ -272,6 +282,7 @@ def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
         return record
     candidates.sort(key=lambda item: (
         -item["rank"],
+        item["malformed_quotes"],
         item["title_mismatch"],
         -item["count"],
         (item["min_segment"] is None,

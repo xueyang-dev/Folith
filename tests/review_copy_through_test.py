@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from offline_provider import prompt_sources  # noqa: E402
 import core  # noqa: E402
 from folith import delivery  # noqa: E402
 from folith import review_gate as _gate  # noqa: E402
@@ -98,7 +99,7 @@ class CopyThroughProvider:
             return self.review_payload
         if role == "auxiliary":
             return "[]"
-        sources = self._sources(user_prompt)
+        sources = prompt_sources(user_prompt)
         if role == "translation":
             self.translation_batches += 1
             return json.dumps([
@@ -113,21 +114,6 @@ class CopyThroughProvider:
                 for source in sources
             ], ensure_ascii=False)
         return json.dumps([], ensure_ascii=False)
-
-    @staticmethod
-    def _sources(user_prompt: str) -> List[str]:
-        out: List[str] = []
-        for line in (user_prompt or "").splitlines():
-            stripped = line.strip()
-            head, sep, rest = stripped.partition(". ")
-            if sep and head.isdigit():
-                rest = rest.strip()
-                if rest.startswith("原文："):
-                    rest = rest[len("原文："):]
-                out.append(rest)
-            elif stripped.startswith("原文："):
-                out.append(stripped[len("原文："):])
-        return out
 
 
 def _run(tmp_path: Path, *, provider: CopyThroughProvider,

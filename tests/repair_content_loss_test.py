@@ -12,6 +12,17 @@ def _run_translate(tmp_path, monkeypatch, *, job_id, sources, translations,
     def fake_llm(provider, key, model, system, user, temperature=0.1, **kwargs):
         if "问题清单" in user:
             return json.dumps(repairs, ensure_ascii=False)
+        import re
+        marker = "待翻译段落"
+        section = user[user.rfind(marker):] if marker in user else user
+        tagged = re.findall(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)",
+                            section, re.MULTILINE)
+        if tagged and len(tagged) < len(sources):
+            picked = [
+                translations[sources.index(item)] if item in sources else translations[0]
+                for item in tagged
+            ]
+            return json.dumps(picked, ensure_ascii=False)
         return json.dumps(translations, ensure_ascii=False)
 
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)

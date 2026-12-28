@@ -179,8 +179,11 @@ class _JournalStateMachine:
             return json.dumps({"findings": [], "evidence_requests": []},
                               ensure_ascii=False)
         assert "专业翻译人员" in system, f"unexpected model call: {system[:80]}"
-        numbered = re.findall(r"(?m)^\s*(\d+)\.\s*Sentence (\d+) ",
+        numbered = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\nSentence (\d+) ",
                               str(user_prompt or ""))
+        if not numbered:
+            numbered = re.findall(r"(?m)^\s*(\d+)\.\s*Sentence (\d+) ",
+                                  str(user_prompt or ""))
         assert numbered, "a translation prompt without numbered source lines"
         indexes = [int(segment) for _ordinal, segment in numbered]
         self.requested.extend(indexes)

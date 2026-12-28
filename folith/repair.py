@@ -47,6 +47,10 @@ def _without_invented_marker(source: str, formal: str, target_lang: Any) -> str:
 
 
 def adoptable_repaired(source, formal, candidate, target_lang, is_incomplete, glossary_entries=()):
+    from . import batch_alignment
+    if (batch_alignment.is_abnormal_expansion(source, formal, str(target_lang or ""))
+            and not batch_alignment.is_abnormal_expansion(source, candidate, str(target_lang or ""))):
+        return True
     formal = _without_invented_marker(source, formal, target_lang)
     return (not content_loss(formal, candidate, target_lang)
             or is_incomplete(source, formal)
@@ -83,14 +87,20 @@ def apply_repair_candidates(formal_targets, candidates, applied_indexes, pairs, 
             decision["status"] = "unchanged"
         elif is_incomplete(source, candidate) and not is_incomplete(source, formal):
             decision["reason"] = "incomplete_translation"
-        elif not adoptable_repaired(source, formal, candidate, target_lang,
-                                    is_incomplete, glossary_entries):
-            decision.update(status="needs_review", reason="content_loss",
-                            candidate=candidate)
-            shadow[index] = candidate
         else:
-            decision["status"] = "accepted"
-            shadow[index] = candidate
+            from . import batch_alignment
+            if (batch_alignment.control_tag_leaked(source, candidate)
+                    or (batch_alignment.is_abnormal_expansion(source, candidate, str(target_lang or ""))
+                        and not batch_alignment.is_abnormal_expansion(source, formal, str(target_lang or "")))):
+                decision["reason"] = "alignment_regression"
+            elif not adoptable_repaired(source, formal, candidate, target_lang,
+                                        is_incomplete, glossary_entries):
+                decision.update(status="needs_review", reason="content_loss",
+                                candidate=candidate)
+                shadow[index] = candidate
+            else:
+                decision["status"] = "accepted"
+                shadow[index] = candidate
         decisions.append(decision)
     return shadow, decisions
 

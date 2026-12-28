@@ -85,7 +85,8 @@ def extraction_failure_detail(warnings):
 
 
 def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
-                             unsupported=None, facts=None, warnings=None):
+                             unsupported=None, facts=None, warnings=None,
+                             excluded_blocks=None):
     values = [str(item or "") for item in paragraphs or []]
     unsupported = [item for item in unsupported or [] if item.get("count")]
     verbatim_blocks = [item for item in (facts or {}).get("verbatim_blocks") or []
@@ -142,6 +143,19 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
     if (facts or {}).get("source_links"):
         report["source_links"] = [dict(item) for item in facts["source_links"]
                                   if isinstance(item, dict)]
+    if excluded_blocks:
+        clean_excluded = [dict(item) for item in excluded_blocks
+                          if isinstance(item, dict)]
+        if clean_excluded:
+            by_reason = {}
+            for item in clean_excluded:
+                key = f"{item.get('role') or 'unknown'}:{item.get('role_reason') or 'unknown'}"
+                by_reason[key] = by_reason.get(key, 0) + 1
+            report["excluded_blocks"] = clean_excluded
+            report["excluded_blocks_summary"] = {
+                "count": len(clean_excluded),
+                "by_reason": by_reason,
+            }
     return report
 
 

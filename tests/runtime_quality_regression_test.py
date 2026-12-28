@@ -175,7 +175,8 @@ def test_standard_runtime_runs_understanding_and_injects_it_into_translation_con
                 return "[]"
             if "专业翻译人员" in system:
                 current = user.split("【待翻译段落（按序号返回等长数组）】", 1)[-1]
-                count = len(re.findall(r"(?m)^\d+\.\s+", current))
+                tagged = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", current)
+                count = len(tagged) if tagged else len(re.findall(r"(?m)^\d+\.\s+", current))
                 return json.dumps(["这是完整的中文译文。"] * count)
             raise AssertionError(f"unexpected mock prompt: {system[:80]}")
 
@@ -230,7 +231,9 @@ def test_standard_continuity_observation_is_bounded_and_available_without_review
                 return json.dumps(observations)
             if "专业翻译人员" in system:
                 current = user.split("【待翻译段落（按序号返回等长数组）】", 1)[-1]
-                current_sources = re.findall(r"(?m)^\d+\.\s+(.+)$", current)
+                current_sources = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", current)
+                if not current_sources:
+                    current_sources = re.findall(r"(?m)^\d+\.\s+(.+)$", current)
                 return json.dumps([
                     "体积感知在这里。" if "volumetric sensing" in source
                     else "这是完整的中文译文。"
@@ -277,7 +280,8 @@ def test_auxiliary_model_and_adaptive_feedback_policy_are_audited(tmp_path):
                 }])
             if "专业翻译人员" in system:
                 current = user.split("【待翻译段落（按序号返回等长数组）】", 1)[-1]
-                count = len(re.findall(r"(?m)^\d+\.\s+", current))
+                tagged = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", current)
+                count = len(tagged) if tagged else len(re.findall(r"(?m)^\d+\.\s+", current))
                 return json.dumps(["重复术语在这里。"] * count)
             raise AssertionError(f"unexpected prompt: {system[:80]}")
 

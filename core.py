@@ -2432,7 +2432,9 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
             facts["understanding_failure"] = exc.diagnostics
     report = _build_extraction_report(
         filename, paragraphs, ocr_used=ocr_used, unsupported=unsupported,
-        facts=facts, warnings=warnings)
+        facts=facts, warnings=warnings,
+        excluded_blocks=(_pdf_ingestion.excluded_text_blocks(_pdf_layouts)
+                         if _pdf_layouts and not ocr_used else None))
     if name.endswith(".epub"):
         report["extracted"]["chapters"] = facts.get("chapters", 0)
         report["notes"].append("按 EPUB 主阅读顺序提取正文；目录及未列入主阅读顺序的资源不纳入翻译。")
@@ -3210,7 +3212,8 @@ _DOT_LEADER_RUN = re.compile(r"(?:…|‥|⋯){2,}|[.．]{3,}")
 
 def check_translation_batch(sources, targets, glossary, target_lang,
                             section_profile=None, source_links=None, *,
-                            concept_decisions=None, state=None, document_profile=None):
+                            concept_decisions=None, state=None, document_profile=None,
+                            segment_offset=0, segment_ids=None):
     """确定性检查一批译文：空译、保留项丢失、源语残留、锁定术语合规（scope 感知）。
 
     ``source_links`` is the extraction report's source-link metadata (EPUB
@@ -3229,6 +3232,11 @@ def check_translation_batch(sources, targets, glossary, target_lang,
     glossary_matcher = _compiled_glossary(normalized_glossary)
     concept_resolver = _concept_input(concept_decisions, state)
     english_target = is_english_language(target_lang)
+    from folith import copy_through as _copy_through
+    from folith.engine.glossary_checks import (
+        cross_segment_reordering_evidence, document_length_ratio_baseline,
+    )
+    doc_ratio_baseline = document_length_ratio_baseline(sources, targets)
     for i, (src, tgt) in enumerate(zip(sources, targets)):
         raw_src, raw_tgt = src, tgt
         src = "" if src is None else str(src)
@@ -3254,13 +3262,36 @@ def check_translation_batch(sources, targets, glossary, target_lang,
         # 完整性检查：拦截截断译文。
         # 实测根因：审校/修复环节的整段替换把长段译文换成了一句修正。
         if is_incomplete_translation(src, tgt):
-            reason = (f"疑似漏译/截断：原文 {len(src)} 字符/{_count_sentences(src)} 句，"
-                      f"译文仅 {len(tgt.strip())} 字符/{_count_sentences(tgt)} 句")
-            findings.append(_deterministic_finding(
-                i, "blocking", "completeness", "译文疑似遗漏或被截断",
-                "原文长度和句子数量与当前译文不匹配，译文可能没有覆盖完整内容。",
-                "对照原文逐句补齐缺失内容，并确认修复后的译文通过完整性复验。",
-                source_span=src, target_span=tgt, reason=reason))
+            reordering = cross_segment_reordering_evidence(
+                sources, targets, i, doc_median_ratio=doc_ratio_baseline)
+            if reordering is not None:
+                nb = reordering["neighbor_index"]
+                lo_seg, hi_seg = (nb + 1, i + 1) if nb < i else (i + 1, nb + 1)
+                baseline_note = (
+                    f"，全文中位比 {reordering['baseline_ratio']}"
+                    if reordering["baseline_ratio"] is not None else "")
+                reason = (
+                    f"疑似跨段语序调整：单段原文 {reordering['segment_src_len']} 字符、"
+                    f"译文 {reordering['segment_tgt_len']} 字符；相邻第 {nb + 1} 段未结句且译文"
+                    f"占比偏高（{reordering['neighbor_ratio']}{baseline_note}），"
+                    f"连读第 {lo_seg}–{hi_seg} 段为 {reordering['combined_src_len']} 字符/"
+                    f"{reordering['combined_tgt_len']} 字符（{reordering['combined_ratio']}）"
+                )
+                findings.append(_deterministic_finding(
+                    i, "actionable", "completeness", "译文疑似跨段语序调整，请连读确认",
+                    "本段单独看译文偏短，但与相邻未闭合片段连读后长度与句数恢复正常，且相邻段译文"
+                    "未收束并承载了更多篇幅。这可能是翻译时按目标语语序跨段前移或后移修饰成分，而非漏译。",
+                    f"请连读第 {lo_seg}–{hi_seg} 段确认语义是否完整；若仍有内容遗漏，请补齐后复验。",
+                    source_span=src, target_span=tgt, reason=reason,
+                    kind="cross_segment_reordering"))
+            else:
+                reason = (f"疑似漏译/截断：原文 {len(src)} 字符/{_count_sentences(src)} 句，"
+                          f"译文仅 {len(tgt.strip())} 字符/{_count_sentences(tgt)} 句")
+                findings.append(_deterministic_finding(
+                    i, "blocking", "completeness", "译文疑似遗漏或被截断",
+                    "原文长度和句子数量与当前译文不匹配，译文可能没有覆盖完整内容。",
+                    "对照原文逐句补齐缺失内容，并确认修复后的译文通过完整性复验。",
+                    source_span=src, target_span=tgt, reason=reason))
         source_words = re.findall(r"[A-Za-z]+", src or "")
         # Not tied to a language pair: a Latin source needs two words (a lone
         # word is often a name), any other script needs a few letters of its
@@ -3326,12 +3357,35 @@ def check_translation_batch(sources, targets, glossary, target_lang,
                         source_span=src, target_span=tgt,
                         reason="译文与源段完全相同，疑似整段未翻译"))
             else:
-                findings.append(_deterministic_finding(
-                    i, "actionable", "translation_completion", "译文仍保留整段源文",
-                    "当前译文与原文完全相同，除非这是明确的保留项，否则可能尚未完成翻译。",
-                    "确认该段是否属于项目规定的保留内容；若不是，请重新翻译并保留专有名词的必要形式。",
-                    source_span=src, target_span=tgt,
-                    reason="译文与源段完全相同，疑似整段未翻译"))
+                next_src = str(sources[i + 1] or "") if i + 1 < len(sources) else ""
+                surname = _copy_through.author_initials_context(src, next_source=next_src)
+                if surname is not None:
+                    findings.append(_deterministic_finding(
+                        i, "informational", "translation_completion",
+                        "译文保留作者姓名首字母缩写",
+                        f"本段仅含（可选编号与）大写姓名首字母缩写，且下一段以「{surname}」开头，"
+                        "符合跨段拆分的作者姓名体例，通常无需翻译；仍建议人工确认。",
+                        "核对下一段作者姓氏；确属按体例保留的姓名缩写即可忽略。",
+                        source_span=src, target_span=tgt,
+                        reason=f"与后段「{surname}」构成作者姓名首字母缩写，按体例保留原形",
+                        kind="author_initials_kept"))
+                elif _copy_through.looks_like_bibliography_entry(src):
+                    findings.append(_deterministic_finding(
+                        i, "actionable", "translation_completion",
+                        "译文仍保留整段源文",
+                        "当前译文与原文完全相同，且原文符合书目著录结构（作者、出版年、书名或出版信息）。"
+                        "这可能是按学术体例保留外文书目，也可能是漏译或与同章已译书目体例不一致。",
+                        "请核对全书书目体例：确需保留原文请点击「保留原文」确认；否则补译并保持体例一致。",
+                        source_span=src, target_span=tgt,
+                        reason="书目著录段与源文完全相同，需确认是否为按体例保留原文",
+                        kind="bibliography_copy_through"))
+                else:
+                    findings.append(_deterministic_finding(
+                        i, "actionable", "translation_completion", "译文仍保留整段源文",
+                        "当前译文与原文完全相同，除非这是明确的保留项，否则可能尚未完成翻译。",
+                        "确认该段是否属于项目规定的保留内容；若不是，请重新翻译并保留专有名词的必要形式。",
+                        source_span=src, target_span=tgt,
+                        reason="译文与源段完全相同，疑似整段未翻译"))
         leaked = {} if whole_source_preserved else _leaked_scripts(src, tgt, target_lang)
         if leaked:
             names = "、".join(f"{script} {count} 个字" for script, count in sorted(leaked.items()))
@@ -3356,15 +3410,41 @@ def check_translation_batch(sources, targets, glossary, target_lang,
             whole_source_preserved=whole_source_preserved,
             glossary=glossary,
         ))
+        global_seg_id = (
+            int(segment_ids[i])
+            if segment_ids is not None and i < len(segment_ids)
+            else int(segment_offset or 0) + i
+        )
+        resolved_section = _section_id_for_segment(document_profile, section_profile, global_seg_id)
+        effective_section = (
+            section_profile if section_profile is not None
+            else ({"section_id": resolved_section} if resolved_section else None)
+        )
         findings.extend(check_glossary_compliance(
-            src, tgt, glossary, segment_id=i, section_profile=section_profile,
+            src, tgt, glossary, segment_id=global_seg_id, section_profile=effective_section,
             entries=normalized_glossary, matcher=glossary_matcher,
-            concept_decisions=concept_resolver, concept_section_id=_section_id_for_segment(document_profile, None, i) if concept_resolver is not None else None))
+            concept_decisions=concept_resolver,
+            concept_section_id=(resolved_section if concept_resolver is not None else None),
+            document_profile=document_profile))
+    from folith import batch_alignment as _batch_alignment
+    alignment_report = _batch_alignment.detect_batch_alignment_issues(
+        sources, targets, target_lang=target_lang)
+    findings.extend(alignment_report["findings"])
     # Defaults are applied once after the segment loop: the previous placement
     # was inside it, making every batch O(segments x findings) (with #101's
     # extra structure findings that showed up as +170 µs/segment on 2 000
     # segments).  Same result, linear pass.
+    # Normalize check_glossary_compliance's global segment_id back to batch-local
+    # index so callers that add `offset` never double-shift.
+    local_map = {}
+    if segment_ids is not None:
+        local_map = {int(gid): li for li, gid in enumerate(segment_ids)}
+    elif segment_offset:
+        local_map = {int(segment_offset) + li: li for li in range(len(sources))}
     for f in findings:
+        raw_sid = f.get("segment_id")
+        if local_map and f.get("type") == "glossary" and raw_sid in local_map:
+            f["segment_id"] = local_map[raw_sid]
         if "segment_index" not in f:
             f["segment_index"] = f.get("segment_id", 0)
         if "segment_id" not in f or f.get("segment_id") is None:
@@ -3830,7 +3910,8 @@ def _paragraph_labels(segment_count, paragraph_ranges):
 
 def make_paragraph_batches(segments, paragraph_ranges, *,
                            max_chars=PARAGRAPH_BATCH_MAX_CHARS,
-                           max_items=PARAGRAPH_BATCH_MAX_ITEMS, semantic_units=None):
+                           max_items=PARAGRAPH_BATCH_MAX_ITEMS, semantic_units=None,
+                           structured_list_cap=False):
     """按自然段装箱：整段不拆，只有单段超过上限时才在段内切开。
 
     提供 ``semantic_units`` 时不跨语义单元（与 :func:`make_batches` 相同的约束）：
@@ -3885,6 +3966,9 @@ def make_paragraph_batches(segments, paragraph_ranges, *,
             chars += size
         if batch:
             batches.append(batch)
+    if structured_list_cap:
+        from folith import batch_alignment as _batch_alignment
+        batches = _batch_alignment.split_structured_group_batches(batches)
     return batches
 
 
@@ -4374,7 +4458,7 @@ def _native_translation_response_format(provider, model, expected):
 def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, target_lang,
                     provider, api_key, model, context_packet=None, call_llm_fn=None,
                     prompt_stats=None, result_cache=None, legacy_policy=False,
-                    rendered_prompt=None):
+                    rendered_prompt=None, enforce_alignment=False, max_attempts=3):
     """翻译一个语义批次，返回与 segments 等长的译文列表；失败抛出 RuntimeError。
 
     ``prompt_stats`` (optional list) collects one compact cost record per real
@@ -4388,8 +4472,10 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
     skips the provider call only; ordering, TM, review and persistence are
     untouched.
     """
+    from folith import batch_alignment as _batch_alignment
     from folith.engine import quality_tuning as _qt, translation_retry_helpers as _retry_helpers
-    numbered = "\n".join(_context.prompt_item(i, s) for i, s in enumerate(segments))
+    item_label = _batch_alignment.choose_item_tag_label(segments)
+    numbered = "\n".join(_context.prompt_item(i, s, label=item_label) for i, s in enumerate(segments))
     source_sample = "\n".join(str(s or "") for s in segments)
     response_format = _native_translation_response_format(provider, model, len(segments))
     fmt_mode = _retry_helpers.format_mode_for_response(response_format)
@@ -4410,7 +4496,14 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
             context += "【前文上下文】：\n" + "\n".join(f"- {s}" for s in ctx_prev) + "\n\n"
         if ctx_next:
             context += "【后文上下文】：\n" + "\n".join(f"- {s}" for s in ctx_next) + "\n\n"
-        user_prompt = f"{context}待翻译段落（按序号返回等长译文数组）：\n{numbered}"
+        batch_header = (
+            "待翻译段落（按【条目】顺序返回 translations 对象）："
+            if fmt_mode == "json_schema"
+            else "待翻译段落（按序号返回等长译文数组）："
+        )
+        if item_label != _batch_alignment.ITEM_TAG_LABEL:
+            batch_header += f"\n（控制标签【{item_label} N】仅用于对齐，勿写入译文。）"
+        user_prompt = f"{context}{batch_header}\n{numbered}"
         render_stats = {
             "category_chars": {
                 "glossary": len(glossary_text or ""),
@@ -4442,14 +4535,19 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
         cached = result_cache.get(cache_key)
         if cached is not None and len(cached) == len(segments) \
                 and all(str(item or "").strip() for item in cached):
-            if prompt_stats is not None:
-                prompt_stats.append(_translation_prompt_cost(
-                    segments=segments, system_prompt=sys_prompt,
-                    user_prompt=user_prompt, render_stats=render_stats,
-                    attempt=0, output_chars=sum(len(item) for item in cached),
-                    cache="hit"))
-            # Older cache entries predate the digit rule.
-            return _numerals.normalize_targets(list(cached), target_lang)
+            cached_report = _batch_alignment.detect_batch_alignment_issues(
+                segments, cached, target_lang=target_lang,
+                check_cross_segment=bool(enforce_alignment),
+                check_ordinal_echo=bool(enforce_alignment))
+            if cached_report["ok"]:
+                if prompt_stats is not None:
+                    prompt_stats.append(_translation_prompt_cost(
+                        segments=segments, system_prompt=sys_prompt,
+                        user_prompt=user_prompt, render_stats=render_stats,
+                        attempt=0, output_chars=sum(len(item) for item in cached),
+                        cache="hit"))
+                # Older cache entries predate the digit rule.
+                return _numerals.normalize_targets(list(cached), target_lang)
     # Rate limiting is handled by the shared provider controller: it paces
     # request starts and pushes one cooldown every worker observes, instead of
     # each worker sleeping a fixed 15 s and then stampeding the provider.
@@ -4457,16 +4555,19 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
                                          base_url=request_target.get("base_url") or None)
     cancel_check = _llm_cancel_check()
     last_err = None
-    for _attempt in range(3):
+    attempt_limit = max(1, int(max_attempts or 3))
+    attempts_used = 0
+    for _attempt in range(attempt_limit):
+        attempts_used = _attempt + 1
         if _attempt and _runtime_worker_job_id():
             update_runtime_state(
                 _runtime_worker_job_id(), on_timeout="skip",
-                event=f"翻译请求未完成，正在重试（第 {_attempt + 1}/3 次尝试）",
+                event=f"翻译请求未完成，正在重试（第 {_attempt + 1}/{attempt_limit} 次尝试）",
                 event_name="translation_retry", event_visibility="user",
                 event_category="external_wait", phase="retry",
-                phase_label=f"正在重试翻译请求（第 {_attempt + 1}/3 次尝试）",
+                phase_label=f"正在重试翻译请求（第 {_attempt + 1}/{attempt_limit} 次尝试）",
                 operation_id="translation_retry",
-                operation_label=f"正在重试翻译请求（第 {_attempt + 1}/3 次尝试）",
+                operation_label=f"正在重试翻译请求（第 {_attempt + 1}/{attempt_limit} 次尝试）",
             )
         try:
             with trace.span("model_wait", operation="provider_gate", job_id=_runtime_job_id()):
@@ -4485,12 +4586,16 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
             controller.note_success()
             targets = _numerals.normalize_targets(
                 _translation_protocol.parse_translation_response(
-                    res, len(segments), allow_empty_items=True),
+                    res, len(segments), allow_empty_items=True,
+                    sources=segments, target_lang=target_lang,
+                    check_cross_segment=bool(enforce_alignment),
+                    check_ordinal_echo=bool(enforce_alignment)),
                 target_lang)
             if result_cache is not None and cache_key is not None \
                     and all(str(item or "").strip() for item in targets):
-                # Only a fully parsed, count-matching batch is cacheable.  A
-                # partial or malformed reply never reaches this line.
+                # Only a fully parsed, count-matching, alignment-clean batch is
+                # cacheable.  A partial, malformed, or misaligned reply never
+                # reaches this line.
                 result_cache.put(cache_key, targets)
             if prompt_stats is not None:
                 prompt_stats.append(_translation_prompt_cost(
@@ -4505,16 +4610,26 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
                 raise
             last_err = e
             backoff = controller.note_rate_limited() if is_rate_limited(e) else 0.0
-            if _attempt < 2:
+            # Multi-segment alignment failures fail fast after 2 attempts
+            # (1 initial + 1 corrective retry) so translate_stage can recover
+            # only the affected scope instead of re-billing the whole batch.
+            err_code = getattr(e, "code", "")
+            is_multi_align = (
+                len(segments) > 1
+                and err_code in _batch_alignment.ALIGNMENT_ERROR_CODES
+            )
+            if _attempt + 1 < attempt_limit and not (is_multi_align and _attempt >= 1):
                 trace.record_retry("translation", "translate_batch", _attempt + 2,
                                    backoff, type(e).__name__,
                                    error_kind=_retry_error_kind(e),
                                    job_id=_runtime_job_id())
+            elif is_multi_align:
+                break
 
     if prompt_stats is not None:
         prompt_stats.append(_translation_prompt_cost(
             segments=segments, system_prompt=sys_prompt, user_prompt=user_prompt,
-            render_stats=render_stats, attempt=3, output_chars=0, failed=True))
+            render_stats=render_stats, attempt=attempts_used, output_chars=0, failed=True))
     if last_err is None:
         summary = "模型返回格式异常或数量不匹配"
     elif (provider_error_is_remote(last_err)
@@ -4532,7 +4647,14 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
         # 原文，按本次连接的已知凭据脱敏（CX-12：普通自定义凭据没有形状）。
         summary = redact_error_text(
             str(last_err), known_secrets=(str(api_key or ""),))[:500]
-    raise RuntimeError(f"批次翻译失败（{len(segments)} 段）：{summary}")
+    raised = RuntimeError(f"批次翻译失败（{len(segments)} 段）：{summary}")
+    if getattr(last_err, "code", "") in _batch_alignment.ALIGNMENT_ERROR_CODES:
+        raised.error_code = str(last_err.code)
+        raised.affected_indexes = tuple(getattr(last_err, "affected_indexes", ()))
+        raised.localized = bool(getattr(last_err, "localized", False))
+        raised.parsed_items = getattr(last_err, "parsed_items", None)
+        raised.attempts_used = attempts_used
+    raise raised
 
 
 DYNAMIC_CONTEXT_RECORD_LIMIT = 600
@@ -4683,7 +4805,7 @@ def _record_translation_prompt_cost(state, records):
 def repair_batch(sources, targets, findings, glossary_text, style_rules, target_lang,
                  provider, api_key, model, call_llm_fn=None, *,
                  context_packet=None, ctx_prev=None, ctx_next=None,
-                 legacy_policy=False):
+                 legacy_policy=False, enforce_alignment=False):
     """根据确定性检查发现的问题自动修复一批译文；返回与 sources 等长的译文列表。"""
     from folith.engine import quality_tuning as _qt, translation_retry_helpers as _retry_helpers
     response_format = _native_translation_response_format(provider, model, len(sources))
@@ -4699,23 +4821,29 @@ def repair_batch(sources, targets, findings, glossary_text, style_rules, target_
     call_fn = call_llm_fn or call_llm
     controller = _llm_request_controller(provider, model)
     cancel_check = _llm_cancel_check()
+    last_err = None
     for _attempt in range(3):
         try:
             with trace.span("model_wait", operation="provider_gate", job_id=_runtime_job_id()):
                 controller.acquire(cancel_check)
+            attempt_prompt = _retry_helpers.retry_user_prompt(
+                user_prompt, last_err, len(sources), response_format=response_format)
             with llm_call_purpose("翻译修复", operation_id="repair"):
                 res = _invoke_llm(
-                    call_fn, provider, api_key, model, sys_prompt, user_prompt,
+                    call_fn, provider, api_key, model, sys_prompt, attempt_prompt,
                     temperature=0.2, response_format=response_format)
             controller.note_success()
             arr = _translation_protocol.parse_translation_response(
-                res, len(sources))
+                res, len(sources), sources=sources, target_lang=target_lang,
+                check_cross_segment=bool(enforce_alignment),
+                check_ordinal_echo=bool(enforce_alignment))
             return [_numerals.normalize_digits(clean_xml_chars(item).strip(), target_lang)
                     for item in arr]
         except Exception as e:
             if _privacy_mode.is_privacy_blocked_error(e) or "任务已请求取消" in str(e) \
                     or getattr(e, "reason", None) == "usage_cap_reached":
                 raise
+            last_err = e
             if is_rate_limited(e):
                 controller.note_rate_limited()
     raise RuntimeError("自动修复失败：模型返回格式异常")
@@ -5641,6 +5769,117 @@ def review_overlap_strategy_mode(strategy=None, pipeline_config=None) -> str:
     return val if val in ("generated", "stable") else DEFAULT_REVIEW_OVERLAP_STRATEGY
 
 
+_ISOLATABLE_REVIEW_FAILURE_KINDS = frozenset({
+    "non_json_response",
+    "invalid_findings_schema",
+    "invalid_segment_id",
+    "invalid_evidence_refs",
+    "invalid_diagnostics",
+    "invalid_evidence_requests",
+    "evidence_round_exhausted",
+})
+
+
+def _review_batch_with_isolation(
+    *,
+    state_ref: Dict[str, Any],
+    batch_pairs: Sequence[Dict[str, Any]],
+    batch_sources: Sequence[str],
+    batch_targets: Sequence[str],
+    offset: int,
+    formal_segment_ids: Sequence[int],
+    deterministic_checks: Sequence[Dict[str, Any]],
+    glossary: Sequence[Dict[str, Any]],
+    glossary_text: str,
+    style_rules: str,
+    target_lang: str,
+    reviewer_config: Dict[str, Any],
+    reviewer_call: Callable,
+    evidence_index: Any,
+    review_context: Dict[str, Any],
+    formal_packet: Optional[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Run formal batch review; isolate non-fatal schema failures by halving once.
+
+    Transport errors, packet/language mismatches, privacy blocks, usage caps and
+    fatal provider failures are never split-retried.  Healthy batches make the
+    exact single call they always made.
+    """
+    ids = list(formal_segment_ids)
+    sources = [batch_sources[sid - offset] for sid in ids]
+    targets = [batch_targets[sid - offset] for sid in ids]
+    rfindings, failed, review_trace = (
+        _translation_evidence.review_translation_batch_with_evidence(
+            sources, targets, glossary_text, style_rules, target_lang,
+            reviewer_config["provider"], reviewer_config["api_key"],
+            reviewer_config["model"], evidence_index, call_llm=reviewer_call,
+            segment_ids=ids, translation_core_packet=formal_packet,
+        )
+    )
+    single_outcome = {
+        "segment_ids": ids,
+        "findings": rfindings,
+        "failed": bool(failed),
+        "trace": review_trace,
+    }
+    if not failed or len(ids) <= 1:
+        return [single_outcome], None
+    failure_kind = str((review_trace or {}).get("failure_kind") or "")
+    error_text = str((review_trace or {}).get("error") or "")
+    if (
+        failure_kind not in _ISOLATABLE_REVIEW_FAILURE_KINDS
+        or _workflow_errors.fatal_reason(RuntimeError(error_text))
+    ):
+        return [single_outcome], None
+
+    mid = len(ids) // 2
+    parent_id_set = set(ids)
+    sub_outcomes: List[Dict[str, Any]] = []
+    for part_ids in (ids[:mid], ids[mid:]):
+        part_pairs = [batch_pairs[sid - offset] for sid in part_ids]
+        part_sources = [batch_sources[sid - offset] for sid in part_ids]
+        part_targets = [batch_targets[sid - offset] for sid in part_ids]
+        part_id_set = set(part_ids)
+        part_checks = [
+            f for f in deterministic_checks
+            if isinstance(f, dict)
+            and (f.get("segment_id", f.get("segment_index")) in part_id_set)
+        ]
+        # Exclude uncommitted sibling segments from the split half's dependency
+        # truth so committing the parent batch does not immediately stale both halves.
+        part_context = dict(review_context or {})
+        for dep_key in ("_dependency_segment_ids", "_dependency_target_segment_ids"):
+            if dep_key in part_context:
+                part_context[dep_key] = sorted(
+                    {
+                        d for d in (part_context.get(dep_key) or [])
+                        if isinstance(d, int) and not isinstance(d, bool)
+                        and (d not in parent_id_set or d in part_id_set)
+                    } | part_id_set
+                )
+        part_packet = _translation_evidence.build_runtime_review_packet(
+            state_ref, part_pairs, part_ids, glossary,
+            deterministic_checks=part_checks,
+            review_context=part_context,
+        ) if formal_packet is not None else None
+        p_findings, p_failed, p_trace = (
+            _translation_evidence.review_translation_batch_with_evidence(
+                part_sources, part_targets, glossary_text, style_rules,
+                target_lang, reviewer_config["provider"],
+                reviewer_config["api_key"], reviewer_config["model"],
+                evidence_index, call_llm=reviewer_call,
+                segment_ids=part_ids, translation_core_packet=part_packet,
+            )
+        )
+        sub_outcomes.append({
+            "segment_ids": part_ids,
+            "findings": p_findings,
+            "failed": bool(p_failed),
+            "trace": p_trace,
+        })
+    return sub_outcomes, review_trace
+
+
 def _execute_batch_review(
     snapshot: _review_scheduler.BatchReviewSnapshot,
     reviewer_call: Callable,
@@ -5749,160 +5988,192 @@ def _execute_batch_review(
     review_evidence = []
     accepted_suggestions = {}
 
-    rfindings, failed, review_trace = (
-        _translation_evidence.review_translation_batch_with_evidence(
-            [snapshot.source_texts[segment_id - snapshot.offset]
-             for segment_id in snapshot.formal_segment_ids],
-            [snapshot.generated_targets[segment_id - snapshot.offset]
-             for segment_id in snapshot.formal_segment_ids],
-            snapshot.glossary_text,
-            snapshot.style_rules,
-            snapshot.target_lang,
-            reviewer_config["provider"],
-            reviewer_config["api_key"],
-            reviewer_config["model"],
-            snapshot.evidence_index,
-            call_llm=reviewer_call,
-            segment_ids=snapshot.formal_segment_ids,
-            translation_core_packet=snapshot.formal_packet,
-        )
-    )
-
-    review_event_id = (
+    formal_event_base = (
         f"translation-review-{job_id}-{snapshot.batch_index}-formal-"
         f"{snapshot.base_evidence_count}"
     )
-    if review_trace:
-        review_trace["review_event_id"] = review_event_id
-
-    if failed:
-        review_failed = True
-    else:
-        review_succeeded = True
-        global_to_local = {
-            snapshot.offset + index: index for index in range(len(snapshot.batch_pairs))
-        }
-        for rf in rfindings:
-            sev = rf.get("severity")
-            if sev not in ("blocking", "actionable", "informational"):
-                continue
-            segment_id = rf.get("segment_id")
-            idx = global_to_local.get(segment_id)
-            if idx is None:
-                continue
-            record = _review_finding_record(rf, review_event_id)
-            if (
-                sev == "actionable"
-                and rf.get("suggested_target")
-                and idx not in snapshot.blocked_local_indexes
-                and not snapshot.batch_pairs[idx].get("from_tm")
-            ):
-                suggested = _segmentation.target_line_text(snapshot.source_texts[idx], clean_xml_chars(rf["suggested_target"]), preserve_lines=preserve_lines).strip()
-                if suggested:
-                    old_target = snapshot.generated_targets[idx]
-                    overlay = _repair.create_overlay(
-                        [old_target],
-                        [suggested],
-                        [rf],
-                        "review_suggested",
-                        sources=[snapshot.source_texts[idx]],
-                        finding_segment_ids=[segment_id],
-                    )
-                    recheck = _globalize_batch_findings(
-                        check_translation_batch(
-                            [snapshot.source_texts[idx]],
+    raw_outcomes, parent_failed_trace = _review_batch_with_isolation(
+        state_ref=snapshot.state_ref,
+        batch_pairs=snapshot.batch_pairs,
+        batch_sources=snapshot.source_texts,
+        batch_targets=snapshot.generated_targets,
+        offset=snapshot.offset,
+        formal_segment_ids=snapshot.formal_segment_ids,
+        deterministic_checks=_globalize_batch_findings(
+            [
+                f for f in snapshot.deterministic_findings
+                if f.get("segment_index") not in snapshot.blocked_local_indexes
+            ],
+            snapshot.offset,
+        ),
+        glossary=snapshot.glossary,
+        glossary_text=snapshot.glossary_text,
+        style_rules=snapshot.style_rules,
+        target_lang=snapshot.target_lang,
+        reviewer_config=reviewer_config,
+        reviewer_call=reviewer_call,
+        evidence_index=snapshot.evidence_index,
+        review_context=snapshot.review_context,
+        formal_packet=snapshot.formal_packet,
+    )
+    is_split = len(raw_outcomes) > 1
+    if is_split and parent_failed_trace is not None:
+        parent_failed_trace["review_event_id"] = f"{formal_event_base}-split-parent"
+    split_outcomes: List[Dict[str, Any]] = []
+    review_event_id = formal_event_base
+    review_trace = raw_outcomes[0]["trace"] if not is_split else None
+    rfindings = []
+    global_to_local = {
+        snapshot.offset + index: index for index in range(len(snapshot.batch_pairs))
+    }
+    for part_idx, outcome in enumerate(raw_outcomes):
+        part_event_id = (
+            f"{formal_event_base}-split-{part_idx}" if is_split else formal_event_base
+        )
+        part_trace = outcome["trace"]
+        if part_trace is not None:
+            part_trace["review_event_id"] = part_event_id
+        part_records: List[Dict[str, Any]] = []
+        if outcome["failed"]:
+            review_failed = True
+        else:
+            review_succeeded = True
+            rfindings.extend(outcome["findings"])
+            for rf in outcome["findings"]:
+                sev = rf.get("severity")
+                if sev not in ("blocking", "actionable", "informational"):
+                    continue
+                segment_id = rf.get("segment_id")
+                idx = global_to_local.get(segment_id)
+                if idx is None:
+                    continue
+                record = _review_finding_record(rf, part_event_id)
+                if (
+                    sev == "actionable"
+                    and rf.get("suggested_target")
+                    and idx not in snapshot.blocked_local_indexes
+                    and not snapshot.batch_pairs[idx].get("from_tm")
+                ):
+                    suggested = _segmentation.target_line_text(
+                        snapshot.source_texts[idx],
+                        clean_xml_chars(rf["suggested_target"]),
+                        preserve_lines=preserve_lines,
+                    ).strip()
+                    if suggested:
+                        old_target = snapshot.generated_targets[idx]
+                        overlay = _repair.create_overlay(
+                            [old_target],
                             [suggested],
-                            snapshot.glossary,
-                            snapshot.target_lang,
-                            section_profile=snapshot.section_profile,
-                            document_profile=snapshot.document_profile,
-                            source_links=_link_integrity.source_links_from_state(snapshot.state_ref) or None, concept_decisions=snapshot.state_ref.get("concept_decisions"),
-                        ),
-                        segment_id,
-                    )
-                    blind_trace = None
-                    blind_findings = []
-                    blind_failed = False
-                    if not any(f["severity"] in ("blocking", "actionable") for f in recheck):
-                        blind_index = _translation_evidence_index(
-                            snapshot.paras,
-                            snapshot.committed_pairs,
-                            snapshot.batch_pairs,
-                            snapshot.glossary,
-                            snapshot.document_profile,
-                            snapshot.document_synopsis,
-                            snapshot.section_digests,
-                            snapshot.findings_all,
-                            blind=True,
-                            candidate_targets={segment_id: suggested},
+                            [rf],
+                            "review_suggested",
+                            sources=[snapshot.source_texts[idx]],
+                            finding_segment_ids=[segment_id],
                         )
-                        suggested_packet = _translation_evidence.build_runtime_review_packet(
-                            snapshot.state_ref,
-                            [snapshot.batch_pairs[idx]],
-                            [segment_id],
-                            snapshot.glossary,
-                            deterministic_checks=recheck,
-                            review_context=snapshot.review_context,
-                            candidate_targets={segment_id: suggested},
-                            blind=True,
-                        )
-                        blind_findings, blind_failed, blind_trace = (
-                            _translation_evidence.review_translation_batch_with_evidence(
+                        recheck = _globalize_batch_findings(
+                            check_translation_batch(
                                 [snapshot.source_texts[idx]],
                                 [suggested],
-                                snapshot.glossary_text,
-                                snapshot.style_rules,
+                                snapshot.glossary,
                                 snapshot.target_lang,
-                                reviewer_config["provider"],
-                                reviewer_config["api_key"],
-                                reviewer_config["model"],
-                                blind_index,
-                                call_llm=reviewer_call,
-                                blind=True,
-                                segment_ids=[segment_id],
-                                review_identity={
-                                    "input_hash": overlay["input_hash"],
-                                    "candidate_hash": overlay["candidate_hash"],
-                                },
-                                translation_core_packet=suggested_packet,
-                            )
+                                section_profile=snapshot.section_profile,
+                                document_profile=snapshot.document_profile,
+                                source_links=_link_integrity.source_links_from_state(snapshot.state_ref) or None,
+                                concept_decisions=snapshot.state_ref.get("concept_decisions"),
+                            ),
+                            segment_id,
                         )
-                    overlay = _repair.evaluate_overlay(
-                        overlay,
-                        recheck,
-                        blind_findings,
-                        blind_failed,
-                        review_identity=(blind_trace or {}).get("review_identity"),
-                    )
-                    repair_overlays.append({
-                        "batch": snapshot.batch_index,
-                        "offset": snapshot.offset,
-                        "batch_local_ordinal": idx,
-                        "segment_id": segment_id,
-                        **overlay,
-                        "blind_trace": blind_trace,
-                    })
-                    if overlay["status"] == "accepted":
-                        accepted_suggestions[idx] = suggested
-                        if not _line_break.is_mismatch(
-                                snapshot.source_texts[idx], suggested) and blind_trace:
-                            promoted_review_events.append((
-                                blind_trace,
-                                f"translation-review-{job_id}-{snapshot.batch_index}-suggested-"
-                                f"{segment_id}-{len(promoted_review_events)}",
-                                segment_id,
-                            ))
-                    else:
-                        record["suggested_target"] = suggested
-                        formal_records.append(record)
-                        if blind_trace:
-                            review_evidence.append({
-                                "batch": snapshot.batch_index,
-                                "phase": "suggested_shadow_review",
-                                **blind_trace,
-                            })
-                    continue
-            formal_records.append(record)
+                        blind_trace = None
+                        blind_findings = []
+                        blind_failed = False
+                        if not any(f["severity"] in ("blocking", "actionable") for f in recheck):
+                            blind_index = _translation_evidence_index(
+                                snapshot.paras,
+                                snapshot.committed_pairs,
+                                snapshot.batch_pairs,
+                                snapshot.glossary,
+                                snapshot.document_profile,
+                                snapshot.document_synopsis,
+                                snapshot.section_digests,
+                                snapshot.findings_all,
+                                blind=True,
+                                candidate_targets={segment_id: suggested},
+                            )
+                            suggested_packet = _translation_evidence.build_runtime_review_packet(
+                                snapshot.state_ref,
+                                [snapshot.batch_pairs[idx]],
+                                [segment_id],
+                                snapshot.glossary,
+                                deterministic_checks=recheck,
+                                review_context=snapshot.review_context,
+                                candidate_targets={segment_id: suggested},
+                                blind=True,
+                            )
+                            blind_findings, blind_failed, blind_trace = (
+                                _translation_evidence.review_translation_batch_with_evidence(
+                                    [snapshot.source_texts[idx]],
+                                    [suggested],
+                                    snapshot.glossary_text,
+                                    snapshot.style_rules,
+                                    snapshot.target_lang,
+                                    reviewer_config["provider"],
+                                    reviewer_config["api_key"],
+                                    reviewer_config["model"],
+                                    blind_index,
+                                    call_llm=reviewer_call,
+                                    blind=True,
+                                    segment_ids=[segment_id],
+                                    review_identity={
+                                        "input_hash": overlay["input_hash"],
+                                        "candidate_hash": overlay["candidate_hash"],
+                                    },
+                                    translation_core_packet=suggested_packet,
+                                )
+                            )
+                        overlay = _repair.evaluate_overlay(
+                            overlay,
+                            recheck,
+                            blind_findings,
+                            blind_failed,
+                            review_identity=(blind_trace or {}).get("review_identity"),
+                        )
+                        repair_overlays.append({
+                            "batch": snapshot.batch_index,
+                            "offset": snapshot.offset,
+                            "batch_local_ordinal": idx,
+                            "segment_id": segment_id,
+                            **overlay,
+                            "blind_trace": blind_trace,
+                        })
+                        if overlay["status"] == "accepted":
+                            accepted_suggestions[idx] = suggested
+                            if not _line_break.is_mismatch(
+                                    snapshot.source_texts[idx], suggested) and blind_trace:
+                                promoted_review_events.append((
+                                    blind_trace,
+                                    f"translation-review-{job_id}-{snapshot.batch_index}-suggested-"
+                                    f"{segment_id}-{len(promoted_review_events)}",
+                                    segment_id,
+                                ))
+                        else:
+                            record["suggested_target"] = suggested
+                            part_records.append(record)
+                            if blind_trace:
+                                review_evidence.append({
+                                    "batch": snapshot.batch_index,
+                                    "phase": "suggested_shadow_review",
+                                    **blind_trace,
+                                })
+                        continue
+                part_records.append(record)
+        formal_records.extend(part_records)
+        if is_split:
+            split_outcomes.append({
+                "segment_ids": list(outcome["segment_ids"]),
+                "failed": bool(outcome["failed"]),
+                "trace": part_trace,
+                "event_id": part_event_id,
+                "records": part_records,
+            })
 
     finished_at = time.perf_counter()
     _llm_delta = llm_thread_stats_delta(_llm_before)
@@ -5919,6 +6190,8 @@ def _execute_batch_review(
         repair_overlays=repair_overlays,
         review_evidence=review_evidence,
         accepted_suggestions=accepted_suggestions,
+        split_outcomes=split_outcomes,
+        parent_failed_trace=parent_failed_trace,
         api_latency_s=float(_llm_delta.get("api_latency_s", 0.0) or 0.0),
         llm_requests=int(_llm_delta.get("requests", 0) or 0),
         llm_failures=int(_llm_delta.get("failures", 0) or 0),
@@ -6426,20 +6699,23 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                   or paragraph_items)
             paragraph_chars = int(resumed_paragraph_plan.get("max_batch_chars")
                                   or paragraph_chars)
+            use_structured_cap = bool(resumed_paragraph_plan.get("structured_list_cap"))
         else:
             if batch_size:
                 paragraph_items = max(paragraph_items,
                                       int(batch_size) * PARAGRAPH_ITEMS_PER_SENTENCE_BATCH)
             if max_batch_chars:
                 paragraph_chars = int(max_batch_chars)
+            use_structured_cap = True
         batches = make_paragraph_batches(
             paras, paragraph_ranges,
             max_chars=paragraph_chars, max_items=paragraph_items,
             semantic_units=state.get("semantic_units")
-            or state.get("section_digests") or None)
+            or state.get("section_digests") or None,
+            structured_list_cap=use_structured_cap)
         state["batch_plan"].update(
             strategy="paragraph", max_batch_chars=paragraph_chars,
-            batch_size=paragraph_items)
+            batch_size=paragraph_items, structured_list_cap=use_structured_cap)
         segment_paragraph = _paragraph_labels(len(paras), paragraph_ranges)
     else:
         batches = make_batches(
@@ -6523,6 +6799,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         "reviewed_segments": 0, "batches_reviewed": 0,
         "batches_skipped_low_risk": 0, "skipped_segments": 0,
         "blocking": 0, "actionable": 0, "informational": 0, "review_failed": 0,
+        "review_failed_segments": 0, "review_failure_reasons": {},
     })
     findings_all = state.setdefault("findings", [])
     existing_source_gate_indexes = {
@@ -6830,7 +7107,17 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                       "reviewed": True, "review_status": "reviewed_clean",
                                       "from_tm": False}
                 else:
-                    to_translate.append((i, clean_src))
+                    from folith import batch_alignment as _batch_alignment
+                    if _batch_alignment.is_pure_number_segment(clean_src):
+                        num_target = _numerals.normalize_digits(clean_src, target_lang)
+                        batch_pairs[i] = {"source": clean_src, "target": num_target,
+                                          "initial_target": num_target,
+                                          "accepted_target": num_target,
+                                          "target_provenance": "reviewed",
+                                          "reviewed": True, "review_status": "reviewed_clean",
+                                          "from_tm": False}
+                    else:
+                        to_translate.append((i, clean_src))
 
             from folith.engine import translation_retry_helpers as _retry_helpers
             ctx_prev, previous_target = _retry_helpers.bridge_intrabatch_context(
@@ -6965,45 +7252,131 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                                   prompt_stats=batch_prompt_cost,
                                                   legacy_policy=legacy_policy,
                                                   result_cache=_result_cache,
-                                                  rendered_prompt=_rendered_prompt)
+                                                  rendered_prompt=_rendered_prompt,
+                                                  enforce_alignment=True)
                 except RuntimeError as batch_error:
                     _workflow_errors.raise_if_fatal(batch_error, job_id)
                     if "任务已请求取消" in str(batch_error):
                         raise
+                    from folith import batch_alignment as _batch_alignment
+                    err_code = str(getattr(batch_error, "error_code", "") or "")
+                    bad_positions = list(getattr(batch_error, "affected_indexes", ()) or ())
+                    localized_err = bool(getattr(batch_error, "localized", False))
+                    prev_items = getattr(batch_error, "parsed_items", None)
+                    global_affected = [
+                        offset + to_translate[pos][0]
+                        for pos in bad_positions
+                        if isinstance(pos, int) and 0 <= pos < len(to_translate)
+                    ]
                     failure = {
                         "batch": bi, "offset": offset, "segment_count": len(texts),
                         "reason": str(batch_error)[:500], "recovered": False,
                     }
+                    if err_code:
+                        failure["error_code"] = err_code
+                    if global_affected:
+                        failure["affected_indexes"] = global_affected
                     with commit_lock:
                         state.setdefault("translation_failures", []).append(failure)
                     safe_append_event({
                         "batch": bi, "offset": offset,
                         "phase": "translation_protocol_failed",
                         "reason": str(batch_error)[:240],
+                        **({"error_code": err_code} if err_code else {}),
                     })
                     if len(texts) == 1:
-                        with commit_lock:
-                            _save_translation_failure()
-                        raise
-                    if on_caption:
-                        on_caption(f"批次 {bi + 1} 翻译返回格式异常，降级为逐段翻译...")
-                    try:
-                        targets = _retry_helpers.translate_one_by_one_fallback(
-                            to_translate, batch, batch_pairs, context_packet, ctx_prev, ctx_next,
-                            offset=offset,
-                            translate_single_fn=lambda src, pkt, p_src, n_src: translate_batch(
-                                [src], p_src, n_src, glossary_text, style_rules, target_lang,
-                                translator_config["provider"], translator_config["api_key"],
-                                translator_config["model"], context_packet=pkt,
-                                call_llm_fn=translator_call, prompt_stats=batch_prompt_cost,
-                                result_cache=_result_cache, legacy_policy=legacy_policy)[0],
-                            cancel_check=lambda: _runtime_cancel_requested(job_id))
-                    except Exception as single_error:
-                        failure["reason"] = str(single_error)[:500]
-                        with commit_lock:
-                            _save_translation_failure()
-                        raise
-                    failure["recovered"] = True
+                        if err_code in _batch_alignment.ALIGNMENT_ERROR_CODES and prev_items and len(prev_items) == 1:
+                            # Keep bounded unrecovered alignment failure visible for blocking QA.
+                            failure["recovery_mode"] = "retained_with_blocking_finding"
+                            targets = list(prev_items)
+                        else:
+                            with commit_lock:
+                                _save_translation_failure()
+                            raise
+                    elif localized_err and prev_items and len(prev_items) == len(texts) and bad_positions:
+                        # Scoped recovery: keep unaffected items untouched and
+                        # retry only the affected entries one-by-one (bounded).
+                        failure["recovery_mode"] = "scoped_single_retry"
+                        if on_caption:
+                            on_caption(f"批次 {bi + 1} 局部条目异常，仅重译受影响条目...")
+                        targets = list(prev_items)
+                        all_ok = True
+                        for pos in bad_positions:
+                            if not (0 <= pos < len(to_translate)):
+                                continue
+                            if _runtime_cancel_requested(job_id):
+                                raise RuntimeError("任务已请求取消")
+                            local_i, single_src = to_translate[pos]
+                            s_prev = [
+                                str(batch[p]) for p in range(max(0, local_i - 2), local_i)
+                            ] or list(ctx_prev)
+                            s_next = [
+                                str(batch[p]) for p in range(local_i + 1, min(len(batch), local_i + 3))
+                            ] or list(ctx_next)
+                            try:
+                                retried_one = translate_batch(
+                                    [single_src], s_prev, s_next, glossary_text, style_rules,
+                                    target_lang, translator_config["provider"],
+                                    translator_config["api_key"], translator_config["model"],
+                                    context_packet=None, call_llm_fn=translator_call,
+                                    prompt_stats=batch_prompt_cost,
+                                    result_cache=_result_cache, legacy_policy=legacy_policy,
+                                    enforce_alignment=True, max_attempts=2)[0]
+                                if str(retried_one or "").strip():
+                                    targets[pos] = retried_one
+                            except RuntimeError as single_error:
+                                _workflow_errors.raise_if_fatal(single_error, job_id)
+                                if "任务已请求取消" in str(single_error):
+                                    raise
+                                single_code = str(getattr(single_error, "error_code", "") or "")
+                                single_prev = getattr(single_error, "parsed_items", None)
+                                if single_code in _batch_alignment.ALIGNMENT_ERROR_CODES and single_prev and len(single_prev) == 1:
+                                    targets[pos] = single_prev[0]
+                                    all_ok = False
+                                else:
+                                    failure["reason"] = str(single_error)[:500]
+                                    with commit_lock:
+                                        _save_translation_failure()
+                                    raise
+                        failure["recovered"] = all_ok
+                    else:
+                        failure["recovery_mode"] = "one_by_one"
+                        if on_caption:
+                            on_caption(f"批次 {bi + 1} 翻译返回格式或对齐异常，降级为逐段翻译...")
+                        try:
+                            partial_ok = [True]
+
+                            def _single_recover(src, pkt, p_src, n_src):
+                                try:
+                                    return translate_batch(
+                                        [src], p_src, n_src, glossary_text, style_rules, target_lang,
+                                        translator_config["provider"], translator_config["api_key"],
+                                        translator_config["model"], context_packet=pkt,
+                                        call_llm_fn=translator_call, prompt_stats=batch_prompt_cost,
+                                        result_cache=_result_cache, legacy_policy=legacy_policy,
+                                        enforce_alignment=True, max_attempts=2)[0]
+                                except RuntimeError as s_err:
+                                    _workflow_errors.raise_if_fatal(s_err, job_id)
+                                    if "任务已请求取消" in str(s_err):
+                                        raise
+                                    s_code = str(getattr(s_err, "error_code", "") or "")
+                                    s_prev = getattr(s_err, "parsed_items", None)
+                                    if s_code in _batch_alignment.ALIGNMENT_ERROR_CODES and s_prev and len(s_prev) == 1:
+                                        partial_ok[0] = False
+                                        return s_prev[0]
+                                    raise
+
+                            targets = _retry_helpers.translate_one_by_one_fallback(
+                                to_translate, batch, batch_pairs, context_packet, ctx_prev, ctx_next,
+                                offset=offset,
+                                translate_single_fn=_single_recover,
+                                cancel_check=lambda: _runtime_cancel_requested(job_id))
+                        except Exception as single_error:
+                            failure["reason"] = str(single_error)[:500]
+                            with commit_lock:
+                                _save_translation_failure()
+                            raise
+                        failure["recovered"] = partial_ok[0]
                 empty_positions = [
                     position for position, target in enumerate(targets)
                     if not str(target or "").strip()]
@@ -7026,7 +7399,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             context_packet=None,
                             call_llm_fn=translator_call,
                             prompt_stats=batch_prompt_cost,
-                            legacy_policy=legacy_policy)
+                            legacy_policy=legacy_policy,
+                            enforce_alignment=True,
+                            max_attempts=2)
                     except Exception as retry_error:
                         if _privacy_mode.is_privacy_blocked_error(retry_error) \
                                 or "任务已请求取消" in str(retry_error):
@@ -7059,8 +7434,39 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 # now that the batch's provider work is finished.
                 _dynamic_batch_record["wall_s"] = round(
                     time.perf_counter() - _dynamic_batch_started, 3)
-            for p in batch_pairs:
-                p.update(glossary_entry_ids=list(injected_ids), glossary_hash_used=frozen_hash)
+            from folith.terminology import (
+                build_segment_glossary_evidence as _build_glossary_evidence,
+                match_entry_ids_per_segment as _match_entry_ids_per_segment,
+                surviving_glossary_entry_ids as _surviving_glossary_ids,
+            )
+            prompt_glossary_source = (
+                _rendered_prompt[0] if _rendered_prompt is not None
+                else _context._clip_glossary_lines(glossary_text, _context.GLOSSARY_CHARS_LIMIT)
+            )
+            _prompt_entry_ids = _surviving_glossary_ids(prompt_glossary_source, selected)
+            if not _prompt_entry_ids and selected and not glossary_text.strip():
+                _prompt_entry_ids = []
+            _dropped_entry_ids = sorted(set(injected_ids) - set(_prompt_entry_ids) - (
+                _locked_guard.locked_ids if not to_translate else set()))
+            _batch_global_ids = [offset + i for i in range(len(batch_pairs))]
+            _per_seg_matched_ids = _match_entry_ids_per_segment(
+                batch_sources, glossary,
+                document_profile=document_profile,
+                section_profile=section_profile,
+                segment_ids=_batch_global_ids,
+            )
+            _prompt_id_set = set(_prompt_entry_ids)
+            for i, p in enumerate(batch_pairs):
+                if i in blocked_local_indexes:
+                    p.update(glossary_entry_ids=[], glossary_hash_used=frozen_hash)
+                    continue
+                if p.get("from_tm"):
+                    seg_ids = [eid for eid in _per_seg_matched_ids[i]
+                               if eid in _locked_guard.locked_ids]
+                else:
+                    seg_ids = [eid for eid in _per_seg_matched_ids[i]
+                               if eid in _prompt_id_set]
+                p.update(glossary_entry_ids=seg_ids, glossary_hash_used=frozen_hash)
             safe_append_event({
                 "batch": bi, "offset": offset, "phase": "generation_done",
             })
@@ -7071,7 +7477,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     batch_sources, batch_targets, glossary, target_lang,
                     section_profile=section_profile,
                     document_profile=document_profile,
-                    source_links=_source_links, concept_decisions=state.get("concept_decisions"))
+                    source_links=_source_links,
+                    concept_decisions=state.get("concept_decisions"),
+                    segment_offset=offset)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
             _mark("translation_deterministic_qa")
@@ -7139,6 +7547,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             review_skipped = False
             review_skip_reason = ""
             review_signals = None
+            split_outcomes: List[Dict[str, Any]] = []
+            parent_failed_trace = None
             if enable_review and effective_review_mode == _review_gate.REVIEW_MODE_RISK_SELECTIVE \
                     and formal_segment_ids:
                 review_signals = _review_gate.batch_signals_from_context(
@@ -7152,6 +7562,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         for item in (state.get("translation_failures") or [])),
                     findings_all=findings_all,
                     segment_ids=formal_segment_ids,
+                    previous_source=(paras[offset - 1] if offset > 0 else ""),
                 )
                 run_review, review_skip_reason = \
                     _review_gate.should_run_independent_review(review_signals)
@@ -7172,159 +7583,199 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         findings_index=_evidence_findings_index)
                     reviewable_pairs = [batch_pairs[index]
                                         for index in reviewable_local_indexes]
-                    reviewable_sources = [batch_sources[index]
-                                          for index in reviewable_local_indexes]
-                    reviewable_targets = [batch_targets[index]
-                                          for index in reviewable_local_indexes]
                     review_findings = [
                         finding for finding in findings
                         if finding.get("segment_index") not in blocked_local_indexes
                     ]
+                    global_review_findings = _globalize_batch_findings(
+                        review_findings, offset)
                     formal_packet = _translation_evidence.build_runtime_review_packet(
                         state, reviewable_pairs, formal_segment_ids, glossary,
-                        deterministic_checks=_globalize_batch_findings(
-                            review_findings, offset),
+                        deterministic_checks=global_review_findings,
                         review_context=review_context,
                     )
                     try:
-                        rfindings, failed, review_trace = \
-                            _translation_evidence.review_translation_batch_with_evidence(
-                                reviewable_sources, reviewable_targets, glossary_text,
-                                style_rules, target_lang, reviewer_config["provider"],
-                                reviewer_config["api_key"], reviewer_config["model"],
-                                evidence_index, call_llm=reviewer_call,
-                                segment_ids=formal_segment_ids,
-                                translation_core_packet=formal_packet)
+                        raw_outcomes, parent_failed_trace = _review_batch_with_isolation(
+                            state_ref=state,
+                            batch_pairs=batch_pairs,
+                            batch_sources=batch_sources,
+                            batch_targets=batch_targets,
+                            offset=offset,
+                            formal_segment_ids=formal_segment_ids,
+                            deterministic_checks=global_review_findings,
+                            glossary=glossary,
+                            glossary_text=glossary_text,
+                            style_rules=style_rules,
+                            target_lang=target_lang,
+                            reviewer_config=reviewer_config,
+                            reviewer_call=reviewer_call,
+                            evidence_index=evidence_index,
+                            review_context=review_context,
+                            formal_packet=formal_packet,
+                        )
                     except Exception as review_error:
                         if not _usage_caps.is_cap_stop(review_error):
                             raise
                         usage_cap_stop = review_error
-                        rfindings, failed, review_trace = [], False, None
-                    review_event_id = (
+                        raw_outcomes = [{
+                            "segment_ids": list(formal_segment_ids),
+                            "findings": [],
+                            "failed": False,
+                            "trace": None,
+                        }]
+                        parent_failed_trace = None
+                    formal_event_base = (
                         f"translation-review-{job_id}-{bi}-formal-"
                         f"{len(state.get('review_evidence') or []) + len(review_evidence_to_record)}")
-                    if review_trace is not None:
-                        review_trace["review_event_id"] = review_event_id
-                    if failed:
-                        review_failed = True
-                        for pair in batch_pairs:
-                            if (not pair.get("from_tm")
-                                    and pair.get("target_provenance")
-                                    != "source_review_required"):
-                                pair["review_status"] = "review_failed"
-                    elif usage_cap_stop is None:
-                        review_succeeded = True
+                    review_event_id = formal_event_base
+                    is_split = len(raw_outcomes) > 1
+                    if is_split and parent_failed_trace is not None:
+                        parent_failed_trace["review_event_id"] = (
+                            f"{formal_event_base}-split-parent")
+                    review_trace = raw_outcomes[0]["trace"] if not is_split else None
+                    failed_seg_set = set()
                     global_to_local = {
                         offset + index: index for index in range(len(batch_pairs))
                     }
-                    for rf in rfindings:
-                        sev = rf.get("severity")
-                        if sev not in ("blocking", "actionable", "informational"):
-                            continue
-                        segment_id = rf.get("segment_id")
-                        idx = global_to_local.get(segment_id)
-                        if idx is None:
-                            continue
-                        record = _review_finding_record(rf, review_event_id)
-                        if usage_cap_stop is not None:
-                            formal_records.append(record)
-                            continue
-                        _rejected = _locked_guard.rejected_suggestion_records(
-                            record, batch_sources[idx], rf.get("suggested_target"),
-                            segment_id, review_event_id, section_profile)
-                        if _rejected:
-                            formal_records.extend(_rejected)
-                            continue
-                        if sev == "actionable" and rf.get("suggested_target") \
-                                and idx not in blocked_local_indexes:
-                            with _critical_path.phase("reviewer_suggestion_overlay"):
-                                suggested = _segmentation.target_line_text(batch_sources[idx], clean_xml_chars(rf["suggested_target"]), preserve_lines=preserve_lines).strip()
-                                if suggested:
-                                    old_target = batch_pairs[idx]["target"]
-                                    overlay = _repair.create_overlay(
-                                        [old_target], [suggested], [rf], "review_suggested",
-                                        sources=[batch_sources[idx]],
-                                        finding_segment_ids=[segment_id])
-                                    recheck = _globalize_batch_findings(check_translation_batch(
-                                        [batch_sources[idx]], [suggested], glossary, target_lang,
-                                        section_profile=section_profile,
-                                        document_profile=document_profile,
-                                        source_links=_source_links, concept_decisions=state.get("concept_decisions")), segment_id)
-                                    blind_trace = None
-                                    blind_findings = []
-                                    blind_failed = False
-                                    if not any(f["severity"] in ("blocking", "actionable")
-                                               for f in recheck):
-                                        with _critical_path.phase("review_input_state_copy") as _copy_sink:
-                                            # #656: no prefix copy.
-                                            cur_pairs = pairs
-                                            cur_f_all = findings_all
-                                            _copy_sink.traversed(2)
-                                        blind_index = _translation_evidence_index(
-                                            paras, cur_pairs, batch_pairs, glossary, document_profile,
-                                            document_synopsis, section_digests, cur_f_all,
-                                            blind=True, candidate_targets={segment_id: suggested},
-                                            blocked_source_indexes=blocked_source_indexes,
-                                            findings_index=_evidence_findings_index)
-                                        suggested_packet = \
-                                            _translation_evidence.build_runtime_review_packet(
-                                                state, [batch_pairs[idx]], [segment_id], glossary,
-                                                deterministic_checks=recheck,
-                                                review_context=review_context,
-                                                candidate_targets={segment_id: suggested},
-                                                blind=True,
-                                            )
-                                        try:
-                                            with _critical_path.phase("reviewer_blind_validation"):
-                                                blind_findings, blind_failed, blind_trace = \
-                                                    _translation_evidence.review_translation_batch_with_evidence(
-                                                        [batch_sources[idx]], [suggested], glossary_text,
-                                                        style_rules, target_lang,
-                                                        reviewer_config["provider"],
-                                                        reviewer_config["api_key"],
-                                                        reviewer_config["model"], blind_index,
-                                                        call_llm=reviewer_call, blind=True,
-                                                        segment_ids=[segment_id], review_identity={
-                                                            "input_hash": overlay["input_hash"],
-                                                            "candidate_hash": overlay["candidate_hash"],
-                                                        }, translation_core_packet=suggested_packet)
-                                        except Exception as blind_error:
-                                            if not _usage_caps.is_cap_stop(blind_error):
-                                                raise
-                                            usage_cap_stop = blind_error
-                                            formal_records.append(record)
-                                            break
-                                        _critical_path.count("reviewer_calls_blind")
-                                    overlay = _repair.evaluate_overlay(
-                                        overlay, recheck, blind_findings, blind_failed,
-                                        review_identity=(blind_trace or {}).get("review_identity"))
-                                    repair_overlays_to_record.append({
-                                        "batch": bi, "offset": offset,
-                                        "batch_local_ordinal": idx,
-                                        "segment_id": segment_id, **overlay,
-                                        "blind_trace": blind_trace,
-                                    })
-                                    if overlay["status"] == "accepted":
-                                        _locked_terms.apply_reviewer_target(batch_pairs[idx], suggested)
-                                        if not _line_break.mark_if_mismatch(
-                                                batch_pairs[idx], batch_sources[idx],
-                                                suggested) and blind_trace:
-                                            promoted_review_events.append((
-                                                blind_trace,
-                                                f"translation-review-{job_id}-{bi}-suggested-"
-                                                f"{segment_id}-{len(promoted_review_events)}",
-                                                segment_id,
-                                            ))
-                                    else:
-                                        record["suggested_target"] = suggested
-                                        formal_records.append(record)
-                                        if blind_trace:
-                                            review_evidence_to_record.append({
-                                                "batch": bi, "phase": "suggested_shadow_review",
-                                                **blind_trace,
-                                            })
-                                    continue
-                        formal_records.append(record)
+                    for part_idx, outcome in enumerate(raw_outcomes):
+                        part_event_id = (
+                            f"{formal_event_base}-split-{part_idx}"
+                            if is_split else formal_event_base
+                        )
+                        part_trace = outcome["trace"]
+                        if part_trace is not None:
+                            part_trace["review_event_id"] = part_event_id
+                        part_records = []
+                        if outcome["failed"]:
+                            review_failed = True
+                            failed_seg_set.update(outcome["segment_ids"])
+                        elif usage_cap_stop is None:
+                            review_succeeded = True
+                            rfindings.extend(outcome["findings"])
+                        for rf in outcome["findings"]:
+                            sev = rf.get("severity")
+                            if sev not in ("blocking", "actionable", "informational"):
+                                continue
+                            segment_id = rf.get("segment_id")
+                            idx = global_to_local.get(segment_id)
+                            if idx is None:
+                                continue
+                            record = _review_finding_record(rf, part_event_id)
+                            if usage_cap_stop is not None:
+                                part_records.append(record)
+                                continue
+                            _rejected = _locked_guard.rejected_suggestion_records(
+                                record, batch_sources[idx], rf.get("suggested_target"),
+                                segment_id, part_event_id, section_profile)
+                            if _rejected:
+                                part_records.extend(_rejected)
+                                continue
+                            if sev == "actionable" and rf.get("suggested_target") \
+                                    and idx not in blocked_local_indexes:
+                                with _critical_path.phase("reviewer_suggestion_overlay"):
+                                    suggested = _segmentation.target_line_text(batch_sources[idx], clean_xml_chars(rf["suggested_target"]), preserve_lines=preserve_lines).strip()
+                                    if suggested:
+                                        old_target = batch_pairs[idx]["target"]
+                                        overlay = _repair.create_overlay(
+                                            [old_target], [suggested], [rf], "review_suggested",
+                                            sources=[batch_sources[idx]],
+                                            finding_segment_ids=[segment_id])
+                                        recheck = _globalize_batch_findings(check_translation_batch(
+                                            [batch_sources[idx]], [suggested], glossary, target_lang,
+                                            section_profile=section_profile,
+                                            document_profile=document_profile,
+                                            source_links=_source_links, concept_decisions=state.get("concept_decisions")), segment_id)
+                                        blind_trace = None
+                                        blind_findings = []
+                                        blind_failed = False
+                                        if not any(f["severity"] in ("blocking", "actionable")
+                                                   for f in recheck):
+                                            with _critical_path.phase("review_input_state_copy") as _copy_sink:
+                                                # #656: no prefix copy.
+                                                cur_pairs = pairs
+                                                cur_f_all = findings_all
+                                                _copy_sink.traversed(2)
+                                            blind_index = _translation_evidence_index(
+                                                paras, cur_pairs, batch_pairs, glossary, document_profile,
+                                                document_synopsis, section_digests, cur_f_all,
+                                                blind=True, candidate_targets={segment_id: suggested},
+                                                blocked_source_indexes=blocked_source_indexes,
+                                                findings_index=_evidence_findings_index)
+                                            suggested_packet = \
+                                                _translation_evidence.build_runtime_review_packet(
+                                                    state, [batch_pairs[idx]], [segment_id], glossary,
+                                                    deterministic_checks=recheck,
+                                                    review_context=review_context,
+                                                    candidate_targets={segment_id: suggested},
+                                                    blind=True,
+                                                )
+                                            try:
+                                                with _critical_path.phase("reviewer_blind_validation"):
+                                                    blind_findings, blind_failed, blind_trace = \
+                                                        _translation_evidence.review_translation_batch_with_evidence(
+                                                            [batch_sources[idx]], [suggested], glossary_text,
+                                                            style_rules, target_lang,
+                                                            reviewer_config["provider"],
+                                                            reviewer_config["api_key"],
+                                                            reviewer_config["model"], blind_index,
+                                                            call_llm=reviewer_call, blind=True,
+                                                            segment_ids=[segment_id], review_identity={
+                                                                "input_hash": overlay["input_hash"],
+                                                                "candidate_hash": overlay["candidate_hash"],
+                                                            }, translation_core_packet=suggested_packet)
+                                            except Exception as blind_error:
+                                                if not _usage_caps.is_cap_stop(blind_error):
+                                                    raise
+                                                usage_cap_stop = blind_error
+                                                part_records.append(record)
+                                                break
+                                            _critical_path.count("reviewer_calls_blind")
+                                        overlay = _repair.evaluate_overlay(
+                                            overlay, recheck, blind_findings, blind_failed,
+                                            review_identity=(blind_trace or {}).get("review_identity"))
+                                        repair_overlays_to_record.append({
+                                            "batch": bi, "offset": offset,
+                                            "batch_local_ordinal": idx,
+                                            "segment_id": segment_id, **overlay,
+                                            "blind_trace": blind_trace,
+                                        })
+                                        if overlay["status"] == "accepted":
+                                            _locked_terms.apply_reviewer_target(batch_pairs[idx], suggested)
+                                            if not _line_break.mark_if_mismatch(
+                                                    batch_pairs[idx], batch_sources[idx],
+                                                    suggested) and blind_trace:
+                                                promoted_review_events.append((
+                                                    blind_trace,
+                                                    f"translation-review-{job_id}-{bi}-suggested-"
+                                                    f"{segment_id}-{len(promoted_review_events)}",
+                                                    segment_id,
+                                                ))
+                                        else:
+                                            record["suggested_target"] = suggested
+                                            part_records.append(record)
+                                            if blind_trace:
+                                                review_evidence_to_record.append({
+                                                    "batch": bi, "phase": "suggested_shadow_review",
+                                                    **blind_trace,
+                                                })
+                                        continue
+                            part_records.append(record)
+                        formal_records.extend(part_records)
+                        if is_split:
+                            split_outcomes.append({
+                                "segment_ids": list(outcome["segment_ids"]),
+                                "failed": bool(outcome["failed"]),
+                                "trace": part_trace,
+                                "event_id": part_event_id,
+                                "records": part_records,
+                            })
+                    if failed_seg_set:
+                        for local_idx, pair in enumerate(batch_pairs):
+                            if (offset + local_idx in failed_seg_set
+                                    and not pair.get("from_tm")
+                                    and pair.get("target_provenance")
+                                    != "source_review_required"):
+                                pair["review_status"] = "review_failed"
 
                 else:
                     review_succeeded = True
@@ -7383,6 +7834,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 "batch_pairs": batch_pairs,
                 "batch_sources": batch_sources,
                 "injected_ids": injected_ids,
+                "prompt_entry_ids": _prompt_entry_ids,
+                "dropped_entry_ids": _dropped_entry_ids,
                 "entity_hints": entity_hints,
                 "context_packet": context_packet,
                 "context_render": _rendered_prompt,
@@ -7397,6 +7850,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 "review_failed": review_failed,
                 "review_trace": review_trace,
                 "review_event_id": review_event_id,
+                "split_outcomes": split_outcomes,
+                "parent_failed_trace": parent_failed_trace,
                 "formal_records": formal_records,
                 "promoted_review_events": promoted_review_events,
                 "formal_segment_ids": formal_segment_ids,
@@ -7489,7 +7944,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             candidates, batch_events, warning = _knowledge.merge_extraction(
                 extraction, head["paragraphs"], head["pairs"], glossary,
                 existing_candidates=candidates,
-                observation_provenance=head["provenance"])
+                observation_provenance=head["provenance"],
+                document_profile=document_profile,
+                sections=sections,
+                concept_decisions=state.get("concept_decisions"))
             for event in batch_events:
                 event["batch"] = head["batch"]
             events.extend(batch_events)
@@ -7546,6 +8004,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     "source": event.get("source"),
                     "observed_target": event.get("observed_target"),
                     "preferred_target": event.get("preferred_target"),
+                    "entry_id": event.get("entry_id") or None,
+                    "term_status": event.get("term_status") or "locked",
+                    "scope": event.get("scope") or "document",
                 })
         state["knowledge_candidates"] = knowledge_candidates
         state["translation_continuity"] = list(knowledge_candidates)
@@ -7607,9 +8068,27 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         review_failed = bundle["review_failed"]
         review_trace = bundle["review_trace"]
         review_event_id = bundle["review_event_id"]
+        split_outcomes = list(bundle.get("split_outcomes") or [])
+        parent_failed_trace = bundle.get("parent_failed_trace")
         formal_records = bundle["formal_records"]
         promoted_review_events = bundle["promoted_review_events"]
         formal_segment_ids = bundle["formal_segment_ids"]
+        if split_outcomes:
+            failed_segment_ids = {
+                sid
+                for part in split_outcomes
+                if part.get("failed")
+                for sid in part.get("segment_ids") or []
+            }
+            succeeded_segment_ids = {
+                sid
+                for part in split_outcomes
+                if not part.get("failed")
+                for sid in part.get("segment_ids") or []
+            }
+        else:
+            failed_segment_ids = set(formal_segment_ids) if review_failed else set()
+            succeeded_segment_ids = set(formal_segment_ids) if review_succeeded else set()
 
         # Record this batch's translation-phase timings. Provider latency and
         # request/failure counts come from the worker thread's own accounting,
@@ -7708,16 +8187,52 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             })
         elif enable_review:
             stats["batches_reviewed"] += 1
-            if review_failed:
+            if split_outcomes:
+                if parent_failed_trace:
+                    state.setdefault("review_evidence", []).append({
+                        "batch": bi,
+                        "phase": "formal_review_split_parent",
+                        **parent_failed_trace,
+                    })
+                for part in split_outcomes:
+                    if not part.get("failed"):
+                        for rec in part.get("records") or []:
+                            findings_all.append(rec)
+                    if part.get("trace") and part.get("event_id"):
+                        _translation_evidence.register_runtime_review_event(
+                            state, {"batch": bi, **part["trace"]},
+                            part.get("records") or [],
+                            part["event_id"], part["segment_ids"],
+                            patches=_journal_patches)
+                if review_failed:
+                    stats["review_failed"] += 1
+                    stats["review_failed_segments"] = (
+                        stats.get("review_failed_segments", 0) + len(failed_segment_ids))
+                    reason_counts = stats.setdefault("review_failure_reasons", {})
+                    for part in split_outcomes:
+                        if part.get("failed"):
+                            kind = str((part.get("trace") or {}).get("failure_kind") or "unknown_failure")
+                            reason_counts[kind] = reason_counts.get(kind, 0) + 1
+            elif review_failed:
                 stats["review_failed"] += 1
+                stats["review_failed_segments"] = (
+                    stats.get("review_failed_segments", 0) + len(failed_segment_ids))
+                reason_counts = stats.setdefault("review_failure_reasons", {})
+                kind = str((review_trace or {}).get("failure_kind") or "unknown_failure")
+                reason_counts[kind] = reason_counts.get(kind, 0) + 1
+                if review_trace and review_event_id:
+                    _translation_evidence.register_runtime_review_event(
+                        state, {"batch": bi, **review_trace}, formal_records,
+                        review_event_id, formal_segment_ids,
+                        patches=_journal_patches)
             else:
                 for rec in formal_records:
                     findings_all.append(rec)
-            if review_trace and review_event_id:
-                _translation_evidence.register_runtime_review_event(
-                    state, {"batch": bi, **review_trace}, formal_records,
-                    review_event_id, formal_segment_ids,
-                    patches=_journal_patches)
+                if review_trace and review_event_id:
+                    _translation_evidence.register_runtime_review_event(
+                        state, {"batch": bi, **review_trace}, formal_records,
+                        review_event_id, formal_segment_ids,
+                        patches=_journal_patches)
             for promoted_trace, promoted_event_id, promoted_segment_id in \
                     promoted_review_events:
                 _translation_evidence.register_runtime_review_event(
@@ -7740,9 +8255,34 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     batch_sources, [p["target"] for p in batch_pairs], glossary,
                     target_lang, section_profile=section_profile,
                     document_profile=document_profile,
-                    source_links=_source_links, concept_decisions=state.get("concept_decisions"))
+                    source_links=_source_links,
+                    concept_decisions=state.get("concept_decisions"),
+                    segment_offset=offset)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
+            from folith.terminology import (
+                build_segment_glossary_evidence as _build_glossary_evidence,
+                compiled_glossary as _compiled_glossary_fn,
+            )
+            _ev_norm = normalize_glossary(glossary)
+            _ev_matcher = _compiled_glossary_fn(_ev_norm)
+            _ev_prompt_ids = (
+                bundle["prompt_entry_ids"] if "prompt_entry_ids" in bundle
+                else injected_ids
+            )
+            for idx, pair in enumerate(batch_pairs):
+                pair["glossary_evidence"] = _build_glossary_evidence(
+                    batch_sources[idx], pair.get("target") or "", _ev_norm,
+                    segment_id=offset + idx,
+                    document_profile=document_profile,
+                    section_profile=section_profile,
+                    prompt_entry_ids=(() if idx in blocked_local_indexes else _ev_prompt_ids),
+                    checked=(idx not in blocked_local_indexes),
+                    concept_decisions=state.get("concept_decisions"),
+                    glossary_hash=str(frozen_hash or ""),
+                    entries=_ev_norm,
+                    matcher=_ev_matcher,
+                )
             findings.extend(_project_style.check_state_batch(
                 batch_sources, [p["target"] for p in batch_pairs], state))
 
@@ -7756,10 +8296,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     safe_batch_pairs.append({**pair, "source": "", "target": ""})
             _cf_sink.traversed(len(glossary) * len(safe_batch_pairs))
             _batch_conflict_findings = []
-            for cf in _detect_conflicts(safe_batch_pairs, glossary, sections=sections, concept_decisions=state.get("concept_decisions")):
-                segment_id = offset + cf["segment_id"]
-                cf["segment_index"] = segment_id
-                cf["segment_id"] = segment_id
+            for cf in _detect_conflicts(safe_batch_pairs, glossary, sections=sections,
+                                        concept_decisions=state.get("concept_decisions"),
+                                        segment_offset=offset):
+                cf["segment_index"] = cf["segment_id"]
                 findings_all.append(cf)
                 _batch_conflict_findings.append(cf)
 
@@ -7903,7 +8443,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             # promoted to TM or presented as reviewed/approved.
                             p["review_status"] = _review_gate.SKIPPED_LOW_RISK
                             p["reviewed"] = False
-                        elif not review_succeeded:
+                        elif segment_id in failed_segment_ids or (
+                                not split_outcomes and not review_succeeded):
                             p["review_status"] = "review_failed"
                             p["reviewed"] = False
                         elif seg_findings:
@@ -7918,7 +8459,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         if review_skipped:
                             p["review_status"] = _review_gate.SKIPPED_LOW_RISK
                             p["reviewed"] = False
-                        elif not review_succeeded:
+                        elif segment_id in failed_segment_ids or (
+                                not split_outcomes and not review_succeeded):
                             p["review_status"] = "review_failed"
                             p["reviewed"] = False
                         elif seg_findings or not _tm_eligible(p["source"], p["target"]):
@@ -7930,7 +8472,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             p["accepted_target"] = p["target"]
                             p["target_provenance"] = "tm_context_conflict_reviewed"
                             stats["reviewed_segments"] += 1
-                    if review_succeeded and not review_skipped and not seg_findings \
+                    if segment_id in succeeded_segment_ids and not review_skipped \
+                            and not seg_findings \
                             and not p["from_tm"] \
                             and not p.get("tm_context_conflict") \
                             and _tm_eligible(p["source"], p["target"]):
@@ -8179,14 +8722,27 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 bundle["review_failed"] = rev_res.review_failed
                 bundle["review_trace"] = rev_res.review_trace
                 bundle["review_event_id"] = rev_res.review_event_id
+                bundle["split_outcomes"] = list(rev_res.split_outcomes or [])
+                bundle["parent_failed_trace"] = rev_res.parent_failed_trace
                 bundle["formal_records"] = rev_res.formal_records
                 bundle["promoted_review_events"] = rev_res.promoted_review_events
                 bundle["repair_overlays"].extend(rev_res.repair_overlays)
                 bundle["review_evidence"].extend(rev_res.review_evidence)
 
                 if rev_res.review_failed:
-                    for pair in bundle["batch_pairs"]:
-                        if (not pair.get("from_tm")
+                    failed_ids_for_overlap = (
+                        {
+                            sid
+                            for part in rev_res.split_outcomes
+                            if part.get("failed")
+                            for sid in part.get("segment_ids") or []
+                        }
+                        if rev_res.split_outcomes
+                        else set(bundle["formal_segment_ids"])
+                    )
+                    for local_idx, pair in enumerate(bundle["batch_pairs"]):
+                        if (bundle["offset"] + local_idx in failed_ids_for_overlap
+                                and not pair.get("from_tm")
                                 and pair.get("target_provenance")
                                 != "source_review_required"):
                             pair["review_status"] = "review_failed"
@@ -11699,7 +12255,8 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             if config["deliver_bilingual_docx"]:
                 bundle["bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, source_lang=state.get("source_lang"),
-                    target_lang=state.get("target_lang") or target_lang))
+                    target_lang=state.get("target_lang") or target_lang,
+                    state=state))
             if config["deliver_pdf"]:
                 bundle["translation.pdf"] = translations_to_pdf(
                     pairs, target_lang=state.get("target_lang") or target_lang)
@@ -11745,7 +12302,8 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                 bundle["annotated_bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, annotations=state.get("annotations"),
                     colors=ANNOTATION_COLORS, source_lang=state.get("source_lang"),
-                    target_lang=state.get("target_lang") or target_lang))
+                    target_lang=state.get("target_lang") or target_lang,
+                    state=state))
             if config["deliver_terms_xlsx"]:
                 bundle["terms.xlsx"] = _bytes(glossary_to_excel(
                     glossary, state.get("auto_terms")))
@@ -11816,7 +12374,8 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     if state.get("p2_done") and state.get("pairs"):
         bundle["stage2_bilingual.docx"] = _bytes(pairs_to_word(
             _verbatim.delivery_pairs(state), annotations=state.get("annotations"), colors=ANNOTATION_COLORS,
-            source_lang=state.get("source_lang"), target_lang=state.get("target_lang") or target_lang))
+            source_lang=state.get("source_lang"), target_lang=state.get("target_lang") or target_lang,
+            state=state))
     if state.get("p3_md"):
         report_docx = report_docx_bytes(job_id, state)
         if report_docx is not None:
@@ -12617,7 +13176,9 @@ def review_translation_segments(
             sources, targets, glossary, target_lang,
             section_profile=section_profile,
             document_profile=state.get("document_profile"),
-            source_links=_link_integrity.source_links_from_state(state) or None, concept_decisions=state.get("concept_decisions")), ids[0])
+            source_links=_link_integrity.source_links_from_state(state) or None,
+            concept_decisions=state.get("concept_decisions"),
+            segment_ids=ids), ids[0])
         deterministic.extend(_project_style.check_state_batch(
             sources, targets, state, ids[0]))
         review_context = _runtime_review_context(

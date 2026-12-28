@@ -32,6 +32,59 @@ from .request_control import get_request_controller as _get_request_controller
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
+# PDF 文字层常见的连字呈现形式（ﬀ/ﬁ/ﬂ/ﬃ/ﬄ/ﬅ/ﬆ）以及与 ASCII `-` 等价的
+# Unicode 连字符/不换行连字符（‐/‑）。只在匹配时归一化，并保留回到原文字符下标的映射，
+# 绝不改写持久化源文或用户数据。
+_LIGATURE_MAP = {
+    "\ufb00": "ff",
+    "\ufb01": "fi",
+    "\ufb02": "fl",
+    "\ufb03": "ffi",
+    "\ufb04": "ffl",
+    "\ufb05": "st",
+    "\ufb06": "st",
+    "\u2010": "-",
+    "\u2011": "-",
+}
+_LIGATURE_RE = re.compile("[\ufb00-\ufb06\u2010\u2011]")
+
+
+def normalize_match_text(text: str) -> str:
+    """展开 PDF 连字呈现形式与 Unicode 连字符，供术语匹配使用（不改写原文）。"""
+    if not text or not _LIGATURE_RE.search(text):
+        return text
+    return _LIGATURE_RE.sub(lambda m: _LIGATURE_MAP[m.group(0)], text)
+
+
+def _normalize_match_text_with_map(
+        text: str) -> Tuple[str, Optional[List[int]], Optional[List[int]]]:
+    """返回 ``(归一化文本, 原文起点表, 原文终点表)``；无需变换时返回 ``(text, None, None)``。"""
+    if not text or not _LIGATURE_RE.search(text):
+        return text, None, None
+    out: List[str] = []
+    starts: List[int] = []
+    ends: List[int] = []
+    for index, ch in enumerate(text):
+        repl = _LIGATURE_MAP.get(ch)
+        if repl is None:
+            out.append(ch)
+            starts.append(index)
+            ends.append(index + 1)
+        else:
+            out.append(repl)
+            for _ in repl:
+                starts.append(index)
+                ends.append(index + 1)
+    return "".join(out), starts, ends
+
+
+def _map_spans(spans: List[Tuple[int, int]],
+               starts: Optional[List[int]],
+               ends: Optional[List[int]]) -> List[Tuple[int, int]]:
+    if not spans or starts is None or ends is None:
+        return spans
+    return [(starts[s], ends[e - 1]) for s, e in spans if s < e]
+
 # ---------------- CJK 最长匹配优先（#676 / OC-281） ----------------
 #
 # 中文没有空格；通用前后缀表会误伤正常句子（如「在霍格沃茨学习」「哈利家」
@@ -434,18 +487,20 @@ def _morph_pattern_source(term: str, forms: Iterable[str]) -> str:
 
 def _term_morph_pattern_source(term: str) -> str:
     """非 CJK 术语的受控词形 alternation 模式（最长词形优先）。"""
-    if _CJK_RE.search(term):
-        return r"(?<![A-Za-z0-9_])" + re.escape(term) + r"(?![A-Za-z0-9_])"
-    return _morph_pattern_source(term, morphological_source_forms(term))
+    norm = normalize_match_text(term)
+    if _CJK_RE.search(norm):
+        return r"(?<![A-Za-z0-9_])" + re.escape(norm) + r"(?![A-Za-z0-9_])"
+    return _morph_pattern_source(norm, morphological_source_forms(norm))
 
 
 def _term_morph_pattern(term: str) -> "re.Pattern[str]":
     """返回术语的受控词形模式（含复数/所有格/-ed/-ing，大小写不敏感）。"""
-    cache_key = ("morph", term)
+    norm = normalize_match_text(term)
+    cache_key = ("morph", norm)
     cached = _TERM_PATTERN_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    pattern = re.compile(_term_morph_pattern_source(term), re.IGNORECASE)
+    pattern = re.compile(_term_morph_pattern_source(norm), re.IGNORECASE)
     return _cache_term_pattern(cache_key, pattern)
 
 
@@ -462,21 +517,24 @@ def _pattern_morph_spans(pattern: "re.Pattern[str]", term: str, text: str,
                          exact_forms: Optional[Iterable[str]] = None
                          ) -> List[Tuple[int, int]]:
     """按最长/精确优先过滤：变体命中若正是其他术语的精确词形则跳过。"""
-    term_key = str(term or "").strip().casefold()
+    norm_term = normalize_match_text(str(term or "").strip())
+    term_key = norm_term.casefold()
+    norm_text, starts, ends = _normalize_match_text_with_map(text)
     exact = None
     spans: List[Tuple[int, int]] = []
-    for match in pattern.finditer(text):
-        if _name_instead_of_acronym(term, text, match.start(), match.end()):
+    for match in pattern.finditer(norm_text):
+        if _name_instead_of_acronym(norm_term, norm_text, match.start(), match.end()):
             continue
         matched_key = match.group(0).casefold()
         if matched_key != term_key:
             if exact is None:
-                exact = ({str(form).strip().casefold() for form in exact_forms or ()
+                exact = ({normalize_match_text(str(form).strip()).casefold()
+                          for form in exact_forms or ()
                           if str(form or "").strip()} if exact_forms else set())
             if matched_key in exact:
                 continue
         spans.append((match.start(), match.end()))
-    return spans
+    return _map_spans(spans, starts, ends)
 
 
 def _term_morph_spans(term: str, text: str,
@@ -677,6 +735,64 @@ all any both each few more most much some such other only when where why how
 _ARTICLE_PREFIX_RE = re.compile(r"^(?:the|an|a)\s+(.+)$", re.IGNORECASE)
 _TRAILING_LATIN_WORD_RE = re.compile(r"^(.*[\s\-]|)([A-Za-z]+)$")
 _TRAILING_POSSESSIVE_RE = re.compile(r"^(.*[\s\-]|)([A-Za-z]+)['’]s$", re.IGNORECASE)
+_OF_HEAD_PHRASE_RE = re.compile(r"^([A-Za-z]{3,})\s+(of\s+.+)$", re.IGNORECASE)
+_SEP_TOGGLE_RE = re.compile(r"([A-Za-z]+)([ \t]+|-)([A-Za-z]+)")
+
+
+def _hyphen_space_variants(form: str) -> List[str]:
+    """为多词拉丁复合术语生成受控的空格 <-> 连字符变体（绝不删除连字符）。
+
+    仅在分隔符两侧都是符合词形规则的实义词（长度 >= 3、非停用词、非短全大写缩写）
+    时切换（如 ``means test`` <-> ``means-test``、``means-testing`` <-> ``means testing``）；
+    ``the AI``、``re-cover``、``a-b`` 均不被改写。最多切换 2 处分隔符以防组合膨胀。
+    """
+    if not form or _CJK_RE.search(form):
+        return []
+    matches = []
+    pos = 0
+    while True:
+        m = _SEP_TOGGLE_RE.search(form, pos)
+        if not m:
+            break
+        left, sep, right = m.group(1), m.group(2), m.group(3)
+        if _eligible_latin_word(left) and _eligible_latin_word(right):
+            matches.append((m.start(2), m.end(2), sep))
+        pos = m.start(3)
+    if not matches or len(matches) > 2:
+        return []
+    variants = [""]
+    cursor = 0
+    for start, end, sep in matches:
+        prefix = form[cursor:start]
+        alt = "-" if sep != "-" else " "
+        variants = [v + prefix + s for v in variants for s in (sep, alt)]
+        cursor = end
+    suffix = form[cursor:]
+    return [v + suffix for v in variants if v + suffix != form]
+
+
+def _latin_noun_number_variants(word: str) -> List[str]:
+    """仅做规则名词单复数互推（供 ``<head> of <tail>`` 使用，不生成 -ed/-ing）。"""
+    if not _eligible_latin_word(word):
+        return []
+    lw = word.lower()
+    if lw.endswith("s"):
+        if lw.endswith(("ss", "us", "is")):
+            return [f"{word}{'ES' if word.isupper() else 'es'}"] if lw.endswith("ss") else []
+        if lw.endswith("ies") and len(word) >= 4 and lw[-4] not in "aeiou":
+            singular = word[:-3] + ("Y" if word.isupper() else "y")
+        elif lw.endswith(("shes", "ches", "xes", "zes", "sses")) and len(word) - 2 >= 3:
+            singular = word[:-2]
+        elif len(word) - 1 >= 3:
+            singular = word[:-1]
+        else:
+            return []
+        return [singular] if singular and _eligible_latin_word(singular) else []
+    if lw.endswith("y") and len(word) >= 3 and lw[-2] not in "aeiou":
+        return [word[:-1] + ("IES" if word.isupper() else "ies")]
+    if lw.endswith(("sh", "ch", "x", "z")):
+        return [word + ("ES" if word.isupper() else "es")]
+    return [word + ("S" if word.isupper() else "s")]
 
 
 def _is_morph_stopword_phrase(text: str) -> bool:
@@ -710,67 +826,88 @@ def _inflection_word_variants(prefix: str, word: str) -> List[str]:
     if not _eligible_latin_word(word):
         return []
     key = word.casefold()
-    bases = {key}
+    already_inflected = False
+    bases: set = set()
     for suffix, cut in (("ing", 3), ("ed", 2)):
         if key.endswith(suffix) and len(key) > cut + 1:
             stem = key[:-cut]
-            for candidate in (stem, stem + "e"):
-                if (len(candidate) >= 3
-                        and _eligible_latin_word(candidate)
-                        and key in _terminology_variants.inflection_variants(candidate)):
-                    bases.add(candidate)
+            if len(stem) >= 3 and _eligible_latin_word(stem) \
+                    and key in _terminology_variants.inflection_variants(stem):
+                bases.add(stem)
+                already_inflected = True
+            e_stem = stem + "e"
+            # 只有真正存在 e 脱落（如 making -> make、hoping -> hope）时才采纳 e_stem；
+            # 否则 testing -> test + e = teste 会误通过 teste -> testeing 而产出 testeed/testeing。
+            if (len(e_stem) >= 3 and _eligible_latin_word(e_stem)
+                    and key not in {stem + "ing", stem + "ed"}
+                    and key in _terminology_variants.inflection_variants(e_stem)):
+                bases.add(e_stem)
+                already_inflected = True
+    if not bases:
+        bases.add(key)
     variants: List[str] = []
     for base_key in bases:
         for variant_key in _terminology_variants.inflection_variants(base_key):
+            if variant_key == key:
+                continue
             variants.append(prefix + _surface_variant_case(word, variant_key))
-        if base_key != key:
+        if already_inflected and base_key != key:
             variants.append(prefix + _surface_variant_case(word, base_key))
+            # 当输入本身是动名词/过去分词（如 means testing）时，同步给出基形的规则复数（means tests）。
+            for num_var in _latin_noun_number_variants(base_key):
+                variants.append(prefix + _surface_variant_case(word, num_var))
     return variants
 
 
 def _forward_morph_forms(term: str) -> List[str]:
     """仅由术语正向生成的受控词形（供展示高亮/兼容路径，不做逆向词干剥离）。"""
-    base = str(term or "").strip()
+    base = normalize_match_text(str(term or "").strip())
     if not base or _CJK_RE.search(base):
         return [base] if base else []
     forms: List[str] = [base]
     word_match = _TRAILING_LATIN_WORD_RE.match(base)
-    if not word_match:
-        return forms
-    prefix, word = word_match.group(1), word_match.group(2)
-    if not _eligible_latin_word(word):
-        return forms
-    lw = word.lower()
-    plural = ""
-    if lw.endswith("y") and len(word) >= 3 and lw[-2] not in "aeiou":
-        plural = word[:-1] + ("IES" if word.isupper() else "ies")
-    elif lw.endswith(("s", "sh", "ch", "x", "z")):
-        plural = word + ("ES" if word.isupper() else "es")
-    else:
-        plural = word + ("S" if word.isupper() else "s")
-    forms.append(f"{prefix}{plural}")
-    forms.append(f"{prefix}{word}'s")
-    forms.append(f"{prefix}{word}’s")
-    key = word.casefold()
-    for variant_key in _terminology_variants.inflection_variants(key):
-        forms.append(prefix + _surface_variant_case(word, variant_key))
+    if word_match:
+        prefix, word = word_match.group(1), word_match.group(2)
+        if _eligible_latin_word(word):
+            lw = word.lower()
+            if lw.endswith("y") and len(word) >= 3 and lw[-2] not in "aeiou":
+                plural = word[:-1] + ("IES" if word.isupper() else "ies")
+            elif lw.endswith(("s", "sh", "ch", "x", "z")):
+                plural = word + ("ES" if word.isupper() else "es")
+            else:
+                plural = word + ("S" if word.isupper() else "s")
+            forms.append(f"{prefix}{plural}")
+            forms.append(f"{prefix}{word}'s")
+            forms.append(f"{prefix}{word}’s")
+            key = word.casefold()
+            if not key.endswith(("ing", "ed")):
+                for variant_key in _terminology_variants.inflection_variants(key):
+                    forms.append(prefix + _surface_variant_case(word, variant_key))
+    of_match = _OF_HEAD_PHRASE_RE.match(base)
+    if of_match:
+        head, tail = of_match.group(1), of_match.group(2)
+        for num_var in _latin_noun_number_variants(head):
+            forms.append(f"{num_var} {tail}")
+    for form in list(forms):
+        forms.extend(_hyphen_space_variants(form))
     return list(dict.fromkeys(forms))
 
 
 def _term_forward_morph_pattern_source(term: str) -> str:
-    return _morph_pattern_source(term, _forward_morph_forms(term))
+    return _morph_pattern_source(normalize_match_text(term), _forward_morph_forms(term))
 
 
 def _term_forward_morph_spans(term: str, text: str,
                               exact_forms: Optional[Iterable[str]] = None
                               ) -> List[Tuple[int, int]]:
-    cache_key = ("forward", term)
+    norm_term = normalize_match_text(term)
+    cache_key = ("forward", norm_term)
     pattern = _TERM_PATTERN_CACHE.get(cache_key)
     if pattern is None:
         pattern = _cache_term_pattern(
             cache_key,
-            re.compile(_term_forward_morph_pattern_source(term), re.IGNORECASE))
-    return _pattern_morph_spans(pattern, term, text, exact_forms)
+            re.compile(_term_forward_morph_pattern_source(norm_term), re.IGNORECASE))
+    return _pattern_morph_spans(pattern, norm_term, text, exact_forms)
 
 
 def _latin_word_variants(prefix: str, word: str) -> List[str]:
@@ -849,10 +986,22 @@ def morphological_source_forms(term: str) -> List[str]:
 
     for seed in seeds:
         _add(seed)
-        word_match = _TRAILING_LATIN_WORD_RE.match(seed)
+        norm_seed = normalize_match_text(seed)
+        if norm_seed != seed:
+            _add(norm_seed)
+        word_match = _TRAILING_LATIN_WORD_RE.match(norm_seed)
         if word_match:
             for variant in _latin_word_variants(word_match.group(1), word_match.group(2)):
                 _add(variant)
+        of_match = _OF_HEAD_PHRASE_RE.match(norm_seed)
+        if of_match:
+            head, tail = of_match.group(1), of_match.group(2)
+            for num_var in _latin_noun_number_variants(head):
+                _add(f"{num_var} {tail}")
+    # 受控的空格 <-> 连字符切换（仅在长度 >= 2 的 ASCII 词间，绝不删除连字符）。
+    for existing in list(forms):
+        for toggled in _hyphen_space_variants(existing):
+            _add(toggled)
     return forms
 
 
@@ -896,9 +1045,13 @@ def _search_form(form: str, text: str,
     if _CJK_RE.search(form):
         return form if _cjk_matches(form, text, matcher=matcher) else None
     if title_case:
-        for match in _term_pattern(form).finditer(text):
-            if _title_case_surface(form, match.group(0)):
-                return match.group(0)
+        norm_form = normalize_match_text(form)
+        norm_text, starts, ends = _normalize_match_text_with_map(text)
+        for match in _term_pattern(norm_form).finditer(norm_text):
+            if _title_case_surface(norm_form, match.group(0)):
+                orig_s, orig_e = _map_spans(
+                    [(match.start(), match.end())], starts, ends)[0]
+                return text[orig_s:orig_e]
         return None
     spans = _form_spans(form, text, matcher)
     if not spans:
@@ -1022,11 +1175,13 @@ def _form_case_usage(form: str, text: str) -> Tuple[bool, bool]:
     自动冻结用严格逐字节口径：同一段既有 ``Poetry`` 又有 ``poetry`` 时，
     第二个（非原样）命中也要让调用方看到，不能提前判定为纯专名证据。
     """
+    norm_form = normalize_match_text(form)
+    norm_text = normalize_match_text(text)
     has_any = False
     has_non_exact = False
-    for match in _term_pattern(form).finditer(text):
+    for match in _term_pattern(norm_form).finditer(norm_text):
         has_any = True
-        if match.group(0) != form:
+        if match.group(0) != norm_form:
             has_non_exact = True
             break
     return has_any, has_non_exact
@@ -1036,13 +1191,25 @@ def _title_case_surface(form: str, matched: str) -> bool:
     """命中的表面形式是否仍是同一作品名（允许标题大小写变体）。
 
     ``Poetry`` / ``POETRY`` / ``PoEtRy`` 都指同一部作品；``poetry`` 是普通词。
+    对多词标题（如 ``Le Monde``），要求源词中首字母大写的词在命中文本中不得退化为
+    全小写（避免把法语书名 ``Le monde morcelé`` 中的 ``Le monde`` 误认作刊名 ``Le Monde``）。
     源词形本身不含大写字母（CJK 或全小写书名）时保持原样匹配，不做大小写折叠。
     """
-    if matched == form:
+    norm_form = normalize_match_text(form)
+    norm_matched = normalize_match_text(matched)
+    if norm_matched == norm_form:
         return True
-    if not any(ch.isupper() for ch in form):
+    if not any(ch.isupper() for ch in norm_form):
         return False
-    return matched.casefold() == form.casefold() and not matched.islower()
+    if norm_matched.casefold() != norm_form.casefold() or norm_matched.islower():
+        return False
+    form_words = norm_form.split()
+    matched_words = norm_matched.split()
+    if len(form_words) >= 2 and len(form_words) == len(matched_words):
+        for fw, mw in zip(form_words, matched_words):
+            if fw[:1].isupper() and mw.islower():
+                return False
+    return True
 
 
 def _title_case_form_hit(form: str, text: str,
@@ -1051,8 +1218,10 @@ def _title_case_form_hit(form: str, text: str,
         return False
     if _CJK_RE.search(form):
         return _cjk_matches(form, text, matcher=matcher)
-    return any(_title_case_surface(form, match.group(0))
-               for match in _term_pattern(form).finditer(text))
+    norm_form = normalize_match_text(form)
+    norm_text = normalize_match_text(text)
+    return any(_title_case_surface(norm_form, match.group(0))
+               for match in _term_pattern(norm_form).finditer(norm_text))
 
 
 def entry_source_hit(entry: Mapping[str, Any], text: str,
@@ -2433,8 +2602,9 @@ class _SegmentMatcher:
         nodes: List[_TrieNode] = []
         for term in terms:
             root = self._plain_root if _CJK_RE.search(term) else self._word_root
+            scan_term = term if root is self._plain_root else normalize_match_text(term)
             node = root
-            for ch in term:
+            for ch in scan_term:
                 if root is self._word_root:
                     word_chars.add(ch)
                 node = node.children.setdefault(ch, _TrieNode())
@@ -2516,16 +2686,18 @@ class _SegmentMatcher:
         rejected_sensitive: List[Tuple[int, int, str]] = []
         if not text:
             return frozenset()
+        norm_text, _starts, _ends = _normalize_match_text_with_map(text)
         n = len(text)
+        nn = len(norm_text)
         plain_root = self._plain_root
         word_root = self._word_root
         has_plain = bool(plain_root.children)
         has_word = bool(word_root.children)
         transitions, _ = self._memo()
-        for i in range(n):
-            # CJK / 字面词：精确字符逐字走，无大小写折叠；命中先收集区间，
-            # 扫描结束后按最长匹配优先去掉落在更长术语词内的短术语。
-            if has_plain:
+        if has_plain:
+            for i in range(n):
+                # CJK / 字面词：精确字符逐字走，无大小写折叠；命中先收集区间，
+                # 扫描结束后按最长匹配优先去掉落在更长术语词内的短术语。
                 active = [plain_root]
                 for j in range(i, n):
                     next_active = []
@@ -2540,36 +2712,39 @@ class _SegmentMatcher:
                     if not next_active:
                         break
                     active = next_active
-            # ASCII / 混合词：IGNORECASE 别名跳转 + ASCII 词边界。
-            # 一个文本字符可能同时对应多个 term 字符（如 ſ/s/S），并行维护
-            # 当前活跃节点集合，不能只取第一个命中的分支。
-            if (not has_word or text[i].isspace()
-                    or (i > 0 and _is_word_char(text[i - 1]))):
-                continue
-            active = [word_root]
-            left_hyphen = i > 0 and text[i - 1] == "-"
-            for j in range(i, n):
-                next_active = []
-                for node in active:
-                    children, ends = self._step(node, text[j], word=True,
-                                                transitions=transitions)
-                    if ends and (j + 1 >= n or not _is_word_char(text[j + 1])):
-                        end = j + 1
-                        right_hyphen = end < n and text[end] == "-"
-                        for hit_term in ends:
-                            if (hit_term.casefold() not in self._exact_terms
-                                    and (left_hyphen or right_hyphen)):
-                                continue
-                            if (hit_term in self._case_sensitive_terms
-                                    and text[i:end] != hit_term):
-                                rejected_sensitive.append((i, end, hit_term))
-                                continue
-                            if not _name_instead_of_acronym(hit_term, text, i, end):
-                                word_hits.append((i, end, hit_term))
-                    next_active.extend(children)
-                if not next_active:
-                    break
-                active = next_active
+        if has_word:
+            for i in range(nn):
+                # ASCII / 混合词：IGNORECASE 别名跳转 + ASCII 词边界（在连字归一化文本上扫描）。
+                if (norm_text[i].isspace()
+                        or (i > 0 and _is_word_char(norm_text[i - 1]))):
+                    continue
+                active = [word_root]
+                left_hyphen = i > 0 and norm_text[i - 1] == "-"
+                for j in range(i, nn):
+                    next_active = []
+                    for node in active:
+                        children, ends = self._step(node, norm_text[j], word=True,
+                                                    transitions=transitions)
+                        if ends and (j + 1 >= nn or not _is_word_char(norm_text[j + 1])):
+                            end = j + 1
+                            right_hyphen = end < nn and norm_text[end] == "-"
+                            for hit_term in ends:
+                                if (hit_term.casefold() not in self._exact_terms
+                                        and normalize_match_text(hit_term).casefold()
+                                        not in self._exact_terms
+                                        and (left_hyphen or right_hyphen)):
+                                    continue
+                                if (hit_term in self._case_sensitive_terms
+                                        and norm_text[i:end] != normalize_match_text(hit_term)):
+                                    rejected_sensitive.append((i, end, hit_term))
+                                    continue
+                                if not _name_instead_of_acronym(
+                                        normalize_match_text(hit_term), norm_text, i, end):
+                                    word_hits.append((i, end, hit_term))
+                        next_active.extend(children)
+                    if not next_active:
+                        break
+                    active = next_active
         if cjk_hits:
             # 起点升序、同起点长者优先：若当前区间终点不超过此前最长区间终点，
             # 它就被某个更长的术语出现完全包住，按最长匹配优先跳过。
@@ -2615,14 +2790,16 @@ class _SegmentMatcher:
         hits: set = set()
         if not text:
             return frozenset()
+        norm_text = normalize_match_text(text)
         n = len(text)
+        nn = len(norm_text)
         plain_root = self._plain_root
         word_root = self._word_root
         has_plain = bool(plain_root.children)
         has_word = bool(word_root.children)
         transitions, _ = self._memo()
-        for i in range(n):
-            if has_plain:
+        if has_plain:
+            for i in range(n):
                 active = [plain_root]
                 for j in range(i, n):
                     next_active = []
@@ -2635,21 +2812,23 @@ class _SegmentMatcher:
                     if not next_active:
                         break
                     active = next_active
-            if (not has_word or text[i].isspace()
-                    or (i > 0 and _is_word_char(text[i - 1]))):
-                continue
-            active = [word_root]
-            for j in range(i, n):
-                next_active = []
-                for node in active:
-                    children, ends = self._step(node, text[j], word=True,
-                                                transitions=transitions)
-                    if ends and (j + 1 >= n or not _is_word_char(text[j + 1])):
-                        hits.update(ends)
-                    next_active.extend(children)
-                if not next_active:
-                    break
-                active = next_active
+        if has_word:
+            for i in range(nn):
+                if (norm_text[i].isspace()
+                        or (i > 0 and _is_word_char(norm_text[i - 1]))):
+                    continue
+                active = [word_root]
+                for j in range(i, nn):
+                    next_active = []
+                    for node in active:
+                        children, ends = self._step(node, norm_text[j], word=True,
+                                                    transitions=transitions)
+                        if ends and (j + 1 >= nn or not _is_word_char(norm_text[j + 1])):
+                            hits.update(ends)
+                        next_active.extend(children)
+                    if not next_active:
+                        break
+                    active = next_active
         return frozenset(hits)
 
 
@@ -2935,11 +3114,28 @@ def select_glossary_for_segments(
     for index, e in enumerate(normalized):
         if e["status"] == "rejected" or index not in hit_indexes:
             continue
-        # scope 过滤
+        # scope 过滤：当批次跨章节时，按命中段自身的 global_id / section_id 判断
         scope = (e.get("scope") or "").strip()
         if not models.is_book_wide_scope(scope):
             if scope.startswith("section:"):
-                if not section_profile or section_profile.get("section_id") != scope[8:]:
+                want_section = scope[8:]
+                if section_profile and section_profile.get("section_id") == want_section:
+                    pass
+                elif document_profile:
+                    ids = segment_ids if segment_ids is not None else range(len(segments))
+                    matched_locals = entry_segments.get(index)
+                    if matched_locals is None:
+                        matched_locals = [
+                            li for li, hits in enumerate(matched_terms)
+                            if any(t in hits for t in matching_source_forms(e))
+                        ]
+                    if not any(
+                            li < len(ids)
+                            and _section_id_for_segment(
+                                document_profile, section_profile, ids[li]) == want_section
+                            for li in matched_locals):
+                        continue
+                else:
                     continue
             elif scope.startswith("segment:"):
                 seg_id = scope[8:]
@@ -3222,6 +3418,179 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
             at = (lines.index(header) + 1 + len(keep_variants)) if has_header else len(lines)
             lines[at:at] = added if has_header else [header, *added]
     return "\n".join(lines)
+
+
+_PROMPT_ENTRY_ID_RE = re.compile(r"（ID:\s*([^）\s]+)\s*）")
+_USER_APPROVAL_EVIDENCE_TYPES = frozenset({"user", "local_termbase", "project_override"})
+
+
+def surviving_glossary_entry_ids(
+    rendered_glossary_text: str,
+    selected_entries: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> List[str]:
+    """提取实际保留在渲染后提示词术语块中的 entry ID（排除因预算截断丢失的条目）。"""
+    text = str(rendered_glossary_text or "")
+    if not text:
+        return []
+    found = set(_PROMPT_ENTRY_ID_RE.findall(text))
+    if selected_entries is None:
+        return sorted(found)
+    allowed = {
+        str(entry.get("id") or "")
+        for entry in selected_entries
+        if isinstance(entry, Mapping) and str(entry.get("id") or "")
+    }
+    return sorted(found & allowed)
+
+
+def _entry_is_human_approved(entry: Mapping[str, Any]) -> bool:
+    if str(entry.get("status") or "") == "locked" \
+            and str(entry.get("origin") or "") != "auto_frozen":
+        return True
+    return any(
+        isinstance(ev, Mapping)
+        and str(ev.get("evidence_type") or "") in _USER_APPROVAL_EVIDENCE_TYPES
+        for ev in entry.get("evidence") or ()
+    )
+
+
+def match_entry_ids_per_segment(
+    segments: Sequence[str],
+    entries: Sequence[Mapping[str, Any]],
+    *,
+    document_profile: Any = None,
+    section_profile: Any = None,
+    segment_ids: Optional[Sequence[int]] = None,
+    allowed_ids: Optional[Iterable[str]] = None,
+    matcher: Optional[CompiledGlossary] = None,
+) -> List[List[str]]:
+    """逐段返回实际命中源文且符合 scope 的术语 ID（不把整批术语误记到每段）。"""
+    if not segments or not entries:
+        return [[] for _ in segments]
+    normalized = models.normalize_glossary(list(entries))
+    compiled = matcher if matcher is not None else compiled_glossary(normalized)
+    allowed = None if allowed_ids is None else {str(x) for x in allowed_ids if str(x or "")}
+    hits_by_seg = source_hit_entry_indexes(
+        normalized, [str(s or "") for s in segments], compiled,
+        coverage_entries=normalized)
+    out: List[List[str]] = []
+    for local_i, hit_indices in enumerate(hits_by_seg):
+        global_id = (segment_ids[local_i]
+                     if segment_ids is not None and local_i < len(segment_ids)
+                     else local_i)
+        sec_id = _section_id_for_segment(document_profile, section_profile, global_id)
+        seg_section = {"section_id": sec_id} if sec_id else section_profile
+        ids: List[str] = []
+        for entry_index in hit_indices:
+            entry = normalized[entry_index]
+            if str(entry.get("status") or "") == "rejected":
+                continue
+            eid = str(entry.get("id") or "")
+            if not eid:
+                continue
+            if allowed is not None and eid not in allowed:
+                continue
+            if not _scope_applies(entry, global_id, seg_section):
+                continue
+            if eid not in ids:
+                ids.append(eid)
+        out.append(sorted(ids))
+    return out
+
+
+def build_segment_glossary_evidence(
+    source: str,
+    target: str,
+    glossary: Sequence[Mapping[str, Any]],
+    *,
+    segment_id: Optional[int] = None,
+    document_profile: Any = None,
+    section_profile: Any = None,
+    prompt_entry_ids: Iterable[str] = (),
+    checked: bool = False,
+    concept_decisions: Any = None,
+    glossary_hash: str = "",
+    entries: Optional[Sequence[Mapping[str, Any]]] = None,
+    matcher: Optional[CompiledGlossary] = None,
+) -> Dict[str, Any]:
+    """区分单段的六类术语证据状态（项目库/命中源段/进入提示/实际采用/已检查/人工批准）。"""
+    normalized = list(entries) if entries is not None else models.normalize_glossary(list(glossary or ()))
+    compiled = matcher if matcher is not None else compiled_glossary(normalized)
+    owners = preferred_owner_index(normalized)
+    concept = _concept_input(concept_decisions)
+    sec_id = _section_id_for_segment(document_profile, section_profile, segment_id)
+    seg_section = {"section_id": sec_id} if sec_id else section_profile
+    prompt_set = {str(x) for x in prompt_entry_ids or () if str(x or "")}
+
+    in_glossary = [e for e in normalized if str(e.get("status") or "") != "rejected"]
+    matched_ids: List[str] = []
+    seg_prompt_ids: List[str] = []
+    uninjected_ids: List[str] = []
+    approved_ids: List[str] = []
+    provisional_ids: List[str] = []
+    used_preferred_ids: List[str] = []
+    not_followed_ids: List[str] = []
+    forbidden_hit_ids: List[str] = []
+
+    tgt = str(target or "")
+    for entry in in_glossary:
+        eid = str(entry.get("id") or "")
+        if not eid:
+            continue
+        if not _scope_applies(entry, segment_id, seg_section):
+            continue
+        if not entry_source_hit(entry, source, compiled, entries=normalized):
+            continue
+        matched_ids.append(eid)
+        if eid in prompt_set:
+            seg_prompt_ids.append(eid)
+        else:
+            uninjected_ids.append(eid)
+        if _entry_is_human_approved(entry):
+            approved_ids.append(eid)
+        elif str(entry.get("status") or "") != "locked":
+            provisional_ids.append(eid)
+        if not tgt.strip():
+            continue
+        if str(entry.get("behavior") or "translate") == "preserve":
+            forms = source_forms(entry)
+            if any(compiled.matches(f, source) for f in forms) \
+                    and all(compiled.matches(f, tgt) for f in forms if compiled.matches(f, source)):
+                used_preferred_ids.append(eid)
+            else:
+                not_followed_ids.append(eid)
+            continue
+        preferred = str(entry.get("preferred") or entry.get("target") or "").strip()
+        decision = concept.for_entry(entry, segment_id=segment_id, section_id=sec_id) \
+            if concept is not None else None
+        if decision is not None:
+            if decision.get("keep_variants"):
+                used_preferred_ids.append(eid)
+                continue
+            if decision.get("preferred_target"):
+                preferred = str(decision.get("preferred_target")).strip()
+        fb_hit = any(fb and fb != preferred and compiled.matches(fb, tgt)
+                     for fb in entry.get("forbidden") or ())
+        if fb_hit:
+            forbidden_hit_ids.append(eid)
+        if preferred and preferred_present(entry, preferred, source, tgt, compiled, owners) and not fb_hit:
+            used_preferred_ids.append(eid)
+        elif preferred:
+            not_followed_ids.append(eid)
+
+    return {
+        "in_glossary_count": len(in_glossary),
+        "glossary_hash": str(glossary_hash or ""),
+        "matched_entry_ids": sorted(set(matched_ids)),
+        "prompt_entry_ids": sorted(set(seg_prompt_ids)),
+        "uninjected_matched_entry_ids": sorted(set(uninjected_ids)),
+        "approved_entry_ids": sorted(set(approved_ids)),
+        "provisional_entry_ids": sorted(set(provisional_ids)),
+        "used_preferred_entry_ids": sorted(set(used_preferred_ids)),
+        "not_followed_entry_ids": sorted(set(not_followed_ids)),
+        "forbidden_hit_entry_ids": sorted(set(forbidden_hit_ids)),
+        "checked": bool(checked),
+    }
 
 
 def glossary_to_terms(entries: List[models.GlossaryEntry]) -> Dict[str, str]:
@@ -3913,6 +4282,7 @@ def check_glossary_compliance(
     concept_decisions: Any = None,
     state: Any = None,
     concept_section_id: Optional[str] = None,
+    document_profile: Any = None,
     _source_hit_indices: Optional[Iterable[int]] = None,
 ) -> List[Dict[str, Any]]:
     """锁定术语的确定性合规检查（基于 entry_id + segment_id）。
@@ -3939,8 +4309,14 @@ def check_glossary_compliance(
     preferred_owners = preferred_owner_index(normalized)
     concept = _concept_input(concept_decisions, state)
     section_id = concept_section_id
+    if not section_id and document_profile is not None:
+        section_id = _section_id_for_segment(document_profile, section_profile, segment_id)
     if not section_id and isinstance(section_profile, Mapping):
         section_id = str(section_profile.get("section_id") or "")
+    effective_section_profile = (
+        section_profile if section_profile is not None
+        else ({"section_id": section_id} if section_id else None)
+    )
     hit_indices = (None if _source_hit_indices is None
                    else frozenset(_source_hit_indices))
     masked_src, masked_tgt = _mask_verbatim_urls(src, tgt)
@@ -3952,7 +4328,7 @@ def check_glossary_compliance(
             continue
         if e["status"] != "locked":
             continue
-        if not _scope_applies(e, segment_id, section_profile):
+        if not _scope_applies(e, segment_id, effective_section_profile):
             continue
         if hit_indices is not None:
             source_hit = True
@@ -4100,13 +4476,17 @@ def is_core_concept_entry(entry: Mapping[str, Any]) -> bool:
 def _entry_scope_allows(entry: Mapping[str, Any], index: int,
                         sections: Optional[Sequence[Mapping[str, Any]]]) -> bool:
     scope = (entry.get("scope") or "").strip()
-    if not scope.startswith("section:"):
+    if models.is_book_wide_scope(scope):
         return True
-    want_section = scope[8:]
-    for sec in sections or []:
-        start, end = sec.get("start_segment"), sec.get("end_segment")
-        if start is not None and end is not None and start <= index <= end:
-            return sec.get("section_id") == want_section
+    if scope.startswith("section:"):
+        want_section = scope[8:]
+        for sec in sections or []:
+            start, end = sec.get("start_segment"), sec.get("end_segment")
+            if start is not None and end is not None and start <= index <= end:
+                return sec.get("section_id") == want_section
+        return False
+    if scope.startswith("segment:"):
+        return str(index) == scope[8:]
     return False
 
 
@@ -4117,6 +4497,7 @@ def detect_glossary_conflicts(
     *,
     concept_decisions: Any = None,
     state: Any = None,
+    segment_offset: int = 0,
     _source_hits: Optional[Sequence[Iterable[int]]] = None,
 ) -> List[Dict[str, Any]]:
     """跨段扫描：同一术语在同一范围内出现多种译法时报告冲突。
@@ -4151,6 +4532,7 @@ def detect_glossary_conflicts(
                     for i, p in enumerate(pairs):
                         if not isinstance(p, Mapping):
                             continue
+                        global_i = segment_offset + i
                         src = str(p.get("source") or "")
                         tgt = str(p.get("target") or "")
                         if hit_rows is not None:
@@ -4162,16 +4544,16 @@ def detect_glossary_conflicts(
                             continue
                         if not tgt.strip():
                             continue
-                        if not _entry_scope_allows(e, i, sections):
+                        if not _entry_scope_allows(e, global_i, sections):
                             continue
                         section_id = _section_id_for_segment(
-                            section_doc, None, i)
+                            section_doc, None, global_i)
                         decision = concept.for_entry(
-                            e, segment_id=i, section_id=section_id)
+                            e, segment_id=global_i, section_id=section_id)
                         if decision is None:
                             decision = document_decision
                         findings.extend(_contextual_terminology_findings(
-                            e, decision, src, tgt, i))
+                            e, decision, src, tgt, global_i))
                 continue
             if document_decision.get("preferred_target"):
                 preferred = document_decision.get("preferred_target")
@@ -4182,6 +4564,7 @@ def detect_glossary_conflicts(
         for i, p in enumerate(pairs):
             if not isinstance(p, Mapping):
                 continue
+            global_i = segment_offset + i
             src, tgt = str(p.get("source") or ""), str(p.get("target") or "")
             if hit_rows is not None:
                 if i >= len(hit_rows) or entry_index not in hit_rows[i]:
@@ -4190,12 +4573,12 @@ def detect_glossary_conflicts(
                 continue
             if not tgt.strip():
                 continue
-            if not _entry_scope_allows(e, i, sections):
+            if not _entry_scope_allows(e, global_i, sections):
                 continue
             effective_preferred = preferred
             if concept is not None:
-                section_id = _section_id_for_segment(section_doc, None, i)
-                decision = concept.for_entry(e, segment_id=i,
+                section_id = _section_id_for_segment(section_doc, None, global_i)
+                decision = concept.for_entry(e, segment_id=global_i,
                                              section_id=section_id)
                 if decision is not None:
                     if decision.get("keep_variants"):
@@ -4220,8 +4603,8 @@ def detect_glossary_conflicts(
                               None)
                 key = f"forbidden:{fb_hit}" if fb_hit else "other:未使用首选译名"
                 label = fb_hit if fb_hit else "未使用首选译名"
-            usages.setdefault(key, []).append(i)
-            labels[i] = label
+            usages.setdefault(key, []).append(global_i)
+            labels[global_i] = label
         if not usages:
             continue
         if status != "locked" and not is_core_concept_entry(e) \
@@ -4236,15 +4619,16 @@ def detect_glossary_conflicts(
         for key, segs in sorted(usages.items()):
             kind = "首选" if key == "preferred" else (
                 "禁止" if key.startswith("forbidden:") else "其他")
-            for i in segs:
-                label = labels.get(i, preferred)
+            for global_i in segs:
+                label = labels.get(global_i, preferred)
                 if len(usages) == 1:
                     summary = f"术语「{e['source']}」未使用首选译名「{preferred}」"
                 else:
                     summary = f"术语「{e['source']}」在同一范围内出现多种译法"
                 findings.append({
                     "type": "glossary", "severity": "actionable",
-                    "entry_id": e["id"], "segment_id": i, "conflict": True,
+                    "entry_id": e["id"], "segment_id": global_i, "conflict": True,
+                    "term_status": status,
                     "category": "terminology_consistency",
                     "summary": summary,
                     "source_span": e["source"], "target_span": label,
@@ -4254,7 +4638,7 @@ def detect_glossary_conflicts(
                     "confidence": None, "detector": "Terminology QA",
                     "diagnostic_version": 1,
                     "reason": f"{source_label}：{summary}"
-                              f"（段 {i} 为{kind}译法「{label}」），需人工统一",
+                              f"（段 {global_i} 为{kind}译法「{label}」），需人工统一",
                 })
     return findings
 
