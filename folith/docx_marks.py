@@ -384,7 +384,6 @@ def _target_insert_offset(
     min_pos: int = 0,
 ) -> int:
     """Compute a deterministic target offset for a mark missing from ``target``."""
-    n_tgt = len(target)
     end_pos = len(target.rstrip())
     if src_offset is None or not source:
         return max(min_pos, end_pos)

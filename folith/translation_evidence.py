@@ -863,6 +863,30 @@ def _scoped_project_memory(
     return _review_glossary_scope(state, glossary, sources, segment_ids).memory
 
 
+def _advisory_terms(
+    glossary: Sequence[Dict[str, Any]], frozen: Sequence[Dict[str, Any]],
+    sources: Sequence[str], segment_ids: Sequence[int],
+) -> List[Dict[str, str]]:
+    """Unconfirmed terms that occur in the batch, as source/target pairs."""
+    frozen_sources = {str(entry.get("source") or "").casefold() for entry in frozen}
+    extra = [
+        entry for entry in models.normalize_glossary(glossary)
+        if entry["status"] != "rejected"
+        and str(entry.get("source") or "").casefold() not in frozen_sources]
+    if not extra:
+        return []
+    ids = set(segment_ids)
+    matcher = terminology.compiled_glossary(extra)
+    return [
+        {"source": entry["source"], "target": target}
+        for entry in extra
+        if (target := entry.get("preferred") or entry.get("target")
+            or entry.get("proposed_target"))
+        and (ids.intersection(entry.get("occurrences") or [])
+             or any(terminology.entry_matches(entry, source, matcher)
+                    for source in sources))]
+
+
 @_critical_path.timed("review_input_packet_build")
 def build_runtime_review_packet(
     state: Dict[str, Any],
@@ -940,7 +964,12 @@ def build_runtime_review_packet(
     projection = dict(state)
     projection["pairs"] = projected_pairs
     # Use the same authoritative revision as reconcile_runtime_review_truth.
-    glossary = (state.get("glossary_frozen") or {}).get("entries") or glossary
+    # Terms outside the frozen revision stay visible to the reviewer as advice,
+    # but never enter the hash that decides whether the receipt is still fresh.
+    frozen_entries = (state.get("glossary_frozen") or {}).get("entries")
+    advisory_terms = _advisory_terms(glossary, frozen_entries, sources, ids) \
+        if frozen_entries else []
+    glossary = frozen_entries or glossary
     projection["glossary"] = list(glossary)
     projection["glossary_frozen"] = {"entries": list(glossary)}
     with _critical_path.phase("review_input_project_memory") as _memory_sink:
@@ -986,6 +1015,8 @@ def build_runtime_review_packet(
     packet["dependency_segment_ids"] = sorted(set(dependency_ids))
     packet["dependency_target_segment_ids"] = sorted(target_dependency_ids)
     packet["dependency_truth"] = dependency_truth
+    if advisory_terms:
+        packet["advisory_terms"] = advisory_terms
     return packet
 
 
@@ -1326,12 +1357,11 @@ def _normalize_findings(
             "reason": reason,
             "evidence_refs": evidence_refs,
         }
-        if "replacement_text" in item:
+        replacement = item.get("replacement_text")
+        if isinstance(replacement, str) and replacement.strip():
             span = item.get("target_span")
-            replacement = item["replacement_text"]
             original = (current_targets or {}).get(segment_id, "")
             if (isinstance(span, str) and span.strip() and original.count(span) == 1
-                    and isinstance(replacement, str) and replacement.strip()
                     and not item.get("suggested_target")):
                 record["suggested_target"] = original.replace(span, replacement, 1)
         elif item.get("suggested_target"):
@@ -1661,7 +1691,9 @@ def _reviewer_packet_view(
         elif "bounded_document_context" in active:
             context = _apply_document_context_budget(context)
     glossary = _slim_glossary(packet.get("glossary") or {}, active)
+    advisory = packet.get("advisory_terms")
     return {
+        **({"advisory_terms": advisory} if advisory else {}),
         "translation_truth": _slim_translation_truth(
             packet.get("translation_truth") or [], active),
         "glossary": glossary,
@@ -1876,7 +1908,9 @@ def review_translation_batch_with_evidence(
         identity_prompt = ""
         if translation_core_packet is not None:
             identity_prompt = (
-                "若有稳定规则编号、术语或逻辑位置，可带 code、entry_id、"
+                ("advisory_terms 是尚未确认的参考译名，不得仅因译文未采用它而报告问题。"
+                 if translation_core_packet.get("advisory_terms") else "")
+                + "若有稳定规则编号、术语或逻辑位置，可带 code、entry_id、"
                 "location_key 或 occurrence_key。"
             )
             packet_prompt = "\n【Translation Core 独立审校包】\n" + _render_reviewer_view(

@@ -5,7 +5,6 @@ from functools import lru_cache
 
 from . import entity_exceptions
 from . import terminology
-from .terminology import term_matches
 
 
 _SPELLING_OUTER_PAIRS = (("《", "》"), ("“", "”"), ('"', '"'), ("「", "」"), ("『", "』"))

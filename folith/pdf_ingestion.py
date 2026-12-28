@@ -1436,7 +1436,6 @@ def _detect_running_furniture(
             clusters: List[List[Dict[str, Any]]] = []
             for item in items:
                 ph = float(item.get("page_height") or 1.0)
-                pw = float(item.get("page_width") or 1.0)
                 ry0, ry1 = float(item["y0"]) / ph, float(item["y1"]) / ph
                 sz = float(item.get("font_size") or body_size)
                 matched = False

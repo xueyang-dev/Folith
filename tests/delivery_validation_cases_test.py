@@ -14,11 +14,6 @@ from folith.engine.glossary_checks import (
 
 def _baseline_pairs(count: int = 12) -> list[tuple[str, str]]:
     """Synthetic EN->ZH peer pairs with a ~0.30 target/source ratio."""
-    src = (
-        "The committee reviewed the quarterly findings carefully and discussed "
-        "every proposed revision with representatives from each regional office."
-    )  # 143 chars
-    tgt = "委员会仔细审查了季度调查结果，并与各地区代表逐一讨论了拟议修改。"  # 31 chars (0.217)
     # Use a ~0.30 pair: 100 chars -> 30 chars.
     src_30 = "The committee reviewed every quarterly report and discussed all proposed revisions with local teams."
     tgt_30 = "委员会审查了每份季度报告，并与地方团队讨论了所有拟议修改方案"
