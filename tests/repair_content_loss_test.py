@@ -102,8 +102,8 @@ def test_fully_untranslated_segment_is_repaired(tmp_path, monkeypatch):
 
 def test_digit_loss_is_blocked_but_wording_change_is_adopted(tmp_path, monkeypatch):
     source = "There are 3 examples and 5 notes."
-    formal = "共有 3 个 happiness，以及五条笔记。"
-    bad = "共有 happiness，以及五条笔记。"
+    formal = "共有 3 个 happiness，以及若干条笔记。"
+    bad = "共有 happiness，以及若干条笔记。"
     result = _run_translate(
         tmp_path, monkeypatch, job_id="repair-857-digit-loss",
         sources=[source], translations=[formal], repairs=[bad])

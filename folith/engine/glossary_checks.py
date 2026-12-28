@@ -17,6 +17,7 @@ from folith import models as _models
 from folith import list_markers as _list_markers
 from folith.engine import migration_report
 from folith.engine import link_integrity as _links
+from folith.engine import written_numbers as _written_numbers
 from folith.engine._link import core as _c
 from folith.textual import is_english_language
 
@@ -1560,6 +1561,7 @@ _AMOUNT_SCALES = {
     "十萬": Decimal(10 ** 5),
     "萬": Decimal(10 ** 4),
     "億": Decimal(10 ** 8),
+    "만": Decimal(10 ** 4), "억": Decimal(10 ** 8),
 }
 
 #: Currency spellings seen in source/target prose, mapped to an ISO-like code.
@@ -2295,10 +2297,30 @@ def _check_german_context(src, tgt, segment_index):
     return findings
 
 
+def _quantity_findings(src, tgt, target_lang, segment_index):
+    """Number and unit losses that remain once written-out numbers are read."""
+    def run(source, target):
+        return (check_number_structure(source, target, target_lang, segment_index)
+                + check_unit_structure(source, target, target_lang, segment_index))
+
+    src, tgt = _written_numbers.normalize_german_numbers(str(src or ""), str(tgt or ""))
+    findings = run(src, tgt)
+    if not findings or not _CJK_IDEOGRAPH.search(tgt):
+        return findings
+    expanded = _expand_counts(src, [])
+    wanted = [token.replace(",", "") for token in _NUMBER_TOKEN_RE.findall(expanded)
+              if re.fullmatch(r"\d+(?:,\d{3})*(?:\.\d+)?", token)]
+    read = _written_numbers.han_to_digits(tgt, wanted)
+    if read == tgt:
+        return findings
+    lost = {(item.get("kind"), item.get("detected_text")) for item in run(src, read)}
+    return [item for item in findings
+            if (item.get("kind"), item.get("detected_text")) in lost]
+
+
 def check_token_structure(src, tgt, target_lang, segment_index=0):
     """All #101 deterministic structure checks for one segment."""
-    return (check_number_structure(src, tgt, target_lang, segment_index)
-            + check_unit_structure(src, tgt, target_lang, segment_index)
+    return (_quantity_findings(src, tgt, target_lang, segment_index)
             + check_tag_structure(src, tgt, segment_index)
             + _check_german_context(src, tgt, segment_index)
             + check_list_marker_structure(src, tgt, segment_index, target_lang))
