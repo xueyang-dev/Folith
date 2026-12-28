@@ -27,15 +27,13 @@ ANCHORS = {
             (0.268, 0.641, 0.140),
             (0.338, 0.599, 0.138),
             (0.401, 0.561, 0.136),
-            (0.457, 0.526, 0.134),
-            (0.509, 0.494, 0.132),
         ),
+        "translate_end": (0.450, 0.530),
         "review": (
             (0.548, 0.436, 0.136),
             (0.619, 0.484, 0.136),
-            (0.682, 0.525, 0.134),
-            (0.739, 0.561, 0.132),
         ),
+        "review_dense": ((0.486, 0.395), (0.636, 0.498)),
         "deliver_home": (0.803, 0.592, 0.148),
         "deliver_mid": (0.613, 0.488),
         "deliver_end": (0.591, 0.896, 0.226),
@@ -50,15 +48,13 @@ ANCHORS = {
             (0.294, 0.636, 0.144),
             (0.382, 0.582, 0.140),
             (0.469, 0.528, 0.136),
-            (0.541, 0.482, 0.134),
-            (0.607, 0.440, 0.132),
         ),
+        "translate_end": (0.521, 0.495),
         "review": (
             (0.669, 0.356, 0.142),
             (0.752, 0.414, 0.142),
-            (0.822, 0.464, 0.140),
-            (0.889, 0.510, 0.138),
         ),
+        "review_dense": ((0.605, 0.312), (0.770, 0.427)),
         "deliver_home": (0.812, 0.670, 0.150),
         "deliver_mid": (0.632, 0.545),
         "deliver_end": (0.568, 0.876, 0.230),
@@ -386,7 +382,9 @@ class SeatOverlay(QAbstractButton):
         if lane_width and fm.horizontalAdvance(self._pill_text) + 24 > lane_width:
             self._pill_text = self.state.title
             if fm.horizontalAdvance(self._pill_text) + 24 > lane_width:
-                self._pill_text = f"#{int(self.seat_id.split('-')[1]) + 1}"
+                number = int(self.seat_id.split("-")[1]) + 1
+                self._pill_text = (i18n.tr("译{n}", n=number) if self.state.role == "translate"
+                                   else i18n.tr("审{n}", n=number))
         pill_h = 24.0
         max_pill_w = max(48.0, min(192.0, float(stage_w - 8)))
         pill_w = min(max_pill_w, float(fm.horizontalAdvance(self._pill_text) + 24))
@@ -457,7 +455,11 @@ class SeatOverlay(QAbstractButton):
             bfm = p.fontMetrics()
             bw = max(18.0, bfm.horizontalAdvance(self.state.badge) + 10.0)
             bh = 18.0
-            bx = max(4.0, min(float(stage_w) - bw - 4.0, center_x + self._sprite_h * 0.24))
+            # Reviewer labels descend towards the courier. Put the alert
+            # on the opposite side so it cannot touch the next label.
+            side = -1 if self.state.role == "review" else 1
+            shift = side * (-1 if rtl else 1) * (self._sprite_h * 0.24 + bw / 2)
+            bx = max(4.0, min(float(stage_w) - bw - 4.0, center_x + shift - bw / 2))
             by = pill_rect.bottom() + 4.0
             brect = QRectF(bx, by, bw, bh)
             b_tone = theme.STATUS_TONES.get(self.state.badge_tone, "warning")
@@ -591,24 +593,6 @@ class _ForegroundLayer(QWidget):
             seat = self.stage._seats.get(sid)
             if seat is not None and not seat.isHidden() and not seat._pill_rect.isEmpty():
                 seat.paint_pill_and_badge(p, QPointF(seat.x(), seat.y()), self.width())
-
-        if self.stage._overflow_badge:
-            anchor = self.stage._layout_overflow_badge()
-            if anchor is not None:
-                badge_text = self.stage._overflow_badge
-                p.setFont(zf)
-                bfm = p.fontMetrics()
-                bw = max(34.0, bfm.horizontalAdvance(badge_text) + 18.0)
-                bh = 22.0
-                b_rect = QRectF(anchor.x() - bw / 2.0, anchor.y() - bh / 2.0, bw, bh)
-                b_rect.moveLeft(max(4.0, min(self.width() - bw - 4.0, b_rect.left())))
-                p.setPen(QPen(color("accent"), 1.2))
-                bg = color("bg-surface")
-                bg.setAlpha(238)
-                p.setBrush(bg)
-                p.drawRoundedRect(b_rect, bh / 2.0, bh / 2.0)
-                p.setPen(color("accent"))
-                p.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
 
         # Crisp outer viewport border
         p.setClipping(False)
@@ -975,14 +959,9 @@ class StudioStage(QWidget):
                 self._dispatch("deliver", None, tick)
                 self._deliver_progress = 0.
 
-        zone_text = " · ".join(
-            f"{label} {detail}" for label, detail in (
-                (key, self._zone_labels.get(key, "")) for key in ("translate", "review")
-            ) if detail
-        )
-        description = zone_text
-        if self._overflow_badge:
-            description = f"{description} · {self._overflow_badge}".strip(" ·")
+        description = " · ".join(filter(None, (
+            self._zone_labels.get("translate"), self._overflow_badge,
+            self._zone_labels.get("review"))))
         if self._review_disabled_note:
             description = f"{description} · {self._review_disabled_note}".strip(" ·")
         if self._delivered:
@@ -1001,6 +980,7 @@ class StudioStage(QWidget):
         self._user_selected = True
         self._selected_id = seat_id
         self._sync_checked()
+        self._layout_overlays()
         self.update()
         self._fg_layer.update()
         self.seatSelected.emit(seat_id)
@@ -1359,22 +1339,35 @@ class StudioStage(QWidget):
 
         homes.update(details=table["details"], terms=table["terms"], deliver=table["deliver_home"])
 
+        # Extra seats must fit along the desk, not extend into the aisle or
+        # behind another desk. The far end of each row uses smaller sprites.
+        def dense_row(start, end, count):
+            slots = []
+            for i in range(count):
+                t = i / (count - 1)
+                x = start[0] + (end[0] - start[0]) * t
+                y = start[1] + (end[1] - start[1]) * t
+                slots.append((x, y, 0.112 + 0.012 * (t if end[1] > start[1] else 1 - t)))
+            return slots
+
         # Center subset of seats nicely along the 4-seat translation table when concurrency < 4.
         t_anchors = table["translate"]
         if self._trans_count == 1:
             t_slots = (t_anchors[1],)
         elif self._trans_count == 2:
             t_slots = (t_anchors[1], t_anchors[2])
-        elif self._trans_count == 3:
-            t_slots = (t_anchors[0], t_anchors[1], t_anchors[2])
+        elif self._trans_count <= len(t_anchors):
+            t_slots = t_anchors[:self._trans_count]
         else:
-            t_slots = tuple(t_anchors[:min(self._trans_count, len(t_anchors))])
+            t_slots = dense_row(t_anchors[0], table["translate_end"], self._trans_count)
         for i, anchor in enumerate(t_slots):
             homes[f"translate-{i}"] = anchor
 
         r_anchors = table["review"]
-        for i in range(min(self._rev_count, len(r_anchors))):
-            homes[f"review-{i}"] = r_anchors[i]
+        if self._rev_count > len(r_anchors):
+            r_anchors = dense_row(*table["review_dense"], self._rev_count)
+        for i, anchor in enumerate(r_anchors[:self._rev_count]):
+            homes[f"review-{i}"] = anchor
 
         for sid, anchor in homes.items():
             place(sid, *anchor)
@@ -1401,6 +1394,31 @@ class StudioStage(QWidget):
             else:
                 seat.compute_pill_rect(self.width(), lane_width)
 
+        # Give the selected assignment spare room on either side of its
+        # anchor. Keep the short label if the expanded one would cover a peer.
+        selected = self._seats.get(self._selected_id)
+        if (selected and selected.state.role in ("translate", "review")
+                and not selected._pill_rect.isEmpty() and not selected.isHidden()
+                and selected.state.pill != selected._pill_text):
+            short, original = selected._pill_text, selected._pill_rect
+            expanded = selected.compute_pill_rect(self.width())
+            peers = []
+            for _, seat in sorted_placed:
+                if seat is selected:
+                    continue
+                if not seat._pill_rect.isEmpty():
+                    peers.append(seat._pill_rect.adjusted(-3, -2, 3, 2))
+                # Keep the extra text off the adjacent mascot and alert badge.
+                peers.append(QRectF(seat.geometry()).adjusted(0, 28, 0, 0))
+            for offset in (0, -1, 1):
+                expanded.moveCenter(original.center() + QPointF(
+                    offset * ((expanded.width() - original.width()) / 2 + 4), 0))
+                if (expanded.left() >= 4 and expanded.right() <= self.width() - 4
+                        and not any(expanded.intersects(other) for other in peers)):
+                    break
+            else:
+                selected._pill_text, selected._pill_rect = short, original
+
         # The end seat's floating label can otherwise cover the passing specialist.
         glossary = self._trips.get("terms")
         if glossary and glossary.from_right:
@@ -1415,19 +1433,6 @@ class StudioStage(QWidget):
         self.overview.setVisible(self._show_overview())
         dock_w = min(740, self.width() - 32)
         self.overview.setGeometry((self.width() - dock_w) // 2, 10 if self.height() < 540 else 20, dock_w, 69)
-
-    def _layout_overflow_badge(self) -> QPointF | None:
-        if not self._overflow_badge:
-            return None
-        room = self._room_rect()
-        if room.width() < 20 or room.height() < 20:
-            return None
-        mode = "dark" if style.current_theme() == "dark" else "light"
-        table = ANCHORS[mode]
-        anchors = table["translate"]
-        anchor = anchors[min(len(anchors) - 1, max(0, self._trans_count - 1))]
-        pt = self._to_stage(anchor[0], anchor[1])
-        return QPointF(pt.x(), max(18.0, pt.y() - 64.0))
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         # Share click selection across both the mascot body and its wider floating pill label.

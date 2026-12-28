@@ -27,14 +27,20 @@ class SetupFooter(QFrame):
         self.connection_note.setObjectName("warningText")
         self.connection_note.setWordWrap(True)
         self.connection_note.hide()
-        row.addWidget(self.connection_note, 1)
+        row.addWidget(self.connection_note)
         self.connection_button = _button(i18n.tr('设置连接…'), "plain", self)
         self.connection_button.hide()
         row.addWidget(self.connection_button)
+        self._problem_gap = row.count()
+        row.addStretch(0)
         # #759: the one place the file summary appears.
         self.files_label = QLabel("", self)
         self.files_label.setObjectName("deliveryHint")
         row.addWidget(self.files_label)
+        self.precedent_label = QLabel("", self)
+        self.precedent_label.setObjectName("deliveryHint")
+        self.precedent_label.hide()
+        row.addWidget(self.precedent_label)
         self._gap = row.count()
         row.addStretch(1)
         self.start_button = _button(i18n.tr('开始翻译'), "primary", self, large=True)
@@ -45,6 +51,7 @@ class SetupFooter(QFrame):
         """连接有问题：原因占满左边，文件数挪到按钮旁边。"""
         self.connection_note.setVisible(shown)
         self.connection_button.setVisible(shown)
+        self.layout().setStretch(self._problem_gap, 1 if shown else 0)
         self.layout().setStretch(self._gap, 0 if shown else 1)
 
 

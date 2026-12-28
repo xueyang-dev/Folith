@@ -500,6 +500,22 @@ def test_a_failed_read_is_not_an_empty_library(app):
 
 # --------------------------------------------------------- 继续上次的工作 ----
 
+def test_single_card_keeps_continue_action_without_duplicate_cover(home, app):
+    home.set_rows(BOOKS[:1])
+    app.processEvents()
+    assert home.continue_button.isVisible() and home.continue_paper.isHidden()
+    assert home._cards["b0"].paper.isVisible()
+    home.set_view_mode("table")
+    app.processEvents()
+    assert home.continue_paper.isVisible()
+    home.set_view_mode("cards")
+    home.set_rows(BOOKS)
+    app.processEvents()
+    assert home.continue_paper.isVisible()
+    home.search_edit.setText("book 4")
+    assert home.continue_card.isHidden()
+
+
 def test_continue_prefers_running_then_latest_unfinished(home):
     home.set_rows(MIXED)
     assert home._continue_job_id == "run"

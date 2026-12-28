@@ -27,12 +27,12 @@ from pathlib import Path
 #: (代码, 下拉框里显示的名称)。简体中文是基准语言，也是回退语言。
 LANGUAGES: tuple[tuple[str, str], ...] = (
     ("zh-CN", "简体中文"),
-    ("en", "English (experimental)"),
-    ("es", "Español (experimental)"),
-    ("ru", "Русский (experimental)"),
-    ("ar", "العربية (experimental)"),
-    ("fr", "Français (experimental)"),
-    ("de", "Deutsch (experimental)"),
+    ("en", "English (exp.)"),
+    ("es", "Español (exp.)"),
+    ("ru", "Русский (exp.)"),
+    ("ar", "العربية (exp.)"),
+    ("fr", "Français (exp.)"),
+    ("de", "Deutsch (exp.)"),
 )
 
 #: 需要从右到左排版的语种。
@@ -74,6 +74,26 @@ def set_language(code: str | None) -> str:
 
 def is_rtl(code: str | None = None) -> bool:
     return normalize(code or _state["code"]) in RTL_LANGUAGES
+
+
+def list_separator() -> str:
+    """Join short inline lists (cues, names) with the interface language's mark."""
+    code = _state["code"]
+    if code == "zh-CN":
+        return "、"
+    if code == "ar":
+        return "، "
+    return ", "
+
+
+def pair_separator() -> str:
+    """Separate a compact target and its short reason in one visual cell."""
+    code = _state["code"]
+    if code == "zh-CN":
+        return "　"
+    if code == "ar":
+        return "، "
+    return " — "
 
 
 @lru_cache(maxsize=32)
@@ -154,7 +174,10 @@ def _sorted_placeholder_templates(code: str, catalog: dict) -> tuple:
     cached = _PLACEHOLDER_ORDER_CACHE.get(code)
     if cached is None:
         import re as _re
-        templates = [key for key in catalog if "{v" in key]
+        # "{v0}，{v1}" or "《{v0}》" say nothing by themselves: they would match any
+        # sentence with that punctuation and rewrite text a model or user wrote.
+        templates = [key for key in catalog if "{v" in key
+                     and _re.search(r"[^\W_]", _re.sub(r"\{v\d\}", "", key))]
         cached = tuple(sorted(templates,
                               key=lambda key: len(_re.sub(r"\{v\d\}", "", key)),
                               reverse=True))

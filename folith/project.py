@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from . import models
+from . import project_precedents as _precedents
 from . import project_style as _style_guide
 from . import translation_memory as _tm_scope
 from .translation_core import memory as _core_memory
@@ -286,7 +287,9 @@ def load_project(root: Path, project_id: str) -> Optional[Dict[str, Any]]:
         raw = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return normalize_project(raw)
+    project = normalize_project(raw)
+    _precedents.restore_missing(project, raw, p.parent)
+    return project
 
 
 def save_project(root: Path, project: Mapping[str, Any]) -> Dict[str, Any]:
@@ -309,6 +312,7 @@ def save_project(root: Path, project: Mapping[str, Any]) -> Dict[str, Any]:
         tmp.replace(d / PROJECT_FILE)
     finally:
         tmp.unlink(missing_ok=True)
+    _precedents.write_backup(normalized, d)
     return normalized
 
 
@@ -467,9 +471,19 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     ]
     project["pending_conflicts"] = _normalize_conflicts(
         raw.get("pending_conflicts") or [])
+    # 键缺失与空列表含义不同（见 project_precedents），所以有才带上。
+    if isinstance(raw.get(_precedents.KEY), list):
+        project[_precedents.KEY] = _precedents.normalize_precedents(raw[_precedents.KEY])
+    if isinstance(raw.get(_precedents.DELETIONS_KEY), list):
+        project[_precedents.DELETIONS_KEY] = _precedents.normalize_deletions(
+            raw[_precedents.DELETIONS_KEY])
+    if isinstance(raw.get(DISMISSED_STYLE_KEY), list):
+        project[DISMISSED_STYLE_KEY] = [str(k) for k in raw[DISMISSED_STYLE_KEY] if k]
     return project
 
 
+#: 忽略过的风格规则候选（#478）。旧版本保存会丢掉它，后果只是候选再次出现。
+DISMISSED_STYLE_KEY = "dismissed_style_candidates"
 CONFLICT_KINDS = ("glossary", "translation_memory")
 
 
@@ -623,6 +637,8 @@ def merge_confirmed_knowledge(
     glossary: Iterable[Any] | None = None,
     style_rules: Iterable[Any] | None = None,
     human_decisions: Iterable[Any] | None = None,
+    concept_decisions: Any = None,
+    concept_languages: tuple = ("", ""),
     source_job_id: str = "",
     source_job_name: str = "",
     actor: str = "",
@@ -636,7 +652,8 @@ def merge_confirmed_knowledge(
 
     **不静默覆盖**：另一个任务给出的不同译名只登记为待审核冲突（见
     `plan_term_merge`）。显式的人工编辑走 `set_term`，不经过这里。
-    `report` 若传入，会被写入 {added, same, updated, conflicts} 的条数。
+    `report` 若传入，会被写入 {added, same, updated, conflicts} 的条数；
+    有概念判断时另写入 {judgments_changed, judgments_skipped} 的条数。
     """
     project = normalize_project(project)
     added = {"glossary": 0, "style_rules": 0, "human_decisions": 0}
@@ -693,6 +710,21 @@ def merge_confirmed_knowledge(
         decision_keys.add(_key(record))
         added["human_decisions"] += 1
     project["human_decisions"] = decisions
+
+    if concept_decisions and not is_system_project(project):
+        judgments, changed, skipped = _precedents.merge(
+            project.get(_precedents.KEY), _precedents.from_decisions(
+                concept_decisions, job_id=str(source_job_id or ""),
+                title=str(source_job_name or ""),
+                source_lang=str(concept_languages[0] or ""),
+                target_lang=str(concept_languages[1] or "")),
+            deletions=project.get(_precedents.DELETIONS_KEY))
+        if changed:  # 没有新判断时不建空列表：空列表表示用户清空过
+            project[_precedents.KEY] = judgments
+            added["judgments"] = changed
+        if report is not None:
+            report["judgments_skipped"] = skipped
+            report["judgments_changed"] = changed
 
     if any(added.values()):
         project["promotion_log"] = list(project["promotion_log"]) + [{
@@ -854,8 +886,21 @@ def memory_view(project: Mapping[str, Any], *,
 INJECTED_STATUS = "locked"
 
 
+DEFAULT_STYLE_RULE_LIMIT = 40
+
+
+def confirmed_style_rules_text(project: Mapping[str, Any], *,
+                               style_limit: int = DEFAULT_STYLE_RULE_LIMIT) -> str:
+    """拼接进入提示词的已确认风格规则（不含项目风格指南）。"""
+    project = normalize_project(project)
+    return "；".join(
+        str(rule.get("rule") or rule.get("text") or "").strip()
+        for rule in project["style_rules"][:max(0, style_limit)]
+        if str(rule.get("rule") or rule.get("text") or "").strip())
+
+
 def injection_for(project: Mapping[str, Any], *, glossary_limit: int = 400,
-                  style_limit: int = 40) -> Dict[str, Any]:
+                  style_limit: int = DEFAULT_STYLE_RULE_LIMIT) -> Dict[str, Any]:
     """构造注入新任务的 `user_glossary` 与 `style_rules`。
 
     返回的术语条目状态一律为 locked，因此：
@@ -869,12 +914,9 @@ def injection_for(project: Mapping[str, Any], *, glossary_limit: int = 400,
         injected["status"] = INJECTED_STATUS
         injected["scope"] = injected.get("scope") or "project"
         entries.append(injected)
-    rules = "；".join(
-        str(rule.get("rule") or rule.get("text") or "").strip()
-        for rule in project["style_rules"][:max(0, style_limit)]
-        if str(rule.get("rule") or rule.get("text") or "").strip())
     rules = _style_guide.bounded_style_rules(
-        rules, project.get("style_guide"))
+        confirmed_style_rules_text(project, style_limit=style_limit),
+        project.get("style_guide"))
     return {"glossary": entries, "style_rules": rules,
             "style_guide": dict(project["style_guide"]),
             "glossary_version": (latest_glossary_version(project) or {}).get("version"),
@@ -917,12 +959,20 @@ def export_memory(project: Mapping[str, Any], *,
         else:
             # 语言不可证明：原样保留（导入后也不会自动命中），但**不猜**一个语言。
             tm[str(source)] = {"target": target, "reviewed": True}
+    project_meta = {
+        "project_id": project["project_id"],
+        "name": project["name"],
+        "description": project["description"],
+    }
+    if project["source_lang"]:
+        project_meta["source_lang"] = project["source_lang"]
+    if project["target_lang"]:
+        project_meta["target_lang"] = project["target_lang"]
     payload = {
         "format": MEMORY_FORMAT,
         "format_version": MEMORY_FORMAT_VERSION,
         "exported_at": exported_at or _now_iso(),
-        "project": {"project_id": project["project_id"], "name": project["name"],
-                    "description": project["description"]},
+        "project": project_meta,
         "glossary": deepcopy(project["glossary"]),
         "glossary_versions": deepcopy(project["glossary_versions"]),
         "style_rules": deepcopy(project["style_rules"]),
@@ -931,12 +981,16 @@ def export_memory(project: Mapping[str, Any], *,
         "promotion_log": deepcopy(project["promotion_log"]),
         "translation_memory": tm,
     }
+    if project.get(_precedents.KEY):
+        payload[_precedents.KEY] = _precedents.portable(project[_precedents.KEY])
     payload["counts"] = {
         "glossary": len(payload["glossary"]),
         "style_rules": len(payload["style_rules"]),
         "human_decisions": len(payload["human_decisions"]),
         "translation_memory": len(tm),
     }
+    if _precedents.KEY in payload:
+        payload["counts"]["judgments"] = len(payload[_precedents.KEY])
     payload["content_sha256"] = _payload_digest(payload)
     return payload
 
@@ -1017,9 +1071,15 @@ def import_memory(existing: Mapping[str, Any] | None, payload: Mapping[str, Any]
     payload = validate_memory_payload(payload)
     source_project = payload.get("project") or {}
     label = str(name or source_project.get("name") or "").strip() or "导入的项目"
+    incoming_source = str(source_project.get("source_lang") or "").strip()
+    incoming_target = str(source_project.get("target_lang") or "").strip()
     if existing is None:
         project = empty_project(project_id or new_project_id(), label,
                                 description=description)
+        if incoming_source:
+            project["source_lang"] = incoming_source
+        if incoming_target:
+            project["target_lang"] = incoming_target
     else:
         project = normalize_project(existing)
         if name:
@@ -1083,6 +1143,16 @@ def import_memory(existing: Mapping[str, Any] | None, payload: Mapping[str, Any]
         project["human_decisions"].append(record)
         decision_keys.add(_key(record))
         report["decisions_added"] += 1
+
+    if payload.get(_precedents.KEY):
+        judgments, added, skipped = _precedents.import_into(
+            project.get(_precedents.KEY), payload[_precedents.KEY])
+        if added:  # 没有可加的就不建空列表：空列表表示用户清空过
+            project[_precedents.KEY] = judgments
+        report["judgments_added"] = [
+            {"source": e["member_keys"][0], "target": e["preferred_target"],
+             "book": e["source_title"]} for e in added]
+        report["judgments_skipped"] = skipped
 
     # 导入历史版本：并入且按内容去重，保证版本号连续
     versions = list(project["glossary_versions"])

@@ -353,7 +353,10 @@ def test_exchange_formats():
 def _numbered(user_prompt):
     import re
     segs = [(int(m.group(1)), m.group(2).strip())
-            for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
+            for m in re.finditer(r'^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n([^\n]+)', user_prompt, re.M)]
+    if not segs:
+        segs = [(int(m.group(1)), m.group(2).strip())
+                for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
     segs.sort(key=lambda x: x[0])
     return segs
 

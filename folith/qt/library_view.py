@@ -107,14 +107,15 @@ class ContinueBlock(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
-        library_cover.paint_shadow(painter, QRectF(self.cover.geometry()))
+        if self.cover.isVisible():
+            library_cover.paint_shadow(painter, QRectF(self.cover.geometry()))
         line = theme_module.qcolor(theme_module.tokens(style_module.current_theme())["library-line"])
         painter.fillRect(QRect(MARGIN, self.height() - 1, self.width() - 2 * MARGIN, 1), line)
         painter.end()
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        if event.button() == Qt.MouseButton.LeftButton and self.cover.geometry().contains(
-                event.position().toPoint()):
+        if (self.cover.isVisible() and event.button() == Qt.MouseButton.LeftButton
+                and self.cover.geometry().contains(event.position().toPoint())):
             self.activated.emit()
         super().mouseDoubleClickEvent(event)
 
@@ -769,6 +770,7 @@ class HomeView(QWidget):
         self.continue_card.setProperty("nextTarget", step["target"])
         self.continue_button.setProperty("nextTarget", step["target"])
         title, status = library_text.book_title(row), library_text.status_of(row)
+        self.continue_paper.setVisible(len(self._rows) > 1 or self._view_mode == "table")
         self.continue_paper.set_book(row.job_id, title, library_text.book_format(row))
         self.continue_title.setText(title)
         self.continue_meta.setText(" · ".join(part for part in (

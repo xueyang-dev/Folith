@@ -15,6 +15,7 @@ from folith import job_lock as _job_lock
 from folith import project as _project
 from folith import store_lock as _store_lock
 from folith import translation_memory as _tm_scope
+from folith.engine import tm_persistence as _tm_persistence
 from folith.engine.locks import _serialized_job_mutation
 from folith.engine.locks import _serialized_project_mutation
 from folith.engine.locks import job_state_mutation_lock
@@ -445,7 +446,7 @@ def assign_jobs_to_project(job_ids, project_id_or_name, *,
             "tm_added": tm_added}
 
 
-def promote_job_to_project(job_id, *, actor="user", state=None):
+def promote_job_to_project(job_id, *, actor="user", state=None, report=None):
     """把任务中**已被人工确认**的知识提升进项目记忆（Memory gate）。
 
     只提升：locked 术语、confirmed 风格规则、human 决定与其授权记录。
@@ -453,6 +454,8 @@ def promote_job_to_project(job_id, *, actor="user", state=None):
 
     任务不属于任何项目时抛 `ValueError`：提升是把知识写进某个容器，静默落到
     默认项目会让用户在不知情的情况下污染另一个项目。
+    `report` 若传入，会写入判断的跳过/变更条数（``judgments_skipped`` /
+    ``judgments_changed``），供结果提示使用。
     """
     state = state if state is not None else _c.load_job_state(job_id)
     if state is None:
@@ -476,9 +479,12 @@ def promote_job_to_project(job_id, *, actor="user", state=None):
             glossary=glossary_source,
             style_rules=state.get("confirmed_style_rules") or [],
             human_decisions=human_actions,
+            concept_decisions=state.get("concept_decisions"),
+            concept_languages=(state.get("source_lang"), state_target_lang(state)),
             source_job_id=job_id,
             source_job_name=str(state.get("filename") or ""),
             actor=actor,
+            report=report,
         )
         # `save_project` re-enters the lock and refuses to resurrect a project
         # that was deleted while this promotion was being prepared.
@@ -886,12 +892,13 @@ def export_project_memory(project_id):
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def import_project_memory(raw, *, name=None, description=""):
+def import_project_memory(raw, *, name=None, description="", dry_run=False):
     """导入项目记忆（只增不改），返回 (项目, 报告)。
 
     同名项目会被**并入**，而不是新建重复项目；`name` 可以显式改名。名称没命中
     时新建一个 UUID 项目（ID 现场生成，不再由名称派生）。
     翻译记忆由本层合并，因为 TM 存储不归项目文件所有。
+    `dry_run` 只返回会发生什么（翻译记忆只给传入条数），不写任何文件。
     """
     if isinstance(raw, (bytes, bytearray)):
         if len(raw) > _project.MAX_IMPORT_BYTES:
@@ -913,53 +920,77 @@ def import_project_memory(raw, *, name=None, description=""):
 
     payload = _project.validate_memory_payload(payload)
     source_name = str(name or (payload.get("project") or {}).get("name") or "").strip()
-    existing = find_project_by_name(source_name) if source_name else None
-    # The target id is known before the write, so the whole import (re-read the
-    # current record, merge, save) is one serialized transaction.  A brand-new
-    # project uses a freshly generated id and the create path instead.
-    project_id = ((existing or {}).get("project_id")
-                  or _project.new_project_id())
-    creating = existing is None
-    with project_mutation_lock(project_id):
-        if not creating:
-            existing = load_project(project_id)
-            if existing is None:
-                raise ValueError("项目已被删除，本次导入未生效。")
-        project, report, imported_tm = _project.import_memory(
+    if dry_run:
+        existing = find_project_by_name(source_name) if source_name else None
+        project_id = ((existing or {}).get("project_id")
+                      or _project.new_project_id())
+        project, report, _tm = _project.import_memory(
             existing, payload, name=name, project_id=project_id,
             description=description)
-        saved = (_create_project_record(project) if creating
-                 else save_project(project))
+        return project, report
 
-    if imported_tm:
-        current = _c.load_tm(saved["project_id"])
-        recorded = _project.record_tm_conflicts(
-            saved, current, imported_tm,
-            imported_from=str((payload.get("project") or {}).get("name") or ""))
-        if recorded:
-            report["conflicts_recorded"] = report.get("conflicts_recorded", 0) + recorded
-            saved = save_project(saved)
-        added = conflicts = 0
-        for key, record in imported_tm.items():
-            if key in current:
-                if current[key].get("target") != record["target"]:
-                    conflicts += 1
-                continue
-            language = _tm_scope.tm_record_language(key, record)
-            if language:
-                # 语言可证明：经 tm_put 写入，保证键与记录字段都是规范形态
-                # （只靠键前缀传语言，任何一次键重写都会静默丢掉语言身份）。
-                _c.tm_put(current, _tm_scope.tm_unscope_key(key)[1],
-                       record["target"], language)
-            else:
-                # 语言不可证明：条目保留，但永不参与自动命中（fail closed）。
-                current[key] = record
-            added += 1
-        if added:
-            _c.save_tm(current, saved["project_id"])
-        report["tm_added"] = added
-        report["tm_conflicts_count"] = conflicts
-    return saved, report
+    # 锁顺序固定：创建锁（create.project.lock）→ 项目锁 → 记忆写锁，与 create_project 一致。
+    def _import_into(project_id, *, creating):
+        with project_mutation_lock(project_id):
+            current = None
+            if not creating:
+                current = load_project(project_id)
+                if current is None:
+                    raise ValueError("项目已被删除，本次导入未生效。")
+            project, report, imported_tm = _project.import_memory(
+                current, payload, name=name, project_id=project_id,
+                description=description)
+            saved = (_create_project_record(project) if creating
+                     else save_project(project))
+            # 译对合并和冲突登记留在同一次项目锁里（顺序固定：项目锁 → 记忆写锁），
+            # 中途别处的改动要么排在前面被读到，要么排在后面，不会被旧记录盖掉。
+            if imported_tm:
+                saved = _import_translation_memory(
+                    saved, imported_tm, report,
+                    imported_from=str((payload.get("project") or {}).get("name") or ""))
+        return saved, report
+
+    existing = find_project_by_name(source_name) if source_name else None
+    if existing is not None:
+        return _import_into(existing["project_id"], creating=False)
+
+    create_lock = _store_lock.project_lock_path(
+        _project.projects_root(_c.OUTPUT_DIR), "create")
+    with _store_lock.mutation_lock(create_lock, purpose="项目列表"):
+        existing = find_project_by_name(source_name) if source_name else None
+        if existing is None:
+            return _import_into(_project.new_project_id(), creating=True)
+        existing_id = existing["project_id"]
+    return _import_into(existing_id, creating=False)
+
+
+def _import_translation_memory(saved, imported_tm, report, *, imported_from):
+    """把导入的译对并进项目记忆（只增不改），本地不同的登记为待决冲突。
+
+    读盘、比较和写入都在记忆自己的写锁里完成；读盘失败时抛错，什么都不写。
+    """
+    entries = {}
+    for key, record in imported_tm.items():
+        language = _tm_scope.tm_record_language(key, record)
+        if language:
+            # 语言可证明：经 tm_put 写入，保证键与记录字段都是规范形态
+            # （只靠键前缀传语言，任何一次键重写都会静默丢掉语言身份）。
+            _c.tm_put(entries, _tm_scope.tm_unscope_key(key)[1],
+                      record["target"], language)
+        else:
+            # 语言不可证明：条目保留，但永不参与自动命中（fail closed）。
+            entries[key] = record
+    result = _tm_persistence.save_tm_add_only(entries, saved["project_id"])
+    report["tm_added"] = result["added"]
+    report["tm_conflicts_count"] = result["conflicts"]
+    local = {item["key"]: {"target": item["local"]}
+             for item in result["entries"] if item["action"] == "conflict"}
+    recorded = _project.record_tm_conflicts(
+        saved, local, entries, imported_from=imported_from)
+    if recorded:
+        report["conflicts_recorded"] = report.get("conflicts_recorded", 0) + recorded
+        saved = save_project(saved)
+    return saved
 
 
 def _empty_injection():

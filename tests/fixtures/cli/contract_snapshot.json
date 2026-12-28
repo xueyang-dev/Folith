@@ -236,12 +236,14 @@
           "entity": 0,
           "terminology": 0
         },
+        "by_drift_kind": {},
         "by_kind": {},
         "by_severity": {
           "actionable": 0,
           "blocking": 0,
           "informational": 0
         },
+        "cross_section_conflicts": 0,
         "repairable_conflicts": 0,
         "segment_count": 2,
         "total_conflicts": 0,
@@ -257,12 +259,14 @@
         "entity": 0,
         "terminology": 0
       },
+      "by_drift_kind": {},
       "by_kind": {},
       "by_severity": {
         "actionable": 0,
         "blocking": 0,
         "informational": 0
       },
+      "cross_section_conflicts": 0,
       "repairable_conflicts": 0,
       "segment_count": 2,
       "total_conflicts": 0,

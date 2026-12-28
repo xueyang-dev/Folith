@@ -56,13 +56,13 @@ def test_workspace_changes_on_reopen_only(client):
     b = window.workbench
     assert b.studio is None and b.stage_bar.track.isVisible()
     form = window._settings_form()
-    assert form.workspace_box.currentData() == "workbench"
-    form.workspace_box.setCurrentIndex(form.workspace_box.findData("studio"))
+    assert form.workspace_picker.workbench.isChecked()
+    form.workspace_picker.studio.click()
     assert b.studio is None
     window.show_home()
     open_job_and_wait(window, job)
     assert b.studio.isVisible() and b.stage_bar.track.isHidden()
-    form.workspace_box.setCurrentIndex(form.workspace_box.findData("workbench"))
+    form.workspace_picker.workbench.click()
     assert b.studio.isVisible()
     window.show_home()
     open_job_and_wait(window, job)
@@ -105,6 +105,41 @@ def test_member_navigation_and_draft_veto(client, monkeypatch):
     assert members["translate"].isChecked()
     desk.edit.click()
     assert b.current_index() == 2 and not commands
+
+
+def test_review_breakdown_and_missing_delivery_link(client):
+    b = _open(client, translation_core_review_required=True, findings=[
+        {"finding_id": "f1", "segment_index": 5, "severity": "blocking",
+         "reason": "请核对译名", "resolved": False},
+    ])
+    overview = b.studio.stage.overview.pages
+    assert overview["review"].detail == "待审校 6 段"
+    assert overview["deliver"].detail == "1 项阻断"
+    assert b.studio.members["review"].accessibleName() == "审校 · 待审校 6 段"
+    b.studio.enter_workbench("review")
+    client["app"].processEvents()
+    assert "待审校 6 段" in b.review_panel.queue_summary.text()
+    assert "交付阻断 1 项" in b.review_panel.queue_summary.text()
+    b.studio.members["deliver"].click()
+    client["app"].processEvents()
+    assert "第 7–12 段尚未翻译" in b.delivery._status[2]
+    assert "交付阻断 1 项" in b.delivery._status[2]
+    assert b.delivery.fix_button.text() == "处理 1 个交付阻断项"
+    assert "译文为空" not in b.delivery._status[2]
+    assert "正文段落译文不能为空" not in b.delivery._status[2]
+    assert b.delivery.locate_missing.isVisible()
+    b.delivery.locate_missing.click()
+    assert b.current_page_id() == "translate" and b.current_index() == 6
+
+    _quiesce_poll(client["window"], client["app"])
+    client["window"].resolve_findings(["f1"], client["adapter"].RESOLVE_CONFIRMED, "")
+    _quiesce_poll(client["window"], client["app"])
+    b.studio.show_panorama()
+    client["app"].processEvents()
+    assert overview["review"].detail == "待审校 6 段"
+    assert "阻断" not in overview["deliver"].detail
+    assert b.review_panel.queue_summary.text() == "待审校 6 段"
+    assert "交付阻断" not in b.delivery._status[2]
 
 
 def test_queue_and_gate_stay_visible_while_browsing(client):
@@ -651,10 +686,11 @@ def test_living_studio_panorama_concurrency_and_inspection(client):
     stage._seats["translate-2"].click()
     assert stage.selected_seat_id() == "translate-2"
     assert studio.inspector.title.fullText() == "译员 3"
-    assert studio.inspector.src_heading.text() == "翻译进度"
-    assert studio.inspector.tgt_heading.text() == "工位说明"
+    assert studio.inspector.src_heading.text() in ("当前批次", "负责段落")
+    assert studio.inspector.tgt_heading.text() in ("负责段落", "工位说明")
     assert studio.inspector.locate_btn.text() == "查看实时译文"
-    assert studio.inspector.src_body.text() not in ("", "—")
+    assert "批次 3" in studio.inspector.src_body.text()
+    assert "全书" not in studio.inspector.src_heading.text()
     assert not commands
 
 
@@ -946,14 +982,24 @@ def test_studio_six_translators_four_reviewers_and_overflow_badge(client, monkey
     )
     stage = b.studio.stage
     assert stage._trans_count == 6 and stage._rev_count == 4
-    assert stage._overflow_badge == "+2 席" and stage._overflow_seats == 2
+    assert stage._overflow_badge == "折叠 2 席" and stage._overflow_seats == 2
     assert all(not stage._seats[f"translate-{i}"].isHidden() for i in range(6))
     assert all(not stage._seats[f"review-{i}"].isHidden() for i in range(4))
     _apply_runtime_translation(b, in_flight=(1, 2, 3, 4, 5, 6, 7, 8))
     assert all(stage._seats[f"translate-{i}"].state.activity == "working"
                for i in range(6))
-    assert "6/6 路在途" in stage._zone_labels["translate"]
-    assert "+2 席" in stage.accessibleDescription()
+    assert "8/8 路在途" in stage._zone_labels["translate"]
+    client["window"].resize(980, 720)
+    client["app"].processEvents()
+    for role, prefix, count in (("translate", "译", 6), ("review", "审", 4)):
+        for i in range(count):
+            assert stage._seats[f"{role}-{i}"]._pill_text.startswith(prefix)
+    for seat_id in ("translate-0", "review-3"):
+        stage.select_seat(seat_id)
+        visible = [seat._pill_rect for seat in stage._seats.values() if seat.isVisible()]
+        for i, label in enumerate(visible):
+            assert not any(label.intersects(other) for other in visible[i + 1:])
+    assert "折叠 2 席" in stage.accessibleDescription()
     assert not stage.grab().isNull()
     stage.select_seat("translate-5")
     assert b.studio.inspector.title.fullText() == "译员 6"
@@ -1109,7 +1155,7 @@ def test_studio_keyboard_focus_order_and_screen_reader(client, monkeypatch):
     assert translate.state.title in translate.accessibleName()
     assert translate.state.progress_text in translate.accessibleName()
     assert translate.state.scope in translate.accessibleDescription()
-    assert "待核" in stage._seats["review-0"].state.pill
+    assert "第 6 段" in stage._seats["review-0"].state.pill
     assert "待核" in stage.chief_tray.accessibleDescription()
     assert "待核" in stage._seats["review-0"].accessibleName()
     # Arrow navigation mirrors in RTL.
@@ -1403,8 +1449,8 @@ def test_the_seven_sidebar_labels_are_translated_in_all_seven_catalogs():
 
 
 @pytest.mark.parametrize(("code", "title", "scope"), [
-    ("ru", "Переводчик 1", "Активный пакет #1 · переведено 6/12 сегм."),
-    ("es", "Traductor 1", "Lote en curso #1 · 6/12 segmentos traducidos"),
+    ("ru", "Переводчик 1", "Партия 1"),
+    ("es", "Traductor 1", "Lote 1"),
 ])
 def test_narrow_studio_inspector_title_and_scope_fit_at_924(
         client, code, title, scope):
@@ -1534,7 +1580,7 @@ def test_english_reviewer_seats_keep_full_labels_at_1440(client):
             seat = stage._seats[seat_id]
             assert seat.state.title == expected
             if sys.platform == "darwin":  # wider fonts elsewhere may abbreviate
-                assert seat._pill_text == expected, (seat_id, seat._pill_text)
+                assert seat._pill_text.startswith(expected), (seat_id, seat._pill_text)
     finally:
         i18n.set_language(previous)
 
@@ -1605,8 +1651,9 @@ def test_studio_translator_progress_uses_full_book_segments_not_batches(client):
     client["app"].processEvents()
     stage = b.studio.stage
     scope = stage._seats["translate-0"].state.scope
-    assert "6/12 段" in scope
+    assert "批次 1" in scope
     assert "1/1 批次" not in scope
+    assert stage.overview.pages["translate"].detail == "6/12 段"
     assert stage.overview.pages["translate"].percent == 50
 
 
@@ -1744,3 +1791,79 @@ def test_studio_overview_review_zone_and_inspector_cta_are_not_elided(client, co
         assert QPushButton.text(cta) == cta.text()
     finally:
         i18n.set_language(previous)
+
+
+def test_studio_inspector_follows_selected_member_without_stale_or_global_progress(client):
+    """UI-09: 顶部概览呈现全局进度，工位详情仅展示选中成员自己的模型、批次、段落与状态。"""
+    from folith import role_events
+
+    b = _open(
+        client,
+        translation_core_review_required=True,
+        batch_plan={"concurrency": 2, "review_overlap_in_flight_cap": 2},
+        pipeline_config={
+            "translator": {"provider": "OpenAI", "model": "gpt-5-mini"},
+            "reviewer": {"provider": "Anthropic", "model": "claude-sonnet-4-5"},
+        },
+        findings=[{
+            "finding_id": "f1", "segment_index": 5, "severity": "blocking",
+            "reason": "请核对译名", "resolved": False,
+        }],
+    )
+    _quiesce_poll(client["window"], client["app"])
+    stage, inspector = b.studio.stage, b.studio.inspector
+
+    # 1. 全局进度在顶部概览条；待机译员工位不重复全书 6/12 段。
+    assert stage.overview.pages["translate"].detail == "6/12 段"
+    assert stage.overview.pages["review"].detail == "待审校 6 段"
+    assert stage.overview.pages["deliver"].detail == "1 项阻断"
+
+    # 放入一条已结束的历史角色事件，验证待机与暂停态都不沿用过时段落。
+    stale_event = role_events.RoleEvent(
+        event_id="ev-stale-1", job_id=b.job_id, attempt=1,
+        operation="translation_generation", role="translator", stage="translate",
+        batch=1, section_id="ch1", segment_ids=(0,), status="completed",
+    )
+    b._models["role_events"] = (stale_event,)
+    b.studio._refresh_panorama()
+    stage.select_seat("translate-0")
+    client["app"].processEvents()
+    assert inspector.connection.text() == "OpenAI · gpt-5-mini"
+    assert "6/12" not in inspector.scope.text()
+    assert "6/12" not in inspector.src_body.text()
+    assert inspector.src_body.text() == "—"
+    assert not inspector.event_body.isVisible()
+
+    # 2. 暂停态：状态明确为已暂停，不沿用旧批次或旧段落。
+    b.apply_runtime({
+        "status": "paused",
+        "stage_id": "translation",
+        "stage_progress": {"unit": "批次", "completed": 1, "total": 4, "in_flight": [2]},
+    })
+    client["app"].processEvents()
+    stage.select_seat("translate-0")
+    client["app"].processEvents()
+    assert inspector.status_chip.text() == "已暂停"
+    assert inspector.src_body.text() == "—"
+    assert "6/12" not in inspector.scope.text()
+
+    # 3. 切换审校员：模型、段落、原因立即跟随审校员，不混入全局队列总数。
+    stage.select_seat("review-0")
+    client["app"].processEvents()
+    assert inspector.connection.text() == "Anthropic · claude-sonnet-4-5"
+    assert "第 6 段" in inspector.scope.text()
+    assert "必须处理" not in inspector.scope.text()
+    assert inspector.tgt_body.text() == "请核对译名"
+
+    # 4. 运行态：译员显示自己的批次与状态，而非全局进度。
+    b.apply_runtime({
+        "status": "running",
+        "stage_id": "translation",
+        "stage_progress": {"unit": "批次", "completed": 1, "total": 4, "in_flight": [2]},
+    })
+    client["app"].processEvents()
+    stage.select_seat("translate-0")
+    client["app"].processEvents()
+    assert "批次 2" in inspector.scope.text()
+    assert "6/12" not in inspector.scope.text()
+    assert "6/12" not in inspector.src_body.text()

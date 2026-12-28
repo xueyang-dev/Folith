@@ -13,8 +13,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QKeySequence
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence, QPainter, QColor
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QVBoxLayout, QWidget, QProgressBar,
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from . import components
 from . import connection_status
-from . import i18n, platform_ui
+from . import i18n, platform_ui, preferences
 from . import icons
 from . import prompts
 from . import style as style_module
@@ -81,6 +81,75 @@ def cleanup_paths(data_dir: str | None = None, log_dir: str | None = None) -> li
     return [str(data), str(logs), settings]
 
 
+class StorageBar(QWidget):
+    """The legend and bar use the same order and theme colors."""
+
+    categories = (("jobs", "任务", "#437BFA"), ("projects", "项目、术语与翻译记忆", "#D47AE9"),
+                  ("caches", "缓存（可清理）", "#FF842D"), ("logs", "日志", "#F6BC21"),
+                  ("other", "其他", "#39BD77"))
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(40)
+        self.sizes = []
+        self.setMouseTracking(True)
+
+    def set_usage(self, view):
+        self.setToolTip("")
+        self.sizes = [(view.get(key, 0), color) for key, _, color in self.categories]
+        self.update()
+
+    def _segments(self):
+        """Share the painted bounds with hit testing, including gaps and RTL."""
+        total = sum(size for size, _ in self.sizes)
+        count = sum(size > 0 for size, _ in self.sizes)
+        if not total or self.width() < count:
+            return
+        gap = min(3, (self.width() - count) // max(1, count - 1))
+        # Keep even a very small non-empty category visible.
+        space = self.width() - gap * (count - 1)
+        minimum = min(3, space // count)
+        available = space - minimum * count
+        used = start = 0
+        for (_, label, _), (size, color) in zip(self.categories, self.sizes):
+            if not size:
+                continue
+            width = minimum + round(available * (used + size) / total) - round(available * used / total)
+            x = self.width() - start - width if self.isRightToLeft() else start
+            yield QRectF(x, 0, width, self.height()), color, label, size, total
+            start += width + gap
+            used += size
+
+    @staticmethod
+    def summary(label, size, total):
+        text = f"{i18n.tr(label)} · {support.human_size(size)}"
+        if not total:
+            return text
+        share = "<0.1%" if 0 < size / total < 0.001 else f"{size / total:.1%}"
+        return f"{text} · {share}"
+
+    def mouseMoveEvent(self, event):  # noqa: N802
+        for rect, _, label, size, total in self._segments():
+            if rect.left() <= event.position().x() < rect.right():
+                self.setToolTip(self.summary(label, size, total))
+                return
+        self.setToolTip("")
+
+    def paintEvent(self, event):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        if not any(size for size, _ in self.sizes):
+            colors = theme_module.tokens(style_module.current_theme())
+            p.setBrush(theme_module.qcolor(colors["bg-surface-sunken"]))
+            p.drawRoundedRect(QRectF(self.rect()), 7, 7)
+        for rect, color, *_ in self._segments():
+            p.setBrush(QColor(color))
+            radius = min(7, rect.width() / 3)
+            p.drawRoundedRect(rect, radius, radius)
+        p.end()
+
+
 class StoragePage(QWidget):
     """存储：数据目录的位置与占用、清理缓存、导出全部数据、卸载说明。"""
 
@@ -88,16 +157,67 @@ class StoragePage(QWidget):
 
     def __init__(self, runner, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        from .dialogs import _panel, _set_status
+        from .dialogs import _panel
 
         self.runner = runner
-        self._set_status = _set_status
         self._view: dict = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(theme_module.SPACE["sm"])
-
-        layout.setSpacing(theme_module.SPACE["xl"])
+        sp = theme_module.SPACE
+        layout.setSpacing(sp["lg"])
+        usage = style_module.Surface(elevation="flat")
+        layout.addWidget(usage)
+        usage_body = QVBoxLayout(usage)
+        usage.RADIUS = 18
+        usage_body.setContentsMargins(20, 16, 20, 18)
+        usage_body.setSpacing(sp["md"])
+        header = QHBoxLayout()
+        usage_body.addLayout(header)
+        heading = QLabel(i18n.tr("占用空间"))
+        heading.setObjectName("sectionTitle")
+        heading.setWordWrap(True)
+        header.addWidget(heading, 1)
+        total = QLabel(i18n.tr("计算中…"))
+        total.setObjectName("storageTotal")
+        total.setAlignment(Qt.AlignmentFlag.AlignAbsolute | (
+            Qt.AlignmentFlag.AlignRight if self.isRightToLeft() else Qt.AlignmentFlag.AlignLeft))
+        usage_body.addWidget(total)
+        self.usage_bar = StorageBar()
+        usage_body.addWidget(self.usage_bar)
+        legend = FlowRow(spacing=8, fill=False)
+        usage_body.addLayout(legend)
+        self.usage_values = {"total": total}
+        self.usage_chips = {}
+        for key, label, color in self.usage_bar.categories:
+            chip = QFrame()
+            chip.setObjectName("storageChip")
+            legend.addWidget(chip)
+            row = QHBoxLayout(chip)
+            row.setContentsMargins(11, 6, 11, 6)
+            row.setSpacing(6)
+            dot = QFrame()
+            dot.setFixedSize(9, 9)
+            dot.setStyleSheet(f"background: {color}; border: none; border-radius: 2px;")
+            row.addWidget(dot)
+            short_label = {"projects": "项目", "caches": "缓存"}.get(key, label)
+            name = QLabel(i18n.tr(short_label))
+            row.addWidget(name)
+            value = QLabel(i18n.tr("计算中…"))
+            value.setObjectName("rowHint")
+            row.addWidget(value)
+            self.usage_chips[key] = chip
+            chip.setToolTip(i18n.tr(label))
+            self.usage_values[key] = value
+        self.clear_button = QPushButton(i18n.tr('清理缓存…'))
+        self.clear_button.setObjectName("storageClear")
+        self.clear_button.setToolTip(i18n.tr(
+            '删除翻译缓存、知识缓存与扫描件画像缓存。不影响任何任务、译文、术语或翻译记忆；'
+            '以后遇到相同内容时会重新调用模型。') + ' ' + i18n.tr(A65_SCOPE_NOTE))
+        self.clear_button.clicked.connect(self._clear)
+        self.clear_button.setEnabled(False)
+        header.addWidget(self.clear_button)
+        self.cache_status = style_module.NoticeStrip()
+        usage_body.addWidget(self.cache_status)
         where, where_body = _panel(
             i18n.tr('数据位置'),
             i18n.tr('任务、术语、翻译记忆都保存在这台{v0}上；API 密钥只在本机，不会上传。', v0=platform_ui.device_name()))
@@ -116,69 +236,50 @@ class StoragePage(QWidget):
         self.reset_button = QPushButton(i18n.tr('恢复默认位置'))
         self.reset_button.clicked.connect(self._reset_location)
         self.reset_button.setEnabled(False)
-        row = FlowRow(fill=False)       # 长语言里放不下就折行，不把整页撑宽
+        row = FlowRow(fill=False, spacing=sp["sm"])  # 长语言里放不下就折行，不把整页撑宽
         where_body.addLayout(row)
         row.addWidget(self.reveal_button)
         row.addWidget(self.change_button)
         row.addWidget(self.reset_button)
+        self.status = style_module.NoticeStrip()
+        where_body.addWidget(self.status)
         layout.addWidget(where)
 
-        usage, usage_body = _panel(i18n.tr('占用空间'))
-        self.usage_grid = QGridLayout()
-        self.usage_grid.setHorizontalSpacing(theme_module.SPACE["lg"])
-        self.usage_grid.setVerticalSpacing(theme_module.SPACE["xs"])
-        self.usage_values: dict[str, QLabel] = {}
-        for row_index, (key, label) in enumerate((
-                ("jobs", i18n.tr('任务')), ("projects", i18n.tr('项目、术语与翻译记忆')),
-                ("caches", i18n.tr('缓存（可清理）')), ("logs", i18n.tr('日志')),
-                ("total", i18n.tr('合计')))):
-            name = QLabel(label)
-            value = QLabel(i18n.tr('计算中…'))
-            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            value.setObjectName("metricInline" if key == "total" else "")
-            self.usage_grid.addWidget(name, row_index, 0)
-            self.usage_grid.addWidget(value, row_index, 1)
-            self.usage_values[key] = value
-        self.usage_grid.setColumnStretch(0, 1)
-        usage_body.addLayout(self.usage_grid)
-        self.clear_button = QPushButton(i18n.tr('清理缓存…'))
-        self.clear_button.setToolTip(i18n.tr(
-            '删除翻译缓存、知识缓存与扫描件画像缓存。不影响任何任务、译文、术语或翻译记忆；'
-            '以后遇到相同内容时会重新调用模型。') + ' ' + i18n.tr(A65_SCOPE_NOTE))
-        self.clear_button.clicked.connect(self._clear)
         self.export_button = QPushButton(i18n.tr('导出全部数据…'))
         self.export_button.setToolTip(i18n.tr(
             '打成一个 zip 备份包；不含模型与视觉连接的配置文件，也不含可能记录了'
             '服务商原始回包的取证文件；备份属于私有数据，边界详见包内 README；'
             '在新机器上恢复后需重新填写连接。'))
         self.export_button.clicked.connect(self._export)
-        actions = FlowRow(fill=False)
-        usage_body.addLayout(actions)
-        actions.addWidget(self.clear_button)
-        actions.addWidget(self.export_button)
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
-        self.status.setVisible(False)
-        usage_body.addWidget(self.status)
-        layout.addWidget(usage)
+        self.export_button.setIcon(icons.icon("download", 16))
+        self.export_button.setIconSize(QSize(16, 16))
+        for button in (self.reveal_button, self.change_button, self.reset_button,
+                       self.clear_button, self.export_button):
+            style_module.set_button(button, large=True)
+        layout.addWidget(components.FormRow(
+            i18n.tr("数据备份"), self.export_button,
+            hint=i18n.tr("导出为 ZIP 文件，不含模型连接配置。")))
+        self.backup_status = style_module.NoticeStrip()
+        layout.addWidget(self.backup_status)
 
+        from .setup_panel import DisclosureSection
+        uninstall = DisclosureSection(i18n.tr("卸载"))
+        uninstall_body = uninstall.body_layout
         if sys.platform == "win32":
-            uninstall, uninstall_body = _panel(
-                i18n.tr('卸载'),
-                i18n.tr('在「设置 → 应用」中卸载 Folith 只移除应用本身；任务、术语、'
-                        '翻译记忆和设置都会保留，重新安装后原样可见。'))
+            retention = i18n.tr(
+                '在「设置 → 应用」中卸载 Folith 只移除应用本身；任务、术语、'
+                '翻译记忆和设置都会保留，重新安装后原样可见。')
             cleanup = i18n.tr(
                 '如需完全清除：先退出 Folith，再删除下面两处与注册表项。删除前请先导出需要保留的译文与 TMX/TBX，'
                 '或用上面的「导出全部数据…」做一份备份。')
         else:
-            uninstall, uninstall_body = _panel(
-                i18n.tr('卸载'),
-                i18n.tr('把 Folith.app 拖到废纸篓只移除应用本身；任务、术语、翻译记忆和设置都会保留，'
-                        '重新安装后原样可见。'))
+            retention = i18n.tr(
+                '把 Folith.app 拖到废纸篓只移除应用本身；任务、术语、翻译记忆和设置都会保留，'
+                '重新安装后原样可见。')
             cleanup = i18n.tr(
                 '如需完全清除：先退出 Folith，再删除下面三处。删除前请先导出需要保留的译文与 TMX/TBX，'
                 '或用上面的「导出全部数据…」做一份备份。')
-        steps = QLabel(cleanup)
+        steps = QLabel(retention + "\n" + cleanup)
         steps.setWordWrap(True)
         steps.setObjectName("hint")
         uninstall_body.addWidget(steps)
@@ -202,14 +303,25 @@ class StoragePage(QWidget):
             self.apply(support.storage_view())
             return
         self.runner.submit(support.storage_view, on_done=self.apply,
-                           on_error=lambda message, _d: self._show(message, "danger"),
+                           on_error=lambda message, _d: self.cache_status.show_feedback(
+                               i18n.tr_dynamic(message), "danger", action=i18n.tr("重试"),
+                               on_action=self.refresh),
                            label="storage-view")
 
     def apply(self, view: dict) -> None:
+        if self.cache_status.action_button().text():
+            self.cache_status.show_feedback("")
         self._view = dict(view or {})
         self.path_label.setText(self._view.get("data_dir") or "")
         from .storage_location import saved_data_dir
 
+        self.usage_bar.set_usage(self._view)
+        total = sum(size for size, _ in self.usage_bar.sizes)
+        for key, name, _ in self.usage_bar.categories:
+            chip = self.usage_chips[key]
+            summary = self.usage_bar.summary(name, self._view.get(key, 0), total)
+            chip.setToolTip(summary)
+            chip.setAccessibleName(summary)
         for key, label in self.usage_values.items():
             value = support.human_size(self._view.get(key, 0))
             if key == "jobs":
@@ -226,9 +338,6 @@ class StoragePage(QWidget):
 
         self.reset_button.setEnabled(bool(saved_data_dir()))
 
-    def _show(self, text: str, tone: str = "muted") -> None:
-        self._set_status(self.status, text, tone)
-
     def _change_location(self) -> None:
         from . import bootstrap
         from .storage_location import inside_application_dir, set_saved_data_dir
@@ -236,7 +345,7 @@ class StoragePage(QWidget):
         if bootstrap.automation():
             return
         if self.runner is not None and getattr(self.runner, "busy", False):
-            self._show(i18n.tr('任务运行时不能更改数据位置。'), "danger")
+            self.status.show_feedback(i18n.tr('任务运行时不能更改数据位置。'), "danger")
             return
         current = self._view.get("data_dir") or str(support.data_dir())
         chosen = QFileDialog.getExistingDirectory(
@@ -245,25 +354,25 @@ class StoragePage(QWidget):
             return
         if inside_application_dir(chosen):
             # Upgrading or replacing the application rewrites its own folder.
-            self._show(i18n.tr('不能把数据放在 Folith 应用文件夹里：升级或替换应用时会被覆盖。'
+            self.status.show_feedback(i18n.tr('不能把数据放在 Folith 应用文件夹里：升级或替换应用时会被覆盖。'
                                '请选择应用文件夹以外的位置。'), "danger")
             return
         set_saved_data_dir(chosen)
         self.path_label.setText(chosen)
         self.reset_button.setEnabled(True)
-        self._show(i18n.tr('数据与输出位置已改为 {v0}，重启 Folith 后生效；'
+        self.status.show_feedback(i18n.tr('数据与输出位置已改为 {v0}，重启 Folith 后生效；'
                            '现有任务仍保留在原位置。', v0=chosen), "ok")
 
     def _reset_location(self) -> None:
         from .storage_location import clear_saved_data_dir
 
         if self.runner is not None and getattr(self.runner, "busy", False):
-            self._show(i18n.tr('任务运行时不能更改数据位置。'), "danger")
+            self.status.show_feedback(i18n.tr('任务运行时不能更改数据位置。'), "danger")
             return
         clear_saved_data_dir()
         self.path_label.setText(str(support.data_dir()))
         self.reset_button.setEnabled(False)
-        self._show(i18n.tr('已恢复默认数据与输出位置，重启 Folith 后生效。'), "ok")
+        self.status.show_feedback(i18n.tr('已恢复默认数据与输出位置，重启 Folith 后生效。'), "ok")
 
     def _clear(self) -> None:
         size = support.human_size(self._view.get("caches", 0))
@@ -274,18 +383,23 @@ class StoragePage(QWidget):
                 yes=i18n.tr('清理'), no=i18n.tr('取消'), tone="warn"):
             return
 
+        self.clear_button.setEnabled(False)
+        self.cache_status.show_feedback(i18n.tr("正在清理缓存…"))
+
         def done(freed: int) -> None:
-            self._show(i18n.tr('已释放 {v0}。', v0=support.human_size(freed)), "ok")
+            self.cache_status.show_feedback(
+                i18n.tr("已释放 {v0}。", v0=support.human_size(freed)), "ok")
             self.refresh()
 
+        def failed(message: str, _detail: str) -> None:
+            self.clear_button.setEnabled(True)
+            self.cache_status.show_feedback(i18n.tr_dynamic(message), "danger")
+
         self.runner.submit(support.clear_caches, on_done=done,
-                           on_error=lambda message, _d: self._show(
-                               i18n.tr_dynamic(message), "danger"),
-                           label="clear-caches")
+                           on_error=failed, label="clear-caches")
 
     def _export(self) -> None:
         from datetime import date
-        from pathlib import Path
 
         from . import bootstrap
 
@@ -297,20 +411,25 @@ class StoragePage(QWidget):
         if not path:
             return
         self.export_button.setEnabled(False)
-        self._show(i18n.tr('正在打包…'))
+        self.backup_status.show_feedback(i18n.tr('正在打包…'))
 
         def done(result: dict) -> None:
             self.export_button.setEnabled(True)
             skipped = len(result.get("skipped_snapshot_versions") or ())
             note = (i18n.tr('；已跳过 {v0} 个含当前密钥的交付快照版本', v0=skipped)
                     if skipped else '')
-            self._show(i18n.tr('已导出 {v0} 个文件（{v1}）：{v2}{v3}',
-                               v0=result["files"], v1=support.human_size(result["bytes"]),
-                               v2=result["path"], v3=note), "ok")
+            archive = str(result["path"])
+            self.backup_status.show_feedback(
+                i18n.tr('已导出 {v0} 个文件（{v1}）：{v2}{v3}',
+                        v0=result["files"], v1=support.human_size(result["bytes"]),
+                        v2=Path(archive).name, v3=note),
+                "warn" if skipped else "ok", action=i18n.tr("打开文件夹"),
+                on_action=lambda: self.revealRequested.emit(archive))
+            self.backup_status.action_button().setToolTip(archive)
 
         def failed(message: str, _detail: str) -> None:
             self.export_button.setEnabled(True)
-            self._show(i18n.tr('导出失败：{v0}', v0=i18n.tr_dynamic(message)), "danger")
+            self.backup_status.show_feedback(i18n.tr('导出失败：{v0}', v0=i18n.tr_dynamic(message)), "danger")
 
         self.runner.submit(support.export_all_data, path, on_done=done, on_error=failed,
                            label="export-all-data")
@@ -321,6 +440,7 @@ class AboutPage(QWidget):
     """关于：品牌与更新、链接磁贴、诊断信息、开源注脚（#783 重做，替代 #519 核心目标）。"""
 
     diagnosticsRequested = Signal()
+    preferencesChanged = Signal()
 
     def __init__(self, runner, parent: QWidget | None = None, *, updater=None) -> None:
         super().__init__(parent)
@@ -443,6 +563,7 @@ class AboutPage(QWidget):
         self.update_drawer.setVisible(False)
         hero_layout.addWidget(self.update_drawer)
         layout.addWidget(hero)
+        layout.addWidget(self._update_preferences())
 
         # ---- 2. 五枚品牌磁贴 -----------------------------------------------------
         tiles_title = QLabel(i18n.tr('链接与反馈'))
@@ -529,6 +650,33 @@ class AboutPage(QWidget):
         self.updater.changed.connect(self._render_update)
         self._download_url = ""
         self._render_update()
+
+    def _update_preferences(self) -> components.FormGroup:
+        update_group = components.FormGroup(i18n.tr('软件更新'))
+        self.update_check_switch = components.Switch()
+        self.update_check_switch.setObjectName("settingsUpdateCheckSwitch")
+        self.update_check_switch.setAccessibleName(i18n.tr('启动时检查更新'))
+        self.update_check_switch.setChecked(preferences.update_check_on_launch())
+        update_group.add_row(components.FormRow(
+            i18n.tr('启动时检查更新'), self.update_check_switch, hint=i18n.tr(
+                '启动时在后台向 GitHub 查询新版本。关闭后仍可手动检查，隐私模式下不会联网。')))
+
+        self.update_auto_download_switch = components.Switch()
+        self.update_auto_download_switch.setObjectName("settingsUpdateAutoDownloadSwitch")
+        self.update_auto_download_switch.setAccessibleName(i18n.tr('自动下载更新'))
+        self.update_auto_download_switch.setChecked(preferences.update_auto_download())
+        auto_download_row = components.FormRow(
+            i18n.tr('自动下载更新'), self.update_auto_download_switch, hint=i18n.tr(
+                '发现可用更新后自动在后台下载安装包；安装与重启仍需你确认。隐私模式下不会联网。'))
+        update_group.add_row(auto_download_row)
+        # macOS updates download in Sparkle's own window after one click.
+        auto_download_row.setVisible(not platform_ui.is_macos())
+
+        self.update_check_switch.toggled.connect(preferences.set_update_check_on_launch)
+        self.update_auto_download_switch.toggled.connect(preferences.set_update_auto_download)
+        self.update_check_switch.toggled.connect(self.preferencesChanged)
+        self.update_auto_download_switch.toggled.connect(self.preferencesChanged)
+        return update_group
 
     def _tile(self, parent_layout, icon_name: str, title: str, caption: str,
               url: str | None) -> QToolButton:
@@ -1086,23 +1234,18 @@ class ReadingPage(QWidget):
         self.font_box.setCurrentIndex(index if index >= 0 else 0)
         self.font_box.setAccessibleName(i18n.tr('阅读字体'))
         self.font_box.currentIndexChanged.connect(self._font_changed)
-        # 行距规则与代价写在页面上，不藏在 tooltip 里：这是用户唯一能看到的
-        # "为什么阅读区和以前排得不一样"的说明。
         fonts = components.FormGroup()
-        self.explanation = fonts.add_row(components.FormRow(
-            i18n.tr('阅读字体'), self.font_box, hint=i18n.tr(
-                '长文按拉丁 1.5、中文 1.7 的行距排版；同样的窗口一屏会少看到几段，'
-                '长时间审校更省力。'))).hint_label
+        fonts.add_row(components.FormRow(i18n.tr('阅读字体'), self.font_box))
         layout.addWidget(fonts)
 
         card, body = _panel(i18n.tr('预览'))
         self.preview = ReadingPreview()
-        self.preview.set_family(self.current_family)
         body.addWidget(self.preview)
         self.note = QLabel(i18n.tr('没安装的字体会自动回退到界面字体与中文字体。'))
         self.note.setObjectName("rowHint")
         self.note.setWordWrap(True)
         body.addWidget(self.note)
+        self._sync_preview()
         layout.addWidget(card)
         layout.addStretch(1)
 
@@ -1114,7 +1257,13 @@ class ReadingPage(QWidget):
             self.font_box.blockSignals(True)
             self.font_box.setCurrentIndex(index)
             self.font_box.blockSignals(False)
+        self._sync_preview()
+
+    def _sync_preview(self) -> None:
+        from PySide6.QtGui import QFontDatabase
+
         self.preview.set_family(self.current_family)
+        self.note.setVisible(bool(self.current_family) and self.current_family not in QFontDatabase.families())
 
     def _font_changed(self, _index: int) -> None:
         from PySide6.QtWidgets import QApplication
@@ -1122,5 +1271,5 @@ class ReadingPage(QWidget):
         family = str(self.font_box.currentData() or "")
         self.current_family = style_module.apply_reading_font(
             QApplication.instance(), family)
-        self.preview.set_family(self.current_family)
+        self._sync_preview()
         self.changed.emit()

@@ -1060,7 +1060,9 @@ class TermsPanel(QWidget):
         has_row = position >= 0
         editable = not self._busy
         # 作用于选中行的操作：没选中就不出现（隐藏优于禁用，审校文档第五节第 4 条）。
-        self.apply_row_button.setText(i18n.tr('保存译名') if self._compact else i18n.tr('应用到所选术语'))
+        self.apply_row_button.setText(
+            i18n.tr('应用到所选术语') if not self._compact else
+            i18n.tr('应用到列表') if staged else i18n.tr('保存译名'))
         self.apply_row_button.setVisible(has_row)
         self.undo_form_button.setVisible(has_row and self._form_key in self._form_drafts)
         self.locate_button.setEnabled(has_row)

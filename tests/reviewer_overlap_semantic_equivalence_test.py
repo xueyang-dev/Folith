@@ -77,13 +77,14 @@ ENTITY_HEADER = "【专名/实体连续性提示（仅作建议；人工实体�
 GLOSSARY_HEADER = "【锁定术语与范围规则（项目人工锁定优先）】"
 DIGEST_HEADER = "【当前语义单元摘要】"
 
-_SECTION_RE = re.compile(r"^【[^】]+】", re.M)
+_SECTION_RE = re.compile(r"^【(?!(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】)[^】]+】", re.M)
 _CURRENT_LINE_RE = re.compile(r"^\s*(\d+)\.\s?(.*)$")
+_CURRENT_TAG_RE = re.compile(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", re.M)
 _CONTINUITY_ITEM_RE = re.compile(
     r"^- 段 (\S+) \[([^\]]+)\] 原文：(.*?)\n\s*译文：(.*)$", re.M)
 _SEGMENT_RE = re.compile(
     r"segment_id:\s*(\d+)\s*\n原文：(.*?)\n译文：(.*?)(?=\n|$)", re.M)
-_REPAIR_PAIR_RE = re.compile(r"^\s*\d+\. 原文：(.*?)\n\s*译文：(.*?)$", re.M)
+_REPAIR_PAIR_RE = re.compile(r"^(?:【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n|\s*\d+\. )原文：(.*?)\n\s*译文：(.*?)$", re.M)
 
 MODES = ("sequential", "strategy_a", "strategy_b")
 
@@ -121,6 +122,9 @@ def _sections(text: str) -> Dict[str, str]:
 
 def _current_batch(sections: Dict[str, str]) -> List[str]:
     body = sections.get(CURRENT_HEADER, "")
+    tagged = [m.group(1).strip() for m in _CURRENT_TAG_RE.finditer(body)]
+    if tagged:
+        return tagged
     out = []
     for line in body.splitlines():
         match = _CURRENT_LINE_RE.match(line)

@@ -245,10 +245,30 @@ def candidate_context(
 
 
 def _existing_entry(source: str, glossary: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    key = source.casefold()
-    for entry in models.normalize_glossary(glossary or []):
-        if entry.get("source", "").casefold() == key:
+    raw = str(source or "").strip()
+    key = terminology.normalize_match_text(raw).casefold()
+    if not key:
+        return None
+    normalized = models.normalize_glossary(glossary or [])
+    for entry in normalized:
+        src_key = terminology.normalize_match_text(entry.get("source", "")).casefold()
+        if src_key == key:
             return entry
+    for entry in normalized:
+        for alias in entry.get("source_aliases") or ():
+            if terminology.normalize_match_text(str(alias or "")).casefold() == key:
+                return entry
+    # Morphological / hyphen-space fallback requires a full-span match so
+    # distinct or longer phrases never cross-match.
+    norm_raw = terminology.normalize_match_text(raw)
+    full_span = [(0, len(norm_raw))]
+    for entry in normalized:
+        for form in [entry.get("source", ""), *(entry.get("source_aliases") or ())]:
+            form_text = str(form or "").strip()
+            if not form_text:
+                continue
+            if terminology.term_spans(form_text, norm_raw) == full_span:
+                return entry
     return None
 
 
@@ -381,6 +401,10 @@ def merge_extraction(
     glossary: Sequence[Dict[str, Any]],
     existing_candidates: Optional[Sequence[Dict[str, Any]]] = None,
     observation_provenance: str = "generated_continuity",
+    *,
+    document_profile: Any = None,
+    sections: Optional[Sequence[Dict[str, Any]]] = None,
+    concept_decisions: Any = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
     """Deterministic half of ``observe_batch``: fold one extraction into the queue."""
     if extraction.aborted:
@@ -401,6 +425,12 @@ def merge_extraction(
         while len(all_pairs) <= segment_id:
             all_pairs.append({})
         all_pairs[segment_id] = {"source": source, "target": target}
+    normalized_glossary = models.normalize_glossary(list(glossary or ()))
+    matcher = terminology.compiled_glossary(normalized_glossary) if normalized_glossary else None
+    owners = terminology.preferred_owner_index(normalized_glossary) if normalized_glossary else {}
+    concept = terminology._concept_input(concept_decisions) if concept_decisions else None
+    section_doc = document_profile if document_profile is not None else (
+        {"sections": list(sections)} if sections is not None else None)
     for observation in observations:
         source = observation["source_expression"]
         segment_id = observation["segment_id"]
@@ -424,16 +454,48 @@ def merge_extraction(
                 "confidence": 0.7 if observation_provenance == "reviewed" else 0.35,
             })
             continue
-        existing = _existing_entry(source, glossary)
+        existing = _existing_entry(source, normalized_glossary)
         first, first_target = _first_alignment(source, paragraphs, all_pairs)
         candidate_target = observation["observed_target"] or first_target
         if existing is not None:
+            sec_id = terminology._section_id_for_segment(section_doc, None, segment_id)
+            sec_profile = {"section_id": sec_id} if sec_id else None
+            in_scope = (
+                models.is_book_wide_scope(existing.get("scope"))
+                or section_doc is None
+                or terminology._scope_applies(existing, segment_id, sec_profile)
+            )
+            seg_source = str((all_pairs[segment_id] if 0 <= segment_id < len(all_pairs) else {}).get("source") or source)
             preferred = existing.get("preferred") or existing.get("target")
-            if (existing.get("status") == "locked" and preferred and
-                    candidate_target and preferred not in candidate_target):
+            decision = concept.for_entry(existing, segment_id=segment_id, section_id=sec_id) \
+                if concept is not None else None
+            if decision is not None:
+                if decision.get("keep_variants"):
+                    events.append({
+                        "type": "known_consistency",
+                        "source": source,
+                        "observed_target": candidate_target,
+                        "segment_id": segment_id,
+                    })
+                    continue
+                if decision.get("preferred_target"):
+                    preferred = decision.get("preferred_target")
+            is_preserve = existing.get("behavior") == "preserve"
+            satisfies = (
+                (not in_scope)
+                or is_preserve
+                or not preferred
+                or not candidate_target
+                or terminology.preferred_present(
+                    existing, preferred, seg_source, candidate_target, matcher, owners)
+            )
+            if existing.get("status") == "locked" and not satisfies:
                 events.append({
                     "type": "target_conflict",
                     "severity": "actionable",
+                    "entry_id": existing.get("id") or "",
+                    "term_status": existing.get("status") or "locked",
+                    "scope": existing.get("scope") or "document",
                     "source": source,
                     "preferred_target": preferred,
                     "observed_target": candidate_target,

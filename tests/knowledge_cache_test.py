@@ -23,7 +23,9 @@ KNOWLEDGE_MARKER = "翻译流知识抽取器"
 
 def _translations(user_prompt: str) -> str:
     tail = user_prompt.split(TRANSLATION_MARKER, 1)[-1]
-    sources = re.findall(r"(?m)^\d+\.\s+(.*)$", tail)
+    sources = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", tail)
+    if not sources:
+        sources = re.findall(r"(?m)^\d+\.\s+(.*)$", tail)
     # Preserve each source's number: the deterministic number check (added for
     # #101) correctly flags drafts that drop one, and these fixtures are about
     # knowledge feedback, not about losing numbers.
@@ -259,7 +261,9 @@ def test_translated_text_change_invalidates_only_that_batch(tmp_path):
                 return super().__call__(provider, api_key, model, system_prompt,
                                         user_prompt, temperature, **kwargs)
             tail = user_prompt.split(TRANSLATION_MARKER, 1)[-1]
-            sources = re.findall(r"(?m)^\d+\.\s+(.*)$", tail)
+            sources = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", tail)
+            if not sources:
+                sources = re.findall(r"(?m)^\d+\.\s+(.*)$", tail)
             # Only the final batch's rendering changes.
             suffix = "（修订）" if "number 8 " in tail else ""
             results = []

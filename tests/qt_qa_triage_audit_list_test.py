@@ -374,6 +374,10 @@ def _finding_ids(items):
 def test_switch_off_projection_equals_golden():
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
     state, _, _, view = _view(triage_enabled=False)
+    # golden 之后新增的三个只读统计字段；这份状态没有审校记录，必须为空。
+    for key in ("outcome_counts", "open_review_finding_ids",
+                "stale_unresolved_finding_ids"):
+        assert not view["readiness"].pop(key), key
     assert _json(view) == _json(golden["projection"]), \
         "开关关闭时 review_workbench_view 的可见结果变了"
     # 明确钉住：没有审计列表，也不因为记录移动任何 finding。
@@ -389,6 +393,7 @@ def test_switch_off_panel_rows_equal_golden():
 
     以前三个分组标题和展开的那一组排在同一个列表里，现在分组在左栏的行上，
     列表只放打开的这一组，第一行写问题、第二行写在哪一段。
+    0.9.2 在第二行末尾加了原文摘录。
     """
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
     state, _, _, view = _view(triage_enabled=False)

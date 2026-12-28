@@ -25,8 +25,10 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
+from folith import concept_prompt as _concept_prompt
 from folith import i18n
 from folith import model_roles, usage_caps
+from folith import project_precedents as _project_precedents
 from folith import project_style as _project_style
 from folith import review_queues as _review_queues, role_events as _role_events
 from folith import snapshots as _snapshots
@@ -1608,7 +1610,9 @@ def suggest_translation(job_id: str, index: int, instruction: str,
     try:
         result = core.translate_batch(
             [source], paras[max(0, index - 2):index], paras[index + 1:index + 3],
-            core.glossary_block(glossary), rules, target_lang,
+            _concept_prompt.retranslate_block(
+                core.glossary_block, glossary, state.get("concept_decisions"),
+                source, index), rules, target_lang,
             config.provider, config.api_key, config.model)
     except Exception as exc:  # noqa: BLE001 - 把模型错误原样告诉用户
         raise AdapterError(f"没有生成候选译文：{exc}") from exc
@@ -2439,8 +2443,8 @@ def prepare_followup_retry(job_id: str, part: str) -> dict:
 
 
 def concept_workflow_view(job_id: str) -> dict:
-    from folith.engine import concept_workflow
-    return concept_workflow.view(job_id)
+    from folith.application import concept_dialog_data
+    return concept_dialog_data.dialog_view(job_id)
 
 
 
@@ -3206,17 +3210,29 @@ def project_detail(project_id: str, *, basis: str = "all",
     tasks = []
     for job in job_list:
         row = rows_by_id.get(str(job["job_id"]))
+        state = job.get("state") or {}
         tasks.append({"job_id": job["job_id"],
-                      "name": str((job.get("state") or {}).get("filename") or job["job_id"]),
+                      "name": str(state.get("filename") or job["job_id"]),
                       "status": row.status_label if row else "",
                       "progress": row.progress_label if row else "",
                       "runtime_status": row.status if row else "",
                       "active": bool(row.active) if row else False,
-                      "percent": row.progress_percent if row else None})
+                      "percent": row.progress_percent if row else None,
+                      "updated_at": str(row.updated_at if row else state.get("updated_at") or ""),
+                      "source_lang": str(state.get("source_lang") or ""),
+                      "target_lang": str(state.get("target_lang") or "")})
     log = []
     for record in reversed(project.get("promotion_log") or []):
         log.append({"what": _log_text(record), "when": str(record.get("at") or "")})
     direction = core.project_direction(project, jobs=job_list)
+    precedent_entries = _project_precedents.normalize_precedents(
+        project.get(_project_precedents.KEY))
+    precedent_job_exists = {
+        str(job_id): str(job_id) in rows_by_id
+        for job_id in sorted({str(entry.get("source_job_id") or "")
+                              for entry in precedent_entries})
+        if job_id
+    }
     detail = {
         "project": {**project_rows_by_id().get(str(project["project_id"]), {}),
                     "source_lang": direction["source_lang"],
@@ -3230,7 +3246,11 @@ def project_detail(project_id: str, *, basis: str = "all",
         "term_counts": {"confirmed": len(terms), "pending": review["total"],
                         "all": len(terms) + review["total"]},
         "style_rule_count": len(project.get("style_rules") or []),
+        "style_rules": [dict(rule) for rule in (project.get("style_rules") or [])
+                        if isinstance(rule, dict)],
         "style_guide": project.get("style_guide") or {},
+        "precedents": precedent_entries,
+        "precedent_job_exists": precedent_job_exists,
         "conflict_count": len(conflicts),
         "review_tasks": len({r.get("job_id") for r in review["items"] if r.get("job_id")}),
     }
@@ -4502,6 +4522,7 @@ def delivery_preview(job_id: str, config: Any | None = None, *,
         "snapshot": precheck["snapshot"],
         "asset_names": names,
         "review_gate": precheck["review_gate"],
+        "pending_review_segments": precheck["pending_review_segments"],
         "can_deliver": precheck["can_deliver"],
     }
     # QA triage supplies explanation, never permission.  Add the key only when
@@ -5348,13 +5369,18 @@ def promote_task_memory(job_id: str) -> str:
         raise AdapterError(f"找不到任务 {job_id}")
     if core.is_system_project(owner):
         raise AdapterError("这个任务在「未分类」里；请先把它归入一个项目，再提升到项目记忆。")
+    report = {}
     try:
-        project = core.promote_job_to_project(job_id, actor="用户")
+        project = core.promote_job_to_project(job_id, actor="用户", report=report)
     except ValueError as exc:
         raise AdapterError(str(exc)) from exc
     if project is None:
         raise AdapterError(f"找不到任务 {job_id}")
-    return f"已提升到项目「{project.get('name') or '未命名项目'}」"
+    message = f"已提升到项目「{project.get('name') or '未命名项目'}」"
+    skipped = int(report.get("judgments_skipped") or 0)
+    if skipped:
+        message += f"；{skipped} 条在项目里改过或删掉，没有更新"
+    return message
 
 
 

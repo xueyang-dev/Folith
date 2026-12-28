@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import core
+from folith.batch_alignment import numbered_prompt
 from folith.entity_registry import EntityRegistry
 from folith.translation_protocol import parse_translation_array
 
@@ -24,7 +25,7 @@ def load_fixture() -> Dict[str, Any]:
 def _mock_provider_response(user_prompt: str, fixture: Dict[str, Any]) -> str:
     """A stable provider double that still obeys the runtime call boundary."""
     current = user_prompt.split("【待翻译段落（按序号返回等长数组）】", 1)[-1]
-    sources = re.findall(r"(?m)^\d+\.\s+(.+)$", current)
+    sources = re.findall(r"(?m)^\d+\.\s+(.+)$", numbered_prompt(current))
     targets = []
     for source in sources:
         for item in fixture["segments"]:

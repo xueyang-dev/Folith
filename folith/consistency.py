@@ -1,13 +1,30 @@
 """Review current entity spellings and preview narrowly scoped human repairs."""
 import re
+from collections.abc import Mapping
+from functools import lru_cache
 
 from . import entity_exceptions
 from . import terminology
-from .terminology import term_matches
+
+
+_SPELLING_OUTER_PAIRS = (("《", "》"), ("“", "”"), ('"', '"'), ("「", "」"), ("『", "』"))
 
 
 def spelling(value):
-    return str(value or '').strip().strip('《》“”"「」『』').strip()
+    """Strip whitespace and matching outer quote/title wrappers without breaking interior pairs."""
+    text = str(value or '').strip()
+    while text:
+        unwrapped = False
+        for left, right in _SPELLING_OUTER_PAIRS:
+            if text.startswith(left) and text.endswith(right) and len(text) >= len(left) + len(right):
+                inner = text[len(left):-len(right)]
+                if left == right or inner.count(left) == inner.count(right):
+                    text = inner.strip()
+                    unwrapped = True
+                    break
+        if not unwrapped:
+            break
+    return text
 
 
 def _record_usage(record):
@@ -25,17 +42,26 @@ def _record_source_keys(record):
     return {spelling(form).casefold() for form in forms if spelling(form)}
 
 
-def _sibling_usage(record, records):
+def _usages_by_source_key(records):
+    """``{source key: usages}`` over the records a sibling check may look at."""
+    index = {}
+    for record in records or ():
+        if record.get("status") == "rejected":
+            continue
+        usage = _record_usage(record)
+        for key in _record_source_keys(record):
+            index.setdefault(key, set()).add(usage)
+    return index
+
+
+def _sibling_usage(record, usages_by_key):
     """Title-vs-plain usage only when the same source form has both senses (#866)."""
     keys = _record_source_keys(record)
     if not keys:
         return None
     usages = {_record_usage(record)}
-    for other in records or ():
-        if other is record or other.get("status") == "rejected":
-            continue
-        if _record_source_keys(other) & keys:
-            usages.add(_record_usage(other))
+    for key in keys:
+        usages |= usages_by_key.get(key, set())
     if len(usages) < 2:
         return None
     return _record_usage(record)
@@ -112,8 +138,26 @@ _DETERMINERS = tuple(sorted(
     key=len, reverse=True))
 _ENGLISH_ARTICLES = ('the ', 'a ', 'an ')
 #: 中文名称后的括注（原文/拼音注释），不当作保留了源文原形的译法变体。
+#: 允许中文与左括号之间隔着闭合引号/书名号（如“潮汐化”（tidalization）、
+#: 《清晨的小船》（La Barque au Matin）），仅保护括号部分本身。
 _CHINESE_PAREN_RE = re.compile(
-    r'(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])\s*[（(][^（()）]*[）)]')
+    r'(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])[”’」』》〉"\']*\s*'
+    r'(?P<paren>[（(][^（()）]*[）)])')
+
+_QUOTE_PAIRS = (("“", "”"), ("‘", "’"), ("「", "」"), ("『", "』"), ("《", "》"))
+
+
+def has_unbalanced_quotes(value) -> bool:
+    """True when *value* contains unbalanced paired quotes or an odd ASCII ``"``."""
+    text = str(value or "")
+    if not text:
+        return False
+    for left, right in _QUOTE_PAIRS:
+        if text.count(left) != text.count(right):
+            return True
+    if text.count('"') % 2 != 0:
+        return True
+    return False
 
 
 def _distinct_variants(variants):
@@ -144,7 +188,7 @@ def is_common_noun(source):
         and not any(char.isupper() for char in letters)
 
 
-def _pattern(variants):
+def variant_pattern(variants):
     alternatives = []
     for value in sorted(set(variants), key=len, reverse=True):
         if not value:
@@ -153,10 +197,6 @@ def _pattern(variants):
         right = r'(?![A-Za-z0-9])' if value[-1].isascii() and value[-1].isalnum() else ''
         alternatives.append(left + re.escape(value) + right)
     return re.compile('|'.join(alternatives), re.IGNORECASE) if alternatives else None
-
-
-#: 公开别名：概念批量修订（#97）复用同一个词边界替换模式。
-variant_pattern = _pattern
 
 
 def collect_known_forms(state):
@@ -185,6 +225,36 @@ def collect_known_forms(state):
         if g and g not in seen:
             seen.add(g)
             result.append(g)
+    return result
+
+
+def collect_known_source_forms(state):
+    """Collect registered entity and glossary source forms (aliases included).
+
+    Used to prevent a shorter name/title (e.g. ``Le Monde``) from claiming or
+    rewriting occurrences that belong to a longer registered source form
+    (e.g. ``Le Monde Diplomatique``).
+    """
+    seen: set = set()
+    result: list = []
+    for rec in (state or {}).get("entity_registry") or []:
+        if str(rec.get("status") or "") == "rejected":
+            continue
+        for raw in [rec.get("source_form"), *(rec.get("aliases") or [])]:
+            form = spelling(raw)
+            key = form.casefold()
+            if form and key not in seen:
+                seen.add(key)
+                result.append(form)
+    for entry in (state or {}).get("glossary") or []:
+        if str(entry.get("status") or "") == "rejected":
+            continue
+        for raw in [entry.get("source"), *(entry.get("source_aliases") or [])]:
+            form = spelling(raw)
+            key = form.casefold()
+            if form and key not in seen:
+                seen.add(key)
+                result.append(form)
     return result
 
 
@@ -302,8 +372,97 @@ def _safe_replace_with_spans(text, variants_to_replace, replacement, protected_f
     return result, spans
 
 
+@lru_cache(maxsize=16384)
+def _prefilter_fold(value):
+    """Fold terms and text alike; re.IGNORECASE matches İ and ı against "i".
+
+    Cached: every registry record scans the same segments of the book.
+    """
+    return terminology.normalize_match_text(value).replace("İ", "i").replace("ı", "i").casefold()
+
+
+def _literal_source_specs(sources):
+    """Cheap literal candidates for a source-term match (necessary condition only).
+
+    ``term_matches`` compiles and searches a morphology pattern per source and
+    segment.  Before paying for that, each source keeps the literal forms any
+    real match must contain: CJK terms are matched verbatim, while Latin terms
+    use the same controlled surface forms as the morphology pattern, folded for
+    case-insensitive comparison.  Characters whose case folding is not a simple
+    one-to-one mapping disable the shortcut for that source so the result cannot
+    drift from :func:`terminology.term_matches`.
+    """
+    specs = []
+    for source in sources:
+        term = str(source or "").strip()
+        if not term:
+            continue
+        if terminology._CJK_RE.search(term):
+            specs.append(("exact", term, ()))
+            continue
+        forms = terminology.morphological_source_forms(term)
+        if not forms or any(len(ch.casefold()) != 1 or ch.lower() != ch.casefold()
+                            for form in forms for ch in form):
+            specs.append(("any", term, ()))
+            continue
+        specs.append(("folded", term, tuple(dict.fromkeys(
+            _prefilter_fold(form) for form in forms if form))))
+    return tuple(specs)
+
+
+def _literal_source_hit(specs, source_text):
+    """True when a source spec may match *source_text* (cheap literal prefilter)."""
+    if not specs or not source_text:
+        return False
+    folded = None
+    for mode, term, forms in specs:
+        if mode == "exact":
+            if term in source_text:
+                return True
+        elif mode == "any":
+            return True
+        else:
+            if folded is None:
+                folded = _prefilter_fold(source_text)
+            for form in forms:
+                if form in folded:
+                    return True
+    return False
+
+
+def _longer_source_forms(sources, known_source_forms):
+    """Strictly longer registered source forms that contain any of *sources*."""
+    if not known_source_forms:
+        return ()
+    norm_sources = {
+        terminology.normalize_match_text(spelling(s)).casefold()
+        for s in sources if spelling(s)
+    }
+    norm_sources.discard("")
+    if not norm_sources:
+        return ()
+    out = []
+    seen = set()
+    for raw in known_source_forms:
+        form = spelling(raw)
+        norm = terminology.normalize_match_text(form).casefold()
+        if not form or norm in seen or norm in norm_sources:
+            continue
+        if any(len(norm) > len(src) and src in norm for src in norm_sources):
+            seen.add(norm)
+            out.append(form)
+    return tuple(out)
+
+
+def _spans_all_covered(inner_spans, outer_spans) -> bool:
+    return bool(inner_spans) and all(
+        any(os_ <= s and e <= oe and (oe - os_) > (e - s)
+            for os_, oe in outer_spans)
+        for s, e in inner_spans)
+
+
 def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(),
-                        full_scan=True, usage=None):
+                        known_source_forms=(), full_scan=True, usage=None):
     """Occurrences of known target spellings and the kept source form (#865).
 
     Translation variants come from observations, the preferred target, and the
@@ -321,7 +480,7 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
         form = spelling(source)
         if form:
             variants.add(form)
-    pattern = _pattern(variants)
+    pattern = variant_pattern(variants)
     if pattern is None:
         return []
     rows = []
@@ -343,24 +502,37 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
     usage_kind = terminology._usage_kind(usage)
     if usage_kind is None and work_title:
         usage_kind = terminology.USAGE_WORK_TITLE
+    active_sources = tuple(source for source in sources if source)
+    source_specs = _literal_source_specs(active_sources)
+    longer_sources = _longer_source_forms(active_sources, known_source_forms)
     for index in indexes:
         pair = pairs[index]
-        source_text = pair.get('source') or ''
-        if usage_kind:
-            source_hit = any(
-                term_matches(source, source_text, usage=usage_kind)
-                for source in sources if source)
-        else:
-            source_hit = any(term_matches(source, source_text)
-                             for source in sources if source)
-        if pair.get('excluded') or not source_hit:
+        if pair.get('excluded'):
             continue
+        source_text = pair.get('source') or ''
+        if not _literal_source_hit(source_specs, source_text):
+            continue
+        source_spans = []
+        for source in active_sources:
+            source_spans.extend(terminology.term_spans(
+                source, source_text, usage=usage_kind))
+        if not source_spans:
+            continue
+        if longer_sources:
+            outer_src_spans = []
+            for lf in longer_sources:
+                outer_src_spans.extend(terminology.term_spans(lf, source_text))
+            if outer_src_spans and _spans_all_covered(source_spans, outer_src_spans):
+                continue
         target = pair.get('target') or ''
         protected_spans = entity_exceptions.spans(
             target, excused_by_segment.get(index, ()))
         protected_spans += [
-            (match.start(), match.end())
+            (match.start("paren"), match.end("paren"))
             for match in _CHINESE_PAREN_RE.finditer(target)]
+        if longer_sources:
+            for lf in longer_sources:
+                protected_spans.extend(terminology.term_spans(lf, target))
         matched = []
         for match in pattern.finditer(target):
             if any(start <= match.start() and match.end() <= end
@@ -379,7 +551,108 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
     return rows
 
 
-def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None):
+def _contextual_decision_findings(record, pairs, decision, *,
+                                  resolver=None, document_profile=None):
+    """Read-only contextual split check for one registry record.
+
+    Legal context-guided variants produce no finding.  A wrong *registered*
+    variant is actionable; an unregistered rendering is only an informational
+    hint.  Ambiguous/absent context cues are never reported as errors.
+    """
+    from . import contextual_terms
+
+    forms = [
+        str(form or "").strip()
+        for form in [record.get("source_form"), *(record.get("aliases") or [])]
+        if str(form or "").strip()
+    ]
+    if not forms:
+        return []
+    decision_entry = {
+        "id": record.get("id") or "",
+        "source": record.get("source_form") or "",
+        "source_aliases": list(record.get("aliases") or []),
+    }
+    conflicts = {}
+    unregistered = []
+    for index, pair in enumerate(pairs or []):
+        if not isinstance(pair, Mapping):
+            continue
+        source = str(pair.get("source") or "")
+        target = str(pair.get("target") or "")
+        if not target.strip():
+            continue
+        if not any(terminology.term_matches(form, source) for form in forms):
+            continue
+        section_id = str(pair.get("section_id") or "").strip()
+        if not section_id:
+            section_id = terminology._section_id_for_segment(
+                document_profile, None, index)
+        segment_decision = decision
+        if resolver is not None:
+            resolved = resolver.for_entry(
+                decision_entry, segment_id=index, section_id=section_id)
+            if resolved is not None:
+                segment_decision = resolved
+        check = contextual_terms.check_segment(
+            segment_decision, source, target, segment_id=index)
+        if check["status"] == "conflicts" and not check.get("unregistered"):
+            row = {
+                "index": index, "source": source, "target": target,
+                "variants": list(check.get("matched_targets") or []),
+                "readonly": bool(pair.get("readonly")),
+            }
+            conflicts.setdefault(
+                str(check.get("variant") or record.get("preferred_target") or ""),
+                []).append(row)
+        if check.get("unregistered"):
+            unregistered.append({
+                "index": index, "source": source, "target": "",
+                "variants": [],
+                "readonly": bool(pair.get("readonly")),
+            })
+    output = []
+    card_id = str(decision.get("card_id") or "")
+    for expected, rows in sorted(conflicts.items()):
+        indexes = [row["index"] for row in rows]
+        observed = sorted({variant for row in rows for variant in row["variants"]})
+        finding = {
+            "type": "entity_conflict", "severity": "actionable",
+            "category": "terminology_consistency",
+            "kind": "contextual_variant_mismatch",
+            "source": record["source_form"],
+            "reason": f"实体「{record['source_form']}」在当前语境下应使用「{expected}」",
+            "preferred_target": expected,
+            "observed_targets": observed,
+            "segment_indexes": indexes,
+            "segment_index": indexes[0], "segment_id": indexes[0],
+            "detector": "Entity Registry QA", "occurrences": rows,
+        }
+        if card_id:
+            finding["concept_card_id"] = card_id
+        output.append(finding)
+    if unregistered:
+        indexes = [row["index"] for row in unregistered]
+        finding = {
+            "type": "entity_conflict", "severity": "informational",
+            "category": "terminology_consistency",
+            "kind": "contextual_variant_unregistered",
+            "source": record["source_form"],
+            "reason": contextual_terms.UNREGISTERED_HINT,
+            "preferred_target": "",
+            "observed_targets": [],
+            "target_span": None,
+            "segment_indexes": indexes,
+            "segment_index": indexes[0], "segment_id": indexes[0],
+            "detector": "Entity Registry QA", "occurrences": unregistered,
+        }
+        if card_id:
+            finding["concept_card_id"] = card_id
+        output.append(finding)
+    return output
+
+def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None,
+             *, document_profile=None, sections=None, known_source_forms=()):
     """产出 entity_conflict。
 
     ``concept_decisions``（issue #96）可选：记录所属概念已有决策时（按
@@ -397,20 +670,39 @@ def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None)
             keys = [_tv.casefold_key(record.get('source_form'))]
             keys += [_tv.casefold_key(alias) for alias in record.get('aliases') or []]
             return _cc.decision_for_keys(concept_decisions, keys)
+    profile = document_profile
+    if profile is None and sections is not None:
+        profile = {"sections": list(sections)}
+    resolver = terminology._concept_input(concept_decisions) \
+        if concept_decisions else None
     known_forms = list(known_forms or ())
+    known_source_forms = list(known_source_forms or ())
     for candidate in records:
+        if candidate.get('status') != 'rejected':
+            for raw_src in [candidate.get('source_form'), *(candidate.get('aliases') or [])]:
+                src_sp = spelling(raw_src)
+                if src_sp and src_sp not in known_source_forms:
+                    known_source_forms.append(src_sp)
         for value in [candidate.get('preferred_target')] + [
                 item.get('target') for item in candidate.get('observations') or []]:
             text = spelling(value)
             if text and text not in known_forms:
                 known_forms.append(text)
+    usages_by_key = _usages_by_source_key(records) if usage is None else {}
     output = []
     for record in records:
         if record.get('status') == 'rejected':
             continue
         decision = concept_of(record) if concept_of else None
-        record_usage = usage if usage is not None else _sibling_usage(record, records)
+        if decision and decision.get('keep_variants'):
+            if decision.get('contextual_variants'):
+                output.extend(_contextual_decision_findings(
+                    record, pairs, decision, resolver=resolver,
+                    document_profile=profile))
+            continue  # 文字游戏/多义/各自符合语境：概念级“保持原样”
+        record_usage = usage if usage is not None else _sibling_usage(record, usages_by_key)
         rows = current_occurrences(record, pairs, known_forms=known_forms,
+                                   known_source_forms=known_source_forms,
                                    usage=record_usage)
         variants = _distinct_variants(
             {spelling(value).casefold() for row in rows for value in row['variants']})
@@ -448,8 +740,6 @@ def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None)
             and str(record.get('behavior') or '') != 'preserve'
             and bool(variants & source_forms)
             and bool(translations))
-        if decision and decision.get('keep_variants'):
-            continue  # 文字游戏/多义/各自符合语境：概念级“保持原样”
         decided = spelling((decision or {}).get('preferred_target')).casefold()
         if decided:
             exceptions = {e['scope']: spelling(e['target']).casefold()
@@ -518,7 +808,8 @@ def _variants_to_replace(row, target_sp, replacement, work_title):
     return result
 
 
-def preview(record, pairs, target, known_forms=(), *, full_scan=None):
+def preview(record, pairs, target, known_forms=(), *, full_scan=None,
+            known_source_forms=(), usage=None):
     """Preview entity-name repairs for *record* across *pairs*.
 
     *target* is the confirmed translation; *known_forms* is an optional sequence
@@ -545,7 +836,9 @@ def preview(record, pairs, target, known_forms=(), *, full_scan=None):
     # contain at least one variant as a proper substring.
     changes = []
     for row in current_occurrences(
-            record, pairs, known_forms=known_forms, full_scan=scan_all):
+            record, pairs, known_forms=known_forms,
+            known_source_forms=known_source_forms,
+            full_scan=scan_all, usage=usage):
         variants_to_replace = _variants_to_replace(
             row, target_sp, replacement, work_title)
         if not variants_to_replace:
@@ -553,11 +846,12 @@ def preview(record, pairs, target, known_forms=(), *, full_scan=None):
         variants_cf = {v.casefold() for v in variants_to_replace}
         marked = set() if work_title else _marked_forms(row['target'], row['variants'])
         protected = {replacement} | marked
-        for form in (known_forms or ()):
+        for form in (*(known_forms or ()), *(known_source_forms or ())):
             form_sp = spelling(form)
             if (form_sp
                     and form_sp.casefold() not in variants_cf
-                    and any(v in form_sp and v != form_sp
+                    and any(v.casefold() in form_sp.casefold()
+                            and v.casefold() != form_sp.casefold()
                             for v in variants_to_replace)):
                 protected.add(form_sp)
         after = safe_replace(row['target'], variants_to_replace,
@@ -569,7 +863,8 @@ def preview(record, pairs, target, known_forms=(), *, full_scan=None):
     return changes
 
 
-def change_snippets(record, pairs, target, known_forms=()):
+def change_snippets(record, pairs, target, known_forms=(), *,
+                    known_source_forms=(), usage=None):
     """Return per-occurrence change details with surrounding context.
 
     Pure function; no UI changes in this commit.
@@ -593,7 +888,8 @@ def change_snippets(record, pairs, target, known_forms=()):
     result = []
     for row in current_occurrences(
             record, pairs, known_forms=known_forms,
-            full_scan=record.get('status') == 'locked'):
+            known_source_forms=known_source_forms,
+            full_scan=record.get('status') == 'locked', usage=usage):
         variants_to_replace = _variants_to_replace(
             row, target_sp, replacement, work_title)
         if not variants_to_replace:
@@ -601,11 +897,12 @@ def change_snippets(record, pairs, target, known_forms=()):
         variants_cf2 = {v.casefold() for v in variants_to_replace}
         marked = set() if work_title else _marked_forms(row['target'], row['variants'])
         protected = {replacement} | marked
-        for form in (known_forms or ()):
+        for form in (*(known_forms or ()), *(known_source_forms or ())):
             form_sp = spelling(form)
             if (form_sp
                     and form_sp.casefold() not in variants_cf2
-                    and any(v in form_sp and v != form_sp
+                    and any(v.casefold() in form_sp.casefold()
+                            and v.casefold() != form_sp.casefold()
                             for v in variants_to_replace)):
                 protected.add(form_sp)
         text = row['target']

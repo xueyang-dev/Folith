@@ -64,6 +64,18 @@ _UNKNOWN_SPAN = "未使用首选译名"
 _TERMINOLOGY_FINDING_TYPES = frozenset({
     "glossary", "glossary_stale", "glossary_source_conflict",
     "glossary_duplicate_conflict", "glossary_ai_conflict",
+    "knowledge_conflict",
+})
+DRIFT_KIND_LABELS = {
+    "rule_conflict": "规则冲突",
+    "valid_variant": "合理变体",
+    "injected_not_followed": "注入后未遵守",
+    "not_injected": "未注入提示词",
+    "unknown": "未证实（缺少注入记录）",
+}
+_RULE_CONFLICT_FINDING_TYPES = frozenset({
+    "glossary_source_conflict", "glossary_duplicate_conflict",
+    "glossary_ai_conflict",
 })
 _MAX_LOCATION_DISPLAY = 200
 
@@ -165,8 +177,7 @@ def _collect_findings(state: Mapping[str, Any]) -> List[dict]:
         if finding_type == "entity_conflict":
             kind = "entity"
         elif (finding_type in _TERMINOLOGY_FINDING_TYPES
-              or (category == "terminology_consistency"
-                  and finding_type != "knowledge_conflict")):
+              or category == "terminology_consistency"):
             kind = "terminology"
         else:
             continue
@@ -194,7 +205,14 @@ def _worst_severity(values: Iterable[str]) -> str:
 
 
 def _source_form(finding: Mapping[str, Any]) -> str:
-    for key in ("source", "source_form", "source_span", "term"):
+    finding_type = _text(finding.get("type")).lower()
+    # knowledge_conflict / glossary findings store the matched term in
+    # source_span (CLI/export may populate `source` with the whole sentence).
+    if finding_type in _TERMINOLOGY_FINDING_TYPES:
+        keys = ("source_span", "term", "source_form", "source")
+    else:
+        keys = ("source", "source_form", "source_span", "term")
+    for key in keys:
         value = _text(finding.get(key))
         if value:
             return value
@@ -317,10 +335,187 @@ def _finding_by_index(findings: Sequence[Mapping[str, Any]]) -> Dict[int, Mappin
     return mapping
 
 
+def _term_status_for_conflict(state: Mapping[str, Any], *,
+                             is_entity: bool,
+                             entry_id: str = "",
+                             source: str = "",
+                             matched_findings: Sequence[Mapping[str, Any]] = ()) -> str:
+    if is_entity:
+        for rec in state.get("entity_registry") or []:
+            if not isinstance(rec, Mapping):
+                continue
+            if _text(rec.get("source_form")).casefold() == source.casefold():
+                return _text(rec.get("status")) or _text(rec.get("provenance")) or "observed"
+        return "observed"
+    entries = (state.get("glossary")
+               or (state.get("glossary_frozen") or {}).get("entries") or [])
+    if entry_id:
+        for entry in entries:
+            if isinstance(entry, Mapping) and _text(entry.get("id")) == entry_id:
+                status = _text(entry.get("status")) or "provisional"
+                if status == "locked" and _text(entry.get("origin")) == "auto_frozen":
+                    return "auto_frozen"
+                return status
+    if source:
+        for entry in entries:
+            if isinstance(entry, Mapping) \
+                    and _text(entry.get("source")).casefold() == source.casefold():
+                status = _text(entry.get("status")) or "provisional"
+                if status == "locked" and _text(entry.get("origin")) == "auto_frozen":
+                    return "auto_frozen"
+                return status
+    for finding in matched_findings:
+        status = _text((finding.get("raw") or {}).get("term_status"))
+        if status:
+            return status
+    return ""
+
+
+def _rule_conflict_sources(state: Mapping[str, Any]) -> set:
+    entries = (state.get("glossary")
+               or (state.get("glossary_frozen") or {}).get("entries") or [])
+    grouped: Dict[tuple, set] = {}
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        if _text(entry.get("status")).lower() == "rejected":
+            continue
+        if _text(entry.get("behavior") or "translate").lower() != "translate":
+            continue
+        src = _text(entry.get("source")).casefold()
+        pref = _text(entry.get("preferred") or entry.get("target")).casefold()
+        if not src or not pref:
+            continue
+        scope = _text(entry.get("scope"))
+        scope_key = "document" if scope.casefold() in ("", "global", "document", "project") else scope
+        grouped.setdefault((src, scope_key), set()).add(pref)
+    return {src for (src, _scope), prefs in grouped.items() if len(prefs) > 1}
+
+
+def _classify_drift_kind(state: Mapping[str, Any], *,
+                         is_entity: bool,
+                         entry_id: str,
+                         source: str,
+                         locations: Sequence[Mapping[str, Any]],
+                         matched_findings: Sequence[Mapping[str, Any]],
+                         conflict_sources: set) -> str:
+    types = {_text((f.get("raw") or {}).get("type")).lower() for f in matched_findings}
+    kinds = {_text((f.get("raw") or {}).get("kind")).lower() for f in matched_findings}
+    if types & _RULE_CONFLICT_FINDING_TYPES or (not is_entity and source.casefold() in conflict_sources):
+        return "rule_conflict"
+    if any(k.startswith("contextual_variant") for k in kinds):
+        return "valid_variant"
+    if any((f.get("raw") or {}).get("accepted_variant") for f in matched_findings):
+        return "valid_variant"
+    if is_entity or not entry_id:
+        return "unknown"
+    pairs = _pair_list(state)
+    logs = [row for row in state.get("glossary_injection_log") or []
+            if isinstance(row, Mapping)]
+    divergent_indexes = [
+        int(loc["segment_index"]) for loc in locations
+        if _index(loc.get("segment_index")) is not None
+        and loc.get("reason_code") != "matches_preferred"
+    ]
+    if not divergent_indexes:
+        divergent_indexes = [
+            int(loc["segment_index"]) for loc in locations
+            if _index(loc.get("segment_index")) is not None
+        ]
+    saw_injected = False
+    saw_not_injected = False
+    saw_evidence = False
+    for index in divergent_indexes:
+        if not 0 <= index < len(pairs):
+            continue
+        pair = pairs[index]
+        evidence = pair.get("glossary_evidence")
+        if isinstance(evidence, Mapping):
+            saw_evidence = True
+            prompt_ids = {str(x) for x in evidence.get("prompt_entry_ids") or ()}
+            if entry_id in prompt_ids:
+                saw_injected = True
+            else:
+                saw_not_injected = True
+            continue
+        # Fall back to batch injection log when per-segment evidence is absent.
+        batch_row = None
+        for row in logs:
+            off = _index(row.get("offset"))
+            if off is None:
+                continue
+            batch_ids = row.get("prompt_entry_ids")
+            if batch_ids is None:
+                batch_ids = row.get("entry_ids")
+            if off <= index < off + 64:
+                if batch_row is None or off >= (_index(batch_row.get("offset")) or 0):
+                    batch_row = row
+        if batch_row is not None:
+            saw_evidence = True
+            ids = batch_row.get("prompt_entry_ids")
+            if ids is None:
+                ids = batch_row.get("entry_ids") or ()
+            if entry_id in {str(x) for x in ids}:
+                saw_injected = True
+            else:
+                saw_not_injected = True
+    if saw_injected:
+        return "injected_not_followed"
+    if saw_not_injected and saw_evidence:
+        return "not_injected"
+    return "unknown"
+
+
+def _section_breakdown(locations: Sequence[Mapping[str, Any]]) -> tuple:
+    sections_involved: List[str] = []
+    section_variants: Dict[str, List[str]] = {}
+    for loc in locations:
+        sec = _text(loc.get("section_id")) or "unassigned"
+        if sec not in sections_involved:
+            sections_involved.append(sec)
+        bucket = section_variants.setdefault(sec, [])
+        for variant in loc.get("variants") or ():
+            text = _text(variant)
+            if text and text not in bucket:
+                bucket.append(text)
+    return sections_involved, len(sections_involved) > 1, {
+        sec: sorted(vals, key=lambda v: (v.casefold(), v))
+        for sec, vals in section_variants.items()
+    }
+
+
+def _enrich_conflict(conflict: dict, *, state: Mapping[str, Any],
+                     is_entity: bool, entry_id: str,
+                     matched_findings: Sequence[Mapping[str, Any]],
+                     conflict_sources: set) -> dict:
+    preferred = _text(conflict.get("preferred_target")).casefold()
+    locations = conflict.get("locations") or []
+    for loc in locations:
+        if (loc.get("action") == "finding"
+                and not loc.get("reason_code")
+                and not loc.get("variants")
+                and preferred
+                and preferred in _text(loc.get("target")).casefold()):
+            loc["reason_code"] = "matches_preferred"
+    sections_involved, cross_section, section_variants = _section_breakdown(locations)
+    conflict["sections_involved"] = sections_involved
+    conflict["cross_section"] = cross_section
+    conflict["section_variants"] = section_variants
+    conflict["term_status"] = _term_status_for_conflict(
+        state, is_entity=is_entity, entry_id=entry_id,
+        source=_text(conflict.get("source")), matched_findings=matched_findings)
+    conflict["drift_kind"] = _classify_drift_kind(
+        state, is_entity=is_entity, entry_id=entry_id,
+        source=_text(conflict.get("source")), locations=locations,
+        matched_findings=matched_findings, conflict_sources=conflict_sources)
+    return conflict
+
+
 def _suggestion_conflict(item: Mapping[str, Any], *,
                          state: Mapping[str, Any], findings: Sequence[Mapping[str, Any]],
                          used: set, job_id: str,
-                         sections: Sequence[Mapping[str, Any]]) -> dict:
+                         sections: Sequence[Mapping[str, Any]],
+                         conflict_sources: Optional[set] = None) -> dict:
     kind = _text(item.get("kind")) or _repair.KIND_GLOSSARY
     is_entity = kind == _repair.KIND_ENTITY
     category = "entity" if is_entity else "terminology"
@@ -385,8 +580,13 @@ def _suggestion_conflict(item: Mapping[str, Any], *,
         elif index in manual:
             row = manual[index]
             code = _text(row.get("reason"))
-            reason = ("缺少可确定的旧译法，需人工确认"
-                      if code == "missing_preferred" else code)
+            manual_reasons = {
+                "missing_preferred": "缺少可确定的旧译法，需人工确认",
+                "untranslated_segment": "整段尚为源文或未译书目，不宜局部替换为中文",
+                "inside_foreign_citation": "命中位于较长外文引文/书目内部，不宜局部替换",
+                "malformed_preferred_target": "候选首选译名含异常/未闭合引号，或替换会导致引号嵌套",
+            }
+            reason = manual_reasons.get(code, code)
             locations.append(_location(
                 index, pair, job_id=job_id, section=section, action="manual",
                 before=_text(row.get("before") or pair.get("target")),
@@ -426,7 +626,7 @@ def _suggestion_conflict(item: Mapping[str, Any], *,
     usage = _text(item.get("usage"))
     identity = (_text(item.get("entry_id")) or _text(item.get("entity_id"))
                 or source.casefold())
-    return {
+    conflict = {
         "conflict_id": "cf-" + _digest(category, identity, preferred.casefold(),
                                         usage, _text(item.get("repair_id"))),
         "kind": kind,
@@ -448,11 +648,16 @@ def _suggestion_conflict(item: Mapping[str, Any], *,
                               | {finding["id"] for finding in matched}),
         "locations": locations,
     }
+    return _enrich_conflict(
+        conflict, state=state, is_entity=is_entity,
+        entry_id=_text(item.get("entry_id")), matched_findings=matched,
+        conflict_sources=conflict_sources or set())
 
 
 def _extra_finding_conflicts(findings: Sequence[Mapping[str, Any]], *,
                              used: set, state: Mapping[str, Any], job_id: str,
-                             sections: Sequence[Mapping[str, Any]]) -> List[dict]:
+                             sections: Sequence[Mapping[str, Any]],
+                             conflict_sources: Optional[set] = None) -> List[dict]:
     groups: Dict[tuple, dict] = {}
     for finding in findings:
         if finding["id"] in used:
@@ -536,7 +741,7 @@ def _extra_finding_conflicts(findings: Sequence[Mapping[str, Any]], *,
                       if _finding_basis(item["raw"])), reason)
         observed = sorted({form for form in group["observed_targets"] if form},
                           key=lambda value: (value.casefold(), value))
-        conflicts.append({
+        conflict = {
             "conflict_id": "cf-" + _digest(
                 group["category"], group["identity"],
                 group["preferred_target"].casefold(), group["usage"],
@@ -558,7 +763,15 @@ def _extra_finding_conflicts(findings: Sequence[Mapping[str, Any]], *,
             "basis": basis,
             "finding_ids": sorted({item["id"] for item in items}),
             "locations": locations,
-        })
+        }
+        conflicts.append(_enrich_conflict(
+            conflict, state=state,
+            is_entity=(group["category"] == "entity"),
+            entry_id=(group["identity"] if group["category"] == "terminology"
+                      and group["identity"].startswith("t-") else
+                      _text((items[0]["raw"] if items else {}).get("entry_id"))),
+            matched_findings=items,
+            conflict_sources=conflict_sources or set()))
     return conflicts
 
 
@@ -566,6 +779,8 @@ def _summary(conflicts: Sequence[Mapping[str, Any]], segment_count: int) -> dict
     by_severity = {key: 0 for key in SEVERITY_ORDER}
     by_category = {"terminology": 0, "entity": 0}
     by_kind: Dict[str, int] = {}
+    by_drift_kind: Dict[str, int] = {}
+    cross_section_count = 0
     segments = set()
     for conflict in conflicts:
         severity = _text(conflict.get("severity")) or "actionable"
@@ -574,6 +789,10 @@ def _summary(conflicts: Sequence[Mapping[str, Any]], segment_count: int) -> dict
         by_category[category] = by_category.get(category, 0) + 1
         kind = _text(conflict.get("kind")) or "glossary_consistency"
         by_kind[kind] = by_kind.get(kind, 0) + 1
+        drift_kind = _text(conflict.get("drift_kind")) or "unknown"
+        by_drift_kind[drift_kind] = by_drift_kind.get(drift_kind, 0) + 1
+        if conflict.get("cross_section"):
+            cross_section_count += 1
         for location in conflict.get("locations") or []:
             index = _index(location.get("segment_index"))
             if index is not None:
@@ -587,10 +806,12 @@ def _summary(conflicts: Sequence[Mapping[str, Any]], segment_count: int) -> dict
                                     if item.get("repair_available")),
         "unrepairable_conflicts": sum(1 for item in conflicts
                                       if not item.get("repair_available")),
+        "cross_section_conflicts": cross_section_count,
         "segment_count": int(segment_count),
         "by_severity": by_severity,
         "by_category": by_category,
         "by_kind": dict(sorted(by_kind.items())),
+        "by_drift_kind": dict(sorted(by_drift_kind.items())),
     }
 
 
@@ -601,6 +822,7 @@ def build_report(state: Optional[Mapping[str, Any]], *,
     pair_count = len(data.get("pairs") or [])
     sections = _sections(data)
     findings = _collect_findings(data)
+    conflict_sources = _rule_conflict_sources(data)
     used: set = set()
     conflicts: List[dict] = []
     for item in _repair.suggestions(data):
@@ -608,10 +830,11 @@ def build_report(state: Optional[Mapping[str, Any]], *,
             continue
         conflicts.append(_suggestion_conflict(
             item, state=data, findings=findings, used=used,
-            job_id=str(job_id or ""), sections=sections))
+            job_id=str(job_id or ""), sections=sections,
+            conflict_sources=conflict_sources))
     conflicts.extend(_extra_finding_conflicts(
         findings, used=used, state=data, job_id=str(job_id or ""),
-        sections=sections))
+        sections=sections, conflict_sources=conflict_sources))
     conflicts.sort(key=lambda item: (
         SEVERITY_ORDER.get(_text(item.get("severity")), 9),
         -int(item.get("occurrence_count") or 0),
@@ -721,6 +944,15 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         lines.append("")
         lines.append(f"- 冲突编号：{_md_cell(conflict.get('conflict_id'))}")
         lines.append(f"- 冲突类型：{kind_label}")
+        drift_kind = _text(conflict.get("drift_kind"))
+        if drift_kind:
+            lines.append(f"- 偏差归因：{DRIFT_KIND_LABELS.get(drift_kind, drift_kind)}")
+        term_status = _text(conflict.get("term_status"))
+        if term_status:
+            lines.append(f"- 词条状态：{term_status}")
+        if conflict.get("cross_section"):
+            secs = [str(s) for s in conflict.get("sections_involved") or () if s]
+            lines.append("- 跨章节分布：" + " / ".join(secs))
         observed = [str(value) for value in conflict.get("observed_targets") or []
                     if str(value or "").strip()]
         if observed:

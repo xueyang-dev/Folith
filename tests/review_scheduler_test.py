@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith import context as _context
 from folith.performance import PipelineProfiler
 from folith.review_scheduler import (
@@ -255,7 +256,7 @@ def test_e2e_translation_equivalence_sequential_vs_overlap(monkeypatch):
     def fake_llm(provider, api_key, model, system_prompt, user_prompt, temperature=0.1):
         if "独立的翻译审校专家" in (system_prompt or ""):
             return json.dumps({"findings": [], "evidence_requests": []}, ensure_ascii=False)
-        lines = [line.strip() for line in user_prompt.splitlines() if line.strip() and line[0].isdigit()]
+        lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines() if line.strip() and line[0].isdigit()]
         results = []
         for line in lines:
             ordinal = line.split(".", 1)[0].strip()
@@ -358,7 +359,7 @@ def test_overlap_with_simulated_latency(monkeypatch):
             time.sleep(REV_LATENCY)
             return json.dumps({"findings": [], "evidence_requests": []}, ensure_ascii=False)
         time.sleep(GEN_LATENCY)
-        lines = [line.strip() for line in user_prompt.splitlines() if line.strip() and line[0].isdigit()]
+        lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines() if line.strip() and line[0].isdigit()]
         results = [f"译文 {line}" for line in lines]
         return json.dumps(results, ensure_ascii=False)
 
@@ -470,7 +471,7 @@ def test_strategy_b_stable_barrier(monkeypatch):
     def fake_llm(provider, api_key, model, system_prompt, user_prompt, temperature=0.1):
         if "独立的翻译审校专家" in (system_prompt or ""):
             return json.dumps({"findings": [], "evidence_requests": []}, ensure_ascii=False)
-        lines = [line.strip() for line in user_prompt.splitlines() if line.strip() and line[0].isdigit()]
+        lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines() if line.strip() and line[0].isdigit()]
         results = [_faithful_target(line, "稳定译文") for line in lines]
         return json.dumps(results, ensure_ascii=False)
 
@@ -504,7 +505,7 @@ def test_crash_recovery_resumption_with_overlap(monkeypatch):
     def recording_llm(provider, api_key, model, system_prompt, user_prompt, temperature=0.1):
         if "独立的翻译审校专家" in (system_prompt or ""):
             return json.dumps({"findings": [], "evidence_requests": []}, ensure_ascii=False)
-        lines = [line.strip() for line in user_prompt.splitlines() if line.strip() and line[0].isdigit()]
+        lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines() if line.strip() and line[0].isdigit()]
         first_line = lines[0] if lines else ""
         translated_batches.append(first_line)
         results = [_faithful_target(line, "恢复译文") for line in lines]

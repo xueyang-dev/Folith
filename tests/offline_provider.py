@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import zlib
 
 import core
 
@@ -23,6 +24,22 @@ _MARK_REPAIR = "以下译文未通过检查"
 
 # 译文中的保留项回填（纯 ASCII 的非保留内容会触发"源语残留"检查）。
 _SOURCE_SENTENCE_RE = re.compile(r"[^.!?…]+[.!?…]?")
+
+
+def prompt_sources(user_prompt: str) -> list[str]:
+    """Read one-line fixture sources from tagged, repair and legacy prompts."""
+    section = (user_prompt or "").rpartition("待翻译段落")[-1]
+    tagged = re.findall(
+        r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", section, re.M)
+    if tagged:
+        return [item.removeprefix("原文：") for item in tagged]
+    return re.findall(r"^[ \t]*(?:\d+\. +(?:原文：)?|原文：)(.+)$", section, re.M)
+
+
+def _label(text: str) -> str:
+    """每个不同的源句对应不同的译文；相同译文会被当成跨段错位。"""
+    value = zlib.crc32(text.encode("utf-8"))
+    return "".join("山水风云花木金石"[(value >> shift) & 7] for shift in (0, 3, 6, 9, 12))
 
 
 def _sentences(text: str) -> list[str]:
@@ -154,8 +171,8 @@ class OfflineProvider:
 
     def _repair(self, user_prompt: str) -> list[str]:
         """修复响应：默认把每条译文重建为合格译文；按选项故意保留缺陷。"""
-        originals = re.findall(r"^\s+译文：(.*)$", user_prompt or "", re.MULTILINE)
-        sources = re.findall(r"^\d+\.\s*原文：(.*)$", user_prompt or "", re.MULTILINE)
+        originals = re.findall(r"^\s*译文：(.*)$", user_prompt or "", re.MULTILINE)
+        sources = re.findall(r"^\s*(?:\d+\.\s*)?原文：(.*)$", user_prompt or "", re.MULTILINE)
         if self.repair_leaves_defect:
             return [item.strip() for item in originals]
         return [self._target(src.strip(), index)
@@ -164,11 +181,8 @@ class OfflineProvider:
     # ---------- 译文构造 ----------
 
     def _numbered(self, user_prompt: str) -> list[str]:
-        """取出"待翻译段落"段落中的编号原文（上下文包与旧路径都适用）。"""
-        marker = "待翻译段落"
-        position = (user_prompt or "").rfind(marker)
-        section = user_prompt[position:] if position >= 0 else (user_prompt or "")
-        return re.findall(r"^\s*\d+\.\s*(.+)$", section, re.MULTILINE)
+        """取出"待翻译段落"段落中的条目原文（上下文包与旧路径都适用）。"""
+        return prompt_sources(user_prompt)
 
     def _target(self, source: str, index: int) -> str:
         source = source or ""
@@ -203,5 +217,5 @@ class OfflineProvider:
         targets = [item for item in targets if item]
         stem = "；".join(dict.fromkeys(targets))
         if stem:
-            return f"本段围绕{stem}展开讨论，并给出相应的观测结果。"
-        return f"本句陈述了第{index + 1}项观测事实，并说明其与整体过程的关系。"
+            return f"本段围绕{stem}展开讨论，并给出{_label(sentence)}类观测结果。"
+        return f"本句陈述了{_label(sentence)}类观测事实，并说明其与整体过程的关系。"

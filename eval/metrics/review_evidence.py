@@ -72,6 +72,11 @@ _REVIEW_BLOCK_RE = re.compile(
     r"原文：(.*?)\n译文：(.*?)(?=\nlocal_ordinal:|\Z)")
 
 
+def _numbered_prompt(text: str) -> str:
+    """条目标签还原成行首编号；自带一份，旧版本基线也要能跑。"""
+    return re.sub(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n", r"\1. ", text, flags=re.M)
+
+
 def _estimate_tokens(text: str) -> int:
     return usage.estimate_text_tokens(text)
 
@@ -144,7 +149,7 @@ class ScriptedProvider:
     @staticmethod
     def _translation_sources(user_prompt: str, allow_bare: bool = False) -> List[str]:
         sources: List[str] = []
-        for line in user_prompt.splitlines():
+        for line in _numbered_prompt(user_prompt).splitlines():
             stripped = line.strip()
             head, sep, rest = stripped.partition(". ")
             if sep and head.isdigit():

@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT))
 import core  # noqa: E402
 from folith import segment_locks  # noqa: E402
 from folith.application import cli_run  # noqa: E402
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from scripts import d0_fake_llm_server  # noqa: E402
 
 KEY = "stub-key"
@@ -405,7 +406,7 @@ def test_foreground_ctrl_c_saves_progress_and_resume_keeps_lock(tmp_path):
                 prompt = str(entry.get("user_prompt") or
                              entry.get("user_prompt_excerpt") or "")
                 for match in re.finditer(
-                        r"(?m)^\s*\d+[.)、]\s*Unique sentence number (\d+)", prompt):
+                        r"(?m)^\s*\d+[.)、]\s*Unique sentence number (\d+)", numbered_prompt(prompt)):
                     requested_after.add(int(match.group(1)))
             assert requested_after.isdisjoint(completed_indices), (
                 requested_after, completed_indices)
@@ -487,7 +488,7 @@ def test_retry_only_reruns_failed_step_and_keeps_locked_segments(tmp_path):
                          if m.get("role") == "user")
         part = user[user.rfind("【待翻译段落"):]
         return {int(match.group(1)) for match in re.finditer(
-            r"(?m)^\s*\d+[.)、]\s*Unique sentence number (\d+)", part)}
+            r"(?m)^\s*\d+[.)、]\s*Unique sentence number (\d+)", numbered_prompt(part))}
 
     def build(body: dict):
         if is_translation(body):

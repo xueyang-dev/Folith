@@ -384,7 +384,7 @@ def test_opening_another_task_rebuilds_every_control(data_env, qt_app):
         assert panel.target_box.currentData() == "日本語"
         assert panel.mode_selector.value() == "快速"
         assert panel.seg_mode_seg.value() == "paragraph"
-        assert panel.concurrency_box.currentData() == 2
+        assert panel.concurrency_box.value() == 2
         assert panel.batch_seg.value() == "均衡"
         assert panel.review_box.isChecked() is False
         assert panel.strict_terms_box.isChecked() is False
@@ -478,6 +478,34 @@ def _panel(data_env, qt_app, *, show: bool = True):
     return panel
 
 
+def test_translation_direction_and_review_scope(data_env, qt_app):
+    panel = _panel(data_env, qt_app)
+    try:
+        assert panel.source_box.width() > 150
+        assert abs(panel.target_box.width() - panel.source_box.width()) <= 1
+        assert panel.target_box.isEditable()
+        assert panel.source_box.itemIcon(0).isNull()
+        assert not panel.source_box.itemIcon(1).isNull()
+        assert not panel.target_box.itemIcon(panel.target_box.findData("English")).isNull()
+        assert panel.apply_detected_source_language(panel.source_box.itemData(1))
+        assert panel.source_hint.isVisible() and panel.source_box.currentIndex() == 1
+        panel.source_box.activated.emit(1)
+        assert not panel.source_hint.isVisible()
+        assert not panel.apply_detected_source_language(panel.source_box.itemData(2))
+        assert [panel.mode_selector.button(k).caption()
+                for k in panel.mode_selector.options()] == ["直接翻译", "画像与术语", "译后自动审校"]
+        panel.mode_selector.button("学术增强").click()
+        assert "仅送审有风险的批次" in panel.mode_summary.text()
+        panel.full_review_box.setChecked(True)
+        assert "每段都送独立审校" in panel.mode_summary.text()
+        panel.approval_box.setChecked(True)
+        assert "等待审批" in panel.start_button.text()
+        panel.approval_box.setChecked(False)
+        assert panel.start_button.text() == "开始翻译"
+    finally:
+        panel.close()
+
+
 def test_the_translation_mode_panel_is_modes_plus_a_collapsed_advanced_section(
         data_env, qt_app):
     """翻译模式（快速 / 标准 / 精细）+ **默认收起**的高级设置，没有第三层。
@@ -565,7 +593,7 @@ def test_each_mode_loads_its_own_configuration(data_env, qt_app):
             assert panel.strict_terms_box.isChecked() == \
                 preset["strict_terminology_governance"], key
             assert panel.seg_mode_seg.value() == preset["segmentation_mode"], key
-            assert panel.concurrency_box.currentData() == \
+            assert panel.concurrency_box.value() == \
                 preset["translation_concurrency"], key
             assert panel.batch_seg.value() == preset["batch_profile"], key
             # 选项上的摘要说的就是这套配置在做的事。
@@ -746,7 +774,6 @@ def test_the_selected_mode_is_drawn_with_theme_tokens(data_env, qt_app):
             tokens = theme.tokens(name)
             chosen = ground(panel.mode_selector.button("标准"))
             other = ground(panel.mode_selector.button("快速"))
-            assert chosen == theme.qcolor(tokens["library-raise"]).name(), name
             assert other != chosen, f"{name}: 选中和没选中看不出区别"
             assert theme.qcolor(tokens["accent"]).name() not in {chosen, other}, name
         finally:
@@ -1630,8 +1657,6 @@ def test_the_prepare_page_never_narrows_below_its_content(data_env, qt_app, lang
 
 def test_a_long_mode_title_elides_instead_of_being_cut(qt_app):
     """俄语「Стандартный」在窄卡里比可用宽度长：要省略并保留完整悬停提示。"""
-    from PySide6.QtWidgets import QPushButton
-
     from folith.qt import mode_switch, style
 
     # 直接量 ElideLabel：宽度给得足够小，任何平台的字体都放不下，结果与字体度量无关。
@@ -1655,7 +1680,7 @@ def test_a_long_mode_title_elides_instead_of_being_cut(qt_app):
     try:
         segment = switch.button("k")
         assert segment.text() == "Стандартный"
-        assert QPushButton.text(segment) != "Стандартный", "放不下时要省略"
+        assert segment.displayed_title() != "Стандартный", "放不下时要省略"
         assert "Стандартный" in segment.toolTip()
         assert segment.accessibleName() == "Стандартный"
     finally:

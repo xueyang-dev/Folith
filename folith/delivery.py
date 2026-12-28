@@ -701,6 +701,10 @@ def finding_context(state: Dict[str, Any], finding: Dict[str, Any], *,
         "source_residue": is_source_residue_finding(finding),
         "proper_noun_candidate": is_source_residue_finding(finding)
         and likely_proper_noun(detected),
+        "bibliography_candidate": (
+            str(finding.get("category") or "") in _copy_through.COPY_THROUGH_CATEGORIES
+            and _copy_through.looks_like_bibliography_entry(str(pair.get("source") or ""))
+        ),
         "evidence_refs": _values(finding.get("evidence_refs")),
         "evidence_ids": evidence_ids,
         "review_evidence": review_evidence,

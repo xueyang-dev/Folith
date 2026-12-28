@@ -47,7 +47,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
-from . import concept_cards, consistency, terminology_variants
+from . import concept_cards, consistency, terminology, terminology_variants
 from .translation_core.evidence import fingerprint, freshness
 
 #: Environment kill switch.  Uses the current brand prefix; unlike the retained
@@ -400,29 +400,72 @@ def _concept_decision_evidence(state: Optional[Mapping[str, Any]],
     card = concept_cards.decision_for_keys(decisions, probes)
     if not card or not str(card.get("card_id") or "").strip():
         return None
-    # keep_variants-only (a card with no preferred target) settles nothing about
-    # a concrete observed spelling, so it can never produce this evidence.
-    preferred = str(card.get("preferred_target") or "").strip()
-    if not preferred:
-        return None
+    resolver = terminology._concept_input(decisions)
+    decision_entry = {
+        "source": str(finding.get("source") or ""),
+        "source_aliases": list(finding.get("aliases") or []),
+    }
+    profile = (state or {}).get("document_profile")
+    pairs = (state or {}).get("pairs") or []
 
-    preferred_key = _spell_fold(preferred)
+    def resolved_at(index: Any) -> Dict[str, Any]:
+        section_id = ""
+        if isinstance(index, int) and not isinstance(index, bool) \
+                and 0 <= index < len(pairs) and isinstance(pairs[index], Mapping):
+            section_id = str(pairs[index].get("section_id") or "").strip()
+        if not section_id:
+            section_id = terminology._section_id_for_segment(profile, None, index)
+        resolved = resolver.for_entry(
+            decision_entry, segment_id=index, section_id=section_id)
+        return resolved if resolved is not None else card
+
+    preferred = str(card.get("preferred_target") or "").strip()
+    contextual_variants = card.get("contextual_variants")
+    if not preferred:
+        # A contextual split can settle a segment only when that segment
+        # matches exactly one registered variant and its translation uses that
+        # variant.  keep_variants-only cards without contextual variants have
+        # no concrete target to compare and stay non-evidence.
+        if not isinstance(contextual_variants, (list, tuple)) or not contextual_variants:
+            return None
+        from . import contextual_terms
+        observed: List[str] = []
+        for row in live["occurrences"]:
+            source = str(row.get("source") or "")
+            target = str(row.get("target") or "")
+            index = row.get("index")
+            check = contextual_terms.check_segment(
+                resolved_at(index), source, target, segment_id=index)
+            if check.get("status") != "conforms":
+                return None
+            match_result = check.get("match") or {}
+            if match_result.get("status") != "matched":
+                return None
+            variant = str(check.get("variant") or "").strip()
+            if not variant:
+                return None
+            observed.append(consistency.spelling(variant))
+        if not observed:
+            return None
+        spelled = " | ".join(sorted(dict.fromkeys(observed)))
+        card_id = str(card["card_id"])
+        return {
+            "kind": CONCEPT_DECISION,
+            "ref": (f"{card_id}|contextual={spelled}|observed={spelled}"),
+            "detail": f"contextual {spelled}",
+        }
+
     accepted = _accepted_variants(state, finding)
     surfaces: List[str] = []
 
     # Per-occurrence check: the exception of one segment must not vouch for a
     # spelling that appears in another segment.
     for row in live["occurrences"]:
-        row_allowed = set(accepted) | {preferred_key}
         index = row.get("index")
-        if isinstance(index, int) and not isinstance(index, bool):
-            scope = f"segment:{index}"
-            for exception in card.get("exceptions") or []:
-                if isinstance(exception, Mapping) \
-                        and str(exception.get("scope") or "") == scope:
-                    target = str(exception.get("target") or "").strip()
-                    if target:
-                        row_allowed.add(_spell_fold(target))
+        row_decision = resolved_at(index)
+        row_preferred = str(row_decision.get("preferred_target")
+                            or preferred).strip()
+        row_allowed = set(accepted) | {_spell_fold(row_preferred or preferred)}
         variants = [value for value in row.get("variants") or []
                     if str(value or "").strip()]
         for value in variants:

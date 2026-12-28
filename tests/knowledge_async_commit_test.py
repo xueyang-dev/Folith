@@ -57,7 +57,9 @@ class Provider:
         if REVIEW_MARKER in (system_prompt or ""):
             return json.dumps({"findings": [], "evidence_requests": []})
         tail = user_prompt.split(TRANSLATION_MARKER, 1)[-1]
-        lines = re.findall(r"(?m)^\d+\.\s+(.*)$", tail)
+        lines = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", tail)
+        if not lines:
+            lines = re.findall(r"(?m)^\d+\.\s+(.*)$", tail)
         return json.dumps([_translate(line) for line in lines], ensure_ascii=False)
 
 

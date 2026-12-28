@@ -837,6 +837,14 @@ def test_model_written_copy_is_never_rewritten(panel, qtbot_free_app, ui_languag
         assert summary in _queue_texts(panel)[0], f"{code}: 队列卡片改写了模型摘要"
 
 
+def test_punctuation_only_templates_never_match_runtime_text(ui_language):
+    from folith import i18n
+
+    ui_language("en")
+    for text in ("换个说法，不要动术语", "《海港来信》", "老周（港务局）", "：旧译"):
+        assert i18n.tr_dynamic(text) == text
+
+
 def test_attention_card_copy_follows_the_ui_language(qtbot_free_app, ui_language):
     """工作台右栏「需要注意」的检查项摘要与审校页同一口径。"""
     from folith.qt.segment_assist import AttentionList

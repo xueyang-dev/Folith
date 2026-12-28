@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith.engine import section_scheduler as scheduler  # noqa: E402
 
 #: Document shapes: (sections, segments per section).  ``6`` is the worst case
@@ -60,7 +61,7 @@ def _units(sections, per_section):
 
 
 def _current_indexes(prompt, paragraphs):
-    body = prompt.split(_CURRENT, 1)[-1]
+    body = numbered_prompt(prompt).split(_CURRENT, 1)[-1]
     sources = [line.split(". ", 1)[1].strip() for line in body.splitlines()
                if re.match(r"^\d+\. ", line.strip())]
     return [paragraphs.index(source) for source in sources if source in paragraphs]
@@ -69,7 +70,7 @@ def _current_indexes(prompt, paragraphs):
 def _previous_indexes(prompt):
     if _PREVIOUS not in prompt:
         return []
-    body = prompt.split(_PREVIOUS, 1)[1].split("【后文原文上下文】", 1)[0]
+    body = numbered_prompt(prompt).split(_PREVIOUS, 1)[1].split("【后文原文上下文】", 1)[0]
     return [int(index) for index in re.findall(r"段 (\d+) \[[a-z_]+\]", body)]
 
 

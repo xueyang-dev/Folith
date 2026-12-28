@@ -440,7 +440,10 @@ def test_review_state_persist_and_restore(monkeypatch):
 def _numbered(user_prompt):
     import re
     segs = [(int(m.group(1)), m.group(2).strip())
-            for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
+            for m in re.finditer(r'^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n([^\n]+)', user_prompt, re.M)]
+    if not segs:
+        segs = [(int(m.group(1)), m.group(2).strip())
+                for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
     segs.sort(key=lambda x: x[0])
     return segs
 
@@ -596,14 +599,16 @@ def test_batch_injection_log_and_prompt():
         assert "John Smith" in prompt_text
         assert "unrelated term" not in prompt_text, "无关术语不得注入 prompt"
         assert "MT" not in prompt_text, "未出现的术语不得注入 prompt"
-        # 注入日志 + 每段 entry_ids
+        # 注入日志（批次级）+ 每段仅记录本段实际命中的 entry_ids
         log = state["glossary_injection_log"]
         assert len(log) == 1 and log[0]["batch"] == 0
         injected = log[0]["entry_ids"]
-        assert all(e["id"] in injected for e in state["glossary"]
-                   if e["source"] in ("Skopos theory", "John Smith"))
-        assert all(p.get("glossary_entry_ids") == injected for p in state["pairs"])
-        print("  ✓ 批次注入：仅相关术语注入 prompt + 审计日志 + 每段 entry_ids")
+        by_src = {e["source"]: e["id"] for e in state["glossary"]}
+        assert by_src["Skopos theory"] in injected and by_src["John Smith"] in injected
+        assert log[0].get("prompt_entry_ids") == injected
+        assert state["pairs"][0].get("glossary_entry_ids") == [by_src["Skopos theory"]]
+        assert state["pairs"][1].get("glossary_entry_ids") == [by_src["John Smith"]]
+        print("  ✓ 批次注入：仅相关术语注入 prompt + 审计日志 + 逐段命中 entry_ids")
     finally:
         core.OUTPUT_DIR = old_dir
         shutil.rmtree(tmp, ignore_errors=True)

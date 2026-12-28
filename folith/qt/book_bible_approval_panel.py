@@ -23,7 +23,7 @@ from folith import book_bible_approval_state as _approval_state
 from folith.application import operations as _operations
 from folith.storage import job_repository as _job_repository
 
-from . import i18n, style as style_module, theme as theme_module
+from . import i18n, icons, style as style_module, theme as theme_module
 
 __all__ = [
     "APPROVAL_LABEL",
@@ -502,6 +502,7 @@ class ApprovalBanner(QFrame):
         layout.setSpacing(sp["sm"])
         self.label = QLabel("")
         self.label.setObjectName("approvalBannerLabel")
+        layout.addWidget(icons.IconLabel("book-open", 16, "accent"))
         self.label.setTextFormat(Qt.TextFormat.PlainText)
         style_module.set_text_role(self.label, "body")
         self.label.setSizePolicy(QSizePolicy.Policy.Expanding,

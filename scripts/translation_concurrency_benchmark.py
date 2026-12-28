@@ -61,6 +61,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith.application import job_config, task_setup  # noqa: E402
 from folith import context as _context  # noqa: E402
 from folith import section_scheduler as _sched  # noqa: E402
@@ -117,7 +118,7 @@ def _fake_llm_factory(latency: float, calls: list):
                     {"segment_id": int(index), "source_expression": "manuscript",
                      "observed_target": "手稿", "kind": "term"} for index in ids],
                     ensure_ascii=False)
-            tail = user_prompt.split(TRANSLATION_MARKER, 1)[-1]
+            tail = numbered_prompt(user_prompt).split(TRANSLATION_MARKER, 1)[-1]
             sources = re.findall(r"(?m)^\d+\.\s+(.*)$", tail)
             results = []
             for source in sources:

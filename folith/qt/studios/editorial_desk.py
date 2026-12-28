@@ -321,7 +321,10 @@ class EditorialDesk(style.Surface):
         multi = self.studio.chapters.model().rowCount() > 1
         for button, count, template in (
             (self.review, must, "全书待核 {n}"), (self.gate, blocking, "全书阻断 {n}")):
-            button.setText(i18n.tr(template, n=count if count is not None else "—"))
+            if button is self.review and count and b.review_panel.pending_segments:
+                button.setText(b.review_panel.pending_label(count))
+            else:
+                button.setText(i18n.tr(template, n=count if count is not None else "—"))
             button.setEnabled(count is not None)
             # In single-chapter books, chapter-level counts already equal book-level counts.
             button.setVisible(multi)

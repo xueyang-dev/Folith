@@ -117,7 +117,7 @@ def set_usage_cap_default(mode: str, fixed: int = DEFAULT_USAGE_CAP_FIXED) -> No
 
 
 #: Client preference: check GitHub for a newer release once per launch (#518).
-#: Enabled by default; Settings → General turns it off.  The launch gate in
+#: Enabled by default; Settings → About turns it off.  The launch gate in
 #: ``update_check.disabled()`` reads this, and the releases notes disclose it.
 UPDATE_CHECK_KEY = "update/check_on_launch"
 

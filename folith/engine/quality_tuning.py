@@ -92,6 +92,13 @@ def build_translator_system(
         "URL、邮箱、DOI 及代码/机器标识符逐字符保持不变；引用标注（如 [12]）、数字与日期数值保持不变。"
         "原文段落开头或结尾的对话引号须在译文中对应保留，不要无故省略。",
     ]
+    if re.search(r"\b(?:und|oder|nicht|Millionen|Milliarden|Prozent)\b", source_text):
+        lines.append("德语中并列的男女职业称谓按目标语习惯合称，避免重复。保留刻意拼错的词和双关的原词并说明含义。"
+                     "核对被动句的施受关系和时态。译成中文时小数逗号改为小数点，Millionen 为百万，Milliarden 为十亿。")
+    if re.search(r"\b(?:Bruder|Schwester|Brüder|Schwestern)\b", source_text):
+        lines.append("亲属称谓未交代长幼时用中性表达，不要自行推断年龄顺序。")
+    if re.search(r"\b(?:Signatur|Archiv|Bestand|Literaturverzeichnis)\b", source_text):
+        lines.append("结合档案、馆藏或书目语境判断多义词，区分馆藏编号和签名、参考文献和文学作品。")
     if _needs_arabic_digit_rule(source_text, target_lang):
         lines.append(
             "原文的阿拉伯-印度数字（如 ١٢٣、۴۵）在中文、英文等译文中改写为 123、45，"
@@ -107,14 +114,17 @@ def build_translator_system(
         lines.append(style_before)
     output_rule = (
         "不要输出分析过程，请严格按响应 JSON Schema 输出合法的 JSON 对象"
-        "（translations 数组与待翻译段落一一对应且等长），不要包含任何解释文字。"
+        "（translations 数组与待翻译【条目】一一对应且等长，index 从 0 开始递增对应【条目 1】…【条目 N】），"
+        "不要包含任何解释文字。"
         if response_format_mode == "json_schema"
         else "不要输出分析过程，请严格输出合法的 JSON 字符串数组，不要包含任何解释文字。"
     )
     lines.extend([
         "注意结合前后文把握指代关系（他/她/它/他们/她们）、说话人口吻与习语隐喻；"
-        "输入段落前的序号仅用于对齐，不要写入译文，原文本身的编号和数字须保留；"
-        "原文没有编号的段落不要新增编号或列表标记（如 1.、[1]、(a)、•）。",
+        "输入段落前的序号仅用于对齐（【条目 N】等控制标签仅作定位，不要写入译文），原文本身的编号和数字须保留"
+        "（包括段首注号如 1 Author、列表号、年份、页码和章节号）；"
+        "原文没有编号的段落不要新增编号或列表标记（如 1.、[1]、(a)、•）；"
+        "书目、注释与索引片段须严格逐条对应翻译，禁止合并相邻条目或将前文/邻段内容复制到短片段或纯数字段中。",
         output_rule,
     ])
     if style_after:

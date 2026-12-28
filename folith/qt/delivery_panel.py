@@ -10,9 +10,9 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
-from . import adapter, i18n
+from . import adapter, i18n, icons
 from . import style as style_module
 from . import theme as theme_module
 from .delivery_header import Book, CoverPanel, DeliveryFooter, StatusLine
@@ -33,6 +33,71 @@ FORMAT_TONES = style_module.FORMAT_TONES
 def _list_separator() -> str:
     """文件名列表的连接符：中文用顿号，其它语言用逗号（不把中文标点漏出去）。"""
     return "、" if i18n.language().startswith("zh") else ", "
+
+
+def missing_summary(missing: list[int]) -> str:
+    """One-based ranges of consecutive untranslated segments, bounded for long books."""
+    runs = []
+    start = end = missing[0] + 1
+    for index in missing[1:]:
+        if index != end:
+            runs.append(str(start) if start == end else f"{start}–{end}")
+            if len(runs) == 5:
+                runs.append("…")
+                break
+            start = index + 1
+        end = index + 1
+    else:
+        runs.append(str(start) if start == end else f"{start}–{end}")
+    return i18n.tr("第 {ranges} 段尚未翻译", ranges=_list_separator().join(runs))
+
+
+def gate_messages(preview: dict, state: dict, blockers: int) -> list[str]:
+    """Only collapse empty-target diagnostics covered by the separate range list."""
+    from folith import delivery
+
+    report = preview.get("validation") or {}
+    redundant = {item.get("message") for item in report.get("issues") or []
+                 if delivery.is_untranslated_target_blocker(state, item)}
+    findings = [item for item in report.get("blocking_findings") or []
+                if delivery.is_untranslated_target_blocker(state, item)]
+    redundant.update(delivery.blocking_finding_messages({"blocking_findings": findings}))
+    legacy = i18n.tr_n("必须处理的问题 {v0} 个", blockers, v0=blockers)
+    return list(dict.fromkeys(
+        i18n.tr("交付阻断 {n} 项", n=blockers) if blockers and item == legacy
+        else i18n.tr_dynamic(str(item))
+        for item in preview.get("issues") or [] if item not in redundant))
+
+
+def checklist_other_issues(preview: dict, state: dict, blockers: int,
+                           pending_review: int) -> list[str]:
+    """Return remaining localized gate messages not already shown as checklist rows."""
+    from folith import delivery
+
+    report = preview.get("validation") or {}
+    redundant = {item.get("message") for item in report.get("issues") or []
+                 if delivery.is_untranslated_target_blocker(state, item)}
+    findings = [item for item in report.get("blocking_findings") or []
+                if delivery.is_untranslated_target_blocker(state, item)]
+    redundant.update(delivery.blocking_finding_messages({"blocking_findings": findings}))
+    legacy_blocker = i18n.tr_n("必须处理的问题 {v0} 个", blockers, v0=blockers)
+    raw_legacy = f"必须处理的问题 {blockers} 个" if blockers else ""
+    covered_blocker = i18n.tr("交付阻断 {n} 项", n=blockers) if blockers else ""
+    result: list[str] = []
+    for raw in preview.get("issues") or []:
+        text = str(raw)
+        if text in redundant:
+            continue
+        if blockers and text in (legacy_blocker, raw_legacy, covered_blocker):
+            continue
+        # Only the "review incomplete" line repeats the pending row. Failed segments and
+        # any other issue that merely mentions review must stay visible.
+        if pending_review and text.startswith("审校未完成") and "审校失败" not in text:
+            continue
+        localized = i18n.tr_dynamic(text)
+        if localized and localized not in result:
+            result.append(localized)
+    return result
 
 
 class DisclosureButton(QPushButton):
@@ -118,6 +183,90 @@ class TechnicalAttachments(QWidget):
         self.setVisible(self._group is not None and self.header.isChecked())
 
 
+class _ChecklistRow(QWidget):
+    """One actionable row in the pre-delivery checklist: icon + reason + adjacent action."""
+
+    def __init__(self, icon_name: str, tone: str, action: QPushButton | None = None,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.line = QFrame(self)
+        self.line.setObjectName("hairline")
+        self.line.setFixedHeight(1)
+        outer.addWidget(self.line)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, theme_module.SPACE["xs"] + 2, 0, theme_module.SPACE["xs"] + 2)
+        row.setSpacing(theme_module.SPACE["sm"])
+        outer.addLayout(row)
+        self.icon = icons.IconLabel(icon_name, 15, tone, parent=self)
+        self.label = QLabel("", self)
+        self.label.setObjectName("deliveryStatus")
+        self.label.setWordWrap(True)
+        row.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.label, 1, Qt.AlignmentFlag.AlignVCenter)
+        self.action = action
+        if action is not None:
+            action.setParent(self)
+            row.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def set_text(self, text: str) -> None:
+        if self.label.text() != text:
+            self.label.setText(text)
+            self.setAccessibleName(text)
+
+
+class DeliveryChecklist(QWidget):
+    """Actionable pre-delivery checklist separating untranslated, pending review, and blockers."""
+
+    def __init__(self, locate_missing: QPushButton, open_review: QPushButton,
+                 inspect_blocking: QPushButton, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("deliveryChecklist")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, theme_module.SPACE["sm"], 0, 0)
+        column.setSpacing(0)
+        self.missing_row = _ChecklistRow("edit", "warning", locate_missing, self)
+        self.review_row = _ChecklistRow("review", "warning", open_review, self)
+        self.blocking_row = _ChecklistRow("alert-circle", "danger", inspect_blocking, self)
+        self.other_row = _ChecklistRow("info", "warning", None, self)
+        self._rows = (self.missing_row, self.review_row, self.blocking_row, self.other_row)
+        for row in self._rows:
+            row.hide()
+            column.addWidget(row)
+        self._bottom_line = QFrame(self)
+        self._bottom_line.setObjectName("hairline")
+        self._bottom_line.setFixedHeight(1)
+        column.addWidget(self._bottom_line)
+        self._signature: tuple | None = None
+        self.hide()
+
+    def set_items(self, *, active: bool, missing_text: str = "", pending_review: int = 0,
+                  blocking_count: int = 0, other_text: str = "") -> bool:
+        sig = (bool(active), str(missing_text), int(pending_review or 0),
+               int(blocking_count or 0), str(other_text))
+        if sig == self._signature:
+            return not self.isHidden()
+        self._signature = sig
+        if not active:
+            self.hide()
+            return False
+        self.missing_row.set_text(missing_text)
+        self.missing_row.setVisible(bool(missing_text))
+        review_text = i18n.tr("待审校 {n} 段", n=pending_review) if pending_review > 0 else ""
+        self.review_row.set_text(review_text)
+        self.review_row.setVisible(bool(review_text))
+        blocking_text = i18n.tr("交付阻断 {n} 项", n=blocking_count) if blocking_count > 0 else ""
+        self.blocking_row.set_text(blocking_text)
+        self.blocking_row.setVisible(bool(blocking_text))
+        self.other_row.set_text(other_text)
+        self.other_row.setVisible(bool(other_text))
+        any_shown = any(not row.isHidden() for row in self._rows)
+        self.setVisible(any_shown)
+        return any_shown
+
+
 class DeliveryWorkspace(QWidget):
     """交付页的内容。底栏 :attr:`footer` 是单独的控件，由页面钉在滚动区下面。
 
@@ -131,6 +280,7 @@ class DeliveryWorkspace(QWidget):
     deliverRequested = Signal()
     deliverWithRiskRequested = Signal()
     fixBlockingRequested = Signal()
+    openReviewRequested = Signal()
     exportCopyRequested = Signal()
     bilingualExportRequested = Signal(bool)
     #: #526: XLIFF 1.2 exchange for *any* task, not only bilingual-file jobs.
@@ -205,6 +355,18 @@ class DeliveryWorkspace(QWidget):
         block.addWidget(self.title_label)
         self.status_label = StatusLine(self.identity_column)
         block.addWidget(self.status_label)
+        self.locate_missing = QPushButton(i18n.tr("定位首个未译段落"))
+        style_module.set_button(self.locate_missing, "plain", small=True)
+        self.open_review_button = QPushButton(i18n.tr("进入审校"))
+        style_module.set_button(self.open_review_button, "plain", small=True)
+        self.open_review_button.clicked.connect(self.openReviewRequested.emit)
+        self.inspect_blocking_button = QPushButton(i18n.tr("处理阻断"))
+        style_module.set_button(self.inspect_blocking_button, "plain", small=True)
+        self.inspect_blocking_button.clicked.connect(self.fixBlockingRequested.emit)
+        self.checklist = DeliveryChecklist(
+            self.locate_missing, self.open_review_button,
+            self.inspect_blocking_button, self.identity_column)
+        block.addWidget(self.checklist)
 
         notices = self._text_block(top=theme_module.SPACE["sm"])
         notices.setSpacing(theme_module.SPACE["sm"])
@@ -480,6 +642,18 @@ class DeliveryWorkspace(QWidget):
             self._sync_original_layout_notice(model)
         self._apply()
 
+    def set_checklist(self, *, active: bool, missing_text: str = "",
+                      pending_review: int = 0, blocking_count: int = 0,
+                      other_text: str = "") -> None:
+        """Update the actionable pre-delivery checklist (untranslated / pending review / blockers)."""
+        shown = self.checklist.set_items(
+            active=active, missing_text=missing_text,
+            pending_review=pending_review, blocking_count=blocking_count,
+            other_text=other_text)
+        self._checklist_shown = shown
+
+    _checklist_shown = False
+
     def set_gate(self, *, frozen: bool, diverged: bool, status: str, tone: str,
                  detail: str, deliver_label: str, can_deliver: bool,
                  show_fix: bool, fix_label: str, show_risk: bool,
@@ -559,7 +733,9 @@ class DeliveryWorkspace(QWidget):
             return
         segments = i18n.tr("{v0} 段", v0=f"{self._book.segments:,}") if self._book.segments else ""
         clear = i18n.tr('必须处理的问题已清零') if self._ready and not self._show_fix else ""
-        self.status_label.set_status(status or "—", tone, detail, facts=(segments, clear))
+        # 检查清单已分行列出未译、待审和阻断项时，状态行不再重复堆砌同一批文字。
+        visible_detail = "" if (self._checklist_shown and self._gate) else detail
+        self.status_label.set_status(status or "—", tone, visible_detail, facts=(segments, clear))
 
     def _footer_hint(self, model: DeliveryModel) -> str:
         if self._gate:
@@ -613,8 +789,10 @@ class DeliveryWorkspace(QWidget):
         self.original_layout_notice.set_text("\n".join(lines))
 
     def _sync_tab_order(self) -> None:
-        """键盘顺序 = 视觉顺序：文件 → 说明 → 安静按钮 → 展开的内容 → 底栏。"""
-        chain: list[QWidget] = []
+        """键盘顺序 = 视觉顺序：检查清单 → 文件 → 说明 → 安静按钮 → 展开的内容 → 底栏。"""
+        chain: list[QWidget] = [
+            self.locate_missing, self.open_review_button, self.inspect_blocking_button,
+        ]
 
         def add_tiles(grid: TileGrid) -> None:
             for tile in grid.tiles:

@@ -208,6 +208,15 @@ def _wrap_title_target(target: str, record: Optional[Dict[str, Any]] = None) -> 
     return f"{left}{target}{right}"
 
 
+def _has_unbalanced_quotes(value: str) -> bool:
+    """True when an auto-observed target carries truncated/unbalanced quotes."""
+    text = str(value or "")
+    for left, right in (("“", "”"), ("‘", "’"), ("「", "」"), ("『", "』"), ("《", "》")):
+        if text.count(left) != text.count(right):
+            return True
+    return text.count('"') % 2 != 0
+
+
 def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
     """Choose the preferred target from all eligible observations deterministically.
 
@@ -262,6 +271,7 @@ def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
             "count": entry["count"],
             "min_segment": entry["min_segment"],
             "provenances": entry["provenances"],
+            "malformed_quotes": _has_unbalanced_quotes(group["target"]),
             "title_mismatch": (
                 terminology.has_title_marks(group["target"])
                 != (usage == USAGE_WORK_TITLE)),
@@ -272,6 +282,7 @@ def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
         return record
     candidates.sort(key=lambda item: (
         -item["rank"],
+        item["malformed_quotes"],
         item["title_mismatch"],
         -item["count"],
         (item["min_segment"] is None,
@@ -324,11 +335,14 @@ def normalize_entity_record(raw: Any, index: int = 0) -> Optional[Dict[str, Any]
         observed_target = _clean(item.get("target") or item.get("observed_target"))
         if not observed_target:
             continue
-        observations.append({
+        observation = {
             "target": observed_target,
             "segment_id": item.get("segment_id"),
             "provenance": _clean(item.get("provenance"), 80) or provenance,
-        })
+        }
+        if item_source := _clean(item.get("source"), 80):
+            observation["source"] = item_source
+        observations.append(observation)
     if target and not observations:
         observations = [{
             "target": target,
@@ -361,6 +375,8 @@ def normalize_entity_record(raw: Any, index: int = 0) -> Optional[Dict[str, Any]
         "segment_exceptions": entity_exceptions.normalize(
             raw.get("segment_exceptions"), defer_legacy=True),
     }
+    if lock_source := _clean(raw.get("lock_source"), 80):
+        record["lock_source"] = lock_source
     return _refresh_preferred(record)
 
 
@@ -455,6 +471,7 @@ class EntityRegistry:
         note: str = "",
         behavior: Optional[str] = None,
         usage: Optional[str] = None,
+        origin: str = "",
     ) -> Dict[str, Any]:
         """Record an observation without allowing low-provenance drift."""
         source = _clean(source_form)
@@ -499,6 +516,8 @@ class EntityRegistry:
         observation = {
             "target": target, "segment_id": segment_id, "provenance": provenance,
         }
+        if _clean(origin, 80):
+            observation["source"] = _clean(origin, 80)
         if observation not in record.setdefault("observations", []):
             record["observations"].append(observation)
         current = _clean(record.get("preferred_target"))
@@ -555,6 +574,7 @@ class EntityRegistry:
         note: str = "",
         behavior: Optional[str] = None,
         usage: Optional[str] = None,
+        source: str = "",
     ) -> Dict[str, Any]:
         """Apply a human binding choice; it always outranks observations."""
         resolved = self._find(
@@ -572,7 +592,7 @@ class EntityRegistry:
         record = self.observe(
             source_form, target, entity_type=entity_type,
             provenance="human_locked", confidence=1.0, scope=scope, note=note,
-            behavior=behavior, usage=inferred_usage,
+            behavior=behavior, usage=inferred_usage, origin=source,
         )
         if record:
             locked_target = _clean(target)
@@ -584,6 +604,7 @@ class EntityRegistry:
                 "provenance": "human_locked",
                 "status": "locked",
                 "confidence": 1.0,
+                "lock_source": _clean(source, 80) or "manual",
                 # A new lock supersedes the previous decision's segment exceptions;
                 # the apply path records the reviewed ones again afterwards.
                 "segment_exceptions": [],
@@ -797,11 +818,13 @@ class EntityRegistry:
         return selected[: max(0, int(limit or 0))]
 
     def consistency_findings(self, pairs=None, concept_decisions=None,
-                             known_forms=()) -> List[Dict[str, Any]]:
+                             known_forms=(), *, document_profile=None,
+                             sections=None) -> List[Dict[str, Any]]:
         if pairs is not None:
             from .consistency import findings
             return findings(self.records, pairs, concept_decisions,
-                            known_forms=known_forms)
+                            known_forms=known_forms,
+                            document_profile=document_profile, sections=sections)
         """Report repeated entity forms as actionable, never as silent data."""
         findings = []
         for record in self.records:

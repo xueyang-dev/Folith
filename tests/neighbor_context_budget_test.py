@@ -156,11 +156,17 @@ def _run(job_id: str, monkeypatch, *, paragraphs, legacy: bool):
             return json.dumps({"findings": [], "evidence_requests": []},
                               ensure_ascii=False)
         prompts.append(user_prompt)
-        translated = []
-        for line in user_prompt.splitlines():
-            stripped = line.strip()
-            if stripped and stripped[0].isdigit() and ". " in stripped:
-                translated.append(f"译文：{stripped.split('. ', 1)[1]}")
+        import re
+        marker = "待翻译段落"
+        section = user_prompt[user_prompt.rfind(marker):] if marker in user_prompt else user_prompt
+        tagged = re.findall(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)",
+                            section, re.MULTILINE)
+        translated = [f"译文：{item}" for item in tagged]
+        if not translated:
+            for line in user_prompt.splitlines():
+                stripped = line.strip()
+                if stripped and stripped[0].isdigit() and ". " in stripped:
+                    translated.append(f"译文：{stripped.split('. ', 1)[1]}")
         return json.dumps(translated, ensure_ascii=False)
 
     monkeypatch.setattr(core, "call_llm", fake_llm)

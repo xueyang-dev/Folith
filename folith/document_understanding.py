@@ -487,7 +487,8 @@ def native_pdf_document(filename, data, paragraphs, *, paragraph_records=None, l
                                    'source_anchor':{'source_spans':[span]},
                                    'marks':[dict(item) for item in (raw.get('marks') or [])],
                                    'styles':{'font_size':raw['font_size'], 'font_flags':raw['font_flags'], 'font_style':raw['font_style']},
-                                   'provenance':{'provider':'native_pdf'}})
+                                   'provenance':{'provider':'native_pdf',
+                                                 **({'role_reason':raw['role_reason']} if raw.get('role_reason') else {})}})
     provider = NativeDocumentProvider(layouts)
     semantic_nodes = {}
     for page in document['pages']:
@@ -507,10 +508,18 @@ def native_pdf_document(filename, data, paragraphs, *, paragraph_records=None, l
     raw_blocks = {b['block_id']: b for b in document['blocks']}
     records = paragraph_records if paragraph_records is not None else reconstruct_paragraph_records(layouts)
     cursor = 0
+    _xml_ctrl_re = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
     for index, text in enumerate(paragraphs):
-        # Reconstruction may filter ornaments. Match sequentially, not by a
-        # global text lookup that collapses repeated paragraph identities.
+        # Reconstruction may filter ornaments, and callers may run clean_xml_chars
+        # before building DocumentIR. Match sequentially with a control-char-
+        # stripped fallback so legacy-encoded glyphs do not drop source spans.
         record = next((r for r in records[cursor:] if r['text'] == text), None)
+        if record is None:
+            record = next(
+                (r for r in records[cursor:]
+                 if _xml_ctrl_re.sub('', r['text']) == text),
+                None,
+            )
         spans = []
         if record:
             cursor = records.index(record, cursor) + 1

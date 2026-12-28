@@ -79,6 +79,53 @@ def _wait_until(predicate, timeout: float = 20.0, interval: float = 0.05) -> boo
     return predicate()
 
 
+def _confirm_process_not_live(pid: int) -> None:
+    """Assert ``pid`` is either reaped or a zombie, without the pid_alive TOCTOU.
+
+    ``pid_alive`` calls ``os.kill(pid, 0)`` and then ``_is_zombie(pid)``.  When
+    PID 1 reaps a killed grandchild *between* those two steps, ``/proc/<pid>/stat``
+    disappears and ``ps`` prints empty stdout, so ``_is_zombie`` returns ``False``
+    and ``pid_alive`` transiently reports the already-reaped corpse as alive.
+    """
+    if os.name == "nt":
+        assert not pid_alive(pid), f"process {pid} is still alive"
+        return
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return
+    proc_stat = Path(f"/proc/{pid}/stat")
+    try:
+        if proc_stat.exists():
+            text = proc_stat.read_text(encoding="utf-8", errors="replace")
+            closing = text.rfind(")")
+            if closing != -1:
+                fields = text[closing + 2:].split()
+                if fields and fields[0] == "Z":
+                    return
+                raise AssertionError(f"process {pid} is still live (stat={fields[:1]})")
+    except FileNotFoundError:
+        # Disappeared between kill(0) and read -> confirm it is now gone.
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        return
+    ps = shutil.which("ps") or "/bin/ps"
+    result = run_bounded(
+        [ps, "-o", "stat=", "-p", str(pid)],
+        capture_output=True, text=True, timeout=5, check=False,
+    )
+    state = result.stdout.strip()
+    if state.startswith("Z"):
+        return
+    if not state:
+        # Empty ps output means the zombie was reaped before ps inspected it;
+        # confirm os.kill(pid, 0) now reports ESRCH rather than a live process.
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        return
+    raise AssertionError(f"process {pid} is still live (ps stat={state!r})")
+
+
 # ---------------------------------------------------------------------------
 # 1. the wrapper contract
 # ---------------------------------------------------------------------------
@@ -186,7 +233,7 @@ def test_a_grandchild_holding_the_capture_cannot_delay_the_return(tmp_path):
 
     assert _wait_until(lambda: not pid_alive(grandchild_pid)), \
         f"grandchild {grandchild_pid} survived the timeout"
-    assert not pid_alive(grandchild_pid)
+    _confirm_process_not_live(grandchild_pid)
     # The direct child was reaped too (its status is available to the caller).
     assert _wait_until(lambda: not pid_alive(wrapper_pid)), \
         f"the wrapper {wrapper_pid} was not reaped"

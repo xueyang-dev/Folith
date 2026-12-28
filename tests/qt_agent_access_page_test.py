@@ -1,4 +1,4 @@
-"""Settings › AI Agent access: switch, scope, permissions, setup, recent calls."""
+"""Settings › CLI & MCP: switch, scope, permissions, setup, recent calls."""
 from __future__ import annotations
 
 import json
@@ -153,6 +153,20 @@ def test_page_is_closed_by_default_and_shows_only_switch_and_note(app, _isolated
         assert access.load_access(data_dir) == access.AccessConfig.closed()
         assert not (data_dir / access.ACCESS_FILENAME).exists()
         assert project_id
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_cli_example_copies_only_the_command_without_enabling_access(app, _isolated):
+    page = _page(app, _isolated)
+    try:
+        example = page.command_example
+        example.copy_button.click()
+        assert QApplication.clipboard().text() == "folith --help"
+        assert example.copy_button.toolTip() == i18n.tr('已复制')
+        assert not page.master_switch.isChecked()
+        assert not (_isolated / access.ACCESS_FILENAME).exists()
     finally:
         page.close()
         page.deleteLater()
@@ -492,6 +506,7 @@ def test_page_text_is_not_truncated_in_every_language(app, _isolated, code):
     try:
         page = dialog.agent_page
         assert page.content.isVisible() is True
+        dialog.resize(680, 640)
         _settle(app, 12)
         for widget in page.findChildren(QWidget):
             if not widget.isVisible():

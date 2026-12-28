@@ -117,11 +117,11 @@ New in 0.9.0: `consistency` writes a whole-book consistency report, `bible previ
 
 New in 0.9.1: `batch plan` / `run` / `resume` translate a folder of books one by one; `--max-calls` and `--max-tokens` cap a task's usage (also settable in the desktop client), and work already translated is kept when the cap is reached.
 
-**MCP access for AI agents (new in 0.9.1).** `folith mcp serve` lets a local MCP client read the projects you authorise, submit suggestions for you to review, and export review copies. It is **off by default**, and you switch it on **project by project** in Settings › AI Agent access. What the agent reads may be sent to its own servers. See the [setup guide](docs/agent-access.md) (in Chinese); it has been checked with a local script, not yet in Claude Desktop, Cursor or Cherry Studio.
+**MCP access for AI agents (new in 0.9.1).** `folith mcp serve` lets a local MCP client read the projects you authorise, submit suggestions for you to review, and export review copies. It is **off by default**, and you switch it on **project by project** in Settings › CLI & MCP. What the agent reads may be sent to its own servers. See the [setup guide](docs/agent-access.md) (in Chinese); it has been checked with a local script, not yet in Claude Desktop, Cursor or Cherry Studio.
 
 - Exit codes: `0` done · `3` stopped for a human decision or blocked by Privacy Mode · `4` interrupted or timed out (the task is kept and can be resumed with `folith resume`) · `5` export not ready.
 - Accepting translations, accepting risks and creating a delivery stay in the desktop client; the CLI only reports the `gui:` link to open.
-- From 0.9.1 the desktop packages include the command line: the Windows installer adds `folith` to your terminal, and on macOS you install it from Settings (earlier versions need a [source install](#run-from-source-developers)). A local gateway that forwards to a cloud model (for example a relay on `127.0.0.1`) is not "offline": mark that connection as forwarding to the cloud.
+- From 0.9.1 the desktop packages include the command line: the Windows installer adds `folith` to your terminal, and on macOS you install it from Settings › CLI & MCP (earlier versions need a [source install](#run-from-source-developers)). A local gateway that forwards to a cloud model (for example a relay on `127.0.0.1`) is not "offline": mark that connection as forwarding to the cloud.
 
 ---
 

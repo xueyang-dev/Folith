@@ -432,8 +432,10 @@ def test_settings_panel_offers_install_command_for_not_writable_older_folith_lin
         panel.close()
 
 
-def test_settings_panel_is_on_the_general_page(qt_app, tmp_path, monkeypatch):
-    from folith.qt import adapter, dialogs
+def test_cli_panel_is_independent_of_mcp_access(qt_app, monkeypatch):
+    from folith.qt import adapter, dialogs, i18n, platform_ui
+
+    monkeypatch.setattr(platform_ui, "is_macos", lambda: True)
 
     class _Runner:
         busy = False
@@ -451,8 +453,14 @@ def test_settings_panel_is_on_the_general_page(qt_app, tmp_path, monkeypatch):
 
     dialog = dialogs.EngineDialog(adapter.EngineConfig(target_lang="简体中文"), _Runner())
     try:
-        assert dialog.pages["general"].widget().isAncestorOf(dialog.terminal_command_panel)
-        assert not dialog.pages["about"].widget().isAncestorOf(dialog.terminal_command_panel)
+        dialog.show_page("agent")
+        assert dialog.windowTitle() == i18n.tr("CLI与MCP")
+        page = dialog.agent_page
+        panel = page.terminal_command_panel
+        assert page.isAncestorOf(panel)
+        page.set_privacy_mode(True)
+        assert not page.master_switch.isEnabled()
+        assert panel.isEnabled() and panel.isVisibleTo(page)
     finally:
         dialog.close()
 

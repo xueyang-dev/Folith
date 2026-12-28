@@ -54,6 +54,7 @@ _TITLE_PARTICLES = {
     "to", "from", "by", "of", "in", "with", "as", "is", "it", "its",
     "into", "over", "out", "up", "down", "off", "be", "are", "was",
     "were", "been", "being", "via", "than", "so", "no", "not", "only",
+    "vs", "v",
 }
 
 

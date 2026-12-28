@@ -274,6 +274,7 @@ def reconcile_runtime_review_truth(
     """
     stale_ids = set()
     stale_event_ids = set()
+    changed_by_event: Dict[str, set[int]] = {}
     pairs = state.get("pairs") or []
     paragraphs = state.get("paras") or []
     glossary = models.normalize_glossary(
@@ -285,17 +286,18 @@ def reconcile_runtime_review_truth(
         if not isinstance(event, dict) or not _current_translation_review(event) \
                 or event.get("freshness_status") == "stale":
             continue
+        event_id = str(event.get("review_event_id") or "")
         translation_core = event.get("translation_core") or {}
         event_glossary_hash = str(
             translation_core.get("glossary_hash") or event.get("glossary_hash") or "")
         if event_glossary_hash and event_glossary_hash != current_glossary_hash \
-                and event.get("review_event_id"):
+                and event_id:
             if event_glossary_hash not in changes_by_hash:
                 changes_by_hash[event_glossary_hash] = terminology.glossary_changes_since(
                     state, event_glossary_hash)
             if terminology.glossary_changes_affect_segments(
                     state, changes_by_hash[event_glossary_hash], _review_dependency_segment_ids(event)):
-                stale_event_ids.add(str(event["review_event_id"]))
+                stale_event_ids.add(event_id)
         truths = list(translation_core.get("dependency_truth") or [])
         truths.extend(translation_core.get("review_truth") or [])
         for truth in truths:
@@ -321,16 +323,29 @@ def reconcile_runtime_review_truth(
                 and current_target != str(truth.get("target") or "")
             if source_changed or target_changed:
                 stale_ids.add(segment_id)
-                if event.get("review_event_id"):
-                    stale_event_ids.add(str(event["review_event_id"]))
+                if event_id:
+                    stale_event_ids.add(event_id)
+                    changed_by_event.setdefault(event_id, set()).add(segment_id)
     valid_ids = [value for value in stale_ids
                  if isinstance(value, int) and not isinstance(value, bool)]
     if not valid_ids and not stale_event_ids:
         return {"events": 0, "findings": 0, "decisions": 0}
-    return mark_runtime_review_stale(
+    result = mark_runtime_review_stale(
         state, valid_ids, "persisted translation truth changed after review",
         stale_at=stale_at, dependency_change=True,
         review_event_ids=sorted(stale_event_ids))
+    if changed_by_event:
+        for event in state.get("review_evidence") or []:
+            if not isinstance(event, dict):
+                continue
+            changed_ids = changed_by_event.get(str(event.get("review_event_id") or ""))
+            if changed_ids:
+                existing_changed = {
+                    v for v in event.get("stale_changed_segment_ids") or []
+                    if isinstance(v, int) and not isinstance(v, bool)
+                }
+                event["stale_changed_segment_ids"] = sorted(existing_changed | changed_ids)
+    return result
 
 
 def register_runtime_review_event(
@@ -408,6 +423,9 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
         "coverage_status": "not_required",
         "review_mode": str(state.get("review_mode") or "always"),
         "blocking_finding_ids": [],
+        "open_review_finding_ids": [],
+        "stale_unresolved_finding_ids": [],
+        "outcome_counts": {},
         "decision_errors": [],
     }
     if not required:
@@ -416,6 +434,7 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
     events = [event for event in state.get("review_evidence") or []
               if isinstance(event, Mapping) and _current_translation_review(event)]
     index = review_index(state)
+    pairs = state.get("pairs") or []
     stale_ids, missing_ids, failed_ids, current_ids = [], [], [], []
     skipped_ids: List[int] = []
     skipped_reasons: Dict[str, str] = {}
@@ -424,7 +443,14 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
     for segment_id in expected:
         event = index.current.get(segment_id)
         if event is None:
-            (stale_ids if segment_id in index.reviewed else missing_ids).append(segment_id)
+            pair = pairs[segment_id] if 0 <= segment_id < len(pairs) \
+                and isinstance(pairs[segment_id], Mapping) else {}
+            if segment_id in index.reviewed:
+                stale_ids.append(segment_id)
+            elif str(pair.get("review_status") or "") == "review_failed":
+                failed_ids.append(segment_id)
+            else:
+                missing_ids.append(segment_id)
             continue
         current_events[segment_id] = event
         receipt = event.get("completion_receipt") or {}
@@ -440,19 +466,37 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
             current_ids.append(segment_id)
 
     blocking_ids, decision_errors = [], []
+    open_review_finding_ids: List[str] = []
+    stale_unresolved_finding_ids: List[str] = []
+    open_review_segments: set[int] = set()
+    stale_unresolved_segments: set[int] = set()
     actions = state.get("human_actions") or []
     for finding in state.get("findings") or []:
-        if not isinstance(finding, Mapping) or finding.get("type") != "review" \
-                or finding.get("severity") != "blocking" \
-                or not finding.get("requires_human_confirmation"):
+        if not isinstance(finding, Mapping) or finding.get("type") != "review":
             continue
+        if finding.get("resolved") or finding.get("dismissed"):
+            continue
+        finding_id = str(finding.get("finding_id") or "")
+        status = str(finding.get("status") or "open")
         segment_id = _segment_id(finding)
+        if status == "stale" and not finding.get("superseded_by_review_event_id"):
+            if finding_id:
+                stale_unresolved_finding_ids.append(finding_id)
+            if segment_id is not None:
+                stale_unresolved_segments.add(segment_id)
+            continue
         event = current_events.get(segment_id)
         if event is None or event.get("review_event_id") != finding.get(
                 "review_event_id"):
             continue
-        finding_id = str(finding.get("finding_id") or "")
-        status = str(finding.get("status") or "open")
+        if status == "open" and finding.get("severity") in ("blocking", "actionable"):
+            if finding_id:
+                open_review_finding_ids.append(finding_id)
+            if segment_id is not None:
+                open_review_segments.add(segment_id)
+        if finding.get("severity") != "blocking" \
+                or not finding.get("requires_human_confirmation"):
+            continue
         risk_acceptance = next((item for item in reversed(actions)
                                 if isinstance(item, Mapping)
                                 and item.get("record_type") ==
@@ -490,6 +534,21 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
             blocking_ids.append(finding_id)
             decision_errors.append({"finding_id": finding_id, "status": "stale"})
 
+    reviewed_with_open = sum(1 for sid in current_ids if sid in open_review_segments)
+    reviewed_clean_count = len(current_ids) - reviewed_with_open
+    stale_with_unresolved = sum(1 for sid in stale_ids if sid in stale_unresolved_segments)
+    stale_needs_rereview = len(stale_ids) - stale_with_unresolved
+    outcome_counts = {
+        "skipped_low_risk": len(skipped_ids),
+        "reviewed_clean": reviewed_clean_count,
+        "review_failed": len(failed_ids),
+        "reviewed_with_open_findings": reviewed_with_open,
+        "stale_with_unresolved_findings": stale_with_unresolved,
+        "stale_needs_rereview": stale_needs_rereview,
+        "missing_review": len(missing_ids),
+        "source_review_required": len(blocked_source_indexes),
+    }
+
     reviewed_count = len(current_ids)
     skipped_count = len(skipped_ids)
     if failed_ids or stale_ids:
@@ -513,6 +572,9 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
         "coverage_complete": coverage_status == "complete",
         "coverage_status": coverage_status,
         "blocking_finding_ids": blocking_ids,
+        "open_review_finding_ids": open_review_finding_ids,
+        "stale_unresolved_finding_ids": stale_unresolved_finding_ids,
+        "outcome_counts": outcome_counts,
         "decision_errors": decision_errors,
     })
     if failed_ids:
@@ -526,6 +588,85 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
     else:
         status = "current"
     return {**base, "ready": status == "current", "status": status}
+
+
+def classify_segment_review_outcomes(state: Mapping[str, Any]) -> Dict[int, str]:
+    """Classify each segment into one explicit review outcome category.
+
+    Distinguishes never-triggered skips, clean-but-potentially-missed reviews,
+    execution failures, open unresolved findings, stale-but-unresolved findings,
+    stale reviews needing re-review, missing reviews, and source-quality gates.
+    """
+    readiness = translation_review_readiness(state)
+    blocked_source_indexes = {
+        item.get("segment_index")
+        for item in (state.get("source_quality_gate") or {}).get("flags") or []
+        if isinstance(item, Mapping)
+        and isinstance(item.get("segment_index"), int)
+        and not isinstance(item.get("segment_index"), bool)
+    }
+    open_segments: set[int] = set()
+    stale_unresolved_segments: set[int] = set()
+    open_ids = set(readiness.get("open_review_finding_ids") or [])
+    stale_ids = set(readiness.get("stale_unresolved_finding_ids") or [])
+    for finding in state.get("findings") or []:
+        if not isinstance(finding, Mapping) or finding.get("type") != "review":
+            continue
+        if finding.get("resolved") or finding.get("dismissed"):
+            continue
+        fid = str(finding.get("finding_id") or "")
+        sid = _segment_id(finding)
+        if sid is None:
+            continue
+        status = str(finding.get("status") or "open")
+        if fid in open_ids or (
+            status == "open" and finding.get("severity") in ("blocking", "actionable")
+        ):
+            open_segments.add(sid)
+        elif fid in stale_ids or (
+            status == "stale" and not finding.get("superseded_by_review_event_id")
+        ):
+            stale_unresolved_segments.add(sid)
+
+    skipped = set(readiness.get("skipped_segment_ids") or [])
+    failed = set(readiness.get("failed_segment_ids") or [])
+    stale = set(readiness.get("stale_segment_ids") or [])
+    missing = set(readiness.get("missing_segment_ids") or [])
+    current = set(readiness.get("current_segment_ids") or [])
+    pairs = state.get("pairs") or []
+    outcomes: Dict[int, str] = {}
+    for sid in range(len(pairs)):
+        if sid in blocked_source_indexes:
+            outcomes[sid] = "source_review_required"
+        elif sid in failed:
+            outcomes[sid] = "review_failed"
+        elif sid in stale:
+            outcomes[sid] = (
+                "stale_with_unresolved_findings"
+                if sid in stale_unresolved_segments else "stale_needs_rereview"
+            )
+        elif sid in skipped:
+            outcomes[sid] = "skipped_low_risk"
+        elif sid in missing:
+            outcomes[sid] = "missing_review"
+        elif sid in current:
+            outcomes[sid] = (
+                "reviewed_with_open_findings"
+                if sid in open_segments else "reviewed_clean"
+            )
+        elif str((pairs[sid] or {}).get("review_status") or "") == "review_failed":
+            outcomes[sid] = "review_failed"
+        elif str((pairs[sid] or {}).get("review_status") or "") == _SKIPPED_LOW_RISK:
+            outcomes[sid] = "skipped_low_risk"
+        elif sid in stale_unresolved_segments:
+            outcomes[sid] = "stale_with_unresolved_findings"
+        elif sid in open_segments:
+            outcomes[sid] = "reviewed_with_open_findings"
+        elif not str((pairs[sid] or {}).get("target") or "").strip():
+            outcomes[sid] = "source_review_required"
+        else:
+            outcomes[sid] = "not_required"
+    return outcomes
 
 
 def record_runtime_human_decision(
@@ -722,6 +863,30 @@ def _scoped_project_memory(
     return _review_glossary_scope(state, glossary, sources, segment_ids).memory
 
 
+def _advisory_terms(
+    glossary: Sequence[Dict[str, Any]], frozen: Sequence[Dict[str, Any]],
+    sources: Sequence[str], segment_ids: Sequence[int],
+) -> List[Dict[str, str]]:
+    """Unconfirmed terms that occur in the batch, as source/target pairs."""
+    frozen_sources = {str(entry.get("source") or "").casefold() for entry in frozen}
+    extra = [
+        entry for entry in models.normalize_glossary(glossary)
+        if entry["status"] != "rejected"
+        and str(entry.get("source") or "").casefold() not in frozen_sources]
+    if not extra:
+        return []
+    ids = set(segment_ids)
+    matcher = terminology.compiled_glossary(extra)
+    return [
+        {"source": entry["source"], "target": target}
+        for entry in extra
+        if (target := entry.get("preferred") or entry.get("target")
+            or entry.get("proposed_target"))
+        and (ids.intersection(entry.get("occurrences") or [])
+             or any(terminology.entry_matches(entry, source, matcher)
+                    for source in sources))]
+
+
 @_critical_path.timed("review_input_packet_build")
 def build_runtime_review_packet(
     state: Dict[str, Any],
@@ -798,6 +963,13 @@ def build_runtime_review_packet(
         projected_pairs = _ProjectedPairs(committed_length, values)
     projection = dict(state)
     projection["pairs"] = projected_pairs
+    # Use the same authoritative revision as reconcile_runtime_review_truth.
+    # Terms outside the frozen revision stay visible to the reviewer as advice,
+    # but never enter the hash that decides whether the receipt is still fresh.
+    frozen_entries = (state.get("glossary_frozen") or {}).get("entries")
+    advisory_terms = _advisory_terms(glossary, frozen_entries, sources, ids) \
+        if frozen_entries else []
+    glossary = frozen_entries or glossary
     projection["glossary"] = list(glossary)
     projection["glossary_frozen"] = {"entries": list(glossary)}
     with _critical_path.phase("review_input_project_memory") as _memory_sink:
@@ -843,6 +1015,8 @@ def build_runtime_review_packet(
     packet["dependency_segment_ids"] = sorted(set(dependency_ids))
     packet["dependency_target_segment_ids"] = sorted(target_dependency_ids)
     packet["dependency_truth"] = dependency_truth
+    if advisory_terms:
+        packet["advisory_terms"] = advisory_terms
     return packet
 
 
@@ -1131,6 +1305,7 @@ def _normalize_findings(
     invalid_refs: Optional[List[str]] = None,
     valid_evidence_ids: Optional[Sequence[str]] = None,
     invalid_diagnostics: Optional[List[Any]] = None,
+    current_targets: Optional[Mapping[int, str]] = None,
 ) -> List[Dict[str, Any]]:
     if not isinstance(items, list):
         if invalid_segments is not None:
@@ -1182,7 +1357,14 @@ def _normalize_findings(
             "reason": reason,
             "evidence_refs": evidence_refs,
         }
-        if item.get("suggested_target"):
+        replacement = item.get("replacement_text")
+        if isinstance(replacement, str) and replacement.strip():
+            span = item.get("target_span")
+            original = (current_targets or {}).get(segment_id, "")
+            if (isinstance(span, str) and span.strip() and original.count(span) == 1
+                    and not item.get("suggested_target")):
+                record["suggested_target"] = original.replace(span, replacement, 1)
+        elif item.get("suggested_target"):
             record["suggested_target"] = str(item["suggested_target"])
         for field in ("code", "entry_id", "location_key", "occurrence_key"):
             if item.get(field) is not None:
@@ -1509,7 +1691,9 @@ def _reviewer_packet_view(
         elif "bounded_document_context" in active:
             context = _apply_document_context_budget(context)
     glossary = _slim_glossary(packet.get("glossary") or {}, active)
+    advisory = packet.get("advisory_terms")
     return {
+        **({"advisory_terms": advisory} if advisory else {}),
         "translation_truth": _slim_translation_truth(
             packet.get("translation_truth") or [], active),
         "glossary": glossary,
@@ -1621,6 +1805,26 @@ LIST_MARKER_REVIEW_RULE = (
 )
 
 
+SEMANTIC_FIDELITY_REVIEW_RULE = (
+    "审校时必须先独立还原原文的核心命题、参与者角色和逻辑关系，再逐句核对译文，"
+    "不得仅凭行文流畅、关键词出现或术语命中就判为无误。"
+    "重点核查：(1) 施事、受事、受益方、付款方及道德/法律责任主体是否被调换或误译为地点/对象；"
+    "(2) 因果、条件、让步、递进、转折、二择（or 不得误作并列或全称）及反讽语气是否准确；"
+    "(3) 否定范围（如 without / far from / neither…nor）是否覆盖正确成分，避免预设被否定前提成立；"
+    "(4) 比较方向、被比较双方及最高级/核心谓语是否完整保留，排查残缺对比句式与无依据增译（如原文无 another/other 却译出“另一个”）；"
+    "(5) 代词、关系从句、非限制性修饰语与插入语的先行词和修饰对象是否指涉正确；"
+    "(6) 多义词、习语与带引号概念是否贴合当前语境而非机械直译。"
+    "报告问题时，explanation 须简明指出具体的命题/角色/逻辑偏差，并尽量在 source_span 和 target_span 中引用最小精确片段。"
+)
+
+
+def _classify_invalid_segments(invalid_segments: Sequence[Any]) -> str:
+    schema_tokens = {"findings_not_array", "malformed_finding", "invalid_severity"}
+    if any(item in schema_tokens for item in invalid_segments):
+        return "invalid_findings_schema"
+    return "invalid_segment_id"
+
+
 def _call(call_llm: Callable, provider: str, api_key: str, model: str,
           system_prompt: str, user_prompt: str) -> Any:
     import core
@@ -1660,9 +1864,11 @@ def review_translation_batch_with_evidence(
         return [], True, {
             "blind": blind, "rounds": [], "requests": [],
             "review_identity": dict(review_identity or {}),
-            "decision": "failed", "error": "sources、targets、segment_ids 长度不一致",
+            "decision": "failed", "failure_kind": "length_mismatch",
+            "error": "sources、targets、segment_ids 长度不一致",
             "completion_receipt": {
-                "status": "failed", "reviewed_unit_count": 0,
+                "status": "failed", "failure_kind": "length_mismatch",
+                "reviewed_unit_count": 0,
                 "review_identity": dict(review_identity or {}),
             },
         }
@@ -1671,6 +1877,7 @@ def review_translation_batch_with_evidence(
         return [], True, {
             "blind": blind, "segment_ids": segment_ids, "rounds": [],
             "requests": [], "evidence_ids": [], "decision": "failed",
+            "failure_kind": "truth_mismatch",
             "review_identity": dict(review_identity or {}),
             "error": "Translation Core review packet truth mismatch",
             "translation_core": {
@@ -1681,7 +1888,8 @@ def review_translation_batch_with_evidence(
                     "translation_truth_fingerprint"),
             },
             "completion_receipt": {
-                "status": "failed", "reviewed_unit_count": 0,
+                "status": "failed", "failure_kind": "truth_mismatch",
+                "reviewed_unit_count": 0,
                 "review_identity": dict(review_identity or {}),
             },
         }
@@ -1700,7 +1908,9 @@ def review_translation_batch_with_evidence(
         identity_prompt = ""
         if translation_core_packet is not None:
             identity_prompt = (
-                "若有稳定规则编号、术语或逻辑位置，可带 code、entry_id、"
+                ("advisory_terms 是尚未确认的参考译名，不得仅因译文未采用它而报告问题。"
+                 if translation_core_packet.get("advisory_terms") else "")
+                + "若有稳定规则编号、术语或逻辑位置，可带 code、entry_id、"
                 "location_key 或 occurrence_key。"
             )
             packet_prompt = "\n【Translation Core 独立审校包】\n" + _render_reviewer_view(
@@ -1717,13 +1927,19 @@ def review_translation_batch_with_evidence(
             + "只报告真实存在的问题，不要为低风险或主观偏好制造 finding；"
             "没有充分证据不要生成 blocking finding。"
             "severity 只允许 blocking、actionable、informational。"
+            + SEMANTIC_FIDELITY_REVIEW_RULE
             + CROSS_SEGMENT_REVIEW_RULE + LIST_MARKER_REVIEW_RULE +
             "若需全文证据，先在 evidence_requests 请求工具"
             "（{\"tool\": \"get_segment\", \"arguments\": {}}），拿到证据后再作最终判断。"
             "严格输出 JSON 对象 {\"findings\": [...], \"evidence_requests\": [...]}；"
-            "finding 使用给出的全局 segment_id（不要用 segment_index），字段为 "
+            "finding 只能使用当前批次给出的全局整数 segment_id（不要用 segment_index，"
+            "也不要引用 adjacent_target_context 或批外段落编号），字段为 "
             "category、severity、summary、explanation、recommendation、source_span、"
             "target_span、confidence、detector，可带 evidence_refs 与 suggested_target；"
+            "suggested_target 只能是完整译文。局部修复改用 replacement_text，与 suggested_target 二选一，"
+            "并用 target_span 精确定位唯一待替换片段。核对邻句中的重复、遗漏、因果方向、否定、时间和数量关系。"
+            "若填写任意诊断字段，summary、explanation、recommendation 三项都必须为非空字符串；"
+            "evidence_refs 仅可引用本轮已返回证据的编号（如 E1），未请求或未返回证据时必须为空数组 []；"
             "若 finding 的 category 为 translation_completion 或 source_language_residue"
             "（或 deterministic_checks 已指出整段照抄/源语残留），必须按 actionable 报告，"
             "并在 suggested_target 给出完整、可直接替换的目标语译文，不得只记录发现；"
@@ -1732,10 +1948,10 @@ def review_translation_batch_with_evidence(
             "示例：{\"segment_id\": 0, \"category\": \"semantic_accuracy\", "
             "\"severity\": \"actionable\", \"summary\": \"具体问题摘要\", "
             "\"source_span\": null, \"target_span\": null, "
-            "\"explanation\": \"为什么判定为问题\", "
+            "\"explanation\": \"原文命题/角色/逻辑与译文的具体偏差\", "
             "\"recommendation\": \"建议人工如何处理\", "
             "\"confidence\": 0.87, \"detector\": \"Semantic QA\", "
-            "\"evidence_refs\": [\"E1\"]}。"
+            "\"evidence_refs\": []}。"
             "若无问题 findings 必须为空数组。\n" + legacy_prompt_context
             + packet_prompt
         )
@@ -1798,17 +2014,19 @@ def review_translation_batch_with_evidence(
                 final_fingerprint
         return findings, False, trace
 
-    def fail(message: Optional[str] = None):
+    def fail(message: Optional[str] = None, *, kind: str = "unknown_failure"):
         if translation_core_packet is not None:
             final_fingerprint = _consumed_fingerprint(
                 translation_core_packet, list(evidence_by_key.values()))
             trace["translation_core"]["final_consumed_input_fingerprint"] = \
                 final_fingerprint
         trace["decision"] = "failed"
+        trace["failure_kind"] = kind
         if message:
             trace["error"] = message[:240]
         trace["completion_receipt"] = {
             "status": "failed",
+            "failure_kind": kind,
             "reviewed_segment_ids": [],
             "reviewed_unit_count": 0,
             "finding_count": 0,
@@ -1821,7 +2039,8 @@ def review_translation_batch_with_evidence(
         return [], True, trace
 
     if packet_target_lang is not None and packet_target_lang != str(target_lang or ""):
-        return fail("Translation Core target language mismatch")
+        return fail("Translation Core target language mismatch",
+                    kind="target_language_mismatch")
 
     for round_index in range(max(1, int(max_rounds or 1))):
         try:
@@ -1840,39 +2059,46 @@ def review_translation_batch_with_evidence(
                 raise
             if getattr(exc, "reason", None) == "usage_cap_reached":
                 raise
-            return fail(str(exc))
+            return fail(str(exc), kind="transport_error")
         if isinstance(payload, list):
             invalid_segments: List[Any] = []
             invalid_refs: List[str] = []
             invalid_diagnostics: List[Any] = []
             latest_findings = _normalize_findings(
                 payload, segment_ids, invalid_segments, invalid_refs,
-                list(trace["evidence_ids"]), invalid_diagnostics)
+                list(trace["evidence_ids"]), invalid_diagnostics, dict(zip(segment_ids, targets)))
             trace["rounds"].append({"round": round_index, "findings": latest_findings,
                                     "requests": []})
             if invalid_segments or invalid_refs or invalid_diagnostics:
-                return fail("finding 引用了无效的定位、证据或诊断字段")
+                kind = (
+                    _classify_invalid_segments(invalid_segments) if invalid_segments
+                    else "invalid_evidence_refs" if invalid_refs
+                    else "invalid_diagnostics"
+                )
+                return fail("finding 引用了无效的定位、证据或诊断字段", kind=kind)
             return finish(latest_findings,
                           "clean" if not latest_findings else "findings")
         if not isinstance(payload, dict):
-            return fail("审校返回不是 JSON 对象")
+            return fail("审校返回不是 JSON 对象", kind="non_json_response")
         invalid_segments = []
         latest_findings = _normalize_findings(
             payload.get("findings"), segment_ids, invalid_segments)
         if invalid_segments:
-            return fail("findings 必须是数组且只能引用当前批次的全局 segment_id")
+            return fail("findings 必须是数组且只能引用当前批次的全局 segment_id",
+                        kind=_classify_invalid_segments(invalid_segments))
         if "evidence_requests" in payload:
             raw_requests = payload["evidence_requests"]
         else:
             raw_requests = payload.get("requests", [])
         if not isinstance(raw_requests, list) \
                 or any(not isinstance(item, dict) for item in raw_requests):
-            return fail("evidence_requests 必须是对象数组")
+            return fail("evidence_requests 必须是对象数组",
+                        kind="invalid_evidence_requests")
         requests = raw_requests[:MAX_REQUESTS_PER_ROUND]
         round_trace = {"round": round_index, "findings": latest_findings, "requests": []}
         if round_index > 0 and requests:
             trace["rounds"].append(round_trace)
-            return fail("最终审校轮次禁止继续请求证据")
+            return fail("最终审校轮次禁止继续请求证据", kind="evidence_round_exhausted")
         evidence = []
         for request in requests:
             tool = str(request.get("tool") or request.get("type") or "")
@@ -1918,13 +2144,18 @@ def review_translation_batch_with_evidence(
             invalid_diagnostics: List[Any] = []
             latest_findings = _normalize_findings(
                 payload.get("findings"), segment_ids, invalid_segments, invalid_refs,
-                list(trace["evidence_ids"]), invalid_diagnostics)
+                list(trace["evidence_ids"]), invalid_diagnostics, dict(zip(segment_ids, targets)))
             if invalid_segments or invalid_refs or invalid_diagnostics:
-                return fail("finding 或诊断字段无效")
+                kind = (
+                    _classify_invalid_segments(invalid_segments) if invalid_segments
+                    else "invalid_evidence_refs" if invalid_refs
+                    else "invalid_diagnostics"
+                )
+                return fail("finding 或诊断字段无效", kind=kind)
             return finish(latest_findings,
                           "findings" if latest_findings else "clean")
         prompt = base_prompt + (
             "\n\n【按审校请求返回的证据】\n" +
             json.dumps(evidence, ensure_ascii=False, indent=2) +
             "\n请基于证据作最终判断；本轮不要再请求证据。")
-    return fail("证据审校未收到最终判定")
+    return fail("证据审校未收到最终判定", kind="evidence_round_exhausted")

@@ -65,6 +65,7 @@ def bench(tmp_path, monkeypatch):
     view.resize(1300, 800)
     view.show()
     view.load(job_id, config, adapter.load_state(job_id), adapter.segment_rows(job_id), [])
+    view.show_page("translate")
     app.processEvents()
     yield view, app
     view.hide()

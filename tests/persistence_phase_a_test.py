@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith import persistence_profiler
 from folith.storage import job_repository as repo
 
@@ -59,7 +60,7 @@ def _fake_llm(_provider, _api_key, _model, system_prompt, user_prompt, **_kwargs
     if "独立的翻译审校专家" in (system_prompt or ""):
         return json.dumps({"findings": [], "evidence_requests": []},
                           ensure_ascii=False)
-    lines = [line.strip() for line in user_prompt.splitlines()
+    lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines()
              if line.strip() and line[0].isdigit()]
     results = [f"译文：{line.split('. ', 1)[-1]}" for line in lines]
     return json.dumps(results, ensure_ascii=False)
@@ -340,7 +341,7 @@ def test_failure_inside_the_batch_loop_still_snapshots(temp_job_env: Path,
         # retry, so the batch genuinely aborts instead of recovering.
         if calls["n"] >= 3:
             raise RuntimeError("provider exploded")
-        lines = [line.strip() for line in user_prompt.splitlines()
+        lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines()
                  if line.strip() and line[0].isdigit()]
         return json.dumps([f"译文：{line}" for line in lines], ensure_ascii=False)
 

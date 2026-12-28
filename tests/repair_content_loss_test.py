@@ -12,6 +12,17 @@ def _run_translate(tmp_path, monkeypatch, *, job_id, sources, translations,
     def fake_llm(provider, key, model, system, user, temperature=0.1, **kwargs):
         if "问题清单" in user:
             return json.dumps(repairs, ensure_ascii=False)
+        import re
+        marker = "待翻译段落"
+        section = user[user.rfind(marker):] if marker in user else user
+        tagged = re.findall(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)",
+                            section, re.MULTILINE)
+        if tagged and len(tagged) < len(sources):
+            picked = [
+                translations[sources.index(item)] if item in sources else translations[0]
+                for item in tagged
+            ]
+            return json.dumps(picked, ensure_ascii=False)
         return json.dumps(translations, ensure_ascii=False)
 
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
@@ -91,8 +102,8 @@ def test_fully_untranslated_segment_is_repaired(tmp_path, monkeypatch):
 
 def test_digit_loss_is_blocked_but_wording_change_is_adopted(tmp_path, monkeypatch):
     source = "There are 3 examples and 5 notes."
-    formal = "共有 3 个 happiness，以及五条笔记。"
-    bad = "共有 happiness，以及五条笔记。"
+    formal = "共有 3 个 happiness，以及若干条笔记。"
+    bad = "共有 happiness，以及若干条笔记。"
     result = _run_translate(
         tmp_path, monkeypatch, job_id="repair-857-digit-loss",
         sources=[source], translations=[formal], repairs=[bad])
@@ -228,9 +239,13 @@ def test_copy_through_guard_does_not_auto_rewrite_marked_segments(tmp_path, monk
         glossary=[preserve])
     assert [pair["target"] for pair in result["pairs"]] == sources
     overlay = result["repair_overlays"][0]
-    assert all(decision["status"] == "needs_review"
-               and decision["reason"] == "content_loss"
-               for decision in overlay["repair_decisions"])
+    # The locked "keep" term raises no alert at all, so its rewrite is refused
+    # outright; the unmarked name and code are alerted and wait for a person.
+    assert [(d["segment_index"], d["status"], d["reason"])
+            for d in overlay["repair_decisions"]] == [
+        (0, "rejected", "not_alerted"),
+        (1, "needs_review", "content_loss"),
+        (2, "needs_review", "content_loss")]
 
 
 def test_needs_review_overlay_keeps_only_other_accepted_segments():
@@ -281,3 +296,18 @@ def test_delivery_candidate_guard_adopts_copy_through_repair(monkeypatch):
     result = delivery._generate_candidate_text(
         request, "p", "k", "m", "简体中文", "", "", [], {})
     assert result["candidate_target"] == candidate
+
+
+def test_invented_list_number_can_be_removed_but_real_digits_stay(tmp_path, monkeypatch):
+    sources = ["The keeper lit the lamp.", "The ship carried 40 crates."]
+    formals = ["1. 守灯人点亮了灯。", "2. 船上载着40只箱子。"]
+    result = _run_translate(
+        tmp_path, monkeypatch, job_id="repair-list-number", sources=sources,
+        translations=formals, repairs=["守灯人点亮了灯。", "船上载着许多箱子。"])
+    assert [(d["status"], d["reason"])
+            for d in result["repair_overlays"][0]["repair_decisions"]] == [
+        ("accepted", ""), ("needs_review", "content_loss")]
+    both = _run_translate(
+        tmp_path, monkeypatch, job_id="repair-list-numbers", sources=sources,
+        translations=formals, repairs=["守灯人点亮了灯。", "船上载着40只箱子。"])
+    assert [p["target"] for p in both["pairs"]] == ["守灯人点亮了灯。", "船上载着40只箱子。"]

@@ -20,6 +20,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("FOLITH_QT_NONINTERACTIVE", "1")
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith import persistence_profiler
 from folith import review_gate as _review_gate
 from folith.application.job_config import JobConfig
@@ -73,10 +74,12 @@ def _fake_llm(_provider, _api_key, _model, system_prompt, user_prompt, **_kwargs
     # dropped digits, so the deterministic checks raise no risk signal and the
     # risk-routed default really does skip these batches.
     translated = []
-    for line in user_prompt.splitlines():
+    for line in numbered_prompt(user_prompt).splitlines():
         stripped = line.strip()
         if stripped and stripped[0].isdigit() and ". " in stripped:
-            translated.append("这一段记录了北方档案馆在那年冬天发生的事。")
+            # One sentence per item: identical targets count as misalignment.
+            detail = "雪灯信钟门窗"[len(translated) % 6]
+            translated.append(f"这一段记录了北方档案馆在那年冬天关于{detail}的事。")
     return json.dumps(translated, ensure_ascii=False)
 
 

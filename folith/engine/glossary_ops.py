@@ -1147,7 +1147,8 @@ def entity_consistency_queue(state):
     return _entity_registry.EntityRegistry(
         state.get("entity_registry") or []).consistency_findings(
             state.get("pairs") or [], state.get("concept_decisions"),
-            known_forms=consistency.collect_known_forms(state))
+            known_forms=consistency.collect_known_forms(state),
+            document_profile=state.get("document_profile"))
 
 
 def preview_entity_repair(state, source_form, target, *, usage=None):
@@ -1663,6 +1664,7 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
         for item in terminology.check_glossary_compliance(
                 str(pair.get('source') or ''), target, entries, segment_id=index,
                 section_profile={'section_id': section} if section else None,
+                document_profile=profile,
                 entries=entries, matcher=matcher,
                 target_lang=state_target_lang(state),
                 concept_decisions=state.get("concept_decisions"),

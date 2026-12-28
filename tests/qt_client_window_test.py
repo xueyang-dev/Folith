@@ -3050,8 +3050,10 @@ def test_delivery_button_is_disabled_and_explains_when_review_is_not_ready(clien
     workbench = window.workbench
 
     assert workbench.deliver_button.isEnabled() is False
-    assert "审校未完成" in workbench.delivery_label.text(), \
-        workbench.delivery_label.text()
+    # The reason sits in the checklist, next to the button that resolves it.
+    row = workbench.delivery_panel.checklist.review_row
+    assert not row.isHidden() and row.label.text().startswith("待审校"), row.label.text()
+    assert not row.action.isHidden()
     # 按钮文案要说明"先完成审校"，而不是给一个看起来可点的"生成交付"。
     assert workbench.deliver_button.text() == "审校完成后生成交付", \
         workbench.deliver_button.text()
@@ -3643,7 +3645,8 @@ def test_review_step_reflects_the_gate_not_only_the_flags(client):
     assert workbench.stage_bar.steps["deliver"].state() == "todo"
     # 与交付面板的结论一致（不再是"看起来完成"）
     assert workbench.deliver_button.isEnabled() is False
-    assert "审校未完成" in workbench.delivery_label.text()
+    row = workbench.delivery_panel.checklist.review_row
+    assert not row.isHidden() and row.label.text() == "待审校 2 段"
 
     # 不需要审校的任务：中性的"未启用"，不是完成的勾
     state.pop("translation_core_review_required")

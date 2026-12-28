@@ -62,9 +62,11 @@ def _previous_target_indexes(user_prompt: str):
 def _current_indexes(user_prompt: str, paragraphs):
     """Global segment indexes of the batch this request is translating."""
     body = user_prompt.split(_CURRENT_SECTION, 1)[-1]
-    sources = [line.split(". ", 1)[1].strip() for line in body.splitlines()
-               if re.match(r"^\d+\. ", line.strip())]
-    return [paragraphs.index(source) for source in sources if source in paragraphs]
+    sources = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", body)
+    if not sources:
+        sources = [line.split(". ", 1)[1].strip() for line in body.splitlines()
+                   if re.match(r"^\d+\. ", line.strip())]
+    return [paragraphs.index(source.strip()) for source in sources if source.strip() in paragraphs]
 
 
 class _RecordingProvider:

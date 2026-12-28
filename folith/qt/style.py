@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame,
                                QLabel, QPushButton, QRadioButton, QSizePolicy,
                                QStatusBar, QStyledItemDelegate, QWidget)
 
-from . import button_style, delivery_style, i18n, library_style, setting_style, workbench_style
+from . import button_style, delivery_style, feedback_style, i18n, library_style, setting_style, workbench_style
 from . import theme as theme_module
 from .flow_layout import FlowRow
 
@@ -205,25 +205,6 @@ def build_qss(theme: str) -> str:
                   for tone, token in theme_module.STATUS_TONES.items()]
         return "\n".join(rules)
 
-    def strip_rules() -> str:
-        """内联提示条：中性面 + 正文色，**颜色只在图标上**（色彩审校 C3）。
-
-        整条着色的横幅（暖黄底橙字、浅蓝底）放在冷色页面上是全屏最响的一块；
-        提示的语气由图标颜色表达就够了。只有错误保留浅红底：它要求立刻处理。
-        """
-        rules = []
-        for name, bg, border, fg in (
-            ("noticeStrip", "bg-surface", "border-subtle", "text-primary"),
-            ("warnStrip", "bg-surface", "border-subtle", "text-primary"),
-            ("dangerStrip", "danger-soft", "border-subtle", "danger"),
-            ("successStrip", "bg-surface", "border-subtle", "text-primary"),
-        ):
-            rules.append(
-                f'QFrame#{name} {{ background: {t[bg]};'
-                f' border: 1px solid {t[border]}; border-radius: {r["md"]}px; }}')
-            rules.append(f'QFrame#{name} QLabel {{ color: {t[fg]}; background: transparent; }}')
-        return "\n".join(rules)
-
     return f"""
 /* ================= 基础 ================= */
 /* 只设文字与字号，**不在这里刷背景**：给每个 QWidget 都刷页面底色，会让所有
@@ -240,13 +221,6 @@ QDialog#promptDialog QScrollArea,
 QDialog#promptDialog QScrollArea > QWidget > QWidget {{
     background: transparent; border: none;
 }}
-QToolTip {{
-    background: {t['bg-surface-raised']};
-    color: {t['text-primary']};
-    border: 1px solid {t['border-subtle']};
-    border-radius: {r['sm']}px;
-    padding: {sp['xs']}px {sp['sm']}px;
-}}
 QWidget#transparent, QFrame#transparent, QStackedWidget#transparent {{ background: transparent; }}
 /* 设置 · 通用的主题色点：只有色点和名称，没有底和框（选中靠色点外圈）。 */
 QPushButton#accentOption {{ background: transparent; border: none; padding: 0;
@@ -261,6 +235,8 @@ QLabel {{ background: transparent; }}
 QLabel#displayTitle {{ font-size: {f['title']}px; font-weight: 600; color: {t['text-primary']}; }}
 /* 页面标题与任务库同一种字（E 层次 v2）：无衬线 22/600 正文色，不再一页衬线一页无衬线。 */
 QLabel#pageTitle {{ font-size: {f['title']}px; font-weight: 600; color: {t['text-primary']}; }}
+QLabel#storageTotal {{ font-size: {f['display']}px; font-weight: 600; color: {t['text-primary']}; }}
+QFrame#storageChip {{ min-height: 30px; background: {t['bg-surface-sunken']}; border: none; border-radius: 15px; }}
 QLabel#statsLine {{ font-size: {f['body']}px; color: {t['text-secondary']}; }}
 QLabel#brandName {{ font-size: {f['section']}px; font-weight: 700; color: {t['brand-ink']}; }}
 QLabel#brandSub {{ font-size: {f['micro']}px; color: {t['text-muted']}; }}
@@ -424,7 +400,7 @@ QSlider::handle:horizontal {{
     background: {t['bg-surface-raised']}; border: 1px solid {t['control-border']};
     width: 16px; height: 16px; margin: -7px 0; border-radius: 8px;
 }}
-{strip_rules()}
+
 
 /* ================= 指标条（首页） =================
    四张 69px 高的指标卡是 Web Dashboard 的语法：它们把"任务总数 / 运行中 / 已交付 /
@@ -579,18 +555,16 @@ QFrame#popover {{ background: transparent; border: none; }}
 QFrame#popover QListWidget {{ background: transparent; border: none; }}
 QFrame#popover QScrollArea, QFrame#popover QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
 /* #520 小通知卡片：与页面同一层表面，圆角 + 发丝线；语气只在图标和文字上，不铺彩底。 */
-QFrame#noticeToast {{ background: {t['bg-surface']}; border: 1px solid {t['border-hairline']}; border-radius: {r['md']}px; }}
-QFrame#noticeBanner {{ background: {t['bg-surface']}; border: 1px solid {t['border-hairline']}; border-radius: {r['md']}px; }}
 /* 用量上限：准备页小面板与工作台提示条只用主题 token。 */
-QFrame#usageCapBanner {{
-    background: {t['bg-surface']}; border: 1px solid {t['border-hairline']};
+QFrame#usageCapPanel {{
+    background: {t['bg-surface-sunken']}; border: 1px solid {t['border-hairline']};
     border-radius: {r['md']}px;
 }}
-QFrame#usageCapBanner QLabel {{ background: transparent; }}
+QFrame#usageCapPanel QLabel {{ background: transparent; }}
 QLabel#usageCapTitle {{ font-size: {f['body']}px; font-weight: 600; color: {t['text-primary']}; }}
 QLabel#usageCapNote[error="true"] {{ color: {t['danger']}; }}
 /* #944 审批：审批卡片与引文块只用主题 token；文字字号/颜色交给 style 角色。 */
-QFrame#approvalBanner QLabel {{ background: transparent; }}
+
 QFrame#approvalProposalCard {{
     background: {t['bg-surface']}; border: 1px solid {t['border-hairline']};
     border-radius: {r['md']}px;
@@ -644,13 +618,6 @@ QFrame#runStatus[tethered="true"] {{ background: transparent; border-color: tran
 /* 检查与修复：进度条旁的状态图标；有问题时变黄 / 变红。 */
 QToolButton#roundButton[check="warning"] {{ border-color: {t['warning']}; background: {t['warning-soft']}; }}
 QToolButton#roundButton[check="danger"] {{ border-color: {t['danger']}; background: {t['danger-soft']}; }}
-QLabel#countBadge {{
-    background: {t['danger']}; color: {t['text-on-status']}; border-radius: 7px;
-    min-width: 8px; min-height: 14px; max-height: 14px; padding: 0 3px;
-    font-size: {f['micro']}px; font-weight: 600;
-}}
-QToolButton#roundButton[check="warning"] QLabel#countBadge {{ background: {t['warning']}; }}
-
 /* ================= 按钮 ================= */
 {button_style.rules(t, control_box=box)}
 /* 全文定位条：「Pixie · 第 3 / 12 处 ↑ ↓ ✕」 */
@@ -775,6 +742,10 @@ QComboBox {{
     padding: {sp['xs']}px {sp['sm']}px;
     min-height: {box('md', pad_y=sp['xs'])}px;
 }}
+QComboBox#languagePicker, QComboBox#languagePicker QLineEdit {{
+    font-size: {f['reading']}px; font-weight: 600;
+}}
+QComboBox#languagePicker {{ min-height: {box('lg', pad_y=sp['xs'])}px; }}
 QComboBox:hover {{ border-color: {t['border-strong']}; }}
 QComboBox:focus {{ border-color: {t['accent']}; }}
 /* #540：禁用的档位下拉（目录里没有的模型）用灰字 + 极淡轮廓，
@@ -916,7 +887,7 @@ QMenu {{
     border-radius: {r['md']}px;
     padding: {sp['xs']}px;
 }}
-QMenu::item {{ padding: {sp['xs']}px {sp['xl']}px {sp['xs']}px {sp['md']}px; border-radius: {r['sm']}px; }}
+QMenu::item {{ padding: 6px {sp['xl']}px 6px {sp['md']}px; border-radius: {r['sm']}px; }}
 QMenu::item:selected {{ background: {t['bg-selected']}; }}
 /* 全局 `QWidget` 的文字色会盖掉菜单的禁用调色板：置灰的动作看起来仍然可点。
    这里显式给禁用态一个"确实灰掉"的颜色。 */
@@ -1034,7 +1005,7 @@ QDialogButtonBox QPushButton {{ min-width: 84px; }}
 """ + (_night_surface_rules(t) if theme_module.resolve(theme) == "dark" else "") \
         + delivery_style.rules(t) + library_style.rules(t, control_box=box) \
         + workbench_style.rules(t, control_box=box, reading_family=reading_family) \
-        + setting_style.rules(t, control_box=box)
+        + setting_style.rules(t, control_box=box) + feedback_style.rules(t)
 
 
 def font_for(theme: str, *, mono: bool = False) -> QFont:
@@ -1858,11 +1829,7 @@ class SectionLabel(QLabel):
 class NoticeStrip(QFrame):
     """内联提示条：图标 + 文字（+ 可选动作）。比整块彩色 banner 克制。"""
 
-    TONES = {"info": "noticeStrip", "warn": "warnStrip",
-             "danger": "dangerStrip", "ok": "successStrip"}
-    ICONS = {"info": "info", "warn": "alert", "danger": "alert", "ok": "check-circle"}
-    #: 提示条的语气只靠图标颜色表达（条本身是中性面）。
-    ICON_TOKENS = {"info": "accent", "warn": "warning", "danger": "danger", "ok": "success"}
+    TONES = feedback_style.STRIPS
 
     def __init__(self, text: str = "", *, tone: str = "info",
                  parent: QWidget | None = None) -> None:
@@ -1880,11 +1847,12 @@ class NoticeStrip(QFrame):
         self._icon = icons.IconLabel(size=16)
         self._label = ParagraphLabel(text, line_height=NOTICE_LINE_HEIGHT)
         self._action = QPushButton("")
-        set_button(self._action, "plain")
+        set_button(self._action, "plain", small=True)
+        self._action_slot = None
         self._action.setVisible(False)
-        row.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self._label, 1)
-        row.addWidget(self._action, 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self._action, 0, Qt.AlignmentFlag.AlignVCenter)
         self.set_tone(self._tone)
         # 没有父窗口时 setVisible(True) 会闪出顶层小窗；有文字的条放进布局后自然可见。
         if parent is not None or not text:
@@ -1893,7 +1861,8 @@ class NoticeStrip(QFrame):
     def set_tone(self, tone: str) -> None:
         self._tone = tone if tone in self.TONES else "info"
         self.setObjectName(self.TONES[self._tone])
-        self._icon.set_icon(self.ICONS[self._tone], self.ICON_TOKENS[self._tone])
+        symbol, ink, _ = feedback_style.TONES[self._tone]
+        self._icon.set_icon(symbol, ink)
         repolish(self)
 
     def set_text(self, text: str) -> None:
@@ -1903,15 +1872,20 @@ class NoticeStrip(QFrame):
     def text(self) -> str:
         return self._label.text()
 
+    def show_feedback(self, text: str, tone: str = "info", *, action: str = "", on_action=None):
+        """Replace a result together with its action so an old shortcut cannot linger."""
+        self.set_tone(tone)
+        self.set_action(action, on_action)
+        self.set_text(text)
+
     def set_action(self, label: str, slot) -> None:
         self._action.setText(label)
         self._action.setVisible(bool(label))
-        try:
-            self._action.clicked.disconnect()
-        except Exception:  # noqa: BLE001 - 没连过就断开，Qt 会抛，忽略即可
-            pass
-        if label:
-            self._action.clicked.connect(slot)
+        if self._action_slot is not None:
+            self._action.clicked.disconnect(self._action_slot)
+        self._action_slot = slot if label else None
+        if self._action_slot is not None:
+            self._action.clicked.connect(self._action_slot)
 
     def action_button(self):
         return self._action
@@ -2301,10 +2275,10 @@ class EmptyState(QFrame):
             # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
             line = QHBoxLayout()
             column.addLayout(line)
-            line.addStretch(1)
-            self.hint_label.setFixedWidth(420)
-            line.addWidget(self.hint_label)
-            line.addStretch(1)
+            line.addStretch(0)
+            self.hint_label.setMaximumWidth(420)
+            line.addWidget(self.hint_label, 1)
+            line.addStretch(0)
         else:
             column.addWidget(self.hint_label)
         column.addSpacing(theme_module.SPACE["sm"])

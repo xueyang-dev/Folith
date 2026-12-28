@@ -74,6 +74,7 @@ def bench(tmp_path, monkeypatch):
     view.show()
     view.load(job_id, config, adapter.load_state(job_id),
               adapter.segment_rows(job_id), [])
+    view.show_page("translate")
     app.processEvents()
     yield view, app, job_id
     view.flush_draft()
@@ -132,13 +133,26 @@ def test_cards_show_score_kind_conflict_and_truncation(bench):
 def test_empty_and_unavailable_states(bench):
     view, _app, _job_id = bench
     box = view.tm_box
+    view.term_list.set_terms([])
     box.set_candidates([])
     assert box.empty_label.isVisibleTo(view)
+    assert view.term_list.isHidden() and box.label.isHidden()
+    assert not view.term_add_button.isHidden()
+    assert box.empty_label.text() == i18n.tr("本段暂无匹配的术语或翻译记忆。")
+    view.term_list.set_terms([{"source": "A", "target": "甲"}])
+    assert not view.term_list.isHidden() and not box.label.isHidden()
+    assert box.empty_label.text() == i18n.tr("暂无匹配的翻译记忆")
+    view.term_list.set_terms([])
+    box.set_candidates([{"target": "甲", "score": 100, "kind": "exact"}])
+    assert not view.term_list.isHidden() and not box.label.isHidden()
     box.set_candidates([], truncated=True)
     assert box.truncated_label.isVisibleTo(view)
     box.set_candidates([], error=True)
     assert box.error_label.isVisibleTo(view)
     assert not box.empty_label.isVisibleTo(view)
+    assert not box.label.isHidden()
+    box.set_candidates([])
+    assert box.error_label.isHidden() and box.label.isHidden()
 
 
 def test_tm_shortcut_only_edits_the_visible_editor(bench):

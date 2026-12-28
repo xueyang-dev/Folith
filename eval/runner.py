@@ -24,6 +24,11 @@ import time
 from pathlib import Path
 
 
+def _numbered_prompt(text: str) -> str:
+    """条目标签还原成行首编号；自带一份，旧版本基线也要能跑。"""
+    return re.sub(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n", r"\1. ", text, flags=re.M)
+
+
 def _matches(term: str, text: str) -> bool:
     """词边界 + 大小写不敏感的术语匹配（runner 内嵌实现，避免依赖 folith）。"""
     term = (term or "").strip()
@@ -39,7 +44,7 @@ def _matches(term: str, text: str) -> bool:
 
 def _numbered(user_prompt: str):
     segs = [(int(m.group(1)), m.group(2).strip())
-            for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
+            for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', _numbered_prompt(user_prompt), re.M)]
     segs.sort(key=lambda x: x[0])
     return segs
 

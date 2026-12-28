@@ -47,6 +47,15 @@ def device_name() -> str:
     return "Mac" if is_macos() else i18n.tr("电脑")
 
 
+def terminal_command_panel():
+    """macOS installs the CLI from Settings. Windows ships it in the installer."""
+    if not is_macos():
+        return None
+    from .terminal_command_page import TerminalCommandPanel
+
+    return TerminalCommandPanel()
+
+
 def settings_label() -> str:
     from . import i18n
 
