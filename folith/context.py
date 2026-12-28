@@ -1664,6 +1664,9 @@ def _render_entity_hints(hints: Sequence[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+_GLOSSARY_LINE_ID_RE = re.compile(r"（ID:[^）]*）$")
+
+
 def _clip_glossary_lines(value: Any, limit: int) -> str:
     """按整行截断术语块，避免把锁定译名或 ``（ID: ...）`` 从中间切断。"""
     text = str(value or "").strip()
@@ -1674,6 +1677,10 @@ def _clip_glossary_lines(value: Any, limit: int) -> str:
     for line in text.splitlines():
         cost = len(line) + (1 if kept else 0)
         if used + cost > limit:
+            # 只差编号放不下时，保住译名本身，去掉行尾编号。
+            bare = _GLOSSARY_LINE_ID_RE.sub("", line)
+            if bare != line and used + len(bare) + (1 if kept else 0) <= limit:
+                kept.append(bare)
             break
         kept.append(line)
         used += cost

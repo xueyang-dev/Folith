@@ -66,12 +66,11 @@ def test_unrelated_longer_translation_still_reports_conflict():
                and item["severity"] == "actionable" for item in findings)
     pairs = [{"source": "capital and capitalist", "target": "资本家"},
              {"source": "capital and capitalist", "target": "资本家"}]
-    conflicts = terminology.detect_glossary_conflicts(
-        pairs, [capital, capitalist])
-    assert any(item["entry_id"] == capital["id"] for item in conflicts)
-    summary = terminology.terminology_consistency_summary(
-        pairs, [capital, capitalist])
-    assert capital["id"] in {term["entry_id"] for term in summary["terms"]}
+    # 锁定术语每段都漏用，由上面的逐段检查报告；没有第二种译法就不算「译法冲突」。
+    assert terminology.detect_glossary_conflicts(pairs, [capital, capitalist]) == []
+    mixed = [pairs[0], {"source": "capital", "target": "资本"}]
+    assert any(item["entry_id"] == capital["id"] for item in
+               terminology.detect_glossary_conflicts(mixed, [capital, capitalist]))
     from folith.qt import adapter
     rows = adapter.segment_terms(
         {"glossary": [capital, capitalist], "pairs": pairs}, 0)

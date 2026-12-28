@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 
 LANG = "简体中文"
 PARAS = [f"Sentence number {index} of the synthetic book." for index in range(12)]
@@ -37,7 +38,7 @@ def _run_stage(tmp_path, job_id: str, *, state_overrides=None):
     def llm(provider, api_key, model, system, user, temperature=0.1, **extra):
         if "翻译流知识抽取器" in system:
             return "[]"
-        count = max(1, sum(1 for line in user.splitlines()
+        count = max(1, sum(1 for line in numbered_prompt(user).splitlines()
                            if line.strip()[:1].isdigit() and ". " in line))
         requests.append({"system": system, "user": user, "temperature": temperature,
                          "repair": "以下译文未通过检查" in user})

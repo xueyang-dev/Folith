@@ -18,6 +18,7 @@ import pytest
 from docx import Document
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith import book_bible, consistency_report, context, models, terminology
 from folith import document_profile as document_profile_module
 from folith.engine import book_bible_ops, glossary_ops
@@ -87,7 +88,7 @@ def _docx_bytes(paragraphs: list[str]) -> bytes:
 
 
 def _rows(prompt: str) -> list[str]:
-    tail = prompt.rsplit("待翻译段落", 1)[-1]
+    tail = numbered_prompt(prompt).rsplit("待翻译段落", 1)[-1]
     return [
         match.group(1).strip()
         for match in re.finditer(r"^\s*\d+\.\s+(.+?)\s*$", tail, re.M)

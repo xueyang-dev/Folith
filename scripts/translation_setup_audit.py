@@ -50,6 +50,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith import context as ctx  # noqa: E402
 from folith import knowledge as knowledge_mod  # noqa: E402
 from folith import models as models_mod  # noqa: E402
@@ -330,6 +331,7 @@ def _probe_tm_lookup(args: Any, kwargs: Any, out: Any) -> Tuple[int, int, int, N
 # --------------------------------------------------------------------------- #
 def _segments_from_prompt(user: str) -> List[str]:
     """Recover the batch's source segments from any of our prompt shapes."""
+    user = numbered_prompt(user)
     if CURRENT_BATCH_HEADER in user:
         tail = user.rsplit(CURRENT_BATCH_HEADER, 1)[1]
         return [m.group(2) for m in _NUMBERED_RE.finditer(tail)]

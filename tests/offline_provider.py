@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import zlib
 
 import core
 
@@ -33,6 +34,12 @@ def prompt_sources(user_prompt: str) -> list[str]:
     if tagged:
         return [item.removeprefix("原文：") for item in tagged]
     return re.findall(r"^[ \t]*(?:\d+\. +(?:原文：)?|原文：)(.+)$", section, re.M)
+
+
+def _label(text: str) -> str:
+    """每个不同的源句对应不同的译文；相同译文会被当成跨段错位。"""
+    value = zlib.crc32(text.encode("utf-8"))
+    return "".join("山水风云花木金石"[(value >> shift) & 7] for shift in (0, 3, 6, 9, 12))
 
 
 def _sentences(text: str) -> list[str]:
@@ -210,5 +217,5 @@ class OfflineProvider:
         targets = [item for item in targets if item]
         stem = "；".join(dict.fromkeys(targets))
         if stem:
-            return f"本段围绕{stem}展开讨论，并给出相应的观测结果。"
-        return f"本句陈述了第{index + 1}项观测事实，并说明其与整体过程的关系。"
+            return f"本段围绕{stem}展开讨论，并给出{_label(sentence)}类观测结果。"
+        return f"本句陈述了{_label(sentence)}类观测事实，并说明其与整体过程的关系。"

@@ -130,6 +130,12 @@ def format_prompt_item(index: int, source: Any, *, label: str = ITEM_TAG_LABEL) 
     return f"【{label} {index + 1}】\n{source}"
 
 
+def numbered_prompt(prompt: Any) -> str:
+    """Rewrite item tags as ``N. source`` lines, for offline fakes and audit tools."""
+    return re.sub(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n", r"\1. ",
+                  str(prompt or ""), flags=re.M)
+
+
 def control_tag_leaked(source: Any, target: Any) -> Optional[str]:
     """Return a leaked prompt control tag if ``target`` introduced one."""
     src = str(source or "")

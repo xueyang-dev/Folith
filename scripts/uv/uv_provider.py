@@ -23,6 +23,11 @@ _REPAIR_RE = re.compile(r"^\s*\d+\.\s?原文：(.*)$", re.M)
 _TOKEN_RE = re.compile(r"\[[^\]]+\]|%[sd]|\{[^}]+\}")
 
 
+def _numbered_prompt(text: str) -> str:
+    """条目标签还原成行首编号；自带一份，旧版本基线也要能跑。"""
+    return re.sub(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n", r"\1. ", text, flags=re.M)
+
+
 def fake_target(source: str) -> str:
     """Deterministic Chinese target that keeps protected tokens."""
     kept = " ".join(_TOKEN_RE.findall(source or ""))
@@ -32,6 +37,7 @@ def fake_target(source: str) -> str:
 
 def segments_from_prompt(user: str) -> list[str]:
     """Recover the batch's source segments from any of the prompt shapes."""
+    user = _numbered_prompt(user)
     if CURRENT_BATCH_HEADER in user:
         tail = user.rsplit(CURRENT_BATCH_HEADER, 1)[1]
         return [match.group(2) for match in _NUMBERED_RE.finditer(tail)]

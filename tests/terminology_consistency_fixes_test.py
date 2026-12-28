@@ -413,9 +413,10 @@ def test_per_segment_injection_evidence_and_line_safe_glossary_clipping(
     assert "（ID: t-cs）" in clipped
     assert "（ID: t-wm）" not in clipped
     assert "t-wm" not in terminology.surviving_glossary_entry_ids(clipped, [t_a, t_b, t_p])
+    assert t_p["preferred"] in clipped, "只差编号放不下时译名仍要保住"
     for line in clipped.splitlines():
         if "->" in line:
-            assert line.endswith("）")
+            assert line.endswith(("）", t_p["preferred"]))
 
 
 def test_straddling_batch_global_offset_and_section_scope():
@@ -451,3 +452,16 @@ def test_straddling_batch_global_offset_and_section_scope():
         [doc_term], segment_offset=10)
     assert sorted(c["segment_id"] for c in conflicts) == [10, 11]
     assert any("段 11" in c["reason"] for c in conflicts)
+
+
+def test_ing_and_ed_terms_still_match_their_base_verb():
+    """以 -ing/-ed 形式收录的术语必须命中去 e 的动词原形，且不造出 teste 之类的词。"""
+    for term, text in [
+        ("making", "They make tools."), ("consuming", "people consume goods"),
+        ("writing", "He writes daily."), ("tokenizing", "tokenized text"),
+        ("used", "We use it."), ("training", "They train staff."),
+    ]:
+        assert terminology.term_matches(term, text) is True, (term, text)
+    assert not {"teste", "testeed", "testeing"} & set(
+        terminology.morphological_source_forms("testing"))
+    assert terminology.term_spans("bring", "bringing it home")

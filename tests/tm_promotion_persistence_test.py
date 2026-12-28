@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith import checkpoint, persistence_profiler
 from folith.storage import job_repository as repo
 
@@ -60,7 +61,7 @@ def _fake_llm(_provider, _api_key, _model, system_prompt, user_prompt, **_kwargs
     if "独立的翻译审校专家" in (system_prompt or ""):
         return json.dumps({"findings": [], "evidence_requests": []},
                           ensure_ascii=False)
-    lines = [line.strip() for line in user_prompt.splitlines()
+    lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines()
              if line.strip() and line[0].isdigit()]
     # Keep the source numbers: the deterministic number check added for #101
     # correctly flags a draft that drops them, and this suite is about
@@ -72,7 +73,7 @@ def _fake_llm(_provider, _api_key, _model, system_prompt, user_prompt, **_kwargs
         kept = "、".join(dict.fromkeys(numbers)) or ordinal
         results.append(f"第{ordinal}段，保留数字 {kept} 的译文。")
     return json.dumps(results, ensure_ascii=False)
-    lines = [line.strip() for line in user_prompt.splitlines()
+    lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines()
              if line.strip() and line[0].isdigit()]
     # Targets must be in the target language, otherwise deterministic QA treats
     # them as "source left in the target" and nothing is ever promoted -- the
@@ -299,7 +300,7 @@ def test_review_failure_promotes_nothing_at_any_cadence(temp_job_env: Path,
                     **_kwargs):
         if "独立的翻译审校专家" in (system_prompt or ""):
             raise RuntimeError("review provider timeout")
-        lines = [line.strip() for line in user_prompt.splitlines()
+        lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines()
                  if line.strip() and line[0].isdigit()]
         return json.dumps([f"第{i}段译文。" for i in range(len(lines))],
                           ensure_ascii=False)

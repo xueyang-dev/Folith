@@ -3212,8 +3212,8 @@ _DOT_LEADER_RUN = re.compile(r"(?:…|‥|⋯){2,}|[.．]{3,}")
 
 def check_translation_batch(sources, targets, glossary, target_lang,
                             section_profile=None, source_links=None, *,
-                            concept_decisions=None, state=None, document_profile=None,
-                            segment_offset=0, segment_ids=None):
+                            concept_decisions=None, state=None, segment_offset=0,
+                            segment_ids=None, document_profile=None):
     """确定性检查一批译文：空译、保留项丢失、源语残留、锁定术语合规（scope 感知）。
 
     ``source_links`` is the extraction report's source-link metadata (EPUB
@@ -7253,7 +7253,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                                   legacy_policy=legacy_policy,
                                                   result_cache=_result_cache,
                                                   rendered_prompt=_rendered_prompt,
-                                                  enforce_alignment=True)
+                                                  enforce_alignment=not legacy_policy)
                 except RuntimeError as batch_error:
                     _workflow_errors.raise_if_fatal(batch_error, job_id)
                     if "任务已请求取消" in str(batch_error):
@@ -7321,7 +7321,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                     context_packet=None, call_llm_fn=translator_call,
                                     prompt_stats=batch_prompt_cost,
                                     result_cache=_result_cache, legacy_policy=legacy_policy,
-                                    enforce_alignment=True, max_attempts=2)[0]
+                                    enforce_alignment=not legacy_policy, max_attempts=2)[0]
                                 if str(retried_one or "").strip():
                                     targets[pos] = retried_one
                             except RuntimeError as single_error:
@@ -7354,7 +7354,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                         translator_config["model"], context_packet=pkt,
                                         call_llm_fn=translator_call, prompt_stats=batch_prompt_cost,
                                         result_cache=_result_cache, legacy_policy=legacy_policy,
-                                        enforce_alignment=True, max_attempts=2)[0]
+                                        enforce_alignment=not legacy_policy, max_attempts=2)[0]
                                 except RuntimeError as s_err:
                                     _workflow_errors.raise_if_fatal(s_err, job_id)
                                     if "任务已请求取消" in str(s_err):
@@ -7400,7 +7400,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             call_llm_fn=translator_call,
                             prompt_stats=batch_prompt_cost,
                             legacy_policy=legacy_policy,
-                            enforce_alignment=True,
+                            enforce_alignment=not legacy_policy,
                             max_attempts=2)
                     except Exception as retry_error:
                         if _privacy_mode.is_privacy_blocked_error(retry_error) \

@@ -821,6 +821,12 @@ def _surface_variant_case(word: str, variant_key: str) -> str:
     return variant_key
 
 
+#: 词根以这些辅音组合收尾时，-ing/-ed 前没有脱落 e（testing -> test，不是 teste）。
+_NO_DROPPED_E_ENDINGS = (
+    "ll", "ss", "nk", "rk", "sk", "ld", "lt", "rt", "nt", "nd", "rn", "rm",
+    "lk", "ck", "ff", "rd", "rl", "sh", "est")
+
+
 def _inflection_word_variants(prefix: str, word: str) -> List[str]:
     """受控 -ed/-ing 词形（复用 terminology_variants 的封闭规则，不做词干猜测）。"""
     if not _eligible_latin_word(word):
@@ -828,6 +834,7 @@ def _inflection_word_variants(prefix: str, word: str) -> List[str]:
     key = word.casefold()
     already_inflected = False
     bases: set = set()
+    e_bases: List[str] = []
     for suffix, cut in (("ing", 3), ("ed", 2)):
         if key.endswith(suffix) and len(key) > cut + 1:
             stem = key[:-cut]
@@ -835,14 +842,12 @@ def _inflection_word_variants(prefix: str, word: str) -> List[str]:
                     and key in _terminology_variants.inflection_variants(stem):
                 bases.add(stem)
                 already_inflected = True
+            # e 脱落（making -> make、consuming -> consume）。例外见
+            # _NO_DROPPED_E_ENDINGS。
             e_stem = stem + "e"
-            # 只有真正存在 e 脱落（如 making -> make、hoping -> hope）时才采纳 e_stem；
-            # 否则 testing -> test + e = teste 会误通过 teste -> testeing 而产出 testeed/testeing。
-            if (len(e_stem) >= 3 and _eligible_latin_word(e_stem)
-                    and key not in {stem + "ing", stem + "ed"}
-                    and key in _terminology_variants.inflection_variants(e_stem)):
-                bases.add(e_stem)
-                already_inflected = True
+            if (_eligible_latin_word(e_stem)
+                    and not stem.endswith(_NO_DROPPED_E_ENDINGS)):
+                e_bases.append(e_stem)
     if not bases:
         bases.add(key)
     variants: List[str] = []
@@ -856,7 +861,20 @@ def _inflection_word_variants(prefix: str, word: str) -> List[str]:
             # 当输入本身是动名词/过去分词（如 means testing）时，同步给出基形的规则复数（means tests）。
             for num_var in _latin_noun_number_variants(base_key):
                 variants.append(prefix + _surface_variant_case(word, num_var))
+    for base_key in e_bases:
+        for variant_key in (base_key, base_key + "s", base_key + "d", base_key[:-1] + "ing"):
+            if variant_key != key:
+                variants.append(prefix + _surface_variant_case(word, variant_key))
     return variants
+
+
+def _is_inflected_word(key: str) -> bool:
+    """词尾 -ing/-ed 是否真是屈折（sing、bring、need 不是）。"""
+    for suffix in ("ing", "ed"):
+        stem = key[:-len(suffix)]
+        if key.endswith(suffix) and len(stem) >= 3 and re.search(r"[aeiouy]", stem):
+            return True
+    return False
 
 
 def _forward_morph_forms(term: str) -> List[str]:
@@ -880,7 +898,7 @@ def _forward_morph_forms(term: str) -> List[str]:
             forms.append(f"{prefix}{word}'s")
             forms.append(f"{prefix}{word}’s")
             key = word.casefold()
-            if not key.endswith(("ing", "ed")):
+            if not _is_inflected_word(key):
                 for variant_key in _terminology_variants.inflection_variants(key):
                     forms.append(prefix + _surface_variant_case(word, variant_key))
     of_match = _OF_HEAD_PHRASE_RE.match(base)

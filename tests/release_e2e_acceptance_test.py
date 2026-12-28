@@ -14,6 +14,7 @@ import re
 from docx import Document
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 
 
 def _docx_bytes(paragraphs: list[str]) -> bytes:
@@ -29,7 +30,7 @@ def _translation_llm(*args, **kwargs):
     system = str(args[3] if len(args) > 3 else kwargs.get("system_prompt", ""))
     user = str(args[4] if len(args) > 4 else kwargs.get("user_prompt", ""))
     if "专业翻译人员" in system:
-        section = user.rsplit("待翻译段落", 1)[-1]
+        section = numbered_prompt(user).rsplit("待翻译段落", 1)[-1]
         sources = re.findall(r"^\s*\d+\.\s+(.+?)\s*$", section, re.MULTILINE)
         return json.dumps(
             [f"第 {index + 1} 段中文译文" for index, _ in enumerate(sources)],

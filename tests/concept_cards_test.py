@@ -854,13 +854,13 @@ def test_occurrence_scan_skips_impossible_segments_before_morphology(monkeypatch
         pairs.append({"source": f"ordinary filler sentence {len(pairs)}",
                       "target": "填充"})
     calls = []
-    original = consistency.term_matches
+    original = consistency.terminology.term_spans
 
     def counting(term, text, *args, **kwargs):
         calls.append((term, text))
         return original(term, text, *args, **kwargs)
 
-    monkeypatch.setattr(consistency, "term_matches", counting)
+    monkeypatch.setattr(consistency.terminology, "term_spans", counting)
     rows = consistency.current_occurrences(record, pairs)
     assert [row["index"] for row in rows] == [0]
     assert calls == [("Kafka", "Kafka wrote Metamorphosis.")]

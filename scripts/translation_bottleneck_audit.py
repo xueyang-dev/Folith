@@ -228,17 +228,18 @@ def mock_run(label, root, *, concurrency=4, chars=2000, paragraph=False,
         return packet
 
     def call(p, key, model, system, user, **kwargs):
+        from folith.batch_alignment import numbered_prompt
         role = provider.classify(system, user)
         start = time.perf_counter()
         result = provider(p, key, model, system, user, **kwargs)
         if role == "translation":
             # The older shared extractor treats paragraph headings as source
             # continuation lines. Support the actual current paragraph renderer.
-            tail = user.split(context.CURRENT_BATCH_TITLE, 1)[-1]
+            tail = numbered_prompt(user).split(context.CURRENT_BATCH_TITLE, 1)[-1]
             requested = re.findall(r"^\d+\. (.*)$", tail, re.M)
             result = json.dumps([reference[s] for s in requested], ensure_ascii=False)
         if role == "repair":
-            repair_sources = re.findall(r"^\d+\. 原文：(.*)$", user, re.M)
+            repair_sources = re.findall(r"^\d+\. 原文：(.*)$", numbered_prompt(user), re.M)
             result = json.dumps([reference[s] for s in repair_sources], ensure_ascii=False)
         if inject_error and role == "translation":
             result = result.replace("{record_id}", "")

@@ -374,6 +374,8 @@ def batch_replay(core, original, root, strategy, cap, *, use_tm=False, resume=Fa
     else:
         cut = 0
     def call(provider, key, model, system, user, **kwargs):
+        from folith.batch_alignment import numbered_prompt
+        user = numbered_prompt(user)
         if "你是一位专业翻译人员" in system and "问题清单" not in user:
             tail = user.split(context.CURRENT_BATCH_TITLE, 1)[-1]
             sources = re.findall(r"^\d+\. (.*)$", tail, re.M)

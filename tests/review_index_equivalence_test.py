@@ -93,6 +93,7 @@ def test_workbench_view_old_fields_are_unchanged(monkeypatch):
     coverage_keys = {
         "skipped_segment_reasons", "skipped_reason_counts", "reviewed_count",
         "skipped_count", "coverage_complete", "coverage_status",
+        "outcome_counts", "open_review_finding_ids", "stale_unresolved_finding_ids",
     }
     for seed in range(60):
         state = _state(seed)

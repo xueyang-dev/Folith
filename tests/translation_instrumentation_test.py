@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith.performance import PipelineProfiler
 
 EXPECTED_STAGES = (
@@ -25,7 +26,7 @@ EXPECTED_STAGES = (
 
 
 def _mock_llm(_provider, _api_key, _model, _system_prompt, user_prompt, **_kwargs):
-    lines = [line.strip() for line in user_prompt.splitlines()
+    lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines()
              if line.strip() and line[0].isdigit()]
     results = [f"T: {line.split('. ', 1)[1]}" for line in lines]
     return json.dumps(results)

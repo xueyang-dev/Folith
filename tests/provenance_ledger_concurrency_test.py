@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith import context as _context
 from folith import persistence_profiler
 from folith.engine import commit_index as _commit_index
@@ -260,7 +261,7 @@ def _fake_llm(_provider, _api_key, _model, system_prompt, user_prompt, **_kwargs
         return json.dumps({"findings": [], "evidence_requests": []},
                           ensure_ascii=False)
     translated = []
-    for line in user_prompt.splitlines():
+    for line in numbered_prompt(user_prompt).splitlines():
         stripped = line.strip()
         if not stripped or not stripped[0].isdigit():
             continue
