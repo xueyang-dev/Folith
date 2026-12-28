@@ -48,3 +48,8 @@ def test_historical_distance_and_scientific_prose():
     assert _count_sentences("Die Vögel u. e. a. Thiere sind z. Th. selten.") == 1
     assert _split_sentences("Wie Hr. WATSON bemerkt. Weiter.", language="Deutsch") == [
         "Wie Hr. WATSON bemerkt.", "Weiter."]
+
+
+def test_abbreviated_german_footnote_titles():
+    for text in ("[54] Gesetze der organ. Welt 77–80, 229.", "[57] Geschichte d. Nat. II, 65–133."):
+        assert _split_sentences(text, language="Deutsch") == [text]

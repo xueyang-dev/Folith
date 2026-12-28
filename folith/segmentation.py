@@ -451,6 +451,11 @@ def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
     if (word == "engl" and _dot_ordinal_language(language)
             and re.match(r"\s+Meilen?\b", text[index + 1:])):
         return False
+    if _dot_ordinal_language(language) and (
+        (word == "organ" and re.match(r"\s+Welt\b", text[index + 1:]))
+        or (word == "nat" and re.match(r"\s+[IVXL]+,\s*\d", text[index + 1:]))
+    ):
+        return False
     if word in _ABBREVIATIONS:
         if word in _NON_TERMINAL_ABBREVIATIONS:
             return False
