@@ -55,6 +55,7 @@ class StyleGuidePanel(QWidget):
         box.addWidget(self.rules_panel)
 
         self.style_header = QHBoxLayout()
+        box.addLayout(self.style_header)
         self.style_header.setSpacing(6)
         self.style_title = QLabel(i18n.tr('风格指南'))
         style_module.set_text_role(self.style_title, "section")
@@ -78,7 +79,6 @@ class StyleGuidePanel(QWidget):
                        self.export_button, self.save_button):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.style_header.addWidget(button)
-        box.addLayout(self.style_header)
 
         self.hint = QLabel(i18n.tr('项目风格指南会用于新任务的翻译与审校；每项都可留空。'))
         self.hint.setWordWrap(True)
@@ -91,6 +91,7 @@ class StyleGuidePanel(QWidget):
         box.addWidget(line)
 
         form = QGridLayout()
+        box.addLayout(form)
         form.setContentsMargins(0, 0, 0, 0)
         form.setHorizontalSpacing(26)
         form.setVerticalSpacing(8)
@@ -134,7 +135,6 @@ class StyleGuidePanel(QWidget):
         notes_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.addWidget(notes_label, 4, 0)
         form.addWidget(self.notes_edit, 4, 1, 1, 3)
-        box.addLayout(form)
         self.warning = QLabel("")
         self.warning.setWordWrap(True)
         self.warning.setProperty("role", "muted")

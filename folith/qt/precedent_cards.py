@@ -194,6 +194,7 @@ class PrecedentCard(QWidget):
         row.addLayout(content, 1)
 
         header = QHBoxLayout()
+        content.addLayout(header)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
         self.title_label = _content_label(word, "name", bold=True, parent=self)
@@ -208,7 +209,6 @@ class PrecedentCard(QWidget):
         self.count_label.setAlignment(Qt.AlignmentFlag.AlignRight
                                       | Qt.AlignmentFlag.AlignVCenter)
         header.addWidget(self.count_label, 0, Qt.AlignmentFlag.AlignTop)
-        content.addLayout(header)
 
         self.detail_grid = QGridLayout()
         self.detail_grid.setContentsMargins(0, 0, 0, 0)
@@ -232,6 +232,7 @@ class PrecedentCard(QWidget):
             content.addWidget(self.conflict_box)
 
         footer = QHBoxLayout()
+        content.addLayout(footer)
         footer.setContentsMargins(0, 4, 0, 0)
         footer.setSpacing(10)
         title = str(self.entry.get("source_title") or "")
@@ -247,7 +248,6 @@ class PrecedentCard(QWidget):
         self.decide_button.clicked.connect(lambda: self.decideRequested.emit(self.key))
         self.decide_button.setVisible(bool(self.match.get("task_has_cards")))
         footer.addWidget(self.decide_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        content.addLayout(footer)
 
         self.error_label = QLabel("", self)
         self.error_label.setObjectName("statusWarn")
@@ -731,6 +731,7 @@ class PrecedentCardsPanel(QWidget):
         box.addWidget(line)
         cols = 1 if len(visible) == 1 else 2
         grid = QGridLayout()
+        box.addLayout(grid)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(26)
         grid.setVerticalSpacing(0)
@@ -746,7 +747,6 @@ class PrecedentCardsPanel(QWidget):
             grid.addWidget(card, index // cols, index % cols)
             self.card_widgets.append(card)
             self._cards[key] = card
-        box.addLayout(grid)
         if len(self._matches) > MAX_VISIBLE:
             hidden = len(self._matches) - len(visible)
             if self._expanded:

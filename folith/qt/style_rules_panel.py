@@ -264,6 +264,7 @@ class StyleRuleRow(QWidget):
         row.setContentsMargins(0, 8, 0, 8)
         row.setSpacing(8)
         text_box = QVBoxLayout()
+        row.addLayout(text_box, 1)
         text_box.setContentsMargins(0, 0, 0, 0)
         text_box.setSpacing(2)
         self.rule_label = QLabel(str(self.rule.get("rule") or ""))
@@ -289,7 +290,6 @@ class StyleRuleRow(QWidget):
         self.source_label.setText(meta)
         self.source_label.setVisible(bool(meta))
         text_box.addWidget(self.source_label)
-        row.addLayout(text_box, 1)
 
         self.actions = QWidget(self)
         self.actions.setObjectName("transparent")
@@ -396,7 +396,7 @@ class _RuleTextEdit(QPlainTextEdit):
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
         self._fit_height()
-        QTimer.singleShot(0, self._fit_height)
+        QTimer.singleShot(0, self, self._fit_height)
 
     def setPlainText(self, text: str) -> None:  # noqa: N802 - Qt 命名
         super().setPlainText(text)
@@ -433,6 +433,7 @@ class StyleCandidateCard(QFrame):
         box.setSpacing(5)
 
         header = QHBoxLayout()
+        box.addLayout(header)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
         before_text, after_text, markup = _candidate_heading(self.candidate)
@@ -458,10 +459,10 @@ class StyleCandidateCard(QFrame):
         style_module.set_text_role(self.meta, "meta")
         self.meta.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         header.addWidget(self.meta, 0, Qt.AlignmentFlag.AlignTop)
-        box.addLayout(header)
 
         for preview in self.previews:
             example_row = QHBoxLayout()
+            box.addLayout(example_row)
             example_row.setContentsMargins(0, 0, 0, 0)
             example_row.setSpacing(8)
             number = QLabel(str(int(preview.get("index", 0)) + 1))
@@ -480,10 +481,10 @@ class StyleCandidateCard(QFrame):
             label.setAccessibleName(accessible)
             _apply_content_direction(label, _preview_plain(preview), rtl=self.rtl)
             example_row.addWidget(label, 1)
-            box.addLayout(example_row)
             self.example_labels.append(label)
 
         row = QHBoxLayout()
+        box.addLayout(row)
         row.setContentsMargins(0, 2, 0, 0)
         row.setSpacing(6)
         self.edit = _RuleTextEdit(_suggested_rule(self.candidate), self)
@@ -502,7 +503,6 @@ class StyleCandidateCard(QFrame):
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         row.addWidget(self.confirm_button, 0, Qt.AlignmentFlag.AlignTop)
         row.addWidget(self.ignore_button, 0, Qt.AlignmentFlag.AlignTop)
-        box.addLayout(row)
 
         self.error_label = QLabel("")
         self.error_label.setObjectName("statusWarn")
@@ -516,7 +516,7 @@ class StyleCandidateCard(QFrame):
             lambda _checked=False: self.confirmRequested.emit(self.key))
         self.ignore_button.clicked.connect(
             lambda _checked=False: self.ignoreRequested.emit(self.key))
-        QTimer.singleShot(0, self._fit_height)
+        QTimer.singleShot(0, self, self._fit_height)
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().changeEvent(event)
@@ -643,6 +643,7 @@ class StyleRulesPanel(QWidget):
         root.setSpacing(8)
 
         self.rules_header = QHBoxLayout()
+        root.addLayout(self.rules_header)
         self.rules_header.setContentsMargins(0, 0, 0, 0)
         self.rules_header.setSpacing(8)
         self.rules_title = QLabel(i18n.tr('已确认的规则'))
@@ -657,7 +658,6 @@ class StyleRulesPanel(QWidget):
         style_module.set_text_role(self.budget_label, "meta")
         self.rules_header.addWidget(self.budget_bar, 0, Qt.AlignmentFlag.AlignVCenter)
         self.rules_header.addWidget(self.budget_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        root.addLayout(self.rules_header)
 
         self.budget_warning = style_module.NoticeStrip("", tone="warn", parent=self)
         root.addWidget(self.budget_warning)
@@ -670,6 +670,7 @@ class StyleRulesPanel(QWidget):
         root.addWidget(self.rules_host)
 
         self.candidates_header = QHBoxLayout()
+        root.addLayout(self.candidates_header)
         self.candidates_header.setContentsMargins(0, 10, 0, 0)
         self.candidates_header.setSpacing(8)
         self.candidates_title = QLabel(i18n.tr('候选'))
@@ -692,7 +693,6 @@ class StyleRulesPanel(QWidget):
         self.book_combo.currentIndexChanged.connect(self._on_book_changed)
         self.candidates_header.addWidget(self.book_label)
         self.candidates_header.addWidget(self.book_combo)
-        root.addLayout(self.candidates_header)
 
         self.candidates_host = QWidget(self)
         self.candidates_host.setObjectName("transparent")
@@ -912,6 +912,7 @@ class StyleRulesPanel(QWidget):
         line.setFixedHeight(1)
         box.addWidget(line)
         grid = QGridLayout()
+        box.addLayout(grid)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(26)
         grid.setVerticalSpacing(0)
@@ -926,7 +927,6 @@ class StyleRulesPanel(QWidget):
                                on_delete=self._delete_rule, parent=holder)
             grid.addWidget(row, index // 2, index % 2)
             self.rule_rows.append(row)
-        box.addLayout(grid)
         remaining = len(rules) - len(visible)
         if remaining > 0:
             self._expand_button = QPushButton(
@@ -968,6 +968,7 @@ class StyleRulesPanel(QWidget):
         if count:
             cols = 1 if count == 1 else 2
             grid = QGridLayout()
+            box.addLayout(grid)
             grid.setContentsMargins(0, 0, 0, 0)
             grid.setHorizontalSpacing(26)
             grid.setVerticalSpacing(0)
@@ -988,7 +989,6 @@ class StyleRulesPanel(QWidget):
                 card.edit.textChanged.connect(lambda k=key: self._fit_card(k))
                 grid.addWidget(card, index // cols, index % cols)
                 self.candidate_cards[key] = card
-            box.addLayout(grid)
             self.candidates_layout.addWidget(holder)
             for card in self.candidate_cards.values():
                 card.set_busy(self._write_busy)

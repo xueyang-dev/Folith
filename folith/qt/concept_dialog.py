@@ -356,13 +356,14 @@ class _UnsavedDialog(QDialog):
         column.setContentsMargins(24, 18, 24, 18)
         column.setSpacing(10)
         head = QHBoxLayout()
+        column.addLayout(head)
         icon = icons.IconLabel("alert", 20, "warning", parent=self)
         title = QLabel(i18n.tr("刚才的修改还没保存"), self)
         title.setObjectName("sectionTitle")
         head.addWidget(icon)
         head.addWidget(title, 1)
-        column.addLayout(head)
         buttons = QHBoxLayout()
+        column.addLayout(buttons)
         buttons.addStretch(1)
         save = QPushButton(i18n.tr("保存"), self)
         style.set_button(save, "primary")
@@ -377,7 +378,6 @@ class _UnsavedDialog(QDialog):
         buttons.addWidget(save)
         buttons.addWidget(discard)
         buttons.addWidget(cancel)
-        column.addLayout(buttons)
 
     def _done(self, choice: str) -> None:
         self.choice = choice
@@ -409,6 +409,7 @@ class _ExceptionsDialog(QDialog):
         self.table.verticalHeader().setDefaultSectionSize(36)
         column.addWidget(self.table, 1)
         row = QHBoxLayout()
+        column.addLayout(row)
         add = QPushButton(i18n.tr("添加段落例外"), self)
         style.set_button(add, "secondary")
         remove = QPushButton(i18n.tr("删除例外"), self)
@@ -418,8 +419,8 @@ class _ExceptionsDialog(QDialog):
         row.addWidget(add)
         row.addWidget(remove)
         row.addStretch(1)
-        column.addLayout(row)
         actions = QHBoxLayout()
+        column.addLayout(actions)
         actions.addStretch(1)
         ok = QPushButton(i18n.tr("确定"), self)
         style.set_button(ok, "primary")
@@ -429,7 +430,6 @@ class _ExceptionsDialog(QDialog):
         cancel.clicked.connect(self.reject)
         actions.addWidget(ok)
         actions.addWidget(cancel)
-        column.addLayout(actions)
         for item in exceptions or []:
             self._add_row(item if isinstance(item, dict) else {})
 
@@ -492,6 +492,7 @@ class _SplitDialog(QDialog):
         hint.setWordWrap(True)
         column.addWidget(hint)
         row = QHBoxLayout()
+        column.addLayout(row)
         self.first = style.ComboBox(self)
         self.second = style.ComboBox(self)
         self.first.addItems(members)
@@ -500,8 +501,8 @@ class _SplitDialog(QDialog):
             self.second.setCurrentIndex(1)
         row.addWidget(self.first, 1)
         row.addWidget(self.second, 1)
-        column.addLayout(row)
         actions = QHBoxLayout()
+        column.addLayout(actions)
         actions.addStretch(1)
         ok = QPushButton(i18n.tr("确认"), self)
         style.set_button(ok, "primary")
@@ -511,7 +512,6 @@ class _SplitDialog(QDialog):
         cancel.clicked.connect(self.reject)
         actions.addWidget(ok)
         actions.addWidget(cancel)
-        column.addLayout(actions)
 
     def forms(self) -> tuple[str, str]:
         return self.first.currentText(), self.second.currentText()
@@ -589,6 +589,7 @@ class ConceptDecisionDialog(QDialog):
         row.setContentsMargins(24, 6, 14, 6)
         row.setSpacing(10)
         titles = QVBoxLayout()
+        row.addLayout(titles)
         titles.setContentsMargins(0, 0, 0, 0)
         titles.setSpacing(0)
         self.title_label = QLabel(i18n.tr("译名判断"), header)
@@ -597,7 +598,6 @@ class ConceptDecisionDialog(QDialog):
         self.meta_label.setObjectName("conceptMeta")
         titles.addWidget(self.title_label)
         titles.addWidget(self.meta_label)
-        row.addLayout(titles)
         row.addStretch(1)
         self.page_label = QLabel("", header)
         self.page_label.setObjectName("conceptPage")
@@ -658,6 +658,7 @@ class ConceptDecisionDialog(QDialog):
         content.setSpacing(8)
 
         mode_row = QHBoxLayout()
+        content.addLayout(mode_row)
         mode_row.setContentsMargins(0, 0, 0, 0)
         mode_row.setSpacing(12)
         self.mode_switch = style.SegmentedControl(
@@ -679,7 +680,6 @@ class ConceptDecisionDialog(QDialog):
         style.set_button_icon(self.analyze_button, "sparkles")
         self.analyze_button.clicked.connect(lambda _checked=False: self._analyze_clicked())
         mode_row.addWidget(self.analyze_button)
-        content.addLayout(mode_row)
 
         self._build_banners(content)
 
@@ -698,6 +698,7 @@ class ConceptDecisionDialog(QDialog):
         examples_layout.setContentsMargins(0, 6, 0, 0)
         examples_layout.setSpacing(2)
         header = QHBoxLayout()
+        examples_layout.addLayout(header)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(12)
         self.examples_title = QLabel(i18n.tr("例句"), self.examples_box)
@@ -706,7 +707,6 @@ class ConceptDecisionDialog(QDialog):
         self.main_counts = _CountBar(interactive=False, parent=self.examples_box)
         header.addWidget(self.main_counts)
         header.addStretch(1)
-        examples_layout.addLayout(header)
         self.preview_rows = QWidget(self.examples_box)
         self.preview_rows.setObjectName("transparent")
         self.preview_rows_layout = QVBoxLayout(self.preview_rows)
@@ -790,6 +790,7 @@ class ConceptDecisionDialog(QDialog):
         content.setContentsMargins(24, 12, 24, 18)
         content.setSpacing(4)
         header = QHBoxLayout()
+        content.addLayout(header)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(14)
         title = QLabel(i18n.tr("全部用例"), body)
@@ -803,7 +804,6 @@ class ConceptDecisionDialog(QDialog):
         style.set_button(self.back_button, "quiet")
         self.back_button.clicked.connect(lambda _checked=False: self._back_to_main())
         header.addWidget(self.back_button)
-        content.addLayout(header)
         self.all_rows = QWidget(body)
         self.all_rows.setObjectName("transparent")
         self.all_rows_layout = QVBoxLayout(self.all_rows)
@@ -1030,7 +1030,7 @@ class ConceptDecisionDialog(QDialog):
         self._sync()
         card_id = self._card_id()
         if card_id and not self.detail():
-            QTimer.singleShot(0, lambda value=card_id: self._ensure_detail(value))
+            QTimer.singleShot(0, self, lambda value=card_id: self._ensure_detail(value))
 
     def _ensure_detail(self, card_id: str) -> None:
         if not Shiboken.isValid(self):
@@ -1489,7 +1489,7 @@ class ConceptDecisionDialog(QDialog):
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
         self._focus_initial()
-        QTimer.singleShot(0, self._focus_initial)
+        QTimer.singleShot(0, self, self._focus_initial)
 
     def _focus_initial(self) -> None:
         if not Shiboken.isValid(self):
@@ -1637,8 +1637,7 @@ class ConceptDecisionDialog(QDialog):
         self.analyzeRequested.emit(self.card())
 
     def _focus_for_analysis(self, has_suggestion: bool) -> None:
-        QTimer.singleShot(
-            0, lambda value=has_suggestion: self._apply_analysis_focus(value))
+        QTimer.singleShot(0, self, lambda value=has_suggestion: self._apply_analysis_focus(value))
 
     def _apply_analysis_focus(self, has_suggestion: bool) -> None:
         if not Shiboken.isValid(self) or not self.isVisible():

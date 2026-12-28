@@ -274,7 +274,7 @@ class _FocusFrame(QFrame):
             self._focused = True
             self._apply_active(True)
         elif event.type() == QEvent.Type.FocusOut:
-            QTimer.singleShot(0, self._refresh_focus)
+            QTimer.singleShot(0, self, self._refresh_focus)
         return super().eventFilter(watched, event)
 
     def _refresh_focus(self) -> None:
@@ -298,7 +298,7 @@ class _FocusFrame(QFrame):
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt naming
         self._hovered = self._under_mouse()
         self._apply_active(self._focused or self._hovered)
-        QTimer.singleShot(0, self._recheck_hover)
+        QTimer.singleShot(0, self, self._recheck_hover)
         super().leaveEvent(event)
 
     def _recheck_hover(self) -> None:
@@ -608,18 +608,18 @@ class VariantRow(_FocusFrame):
                                      QEvent.Type.LayoutRequest,
                                      QEvent.Type.Move)):
             self._place_badge()
-            QTimer.singleShot(0, self._place_badge)
+            QTimer.singleShot(0, self, self._place_badge)
         return super().eventFilter(watched, event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
         self._place_badge()
-        QTimer.singleShot(0, self._place_badge)
+        QTimer.singleShot(0, self, self._place_badge)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
         self._place_badge()
-        QTimer.singleShot(0, self._place_badge)
+        QTimer.singleShot(0, self, self._place_badge)
 
     def _on_active_changed(self, active: bool) -> None:
         for field in (self.target, self.sense, self.rationale):
@@ -628,7 +628,7 @@ class VariantRow(_FocusFrame):
         self.remove_button.setVisible(bool(active))
         self._relayout_after_toggle()
         self._place_badge()
-        QTimer.singleShot(0, self._place_badge)
+        QTimer.singleShot(0, self, self._place_badge)
 
     def _relayout_after_toggle(self) -> None:
         self.layout().invalidate()
@@ -704,7 +704,7 @@ class VariantRow(_FocusFrame):
     def set_suggested(self, suggested: bool) -> None:
         self.badge.setVisible(bool(suggested))
         self._place_badge()
-        QTimer.singleShot(0, self._place_badge)
+        QTimer.singleShot(0, self, self._place_badge)
 
     def data(self) -> dict:
         return {
@@ -902,6 +902,7 @@ class UnifiedEditor(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(8)
         row = QHBoxLayout()
+        column.addLayout(row)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
         self.options_widget = QWidget(self)
@@ -924,7 +925,6 @@ class UnifiedEditor(QWidget):
         self.note.setMaxLength(240)
         self.note.textEdited.connect(self._edited)
         row.addWidget(self.note, 1)
-        column.addLayout(row)
         self.hint = QLabel("", self)
         self.hint.setObjectName("conceptHint")
         self.hint.setWordWrap(True)
