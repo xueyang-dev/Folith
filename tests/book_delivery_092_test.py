@@ -245,3 +245,35 @@ def test_sparse_index_lines_and_none_pdf_pair_do_not_crash():
 
     pdf_bytes = translations_to_pdf([None, {"source": "Hello", "target": "你好"}], target_lang="简体中文")
     assert isinstance(pdf_bytes, bytes) and pdf_bytes.startswith(b"%PDF")
+
+
+def test_regression_guard_blocks_review_candidate_but_allows_explicit_term_revision():
+    from folith import translation_candidates as tc
+
+    def make_state(origin, new_target):
+        pair = {"source": "A consumer society in 1997.", "target": "1997年的消费社会。", "segment_uid": "s0"}
+        record = {
+            "candidate_id": "c-1",
+            "segment_index": 0,
+            "segment_uid": "s0",
+            "source": pair["source"],
+            "baseline_target": pair["target"],
+            "candidate_target": new_target,
+            "baseline": tc.pair_signature(pair),
+            "origin": origin,
+            "status": tc.STATUS_PENDING,
+        }
+        return {
+            "pairs": [pair],
+            "glossary": [{"source": "consumer society", "target": "消费社会", "status": "locked"}],
+            "translation_candidates": [record],
+        }
+
+    review_state = make_state(tc.ORIGIN_REVIEW, "1997年的消费者社会。")
+    res_review, dirty_review = candidates.apply_candidate_in_state(review_state, "j1", "c-1")
+    assert not dirty_review and res_review["conflict"] == "candidate_regression"
+
+    term_state = make_state(tc.ORIGIN_TERM, "1997年的消费者社会。")
+    res_term, dirty_term = candidates.apply_candidate_in_state(term_state, "j1", "c-1")
+    assert dirty_term and res_term["committed"] is True
+    assert term_state["pairs"][0]["target"] == "1997年的消费者社会。"

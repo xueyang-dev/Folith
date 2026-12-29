@@ -584,7 +584,19 @@ def apply_candidate_in_state(
 
     candidate_target = str(record.get("candidate_target") or "")
     current_target = str(pair.get("target") or "")
-    if candidate_target != current_target:
+    origin = str(record.get("origin") or "")
+    # Explicit human-driven replacement/ripple/revert workflows intentionally
+    # update translations (often before the frozen glossary is re-frozen).
+    # Keep the regression guard on model-generated/review candidates.
+    skip_regression_guard = origin in {
+        _cand.ORIGIN_TERM,
+        _cand.ORIGIN_CONCEPT,
+        _cand.ORIGIN_BOOK_BIBLE_RIPPLE,
+        _cand.ORIGIN_BATCH,
+        _cand.ORIGIN_DETERMINISTIC_FIX,
+        "auto_revert",
+    }
+    if candidate_target != current_target and not skip_regression_guard:
         reason = _candidate_regression(state, index, current_target, candidate_target)
         if reason:
             return {"committed": False, "already_adopted": False,
