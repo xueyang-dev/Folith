@@ -674,6 +674,7 @@ def translations_to_pdf(pairs, target_lang=None, *, state=None):
     rows = []
     index = 0
     for pair in pairs or []:
+        pair = pair if isinstance(pair, dict) else {}
         text = str(pair.get("target") or "")
         if pair.get("verbatim"):
             rows.append(f'<pre class="verbatim">{html_escape(text or pair.get("source") or "")}</pre>')

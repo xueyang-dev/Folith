@@ -676,7 +676,7 @@ def test_lowercase_fragments_only_remove_their_own_boundaries():
 
 
 def test_german_century_in_english_bibliography():
-    entry = "Wissenschaften seit dem 18. Jahrhundert, in Natur und Geschichte."
+    entry = "Handbuch der Stadtgeschichte seit dem 18. Jahrhundert, in Archiv und Quellen."
     segments, _ = segmentation.segment_paragraphs(
         [entry + " See note 18. Next entry."], mode="sentence", source_lang="English"
     )

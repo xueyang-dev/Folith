@@ -2005,7 +2005,7 @@ def _index_layout(blocks):
         rows = [b for b in page if b.get("role") in {"body", "quote"} and b.get("lines")]
         lines = [line for b in rows for line in b["lines"]]
         if not (active or title) or not lines or sum(
-                bool(re.search(r"[,，] *\d+(?:[–-]\d+)?[, ]*$", line.get("text", "")))
+                bool(re.search(r"[,，] *\d+(?:[–-]\d+)?[, ]*$", str(line.get("text") or "")))
                 for line in lines) * 2 < len(lines):
             active = False
             yield from page
@@ -2014,7 +2014,7 @@ def _index_layout(blocks):
         if title:
             yield title
         # Infer margins from the gap between columns, before sorting by baseline.
-        margins = sorted({round(line["x0"]) for line in lines})
+        margins = sorted({round(float(line.get("x0") or 0)) for line in lines})
         starts = [margins[0]]
         for left, right in zip(margins, margins[1:]):
             if right - left > 4 * float(rows[0].get("font_size") or 10):
@@ -2022,9 +2022,11 @@ def _index_layout(blocks):
         ordered = []
         for block in rows:
             for line in block["lines"]:
-                x = round(line["x0"])
+                x = round(float(line.get("x0") or 0))
                 margin = max(v for v in starts if v <= x)
-                key = (margin, line.get("y0", block.get("y0", 0)))
+                raw_y0 = line.get("y0")
+                y0 = float(raw_y0) if raw_y0 is not None else float(block.get("y0") or 0)
+                key = (margin, y0)
                 ordered.append((key, dict(block, lines=[line], index_row=True,
                                           continuation=x - margin > 3)))
         for _, row in sorted(ordered, key=lambda item: item[0]):

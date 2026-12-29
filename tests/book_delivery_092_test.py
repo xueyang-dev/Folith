@@ -140,3 +140,108 @@ def test_quote_continuation_and_nested_quotes():
     assert targeted_final_review_ids({"pairs": pairs}) == [2]
     pairs[2]["target"] += "”"
     assert list(cross_segment_quotes(pairs)) == []
+
+
+def test_complete_semantic_repairs_handles_transport_error_and_fenced_json():
+    from folith.formal_review import _complete_semantic_repairs
+    drafts = [dict(category="semantic_accuracy", severity="actionable", segment_id=4,
+                   suggested_target="A", reason="原因一"),
+              dict(category="semantic_accuracy", severity="actionable", segment_id=4,
+                   suggested_target="B", reason="原因二")]
+    cfg = dict(provider="p", api_key="", model="m")
+    pairs = [{"source": "Text", "target": "旧译"}]
+
+    def boom(*a, **k):
+        raise RuntimeError("transient timeout")
+
+    errored = [dict(x) for x in drafts]
+    _complete_semantic_repairs(errored, pairs, 4, "中文", cfg, boom)
+    assert len(errored) == 2
+    assert all("suggested_target" not in f for f in errored)
+
+    fenced = [dict(x) for x in drafts]
+    _complete_semantic_repairs(
+        fenced, pairs, 4, "中文", cfg,
+        lambda *a, **k: '```json\n{"4": "合并后的完整译文"}\n```',
+    )
+    assert len(fenced) == 1
+    assert fenced[0]["suggested_target"] == "合并后的完整译文"
+
+
+def test_source_analysis_transient_error_does_not_fail_review_batch():
+    from folith import translation_evidence as te
+    calls = []
+
+    def fake_call(provider, api_key, model, system_prompt, user_prompt, **kw):
+        calls.append(system_prompt)
+        if len(calls) == 1:
+            raise RuntimeError("temporary analysis error")
+        return "[]"
+
+    findings, failed, trace = te.review_translation_batch_with_evidence(
+        ["It is not without risk."], ["这并非没有风险。"], "", "", "简体中文",
+        "p", "", "m", {}, call_llm=fake_call, segment_ids=[0], source_analysis=True,
+    )
+    assert not failed
+    assert findings == []
+    assert len(calls) == 2
+    assert "source_analysis_ids" not in trace
+
+
+def test_reconcile_runtime_review_truth_stales_legacy_event_alongside_keyed_event():
+    from folith import translation_evidence as te
+    state = {
+        "pairs": [
+            {"source": "A", "target": "A-new"},
+            {"source": "B", "target": "B-new"},
+        ],
+        "review_evidence": [
+            {
+                "review_event_id": "evt-1",
+                "event_type": "translation_review",
+                "review_scope": "current_translation",
+                "phase": "formal_review",
+                "stage": "review",
+                "status": "completed",
+                "freshness_status": "current",
+                "segment_ids": [0],
+                "translation_core": {
+                    "review_truth": [{"segment_id": 0, "source": "A", "target": "A-old"}],
+                },
+            },
+            {
+                "event_type": "translation_review",
+                "review_scope": "current_translation",
+                "phase": "formal_review",
+                "stage": "review",
+                "status": "completed",
+                "freshness_status": "current",
+                "segment_ids": [1],
+                "translation_core": {
+                    "review_truth": [{"segment_id": 1, "source": "B", "target": "B-old"}],
+                },
+            },
+        ],
+    }
+    te.reconcile_runtime_review_truth(state)
+    assert state["review_evidence"][0]["freshness_status"] == "stale"
+    assert state["review_evidence"][1]["freshness_status"] == "stale"
+
+
+def test_sparse_index_lines_and_none_pdf_pair_do_not_crash():
+    from folith.engine.document_export import translations_to_pdf
+    from folith.pdf_ingestion import _index_layout
+
+    blocks = [
+        {"page_number": 1, "role": "heading", "text": "Index", "y0": 10},
+        {"page_number": 1, "role": "body", "font_size": 10, "y0": 30, "lines": [
+            {"text": "Alpha, 12", "x0": None, "y0": None},
+            {"text": None, "x0": 20, "y0": 42},
+            {"text": "Beta, 34", "x0": 10, "y0": 54},
+        ]},
+    ]
+    rows = list(_index_layout(blocks))
+    assert rows and rows[0]["text"] == "Index"
+
+    pdf_bytes = translations_to_pdf([None, {"source": "Hello", "target": "你好"}], target_lang="简体中文")
+    assert isinstance(pdf_bytes, bytes) and pdf_bytes.startswith(b"%PDF")

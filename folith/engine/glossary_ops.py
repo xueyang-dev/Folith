@@ -743,7 +743,7 @@ def _freeze_glossary_state(job_id, state, entries=None, *, frozen_by='user'):
 
     # Older extraction prompts allowed sample ranges as section identifiers.
     sections = (state.get("document_profile") or {}).get("sections") or []
-    valid = {sec.get("section_id") for sec in sections}
+    valid = {sec.get("section_id") for sec in sections if isinstance(sec, dict)}
     edited = human_modified_glossary_ids(state)
     for entry in norm:
         scope = entry.get("scope", "")

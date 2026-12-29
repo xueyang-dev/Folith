@@ -19,11 +19,11 @@
 ### 质量与性能修复
 - **长书改译保存大幅提速**：修复人名和术语很多的长书在修改一段译文后全书一致性核对过慢的问题（实测 2,538 段、1,150 个名称的书，核对耗时从约 35 秒降到约 2 秒）。
 - **批次错位检测与定向恢复**：模型把批次内相邻段落译错位、合并或重复时会被自动检出，并且只重译受影响的段落，不波及正常段落。
-- **审校时效与局部修改应用**：审校完成后不再立刻被误标为过期，未确认术语仅作为参考展示而不触发过期；审校只给出局部改法时，仅当对应片段在译文中唯一出现才应用。
-- **数字、词形与误报修复**：
-  - 译文中的中文数字、德文数字格式（如 `1.000`、`2,5`）、德文日期和常见缩写、其他语言量级词及文字负号不再被误报为漏译数字。
-  - 注释里的网址带有人名或片名时，不再误报「锁定术语残留原文」并阻断导出。
-  - `making`、`writing` 等词形变化术语恢复正常命中；批量替换术语后可直接从提示条撤销。
+- **审校时效、补审与回退守卫**：审校完成后不再立刻被误标为过期，全量审校模式会按每条回执精准对账并自动补齐缺失或失效段；同段存在多处语义问题时先合并为单份完整修订再送盲审，并新增跨段引文缺右引号复核与候选采用回退守卫（拦截删注号、邻段重复译文或新引入术语/数字冲突的候选）。
+- **数字、词形、PDF 索引与误报修复**：
+  - 译文中的中文数字、德文数字格式（如 `1.000`、`2,5`）、德文日期和常见缩写、其他语言量级词、文字负号以及句末紧贴句号前的数字（如 `1997.`）不再漏检或误报。
+  - 注释里的网址带有人名或片名、引号内小写前缀词缀以及带问号书名后的原文括号注释不再触发误报。
+  - `making`、`writing` 等词形变化术语恢复正常命中；PDF 多栏索引续行与重排 PDF 上标注号保留进一步完善；批量替换术语后可直接从提示条撤销。
 - **旧任务续跑兼容**：0.9.2 之前开始的任务在继续翻译时保留原有的请求策略。
 
 ### 升级须知
@@ -32,7 +32,7 @@
 
 ### 已知限制
 - **审校修复拒绝后不自动二次修复**：单次修复被判定未通过或拒绝后，不会自动触发第二轮修复。
-- **特定数字与重复文本边界**：德文钟点写法、跨段落重复文本以及紧贴句号前的数字暂未纳入专项检查。
+- **特定数字与重复文本边界**：德文钟点写法与跨段落重复文本暂未纳入专项检查。
 - **部分原定规划项延后**：译后跨段语义回查（后文定义、回指与隐喻呼应）尚未包含在本版；真实书籍的能力评测基线尚未完成，故本版发布说明不对整书翻译质量提升幅度做量化宣称。
 - [0.9.1 发布说明](https://github.com/xueyang-dev/Folith/blob/v0.9.2/docs/release-notes-0.9.1.md) 与 [0.9.0 发布说明](https://github.com/xueyang-dev/Folith/blob/v0.9.2/docs/release-notes-0.9.0.md) 中未标注已修复的已知限制仍然适用。
 
@@ -57,11 +57,11 @@ This release focuses on **Translator Judgment & Decision Memory**: Folith now re
 ### Quality and performance fixes
 - **Much faster saving on long books with many names**: Checking book-wide consistency after editing a segment no longer re-scans every name over the whole text (measured on a 2,538-segment book with 1,150 names: ~35 s down to ~2 s).
 - **Batch alignment detection and targeted recovery**: Misaligned, merged or duplicated outputs inside a batch are detected automatically, and only the affected segments are retranslated.
-- **Fresh review receipts and safer partial fixes**: Reviews no longer turn stale right after finishing, and unconfirmed terms stay advisory without invalidating freshness; partial reviewer fixes are applied only when the passage matches a single unique location in the translation.
-- **Numbers, morphology and false-alarm fixes**:
-  - Chinese numerals, German number notation (`1.000`, `2,5`), German dates and common abbreviations, multilingual scale words and spelled-out minus signs are no longer reported as missing numbers.
-  - URLs inside notes that contain a person's name or title no longer trigger a false "locked term left untranslated" delivery blocker.
-  - Inflected terms (such as *making* and *writing*) match again, and batch term replacements can be undone straight from the notification bar.
+- **Fresh review receipts, backfill and adoption guards**: Reviews no longer turn stale right after finishing; full-review mode reconciles each receipt against its own snapshot, backfills missing/stale segments, combines multi-issue semantic proposals into one full candidate before blind review, checks cross-segment closing quotes, and blocks candidates that drop note marks, duplicate an adjacent segment, or introduce new glossary/number conflicts.
+- **Numbers, morphology, PDF indexes and false-alarm fixes**:
+  - Chinese numerals, German number notation (`1.000`, `2,5`), German dates and common abbreviations, multilingual scale words, spelled-out minus signs, and sentence-final numbers directly before a full stop (such as `1997.`) are handled accurately.
+  - URLs inside notes containing a name or title, lowercase quoted affixes, and parenthetical source glosses after question-mark titles no longer trigger false alarms.
+  - Inflected terms (such as *making* and *writing*) match again, multi-column PDF index continuations and reflow PDF superscript note marks are preserved, and batch term replacements can be undone straight from the notification bar.
 - **Resume compatibility**: Jobs started before 0.9.2 keep their original request policy when resumed.
 
 ### Upgrading
@@ -70,6 +70,6 @@ This release focuses on **Translator Judgment & Decision Memory**: Folith now re
 
 ### Known limitations
 - **No automatic second repair pass**: If a repair attempt is rejected, no second repair is triggered automatically.
-- **Specific numeric and repetition boundaries**: German clock times, text repeated across paragraphs, and numbers placed directly before a full stop are not yet handled specifically.
+- **Specific numeric and repetition boundaries**: German clock times and text repeated across paragraphs are not yet handled specifically.
 - **Deferred items**: A post-draft cross-paragraph semantic retrospective pass is not included in this release, and the real-book capability evaluation baseline is still pending, so these notes make no quantitative claim of overall translation quality gain.
 - Unresolved known limitations listed in the [0.9.1 release notes](https://github.com/xueyang-dev/Folith/blob/v0.9.2/docs/release-notes-0.9.1.md) and [0.9.0 release notes](https://github.com/xueyang-dev/Folith/blob/v0.9.2/docs/release-notes-0.9.0.md) still apply.

@@ -2330,7 +2330,7 @@ def _frequent_phrases(paragraphs):
                                 "will", "their", "there", "which", "other", "than",
                                 "such", "that", "these", "those", "from", "with"}
     for text in paragraphs:
-        words = re.findall(r"[a-zÀ-ÿ]{4,}|[^\s]", unicodedata.normalize("NFKC", text).lower())
+        words = re.findall(r"[a-zÀ-ÿ]{4,}|[^\s]", unicodedata.normalize("NFKC", str(text or "")).lower())
         counts.update({a + " " + b for a, b in zip(words, words[1:])
                        if min(len(a), len(b)) >= 4 and a not in stop and b not in stop})
     return [word for word, n in sorted(counts.items(), key=lambda x: (-x[1], x[0]))[:30]
@@ -3629,6 +3629,55 @@ def build_segment_glossary_evidence(
         "forbidden_hit_entry_ids": sorted(set(forbidden_hit_ids)),
         "checked": bool(checked),
     }
+
+
+def attach_batch_glossary_evidence(
+    batch_pairs: Sequence[Dict[str, Any]],
+    batch_sources: Sequence[str],
+    glossary: Sequence[Mapping[str, Any]],
+    *,
+    offset: int,
+    document_profile: Optional[Mapping[str, Any]],
+    section_profile: Optional[Mapping[str, Any]],
+    bundle: Mapping[str, Any],
+    injected_ids: Sequence[str],
+    blocked_local_indexes: Iterable[int],
+    concept_decisions: Optional[Mapping[str, Any]],
+    frozen_hash: str,
+) -> None:
+    """Attach segment glossary evidence and uninjected reasons to a batch."""
+    norm = models.normalize_glossary(glossary)
+    matcher = compiled_glossary(norm)
+    prompt_ids = (
+        bundle["prompt_entry_ids"] if "prompt_entry_ids" in bundle
+        else injected_ids
+    )
+    dropped = set(bundle.get("dropped_entry_ids", ()) or ())
+    blocked = set(blocked_local_indexes or ())
+    for idx, pair in enumerate(batch_pairs):
+        evidence = build_segment_glossary_evidence(
+            batch_sources[idx], pair.get("target") or "", norm,
+            segment_id=offset + idx,
+            document_profile=document_profile,
+            section_profile=section_profile,
+            prompt_entry_ids=(() if idx in blocked or pair.get("from_tm")
+                              else prompt_ids),
+            checked=(idx not in blocked),
+            concept_decisions=concept_decisions,
+            glossary_hash=str(frozen_hash or ""),
+            entries=norm,
+            matcher=matcher,
+        )
+        missing = evidence["uninjected_matched_entry_ids"]
+        if missing:
+            evidence["uninjected_reasons"] = {
+                eid: ("source_blocked" if idx in blocked else
+                      "translation_memory" if pair.get("from_tm") else
+                      "prompt_clipped" if eid in dropped else
+                      "not_selected")
+                for eid in missing
+            }
+        pair["glossary_evidence"] = evidence
 
 
 def glossary_to_terms(entries: List[models.GlossaryEntry]) -> Dict[str, str]:

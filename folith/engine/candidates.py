@@ -476,7 +476,7 @@ def _candidate_regression(state, index, before, after):
                     source, text, glossary, segment_id=index, section_profile=section,
                     target_lang=lang, concept_decisions=state.get("concept_decisions"), state=state):
                 if finding.get("type") == "glossary":
-                    result.add("锁定术语 " + str(finding.get("source_span") or finding["entry_id"]))
+                    result.add("锁定术语 " + str(finding.get("source_span") or finding.get("entry_id") or ""))
         for finding in check_number_structure(source, text, lang, index):
             result.add("数字 " + str(finding.get("summary") or finding.get("source_span")))
         return result
@@ -630,7 +630,8 @@ def apply_candidate_in_state(
     # the text before the first edit of this segment.
     pair.setdefault("_translation_edit_restore", {
         key: pair.get(key)
-        for key in ("target", "reviewed", "review_status", "target_provenance", "from_tm")})
+        for key in ("target", "reviewed", "review_status", "target_provenance",
+                    "from_tm", "glossary_evidence")})
     pair["target"] = candidate_target
     if pair.get("glossary_evidence"):
         from folith import terminology
@@ -638,17 +639,20 @@ def apply_candidate_in_state(
         frozen = state.get("glossary_frozen")
         if not isinstance(frozen, Mapping):
             frozen = {}
+        frozen_entries = frozen.get("entries")
+        entries = (state.get("glossary") or []) if frozen_entries is None else frozen_entries
         evidence = terminology.build_segment_glossary_evidence(
             pair.get("source") or "", candidate_target,
-            frozen.get("entries", state.get("glossary") or []),
+            entries,
             segment_id=index, document_profile=state.get("document_profile"),
             prompt_entry_ids=old.get("prompt_entry_ids") or (),
             concept_decisions=state.get("concept_decisions"),
             glossary_hash=frozen.get("glossary_hash") or "", checked=True)
         reasons = old.get("uninjected_reasons") or {}
-        evidence["uninjected_reasons"] = {
-            eid: reasons.get(eid, "not_in_original_prompt")
-            for eid in evidence["uninjected_matched_entry_ids"]}
+        if evidence["uninjected_matched_entry_ids"]:
+            evidence["uninjected_reasons"] = {
+                eid: reasons.get(eid, "not_in_original_prompt")
+                for eid in evidence["uninjected_matched_entry_ids"]}
         pair["glossary_evidence"] = evidence
     from folith.source_update.retranslation import mark_segment_resolved
     mark_segment_resolved(state, pair)

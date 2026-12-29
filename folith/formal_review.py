@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import line_break_review as _line_break
 from .engine import link_integrity as _link_integrity
+from . import privacy_mode as _privacy_mode
 from . import repair as _repair
 from . import review_gate as _review_gate
 from . import review_scheduler as _review_scheduler
@@ -58,14 +59,25 @@ def _complete_semantic_repairs(findings, pairs, offset, target_lang, config, cal
         if len(items) > 1:
             for item in items:
                 item.pop("suggested_target", None)
-    raw = _translation_evidence._call(
-        call, config["provider"], config["api_key"], config["model"],
-        "只复核真实语义错误和整条漏译。核对原文后仅对确有问题的条目给出完整修订译文，"
-        "同段的建议可能各自只改一处。请逐一核实，合并所有成立的修改，每段仅返回一份完整译文。保留原文数字、注号和专名。风格偏好或不确定时省略。只返回 JSON 对象，"
-        "键为给定的数字 id 字符串，值为完整译文。目标语言为" + target_lang,
-        json.dumps(payload, ensure_ascii=False))
     try:
-        fixes = json.loads(raw)
+        raw = _translation_evidence._call(
+            call, config["provider"], config["api_key"], config["model"],
+            "只复核真实语义错误和整条漏译。核对原文后仅对确有问题的条目给出完整修订译文，"
+            "同段的建议可能各自只改一处。请逐一核实，合并所有成立的修改，每段仅返回一份完整译文。保留原文数字、注号和专名。风格偏好或不确定时省略。只返回 JSON 对象，"
+            "键为给定的数字 id 字符串，值为完整译文。目标语言为" + target_lang,
+            json.dumps(payload, ensure_ascii=False))
+    except Exception as exc:
+        if (_privacy_mode.is_privacy_blocked_error(exc)
+                or getattr(exc, "reason", None) == "usage_cap_reached"):
+            raise
+        return
+    text = raw.strip() if isinstance(raw, str) else ""
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
+            text = "\n".join(lines[1:-1]).strip()
+    try:
+        fixes = json.loads(text)
     except (ValueError, TypeError):
         return
     if not isinstance(fixes, dict):
@@ -126,6 +138,9 @@ def review_batch_with_isolation(
     if not failed and state_ref.get("review_mode") == "always":
         _complete_semantic_repairs(rfindings, batch_pairs, offset, target_lang,
                                    reviewer_config, reviewer_call)
+        receipt = review_trace.get("completion_receipt") if isinstance(review_trace, dict) else None
+        if isinstance(receipt, dict):
+            receipt["finding_count"] = len(rfindings)
     single_outcome = {
         "segment_ids": ids,
         "findings": rfindings,

@@ -7686,40 +7686,15 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     segment_offset=offset)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
-            from folith.terminology import (
-                build_segment_glossary_evidence as _build_glossary_evidence,
-                compiled_glossary as _compiled_glossary_fn,
+            from folith.terminology import attach_batch_glossary_evidence as _attach_glossary_evidence
+            _attach_glossary_evidence(
+                batch_pairs, batch_sources, glossary, offset=offset,
+                document_profile=document_profile, section_profile=section_profile,
+                bundle=bundle, injected_ids=injected_ids,
+                blocked_local_indexes=blocked_local_indexes,
+                concept_decisions=state.get("concept_decisions"),
+                frozen_hash=str(frozen_hash or ""),
             )
-            _ev_norm = normalize_glossary(glossary)
-            _ev_matcher = _compiled_glossary_fn(_ev_norm)
-            _ev_prompt_ids = (
-                bundle["prompt_entry_ids"] if "prompt_entry_ids" in bundle
-                else injected_ids
-            )
-            for idx, pair in enumerate(batch_pairs):
-                pair["glossary_evidence"] = _build_glossary_evidence(
-                    batch_sources[idx], pair.get("target") or "", _ev_norm,
-                    segment_id=offset + idx,
-                    document_profile=document_profile,
-                    section_profile=section_profile,
-                    prompt_entry_ids=(() if idx in blocked_local_indexes or pair.get("from_tm")
-                                      else _ev_prompt_ids),
-                    checked=(idx not in blocked_local_indexes),
-                    concept_decisions=state.get("concept_decisions"),
-                    glossary_hash=str(frozen_hash or ""),
-                    entries=_ev_norm,
-                    matcher=_ev_matcher,
-                )
-                evidence = pair["glossary_evidence"]
-                missing = evidence["uninjected_matched_entry_ids"]
-                if missing:
-                    evidence["uninjected_reasons"] = {
-                        eid: ("source_blocked" if idx in blocked_local_indexes else
-                              "translation_memory" if pair.get("from_tm") else
-                              "prompt_clipped" if eid in bundle.get("dropped_entry_ids", ()) else
-                              "not_selected")
-                        for eid in missing
-                    }
             findings.extend(_project_style.check_state_batch(
                 batch_sources, [p["target"] for p in batch_pairs], state))
 
@@ -12829,11 +12804,7 @@ def _run_targeted_final_review(
         save_job_state(job_id, state)
         return state
     if state.get("review_mode") == "always":
-        _translation_evidence.reconcile_runtime_review_truth(state)
-        readiness = _translation_evidence.translation_review_readiness(state)
-        pending = sorted({i for key in ("stale_segment_ids", "missing_segment_ids",
-                                        "failed_segment_ids", "skipped_segment_ids")
-                          for i in readiness.get(key, [])})
+        pending = _translation_evidence.pending_review_segment_ids(state)
         if pending:
             if on_status:
                 on_status(f"【阶段二终检】补审 {len(pending)} 段缺失或失效的审校记录")
@@ -12841,12 +12812,25 @@ def _run_targeted_final_review(
             usage = state.setdefault("llm_usage", _usage.empty_usage())
             refresh = _model_roles.make_role_call(
                 _usage.tracked_call(call_llm, usage, role="targeted_final_review"), reviewer_config)
-            state, _ = review_translation_segments(
-                job_id, pending, reviewer_config["provider"], reviewer_config["api_key"],
-                reviewer_config["model"], target_lang, style_rules=style_rules,
-                call_llm_fn=refresh, base_url=reviewer_config.get("base_url"))
-            state["llm_usage"] = usage
-            save_job_state(job_id, state)
+            try:
+                state, _ = review_translation_segments(
+                    job_id, pending, reviewer_config["provider"], reviewer_config["api_key"],
+                    reviewer_config["model"], target_lang, style_rules=style_rules,
+                    call_llm_fn=refresh, base_url=reviewer_config.get("base_url"))
+            except Exception as exc:
+                state["llm_usage"] = usage
+                if (_usage_caps.is_cap_stop(exc) or _privacy_mode.is_privacy_blocked_error(exc)
+                        or isinstance(exc, _workflow_errors.WorkflowStopped)):
+                    save_job_state(job_id, state)
+                    raise
+                warnings = state.setdefault("warnings", [])
+                warning = f"补审缺失或失效审校记录失败：{str(exc)[:200]}"
+                if warning not in warnings:
+                    warnings.append(warning)
+                save_job_state(job_id, state)
+            else:
+                state["llm_usage"] = usage
+                save_job_state(job_id, state)
     selection = _book_consistency.select_targeted_final_review(
         state, blocked_source_indexes=_blocked_source_indexes_for_final_review(state))
     segment_ids = selection.segment_ids
@@ -12864,28 +12848,7 @@ def _run_targeted_final_review(
             f"【阶段二终检】全书一致性定向复核（模型复核 {len(segment_ids)} 段，"
             f"预算 {selection.budget} 段；确定性处理 "
             f"{len(selection.deterministic_segment_ids)} 段）...")
-    selected = set(segment_ids)
-    focus_findings = [f for f in _book_consistency.cross_segment_quotes(state.get("pairs") or [])
-                      if f["segment_id"] in selected]
-    for finding in state.get("findings") or []:
-        if not isinstance(finding, dict) or finding.get("resolved"):
-            continue
-        raw_index = finding.get("segment_id", finding.get("segment_index"))
-        try:
-            segment_id = int(raw_index)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(raw_index, bool) or segment_id not in selected:
-            continue
-        item = {
-            key: finding.get(key)
-            for key in (
-                "segment_id", "type", "category", "severity", "reason",
-                "source", "preferred_target", "observed_target", "observed_targets",
-            ) if finding.get(key) is not None
-        }
-        item["segment_id"] = segment_id
-        focus_findings.append(item)
+    focus_findings = _book_consistency.build_focus_findings(state, segment_ids)
     state.setdefault("llm_usage", _usage.empty_usage())
     final_review_call = _model_roles.make_role_call(
         _usage.tracked_call(

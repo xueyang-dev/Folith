@@ -230,11 +230,40 @@ def cross_segment_quotes(pairs):
         if depth <= 0:
             start, depth = None, 0
         elif index > start and re.search(r"(?:[.!?][’”]|[’”][.!?])$", source):
-            if not target.endswith(('"', '」', '』')):
+            if not re.search(r'["」』][.。！？!?]?$', target):
                 yield {"segment_id": index, "type": "check", "category": "quote_balance",
                        "severity": "actionable",
                        "reason": f"第 {start + 1} 段起的跨段引文在本段原文结束，译文疑缺右引号，请核对引文范围。"}
             start, depth = None, 0
+
+
+def build_focus_findings(state: Mapping[str, Any], segment_ids: Iterable[int]) -> List[Dict[str, Any]]:
+    """Collect unresolved findings and cross-segment quote alerts for selected segments."""
+    selected = set(segment_ids)
+    focus_findings = [
+        f for f in cross_segment_quotes(state.get("pairs") or [])
+        if f["segment_id"] in selected
+    ]
+    for finding in state.get("findings") or []:
+        if not isinstance(finding, dict) or finding.get("resolved"):
+            continue
+        raw_index = finding.get("segment_id", finding.get("segment_index"))
+        try:
+            segment_id = int(raw_index)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(raw_index, bool) or segment_id not in selected:
+            continue
+        item = {
+            key: finding.get(key)
+            for key in (
+                "segment_id", "type", "category", "severity", "reason",
+                "source", "preferred_target", "observed_target", "observed_targets",
+            ) if finding.get(key) is not None
+        }
+        item["segment_id"] = segment_id
+        focus_findings.append(item)
+    return focus_findings
 
 
 def _risk_findings(state: Mapping[str, Any],
