@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import sys
 import threading
 from pathlib import Path
@@ -265,8 +266,10 @@ def _fake_llm(_provider, _api_key, _model, system_prompt, user_prompt, **_kwargs
         stripped = line.strip()
         if not stripped or not stripped[0].isdigit():
             continue
-        ordinal = stripped.split(".", 1)[0]
-        translated.append(f"第{ordinal}段：这一段记录北方档案馆的藏信。")
+        ordinal, _, body = stripped.partition(".")
+        part = re.search(r"Part\s+(\d+)", body)
+        suffix = f"（Part {part.group(1)}）" if part else ""
+        translated.append(f"第{ordinal}段：这一段记录北方档案馆的藏信{suffix}。")
     return json.dumps(translated, ensure_ascii=False)
 
 

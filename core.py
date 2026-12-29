@@ -12729,52 +12729,16 @@ def review_translation_segments(
         sentence_groups, pairs, batch_size or MANUAL_REVIEW_BATCH_SEGMENTS,
         MANUAL_REVIEW_BATCH_CHARS)
     in_flight = max(1, int(max_in_flight or MANUAL_REVIEW_IN_FLIGHT))
-    upcoming = iter(groups)
-    pending = []
-    pool = ThreadPoolExecutor(max_workers=in_flight,
-                              thread_name_prefix="manual-review")
-
-    def submit_next():
-        batch = next(upcoming, None)
-        if batch is None:
-            return
-        ids, parts = batch
-        prepared = prepare(ids)
-        prepared["parts"] = parts
-        context = contextvars.copy_context()  # usage role and similar context vars
-        pending.append((prepared, pool.submit(context.run, request, prepared)))
-
-    try:
-        for _ in range(in_flight):
-            submit_next()
-        # Results are applied (and saved) strictly in paragraph order; the next
-        # batch is prepared after that, so it sees every result but the one
-        # still in flight.
-        while pending:
-            prepared, future = pending.pop(0)
-            outcome = future.result()
-            stopped = fatal_failure(outcome)
-            if stopped is None and outcome[1] and len(prepared["parts"]) > 1:
-                # One bad sentence must not fail its neighbours: retry this
-                # batch one sentence group at a time (a group is never split,
-                # so its segments are still judged together).
-                for part in prepared["parts"]:
-                    single = prepare(part)
-                    single_outcome = request(single)
-                    apply(single, single_outcome)
-                    stopped = fatal_failure(single_outcome)
-                    if stopped is not None:
-                        break
-            else:
-                apply(prepared, outcome)
-            if stopped is not None:
-                # Access or balance problems fail every later request too.
-                raise stopped
-            submit_next()
-    finally:
-        # A request still in flight only returns text; nothing it does touches
-        # the task, so do not hold the task lock waiting for it.
-        pool.shutdown(wait=False, cancel_futures=True)
+    from folith import cap_drain as _cap_drain
+    _cap_drain.run_review_batches(
+        job_id=job_id,
+        groups=groups,
+        in_flight=in_flight,
+        prepare=prepare,
+        request=request,
+        apply=apply,
+        fatal_failure=fatal_failure,
+    )
     return state, {
         "reviewed_segment_ids": reviewed,
         "failed_segment_ids": failed_ids,
@@ -12818,6 +12782,7 @@ def _run_targeted_final_review(
                     reviewer_config["model"], target_lang, style_rules=style_rules,
                     call_llm_fn=refresh, base_url=reviewer_config.get("base_url"))
             except Exception as exc:
+                state = load_job_state(job_id) or state
                 state["llm_usage"] = usage
                 if (_usage_caps.is_cap_stop(exc) or _privacy_mode.is_privacy_blocked_error(exc)
                         or isinstance(exc, _workflow_errors.WorkflowStopped)):
