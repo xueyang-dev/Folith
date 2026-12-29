@@ -209,6 +209,7 @@ def _compute_segment_counts(entities: list[dict], state: dict) -> dict[str, int]
     pairs = state.get("pairs") or []
     registry_list = state.get("entity_registry") or []
     known_forms = _c.collect_known_forms(state)
+    known_sources = _c.collect_known_source_forms(state)
     counts: dict[str, int] = {}
     for item in entities:
         source = str(item.get("source") or "")
@@ -218,7 +219,7 @@ def _compute_segment_counts(entities: list[dict], state: dict) -> dict[str, int]
             counts[source] = len(item.get("segment_indexes") or [])
             continue
         try:
-            changes = _c.preview(record, pairs, target, known_forms)
+            changes = _c.preview(record, pairs, target, known_forms, known_source_forms=known_sources)
             counts[source] = len(changes)
         except Exception:  # noqa: BLE001 - 计算失败时退回原始段数
             counts[source] = len(item.get("segment_indexes") or [])
@@ -249,6 +250,7 @@ class BatchUnifyDialog(QDialog):
         self._pairs = state.get("pairs") or []
         self._registry_list = state.get("entity_registry") or []
         self._known_forms = _c.collect_known_forms(state)
+        self._known_sources = _c.collect_known_source_forms(state)
         self._seg_counts = seg_counts or {}
         self._is_busy = False
 
@@ -412,7 +414,8 @@ class BatchUnifyDialog(QDialog):
         target = combo.currentText() if combo else row["default_target"]
         try:
             snippets = _c.change_snippets(
-                record, self._pairs, target, self._known_forms)
+                record, self._pairs, target, self._known_forms,
+                known_source_forms=self._known_sources)
         except Exception as exc:   # noqa: BLE001
             item.child(0).setText(1, i18n.tr("无法生成预览：{v0}", v0=str(exc)))
             item.child(0).setData(0, Qt.ItemDataRole.UserRole, None)
@@ -477,7 +480,9 @@ class BatchUnifyDialog(QDialog):
         # 更新段落变更数（O(pairs)，纯计算，单项不超过几十毫秒）
         if record and target:
             try:
-                changes = _c.preview(record, self._pairs, target, self._known_forms)
+                changes = _c.preview(
+                    record, self._pairs, target, self._known_forms,
+                    known_source_forms=self._known_sources)
                 new_count = len(changes)
             except Exception:  # noqa: BLE001
                 new_count = row["seg_count"]

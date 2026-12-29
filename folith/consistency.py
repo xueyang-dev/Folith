@@ -229,32 +229,31 @@ def collect_known_forms(state):
 
 
 def collect_known_source_forms(state):
-    """Collect registered entity and glossary source forms (aliases included).
+    """Index registered sources and aliases with their targets and scope.
 
-    Used to prevent a shorter name/title (e.g. ``Le Monde``) from claiming or
-    rewriting occurrences that belong to a longer registered source form
-    (e.g. ``Le Monde Diplomatique``).
+    A segment can mention both a short name and a compound. The translation
+    of the compound belongs to it even if also recorded for the short name.
     """
-    seen: set = set()
-    result: list = []
+    result = {}
+    sections = ((state or {}).get("document_profile") or {}).get("sections")
+
+    def add(sources, targets, entry):
+        for raw in sources:
+            form = spelling(raw)
+            if form:
+                result.setdefault(form, []).append((targets, entry, sections))
+
     for rec in (state or {}).get("entity_registry") or []:
-        if str(rec.get("status") or "") == "rejected":
+        if rec.get("status") == "rejected":
             continue
-        for raw in [rec.get("source_form"), *(rec.get("aliases") or [])]:
-            form = spelling(raw)
-            key = form.casefold()
-            if form and key not in seen:
-                seen.add(key)
-                result.append(form)
+        targets = {spelling(rec.get("preferred_target"))}
+        targets.update(spelling(obs.get("target")) for obs in rec.get("observations") or [])
+        targets.discard("")
+        add([rec.get("source_form"), *(rec.get("aliases") or [])], targets, None)
     for entry in (state or {}).get("glossary") or []:
-        if str(entry.get("status") or "") == "rejected":
-            continue
-        for raw in [entry.get("source"), *(entry.get("source_aliases") or [])]:
-            form = spelling(raw)
-            key = form.casefold()
-            if form and key not in seen:
-                seen.add(key)
-                result.append(form)
+        if entry.get("status") != "rejected":
+            target = spelling(entry.get("preferred") or entry.get("target"))
+            add([entry.get("source"), *(entry.get("source_aliases") or [])], {target}, entry)
     return result
 
 
@@ -529,8 +528,18 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
             continue
         if longer_sources:
             outer_src_spans = []
+            compound_targets = set()
             for lf in longer_sources:
-                outer_src_spans.extend(terminology.term_spans(lf, source_text))
+                spans = terminology.term_spans(lf, source_text)
+                if not spans:
+                    continue
+                if isinstance(known_source_forms, Mapping):
+                    active = [targets for targets, entry, sections in known_source_forms[lf]
+                              if entry is None or terminology._entry_scope_allows(entry, index, sections)]
+                    if not active:
+                        continue
+                    compound_targets.update(*active)
+                outer_src_spans.extend(spans)
             if outer_src_spans and _spans_all_covered(source_spans, outer_src_spans):
                 continue
         target = pair.get('target') or ''
@@ -542,6 +551,12 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
         if longer_sources:
             for lf in longer_sources:
                 protected_spans.extend(terminology.term_spans(lf, target))
+            # A noisy observation can record the entire compound as a variant
+            # of the short name. Only protect it where both sources occur.
+            for form in compound_targets:
+                if any(v and len(v) < len(form) and v.casefold() in form.casefold()
+                       for v in variants):
+                    protected_spans.extend(m.span() for m in _variant_pattern(form).finditer(target))
         matched = []
         for match in pattern.finditer(target):
             if any(start <= match.start() and match.end() <= end
@@ -685,13 +700,14 @@ def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None,
     resolver = terminology._concept_input(concept_decisions) \
         if concept_decisions else None
     known_forms = list(known_forms or ())
-    known_source_forms = list(known_source_forms or ())
+    source_targets = collect_known_source_forms({"entity_registry": records})
+    for form in known_source_forms or ():
+        entries = source_targets.setdefault(form, [])
+        if isinstance(known_source_forms, Mapping):
+            entries.extend(known_source_forms[form])
+        else:
+            entries.append(((), None, None))
     for candidate in records:
-        if candidate.get('status') != 'rejected':
-            for raw_src in [candidate.get('source_form'), *(candidate.get('aliases') or [])]:
-                src_sp = spelling(raw_src)
-                if src_sp and src_sp not in known_source_forms:
-                    known_source_forms.append(src_sp)
         for value in [candidate.get('preferred_target')] + [
                 item.get('target') for item in candidate.get('observations') or []]:
             text = spelling(value)
@@ -711,7 +727,7 @@ def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None,
             continue  # 文字游戏/多义/各自符合语境：概念级“保持原样”
         record_usage = usage if usage is not None else _sibling_usage(record, usages_by_key)
         rows = current_occurrences(record, pairs, known_forms=known_forms,
-                                   known_source_forms=known_source_forms,
+                                   known_source_forms=source_targets,
                                    usage=record_usage)
         variants = _distinct_variants(
             {spelling(value).casefold() for row in rows for value in row['variants']})

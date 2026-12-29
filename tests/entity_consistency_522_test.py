@@ -458,3 +458,74 @@ def test_glossary_only_long_form_upgrades_legacy_bare_variant(outputs):
     state["findings"] = []
     job_id = _save(state)
     assert core.entity_consistency_queue(core.load_job_state(job_id)) == []
+
+
+def test_registered_compound_also_observed_as_short_name_survives_unify(outputs):
+    """#612: one noisy observation must not transfer ownership of the compound."""
+    from folith import consistency_repair
+    from folith.qt.batch_unify_dialog import _compute_segment_counts
+
+    state = _crown_state()
+    state["pairs"].extend([
+        {"source": "Crown colophon", "target": "皇冠标识上写着出版年份。"},
+        {"source": "Crown published it, and Crown signed.",
+         "target": "皇冠出版社出版，皇冠签字。"},
+    ])
+    state["paras"] = [pair["source"] for pair in state["pairs"]]
+    registry = core._entity_registry.EntityRegistry(state["entity_registry"])
+    registry.observe("Crown", "皇冠标识", segment_id=2, entity_type="organization")
+    registry.lock("Crown", "皇冠出版社", entity_type="organization")
+    state["entity_registry"] = registry.to_list()
+    job_id = _save(state)
+    state = core.load_job_state(job_id)
+    preview = core.preview_entity_repair(state, "Crown", "皇冠出版社")
+    assert [(row["index"], row["after"]) for row in preview] == [
+        (0, "皇冠出版社和皇冠标识是注册商标。"),
+        (3, "皇冠出版社出版，皇冠出版社签字。"),
+    ]
+    card = next(c for c in core.entity_consistency_queue(state) if c["source"] == "Crown")
+    assert "皇冠标识" not in card["observed_targets"]
+    assert _compute_segment_counts([card], state) == {"Crown": 2}
+    suggestions = {s["source"]: s for s in consistency_repair.suggestions(state)}
+    assert [(row["index"], row["after"]) for row in suggestions["Crown"]["changes"]] == [
+        (row["index"], row["after"]) for row in preview]
+    updated, indexes = core.apply_entity_repair(job_id, "Crown", "皇冠出版社", preview)
+    assert indexes == [0, 3]
+    assert updated["pairs"][2]["target"] == "皇冠标识上写着出版年份。"
+    assert not core.entity_consistency_queue(updated)
+
+
+def test_unrelated_long_form_does_not_hide_a_real_mismatch():
+    state = _crown_state()
+    state["pairs"] = [{"source": "Crown published it.", "target": "皇冠社出版了它。"}]
+    registry = core._entity_registry.EntityRegistry(state["entity_registry"])
+    registry.observe("Crown", "皇冠社", segment_id=0, entity_type="organization")
+    registry.lock("Crown", "皇冠出版社", entity_type="organization")
+    state["entity_registry"] = registry.to_list()
+    assert core.entity_consistency_queue(state)
+    preview = core.preview_entity_repair(state, "Crown", "皇冠出版社")
+    assert preview[0]["after"] == "皇冠出版社出版了它。"
+
+
+@pytest.mark.parametrize("scope,expected", [
+    ("global", []), ("segment:0", []), ("segment:1", [0]),
+    ("section:intro", []), ("section:later", [0]),
+])
+def test_glossary_compound_cannot_claim_short_name_outside_scope(scope, expected):
+    state = _crown_state()
+    state["pairs"] = [{"source": "Crown colophon", "target": "皇冠标识。"}]
+    state["paras"] = ["Crown colophon"]
+    state["document_profile"] = {"sections": [
+        {"section_id": "intro", "start_segment": 0, "end_segment": 0}]}
+    registry = core._entity_registry.EntityRegistry()
+    registry.observe("Crown", "皇冠标识", segment_id=0, entity_type="organization")
+    registry.lock("Crown", "皇冠出版社", entity_type="organization")
+    state["entity_registry"] = registry.to_list()
+    state["glossary"] = [{"source": "Crown colophon", "target": "皇冠标识",
+                          "scope": scope, "status": "locked"}]
+    queue = core.entity_consistency_queue(state)
+    report = core.validate_delivery_translation_state(state)
+    assert report["entity_findings"] == queue
+    assert [i for card in queue for i in card["segment_indexes"]] == expected
+    preview = core.preview_entity_repair(state, "Crown", "皇冠出版社")
+    assert [row["index"] for row in preview] == expected
