@@ -92,3 +92,51 @@ def test_blind_candidate_has_no_unseen_sibling_targets():
 def test_high_frequency_cross_window_phrase_is_sent_to_extractor():
     assert "collective memory" in terminology._frequent_phrases(
         [f"Collective memory {i}" for i in range(8)])
+
+
+def test_multi_issue_proposals_are_combined_before_blind_review():
+    from folith.formal_review import _complete_semantic_repairs
+    drafts = [dict(category="semantic_accuracy", severity="actionable", segment_id=8,
+                   suggested_target=text, reason=reason)
+              for text, reason in [("身处其中，目的地", "主语"), ("其存在，目的", "词义")]]
+    def combine(provider, key, model, system, user, **kw):
+        assert len(json.loads(user)[0]["issues"]) == 2
+        return '{"8":"身处其中，目的"}'
+
+    for mock, expected in [(lambda *a, **k: "{}", 2), (combine, 1)]:
+        findings = [dict(x) for x in drafts]
+        _complete_semantic_repairs(findings, [{"source": "Presence", "target": "其存在，目的地"}],
+                                   8, "中文", dict(provider="p", api_key="", model="m"), mock)
+        assert len(findings) == expected
+        if expected == 2:
+            assert all("suggested_target" not in f for f in findings)
+        else:
+            assert findings[0]["suggested_target"] == "身处其中，目的"
+            assert len(findings[0]["component_findings"]) == 2
+
+
+def test_quoted_prefix_is_not_an_organization_but_acronym_is():
+    from folith.consistency import current_occurrences
+    record = dict(source_form="UN", entity_type="organization", preferred_target="联合国")
+    rows = current_occurrences(record, [
+        dict(source="The preﬁx ‘un’ signals negation.", target="前缀“un”表示否定。"),
+        dict(source="The UN met.", target="UN召开会议。")])
+    assert [row["index"] for row in rows] == [1]
+
+
+def test_original_title_gloss_after_question_mark():
+    from folith.consistency import current_occurrences
+    record = dict(source_form="welfare state", preferred_target="福利国家")
+    rows = current_occurrences(record, [
+        dict(source="Against the welfare state?", target="《反对福利国家？》（Against the welfare state?）")])
+    assert rows[0]["variants"] == ["福利国家"]
+
+
+def test_quote_continuation_and_nested_quotes():
+    from folith.book_consistency import cross_segment_quotes, targeted_final_review_ids
+    pairs = [dict(source="He said ‘Once.", target="他说：“从前。"),
+             dict(source="It was ‘‘hard’’.", target="那时‘很难’。"),
+             dict(source="Then it ended’.", target="后来结束了。")]
+    assert targeted_final_review_ids({"pairs": pairs}) == [2]
+    pairs[2]["target"] += "”"
+    assert list(cross_segment_quotes(pairs)) == []

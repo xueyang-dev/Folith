@@ -29,29 +29,39 @@ _ISOLATABLE_REVIEW_FAILURE_KINDS = frozenset({
 def _complete_semantic_repairs(findings, pairs, offset, target_lang, config, call):
     """Send unresolved meaning changes through the normal QA + blind review path."""
     pending = {}
+    semantic = {"semantic_accuracy", "translation_completion", "source_language_residue"}
     for item in findings:
         sid = item.get("segment_id")
-        if (item.get("category") not in {"semantic_accuracy", "translation_completion",
-                                         "source_language_residue"}
-                or item.get("severity") == "blocking" or not isinstance(sid, int)
+        if (item.get("severity") == "blocking" or not isinstance(sid, int)
                 or not 0 <= sid - offset < len(pairs)):
             continue
         pair = pairs[sid - offset]
-        if pair.get("from_tm"):
-            continue
-        if item.get("severity") == "actionable" and item.get("suggested_target"):
+        if pair.get("from_tm") or (item.get("category") not in semantic
+                                   and item.get("severity") != "actionable"):
             continue
         pending.setdefault(sid, []).append(item)
+    # A single already-complete proposal can go straight to the blind check.
+    # Two independent proposals often each leave the other error in place.
+    pending = {sid: items for sid, items in pending.items()
+               if len(items) > 1 or (items[0].get("category") in semantic and
+                  (items[0].get("severity") != "actionable" or not items[0].get("suggested_target")))}
     if not pending:
         return
     payload = [{"id": sid, "source": pairs[sid-offset]["source"],
                 "target": pairs[sid-offset]["target"],
-                "issues": [item.get("explanation") or item.get("reason") for item in items]}
+                "issues": [{"problem": item.get("explanation") or item.get("reason"),
+                            "suggestion": item.get("suggested_target")} for item in items]}
                for sid, items in pending.items()]
+    # Never send competing partial drafts to independent adoption, even
+    # if the joint proposal is absent. Keep the individual findings open.
+    for items in pending.values():
+        if len(items) > 1:
+            for item in items:
+                item.pop("suggested_target", None)
     raw = _translation_evidence._call(
         call, config["provider"], config["api_key"], config["model"],
         "只复核真实语义错误和整条漏译。核对原文后仅对确有问题的条目给出完整修订译文，"
-        "保留原文数字、注号和专名。风格偏好或不确定时省略。只返回 JSON 对象，"
+        "同段的建议可能各自只改一处。请逐一核实，合并所有成立的修改，每段仅返回一份完整译文。保留原文数字、注号和专名。风格偏好或不确定时省略。只返回 JSON 对象，"
         "键为给定的数字 id 字符串，值为完整译文。目标语言为" + target_lang,
         json.dumps(payload, ensure_ascii=False))
     try:
@@ -64,7 +74,16 @@ def _complete_semantic_repairs(findings, pairs, offset, target_lang, config, cal
         candidate = fixes.get(str(sid))
         if (isinstance(candidate, str) and candidate.strip()
                 and candidate.strip() != pairs[sid-offset]["target"]):
-            items[0].update(severity="actionable", suggested_target=candidate.strip())
+            first = items[0]
+            if len(items) > 1:
+                first["component_findings"] = [dict(item) for item in items]
+                details = "；".join(str(item.get("explanation") or item.get("reason")
+                                       or item.get("summary") or "") for item in items)
+                first.update(reason=details, explanation=details, summary=details,
+                             source_span=None, target_span=None)
+                others = {id(item) for item in items[1:]}
+                findings[:] = [item for item in findings if id(item) not in others]
+            first.update(severity="actionable", suggested_target=candidate.strip())
 
 
 def review_batch_with_isolation(

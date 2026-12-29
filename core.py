@@ -12864,8 +12864,9 @@ def _run_targeted_final_review(
             f"【阶段二终检】全书一致性定向复核（模型复核 {len(segment_ids)} 段，"
             f"预算 {selection.budget} 段；确定性处理 "
             f"{len(selection.deterministic_segment_ids)} 段）...")
-    focus_findings = []
     selected = set(segment_ids)
+    focus_findings = [f for f in _book_consistency.cross_segment_quotes(state.get("pairs") or [])
+                      if f["segment_id"] in selected]
     for finding in state.get("findings") or []:
         if not isinstance(finding, dict) or finding.get("resolved"):
             continue
