@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import csv
 import json
 import shutil
 import sys
@@ -20,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from docx import Document  # noqa: E402
 
 import run_ab  # noqa: E402
+from folith.segmentation import segment_paragraphs  # noqa: E402
 
 
 def _build_fixture_corpus(fixture: dict, out_dir: Path) -> Path:
@@ -88,25 +90,37 @@ def main() -> int:
         (out_root / "report" / "evaluation-report.json").read_text(encoding="utf-8"))
     assert "quality_score" not in json.dumps(report), "禁止单一质量分"
     assert set(report["runs"]) == {"A", "B", "C", "D"}
+    expected, _ = segment_paragraphs(fixture["segments"])
+    states, _ = run_ab.load_existing_runs(out_root / "report")
     for arm, m in report["runs"].items():
         assert m["terminology"]["locked_term_adoption_rate"] == 1.0, \
             f"{arm}: 合规 mock 下锁定术语采纳率应为 1.0"
         assert m["terminology"]["forbidden_term_violations"] == 0
         assert m["terminology"]["preserve_failures"] == 0
         assert m["qa"]["blocking_per_1k_chars"] == 0
-        assert m["workflow"]["total_segments"] == len(fixture["segments"])
+        assert m["workflow"]["total_segments"] == len(expected)
+        assert [p["source"] for p in states[arm]["pairs"]] == expected
     assert report["human_review"]["status"] == "pending"
-    packet = out_root / "report" / "blind_review" / "blind_review_packet.csv"
-    key = out_root / "report" / "blind_review" / "blind_review_key.csv"
-    assert packet.is_file() and key.is_file(), "盲评抽样包与 key 文件必须生成"
-    n_rows = sum(1 for _ in packet.open(encoding="utf-8")) - 1
-    assert 0 < n_rows <= 80, f"抽样段数应在 1..80：{n_rows}"
+    for prefix in ("blind_review", "blind_review_v2"):
+        directory = out_root / "report" / "blind_review"
+        with (directory / f"{prefix}_packet.csv").open(encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        with (directory / f"{prefix}_key.csv").open(encoding="utf-8", newline="") as f:
+            keys = {k["packet_id"]: k for k in csv.DictReader(f)}
+        assert len(rows) == len(keys) == len(expected)
+        assert {int(row["segment_id"]) for row in rows} == set(range(len(expected)))
+        for row in rows:
+            index = int(row["segment_id"])
+            assert row["source"] == expected[index]
+            for side in ("candidate_a", "candidate_b"):
+                arm = keys[row["packet_id"]][f"{side}_is_arm"]
+                assert row[side] == states[arm]["pairs"][index]["target"]
     terms_csv = out_root / "report" / "terms_adoption.csv"
     assert terms_csv.is_file()
     md = (out_root / "report" / "evaluation-report.md").read_text(encoding="utf-8")
     assert "A_to_B" in md and "A_to_D" in md
-    print(f"self-test 通过：4 臂 × {len(fixture['segments'])} 段 · "
-          f"盲评包 {n_rows} 段 · 无 quality_score")
+    print(f"self-test 通过：4 臂 × {len(expected)} 段 · "
+          f"盲评包 {len(rows)} 段 · 无 quality_score")
     return 0
 
 
