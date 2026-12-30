@@ -19,7 +19,7 @@
 ### 质量与性能修复
 - **统一译名时保留复合名称**。例如，“Crown” 和 “Crown colophon” 分别登记后，即使两者出现在同一段，也可以只把“皇冠”改为“皇冠出版社”，保留“皇冠标识”。
 - **长书改译保存大幅提速**：修复人名和术语很多的长书在修改一段译文后全书一致性核对过慢的问题（实测 2,538 段、1,150 个名称的书，核对耗时从约 35 秒降到约 2 秒）。
-- **批次错位检测与定向恢复**：模型把批次内相邻段落译错位、合并或重复时会被自动检出，并且只重译受影响的段落，不波及正常段落。
+- **批次错位检测与定向恢复**：模型把批次内相邻段落译错位、合并或重复时会被自动检出，并且只重译受影响的段落，不波及正常段落。数字能由本段原文解释时（例如 `1.2 million` 译为「120万」），不再被当成错位而拦住导出。
 - **审校时效、补审与回退守卫**：审校完成后不再立刻被误标为过期，全量审校模式会按每条回执精准对账并自动补齐缺失或失效段；同段存在多处语义问题时先合并为单份完整修订再送盲审，并新增跨段引文缺右引号复核与候选采用回退守卫（拦截删注号、邻段重复译文或新引入术语/数字冲突的候选）。
 - **数字、词形、PDF 索引与误报修复**：
   - 译文中的中文数字、德文数字格式（如 `1.000`、`2,5`）、德文日期和常见缩写、其他语言量级词、文字负号以及句末紧贴句号前的数字（如 `1997.`）不再漏检或误报。
@@ -32,6 +32,9 @@
 - 新版概念决策与项目先例记忆已对旧版本读写做备份保护，但仍不建议跨版本反复降级使用同一数据目录。
 
 ### 已知限制
+- **自动审校不能替代人工校对**：个别词义误读可能不会被发现，正式出版前请人工通读。
+- **未登记的人名不检查前后一致**：术语步骤没有收录的人名如果前后译法不同，不会收到提醒；重要人名请在开始翻译前补进术语表。
+- **对话标点可能不统一**：原文用破折号引出对话时，同一本书的译文可能混用引号和破折号，偶尔缺少一侧引号。
 - **审校修复拒绝后不自动二次修复**：单次修复被判定未通过或拒绝后，不会自动触发第二轮修复。
 - **特定数字与重复文本边界**：德文钟点写法与跨段落重复文本暂未纳入专项检查。
 - **部分原定规划项延后**：译后跨段语义回查（后文定义、回指与隐喻呼应）尚未包含在本版；真实书籍的能力评测基线尚未完成，故本版发布说明不对整书翻译质量提升幅度做量化宣称。
@@ -58,7 +61,7 @@ This release focuses on **Translator Judgment & Decision Memory**: Folith now re
 ### Quality and performance fixes
 - **Name unification preserves registered compounds.** When *Crown* and *Crown colophon* are registered separately, you can update the translation of *Crown* without changing the colophon’s name, even in the same paragraph.
 - **Much faster saving on long books with many names**: Checking book-wide consistency after editing a segment no longer re-scans every name over the whole text (measured on a 2,538-segment book with 1,150 names: ~35 s down to ~2 s).
-- **Batch alignment detection and targeted recovery**: Misaligned, merged or duplicated outputs inside a batch are detected automatically, and only the affected segments are retranslated.
+- **Batch alignment detection and targeted recovery**: Misaligned, merged or duplicated outputs inside a batch are detected automatically, and only the affected segments are retranslated. A number explained by the segment's own source (such as `1.2 million` rendered as `120万`) is no longer mistaken for a misalignment that blocks export.
 - **Fresh review receipts, backfill and adoption guards**: Reviews no longer turn stale right after finishing; full-review mode reconciles each receipt against its own snapshot, backfills missing/stale segments, combines multi-issue semantic proposals into one full candidate before blind review, checks cross-segment closing quotes, and blocks candidates that drop note marks, duplicate an adjacent segment, or introduce new glossary/number conflicts.
 - **Numbers, morphology, PDF indexes and false-alarm fixes**:
   - Chinese numerals, German number notation (`1.000`, `2,5`), German dates and common abbreviations, multilingual scale words, spelled-out minus signs, and sentence-final numbers directly before a full stop (such as `1997.`) are handled accurately.
@@ -71,6 +74,9 @@ This release focuses on **Translator Judgment & Decision Memory**: Folith now re
 - New decision-memory fields include round-trip backup protection against older versions, but repeatedly downgrading on the same data folder is still not recommended.
 
 ### Known limitations
+- **Automatic review does not replace human proofreading**: Some misread words may go unnoticed; read the translation through before publishing.
+- **Unregistered names are not checked for consistency**: If the term step did not pick up a name, differing translations of it are not flagged. Add important names to the glossary before you start.
+- **Dialogue punctuation may be mixed**: When the source introduces dialogue with dashes, a translation may mix quotation marks and dashes within one book, and occasionally miss one of a pair of quotation marks.
 - **No automatic second repair pass**: If a repair attempt is rejected, no second repair is triggered automatically.
 - **Specific numeric and repetition boundaries**: German clock times and text repeated across paragraphs are not yet handled specifically.
 - **Deferred items**: A post-draft cross-paragraph semantic retrospective pass is not included in this release, and the real-book capability evaluation baseline is still pending, so these notes make no quantitative claim of overall translation quality gain.
