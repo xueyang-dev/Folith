@@ -1,11 +1,13 @@
 """Independent formal review of one translated batch, plus suggestion checks."""
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import line_break_review as _line_break
 from .engine import link_integrity as _link_integrity
+from . import privacy_mode as _privacy_mode
 from . import repair as _repair
 from . import review_gate as _review_gate
 from . import review_scheduler as _review_scheduler
@@ -23,6 +25,77 @@ _ISOLATABLE_REVIEW_FAILURE_KINDS = frozenset({
     "invalid_evidence_requests",
     "evidence_round_exhausted",
 })
+
+
+def _complete_semantic_repairs(findings, pairs, offset, target_lang, config, call):
+    """Send unresolved meaning changes through the normal QA + blind review path."""
+    pending = {}
+    semantic = {"semantic_accuracy", "translation_completion", "source_language_residue"}
+    for item in findings:
+        sid = item.get("segment_id")
+        if (item.get("severity") == "blocking" or not isinstance(sid, int)
+                or not 0 <= sid - offset < len(pairs)):
+            continue
+        pair = pairs[sid - offset]
+        if pair.get("from_tm") or (item.get("category") not in semantic
+                                   and item.get("severity") != "actionable"):
+            continue
+        pending.setdefault(sid, []).append(item)
+    # A single already-complete proposal can go straight to the blind check.
+    # Two independent proposals often each leave the other error in place.
+    pending = {sid: items for sid, items in pending.items()
+               if len(items) > 1 or (items[0].get("category") in semantic and
+                  (items[0].get("severity") != "actionable" or not items[0].get("suggested_target")))}
+    if not pending:
+        return
+    payload = [{"id": sid, "source": pairs[sid-offset]["source"],
+                "target": pairs[sid-offset]["target"],
+                "issues": [{"problem": item.get("explanation") or item.get("reason"),
+                            "suggestion": item.get("suggested_target")} for item in items]}
+               for sid, items in pending.items()]
+    # Never send competing partial drafts to independent adoption, even
+    # if the joint proposal is absent. Keep the individual findings open.
+    for items in pending.values():
+        if len(items) > 1:
+            for item in items:
+                item.pop("suggested_target", None)
+    try:
+        raw = _translation_evidence._call(
+            call, config["provider"], config["api_key"], config["model"],
+            "只复核真实语义错误和整条漏译。核对原文后仅对确有问题的条目给出完整修订译文，"
+            "同段的建议可能各自只改一处。请逐一核实，合并所有成立的修改，每段仅返回一份完整译文。保留原文数字、注号和专名。风格偏好或不确定时省略。只返回 JSON 对象，"
+            "键为给定的数字 id 字符串，值为完整译文。目标语言为" + target_lang,
+            json.dumps(payload, ensure_ascii=False))
+    except Exception as exc:
+        if (_privacy_mode.is_privacy_blocked_error(exc)
+                or getattr(exc, "reason", None) == "usage_cap_reached"):
+            raise
+        return
+    text = raw.strip() if isinstance(raw, str) else ""
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
+            text = "\n".join(lines[1:-1]).strip()
+    try:
+        fixes = json.loads(text)
+    except (ValueError, TypeError):
+        return
+    if not isinstance(fixes, dict):
+        return
+    for sid, items in pending.items():
+        candidate = fixes.get(str(sid))
+        if (isinstance(candidate, str) and candidate.strip()
+                and candidate.strip() != pairs[sid-offset]["target"]):
+            first = items[0]
+            if len(items) > 1:
+                first["component_findings"] = [dict(item) for item in items]
+                details = "；".join(str(item.get("explanation") or item.get("reason")
+                                       or item.get("summary") or "") for item in items)
+                first.update(reason=details, explanation=details, summary=details,
+                             source_span=None, target_span=None)
+                others = {id(item) for item in items[1:]}
+                findings[:] = [item for item in findings if id(item) not in others]
+            first.update(severity="actionable", suggested_target=candidate.strip())
 
 
 def review_batch_with_isolation(
@@ -44,7 +117,7 @@ def review_batch_with_isolation(
     review_context: Dict[str, Any],
     formal_packet: Optional[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
-    """Run formal batch review; isolate non-fatal schema failures by halving once.
+    """Run formal batch review; isolate non-fatal schema failures by halving down to individual segments.
 
     Transport errors, packet/language mismatches, privacy blocks, usage caps and
     fatal provider failures are never split-retried.  Healthy batches make the
@@ -59,8 +132,15 @@ def review_batch_with_isolation(
             reviewer_config["provider"], reviewer_config["api_key"],
             reviewer_config["model"], evidence_index, call_llm=reviewer_call,
             segment_ids=ids, translation_core_packet=formal_packet,
+            source_analysis=state_ref.get("review_mode") == "always",
         )
     )
+    if not failed and state_ref.get("review_mode") == "always":
+        _complete_semantic_repairs(rfindings, batch_pairs, offset, target_lang,
+                                   reviewer_config, reviewer_call)
+        receipt = review_trace.get("completion_receipt") if isinstance(review_trace, dict) else None
+        if isinstance(receipt, dict):
+            receipt["finding_count"] = len(rfindings)
     single_outcome = {
         "segment_ids": ids,
         "findings": rfindings,
@@ -82,8 +162,6 @@ def review_batch_with_isolation(
     sub_outcomes: List[Dict[str, Any]] = []
     for part_ids in (ids[:mid], ids[mid:]):
         part_pairs = [batch_pairs[sid - offset] for sid in part_ids]
-        part_sources = [batch_sources[sid - offset] for sid in part_ids]
-        part_targets = [batch_targets[sid - offset] for sid in part_ids]
         part_id_set = set(part_ids)
         part_checks = [
             f for f in deterministic_checks
@@ -107,21 +185,15 @@ def review_batch_with_isolation(
             deterministic_checks=part_checks,
             review_context=part_context,
         ) if formal_packet is not None else None
-        p_findings, p_failed, p_trace = (
-            _translation_evidence.review_translation_batch_with_evidence(
-                part_sources, part_targets, glossary_text, style_rules,
-                target_lang, reviewer_config["provider"],
-                reviewer_config["api_key"], reviewer_config["model"],
-                evidence_index, call_llm=reviewer_call,
-                segment_ids=part_ids, translation_core_packet=part_packet,
-            )
+        children, _ = review_batch_with_isolation(
+            state_ref=state_ref, batch_pairs=batch_pairs, batch_sources=batch_sources,
+            batch_targets=batch_targets, offset=offset, formal_segment_ids=part_ids,
+            deterministic_checks=part_checks, glossary=glossary, glossary_text=glossary_text,
+            style_rules=style_rules, target_lang=target_lang, reviewer_config=reviewer_config,
+            reviewer_call=reviewer_call, evidence_index=evidence_index,
+            review_context=part_context, formal_packet=part_packet,
         )
-        sub_outcomes.append({
-            "segment_ids": part_ids,
-            "findings": p_findings,
-            "failed": bool(p_failed),
-            "trace": p_trace,
-        })
+        sub_outcomes.extend(children)
     return sub_outcomes, review_trace
 
 

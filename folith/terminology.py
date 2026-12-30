@@ -13,9 +13,10 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 import sys
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -1809,7 +1810,7 @@ def _extract_system_prompt(target_lang: str, n_windows: int) -> str:
     请严格输出合法的 JSON 数组格式，绝对不要包含任何其他多余的解释文字，格式如下：
     [
         {{"Source": "英文专业术语1", "Target": "{_example_translation(target_lang)}",
-          "domain": "可选：所属领域", "scope": "可选：document 或 section:<id>"}}
+          "domain": "可选：所属领域"}}
     ]"""
 
 
@@ -2322,6 +2323,20 @@ def build_document_term_candidates(
     return result[:cap] if cap else result
 
 
+def _frequent_phrases(paragraphs):
+    """Surface recurring noun-like compounds missed by the sampled windows."""
+    counts = Counter()
+    stop = _PROPER_STOPWORDS | {"were", "have", "been", "would", "could", "should",
+                                "will", "their", "there", "which", "other", "than",
+                                "such", "that", "these", "those", "from", "with"}
+    for text in paragraphs:
+        words = re.findall(r"[a-zÀ-ÿ]{4,}|[^\s]", unicodedata.normalize("NFKC", str(text or "")).lower())
+        counts.update({a + " " + b for a, b in zip(words, words[1:])
+                       if min(len(a), len(b)) >= 4 and a not in stop and b not in stop})
+    return [word for word, n in sorted(counts.items(), key=lambda x: (-x[1], x[0]))[:30]
+            if n >= 5]
+
+
 def extract_auto_terms_v2(
     paragraphs: List[str],
     target_lang: str,
@@ -2362,6 +2377,11 @@ def extract_auto_terms_v2(
         for w in samples
     )
     sys_prompt = _extract_system_prompt(target_lang, len(samples))
+    frequent = _frequent_phrases(paragraphs)
+    if frequent:
+        sample_text += "\n【全文高频短语】" + " / ".join(frequent)
+        sys_prompt += ("\n逐项核查全文高频短语。反复出现的学术概念和隐喻即使未出现在样本窗口也要单独收录，"
+                       "与近义表达或语序不同的概念分别建条。普通搭配不收录。")
     if call_llm is None:
         import core
         call_llm = core.call_llm
@@ -2428,7 +2448,7 @@ def extract_auto_terms_v2(
             entry = models.normalize_glossary_entry({
                 "source": src, "target": tgt,
                 "domain": str(item.get("domain") or "").strip() or profile_domain,
-                "scope": str(item.get("scope") or "").strip(),
+                "scope": _assign_scope({"occurrences": occurrences}, sections),
                 "status": "candidate",
                 "source_status": (
                     "unapproved"
@@ -3609,6 +3629,55 @@ def build_segment_glossary_evidence(
         "forbidden_hit_entry_ids": sorted(set(forbidden_hit_ids)),
         "checked": bool(checked),
     }
+
+
+def attach_batch_glossary_evidence(
+    batch_pairs: Sequence[Dict[str, Any]],
+    batch_sources: Sequence[str],
+    glossary: Sequence[Mapping[str, Any]],
+    *,
+    offset: int,
+    document_profile: Optional[Mapping[str, Any]],
+    section_profile: Optional[Mapping[str, Any]],
+    bundle: Mapping[str, Any],
+    injected_ids: Sequence[str],
+    blocked_local_indexes: Iterable[int],
+    concept_decisions: Optional[Mapping[str, Any]],
+    frozen_hash: str,
+) -> None:
+    """Attach segment glossary evidence and uninjected reasons to a batch."""
+    norm = models.normalize_glossary(glossary)
+    matcher = compiled_glossary(norm)
+    prompt_ids = (
+        bundle["prompt_entry_ids"] if "prompt_entry_ids" in bundle
+        else injected_ids
+    )
+    dropped = set(bundle.get("dropped_entry_ids", ()) or ())
+    blocked = set(blocked_local_indexes or ())
+    for idx, pair in enumerate(batch_pairs):
+        evidence = build_segment_glossary_evidence(
+            batch_sources[idx], pair.get("target") or "", norm,
+            segment_id=offset + idx,
+            document_profile=document_profile,
+            section_profile=section_profile,
+            prompt_entry_ids=(() if idx in blocked or pair.get("from_tm")
+                              else prompt_ids),
+            checked=(idx not in blocked),
+            concept_decisions=concept_decisions,
+            glossary_hash=str(frozen_hash or ""),
+            entries=norm,
+            matcher=matcher,
+        )
+        missing = evidence["uninjected_matched_entry_ids"]
+        if missing:
+            evidence["uninjected_reasons"] = {
+                eid: ("source_blocked" if idx in blocked else
+                      "translation_memory" if pair.get("from_tm") else
+                      "prompt_clipped" if eid in dropped else
+                      "not_selected")
+                for eid in missing
+            }
+        pair["glossary_evidence"] = evidence
 
 
 def glossary_to_terms(entries: List[models.GlossaryEntry]) -> Dict[str, str]:

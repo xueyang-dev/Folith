@@ -4512,6 +4512,9 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
             },
             "source_chars": len(numbered),
         }
+    if any(_batch_alignment.is_reference_or_index_item(v) for v in segments):
+        sys_prompt += ("\n书目条目遵循项目体例。没有明确保留原文要求时，翻译作品标题，"
+                       "保留真实注号、年份、页码及作者缩写。逐条对齐，不把下一条的出版信息提前。")
     if legacy_policy:
         temp = _qt.LEGACY_TRANSLATION_TEMPERATURE
     else:
@@ -7683,29 +7686,15 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     segment_offset=offset)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
-            from folith.terminology import (
-                build_segment_glossary_evidence as _build_glossary_evidence,
-                compiled_glossary as _compiled_glossary_fn,
+            from folith.terminology import attach_batch_glossary_evidence as _attach_glossary_evidence
+            _attach_glossary_evidence(
+                batch_pairs, batch_sources, glossary, offset=offset,
+                document_profile=document_profile, section_profile=section_profile,
+                bundle=bundle, injected_ids=injected_ids,
+                blocked_local_indexes=blocked_local_indexes,
+                concept_decisions=state.get("concept_decisions"),
+                frozen_hash=str(frozen_hash or ""),
             )
-            _ev_norm = normalize_glossary(glossary)
-            _ev_matcher = _compiled_glossary_fn(_ev_norm)
-            _ev_prompt_ids = (
-                bundle["prompt_entry_ids"] if "prompt_entry_ids" in bundle
-                else injected_ids
-            )
-            for idx, pair in enumerate(batch_pairs):
-                pair["glossary_evidence"] = _build_glossary_evidence(
-                    batch_sources[idx], pair.get("target") or "", _ev_norm,
-                    segment_id=offset + idx,
-                    document_profile=document_profile,
-                    section_profile=section_profile,
-                    prompt_entry_ids=(() if idx in blocked_local_indexes else _ev_prompt_ids),
-                    checked=(idx not in blocked_local_indexes),
-                    concept_decisions=state.get("concept_decisions"),
-                    glossary_hash=str(frozen_hash or ""),
-                    entries=_ev_norm,
-                    matcher=_ev_matcher,
-                )
             findings.extend(_project_style.check_state_batch(
                 batch_sources, [p["target"] for p in batch_pairs], state))
 
@@ -11682,7 +11671,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                     state=state))
             if config["deliver_pdf"]:
                 bundle["translation.pdf"] = translations_to_pdf(
-                    pairs, target_lang=state.get("target_lang") or target_lang)
+                    pairs, state=state, target_lang=state.get("target_lang") or target_lang)
             if config["deliver_original_pdf"]:
                 # The original-layout PDF keeps the source document's page
                 # geometry and carries the translated text in place.  It only
@@ -12740,52 +12729,16 @@ def review_translation_segments(
         sentence_groups, pairs, batch_size or MANUAL_REVIEW_BATCH_SEGMENTS,
         MANUAL_REVIEW_BATCH_CHARS)
     in_flight = max(1, int(max_in_flight or MANUAL_REVIEW_IN_FLIGHT))
-    upcoming = iter(groups)
-    pending = []
-    pool = ThreadPoolExecutor(max_workers=in_flight,
-                              thread_name_prefix="manual-review")
-
-    def submit_next():
-        batch = next(upcoming, None)
-        if batch is None:
-            return
-        ids, parts = batch
-        prepared = prepare(ids)
-        prepared["parts"] = parts
-        context = contextvars.copy_context()  # usage role and similar context vars
-        pending.append((prepared, pool.submit(context.run, request, prepared)))
-
-    try:
-        for _ in range(in_flight):
-            submit_next()
-        # Results are applied (and saved) strictly in paragraph order; the next
-        # batch is prepared after that, so it sees every result but the one
-        # still in flight.
-        while pending:
-            prepared, future = pending.pop(0)
-            outcome = future.result()
-            stopped = fatal_failure(outcome)
-            if stopped is None and outcome[1] and len(prepared["parts"]) > 1:
-                # One bad sentence must not fail its neighbours: retry this
-                # batch one sentence group at a time (a group is never split,
-                # so its segments are still judged together).
-                for part in prepared["parts"]:
-                    single = prepare(part)
-                    single_outcome = request(single)
-                    apply(single, single_outcome)
-                    stopped = fatal_failure(single_outcome)
-                    if stopped is not None:
-                        break
-            else:
-                apply(prepared, outcome)
-            if stopped is not None:
-                # Access or balance problems fail every later request too.
-                raise stopped
-            submit_next()
-    finally:
-        # A request still in flight only returns text; nothing it does touches
-        # the task, so do not hold the task lock waiting for it.
-        pool.shutdown(wait=False, cancel_futures=True)
+    from folith import cap_drain as _cap_drain
+    _cap_drain.run_review_batches(
+        job_id=job_id,
+        groups=groups,
+        in_flight=in_flight,
+        prepare=prepare,
+        request=request,
+        apply=apply,
+        fatal_failure=fatal_failure,
+    )
     return state, {
         "reviewed_segment_ids": reviewed,
         "failed_segment_ids": failed_ids,
@@ -12814,6 +12767,35 @@ def _run_targeted_final_review(
         }
         save_job_state(job_id, state)
         return state
+    if state.get("review_mode") == "always":
+        pending = _translation_evidence.pending_review_segment_ids(state)
+        if pending:
+            if on_status:
+                on_status(f"【阶段二终检】补审 {len(pending)} 段缺失或失效的审校记录")
+            save_job_state(job_id, state)
+            usage = state.setdefault("llm_usage", _usage.empty_usage())
+            refresh = _model_roles.make_role_call(
+                _usage.tracked_call(call_llm, usage, role="targeted_final_review"), reviewer_config)
+            try:
+                state, _ = review_translation_segments(
+                    job_id, pending, reviewer_config["provider"], reviewer_config["api_key"],
+                    reviewer_config["model"], target_lang, style_rules=style_rules,
+                    call_llm_fn=refresh, base_url=reviewer_config.get("base_url"))
+            except Exception as exc:
+                state = load_job_state(job_id) or state
+                state["llm_usage"] = usage
+                if (_usage_caps.is_cap_stop(exc) or _privacy_mode.is_privacy_blocked_error(exc)
+                        or isinstance(exc, _workflow_errors.WorkflowStopped)):
+                    save_job_state(job_id, state)
+                    raise
+                warnings = state.setdefault("warnings", [])
+                warning = f"补审缺失或失效审校记录失败：{str(exc)[:200]}"
+                if warning not in warnings:
+                    warnings.append(warning)
+                save_job_state(job_id, state)
+            else:
+                state["llm_usage"] = usage
+                save_job_state(job_id, state)
     selection = _book_consistency.select_targeted_final_review(
         state, blocked_source_indexes=_blocked_source_indexes_for_final_review(state))
     segment_ids = selection.segment_ids
@@ -12831,27 +12813,7 @@ def _run_targeted_final_review(
             f"【阶段二终检】全书一致性定向复核（模型复核 {len(segment_ids)} 段，"
             f"预算 {selection.budget} 段；确定性处理 "
             f"{len(selection.deterministic_segment_ids)} 段）...")
-    focus_findings = []
-    selected = set(segment_ids)
-    for finding in state.get("findings") or []:
-        if not isinstance(finding, dict) or finding.get("resolved"):
-            continue
-        raw_index = finding.get("segment_id", finding.get("segment_index"))
-        try:
-            segment_id = int(raw_index)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(raw_index, bool) or segment_id not in selected:
-            continue
-        item = {
-            key: finding.get(key)
-            for key in (
-                "segment_id", "type", "category", "severity", "reason",
-                "source", "preferred_target", "observed_target", "observed_targets",
-            ) if finding.get(key) is not None
-        }
-        item["segment_id"] = segment_id
-        focus_findings.append(item)
+    focus_findings = _book_consistency.build_focus_findings(state, segment_ids)
     state.setdefault("llm_usage", _usage.empty_usage())
     final_review_call = _model_roles.make_role_call(
         _usage.tracked_call(

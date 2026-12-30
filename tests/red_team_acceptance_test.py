@@ -70,6 +70,9 @@ def _compliant_translation_llm(glossary):
                 for tok, _kind in core.extract_preserved_tokens(src).items():
                     if tok not in " ".join(parts):
                         parts.append(tok)
+                for num in re.findall(r"(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*(?![A-Za-z0-9_]|\.[A-Za-z0-9_])", src):
+                    if num not in " ".join(parts):
+                        parts.append(num)
                 if not parts:
                     parts.append("译文")
                 tgt = "。".join(parts) + "。"

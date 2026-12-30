@@ -447,3 +447,18 @@ def test_save_failure_preserves_staged_annotation_files_and_clears_after_success
     assert result["changed"] == 1
     assert core.load_job_state(job)["pairs"][1]["target"] == "新译"
     assert not staged_file.exists()
+
+
+def test_confirmed_propagation_accepts_human_number_spelling(tmp_path, monkeypatch):
+    import core
+
+    source = "Wait 12 days."
+    target = "等待十二天。"
+    job = _real_job(tmp_path, monkeypatch, [
+        {"source": source, "target": target, "segment_uid": "s0"},
+        {"source": source, "target": "等待12天。", "segment_uid": "s1"},
+    ])
+    result = adopt_identical_source_exclusive(
+        job, source, target, current_index=0, confirmed_uids=["s1"])
+    assert result["changed"] == 1, result
+    assert core.load_job_state(job)["pairs"][1]["target"] == target

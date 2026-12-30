@@ -575,6 +575,12 @@ def test_review_cap_stop_keeps_translation_without_marking_reviewed(tmp_path):
             (data_dir / "job-review-cap" / "usage_caps.json").read_text(
                 encoding="utf-8"))["calls"]
         assert sent_before == counted == 2
+        paused_status = _run_cli([
+            "status", "job-review-cap", "--json", "--data-dir", str(data_dir)],
+            data_dir)
+        paused_payload = _json(paused_status)
+        assert paused_payload["missing_review_segments"] == 2
+        assert "下一步是审校" in paused_payload["review_hint"]
 
         resumed = _run_cli([
             "resume", "job-review-cap", "--max-calls", "500", "--json",
@@ -585,5 +591,5 @@ def test_review_cap_stop_keeps_translation_without_marking_reviewed(tmp_path):
             "status", "job-review-cap", "--json", "--data-dir", str(data_dir)],
             data_dir)
         for payload in (_json(resumed), _json(status)):
-            assert payload["missing_review_segments"] == 2
-            assert "下一步是审校" in payload["review_hint"]
+            assert payload["missing_review_segments"] == 0
+            assert not payload.get("review_hint")

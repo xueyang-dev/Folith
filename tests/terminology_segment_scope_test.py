@@ -75,8 +75,8 @@ def test_single_segment_review_injects_global_scope(tmp_path, monkeypatch):
     state = core.new_job_state("review-scoped.docx")
     paras = [f"An ecological term occurs in paragraph {i}." for i in range(43)]
     state.update(paras=paras, p1_done=True, p2_done=True, use_tm=False,
-                 glossary=[entry], pairs=[{"source": source, "target": "生态术语。"}
-                                           for source in paras])
+                 glossary=[entry], pairs=[{"source": source, "target": f"第{i}段生态术语。"}
+                                           for i, source in enumerate(paras)])
     core.save_job_state("review-scoped", state)
     prompts = []
     glossary_blocks = []

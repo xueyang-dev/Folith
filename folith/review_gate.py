@@ -297,6 +297,14 @@ _BILINGUAL_SEMANTIC_RULES: Tuple[Tuple[str, Any], ...] = (
     ),
     (
         "polysemy_context",
+        # Singular/plural contrast across clauses can signal a change of sense.
+        lambda s, t, _p: bool(
+            re.search(r"\b([a-z]{4,})s\b[^.!?]{0,100}[,;:][^.!?]{0,100}\b\1\b", s, re.I)
+            and re.search(r"([\u4e00-\u9fff]{2})[^。！？]{0,60}[，；：][^。！？]{0,60}\1", t)
+        ),
+    ),
+    (
+        "polysemy_context",
         lambda s, t, _p: bool(
             re.search(r"\b[Ii]n\s+(?:the\s+case\s+of|[A-Z][a-z]+['’]s\s+case)\b", s)
             and not _LEGAL_CONTEXT_RE.search(s)

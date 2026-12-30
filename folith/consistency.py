@@ -141,7 +141,7 @@ _ENGLISH_ARTICLES = ('the ', 'a ', 'an ')
 #: 允许中文与左括号之间隔着闭合引号/书名号（如“潮汐化”（tidalization）、
 #: 《清晨的小船》（La Barque au Matin）），仅保护括号部分本身。
 _CHINESE_PAREN_RE = re.compile(
-    r'(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])[”’」』》〉"\']*\s*'
+    r'(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])(?:[！？!?](?=[”’」』》〉]))?[”’」』》〉"\']*\s*'
     r'(?P<paren>[（(][^（()）]*[）)])')
 
 _QUOTE_PAIRS = (("“", "”"), ("‘", "’"), ("「", "」"), ("『", "』"), ("《", "》"))
@@ -505,11 +505,20 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
     active_sources = tuple(source for source in sources if source)
     source_specs = _literal_source_specs(active_sources)
     longer_sources = _longer_source_forms(active_sources, known_source_forms)
+    # Distinguish a quoted morpheme from an organisation acronym.
+    name = active_sources[0] if len(active_sources) == 1 else ""
+    morpheme = None
+    if (record.get("entity_type") == "organization" and name.isupper()
+            and name.isascii() and name.isalpha() and len(name) <= 5):
+        morpheme = re.compile(r"""(?i:\b(?:preﬁx|prefix|suffix|word|pronoun)\s+)[‘“"']"""
+                              + re.escape(name.lower()) + r"""[’”"']""")
     for index in indexes:
         pair = pairs[index]
         if pair.get('excluded'):
             continue
         source_text = pair.get('source') or ''
+        if morpheme:
+            source_text = morpheme.sub(" ", source_text)
         if not _literal_source_hit(source_specs, source_text):
             continue
         source_spans = []

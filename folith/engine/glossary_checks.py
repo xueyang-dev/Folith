@@ -1441,7 +1441,7 @@ def _content_len_for_threshold(src_norm: str) -> int:
 # look like a digit glued to a word and every CJK-adjacent number would be
 # "missing".  Digits inside ASCII identifiers (``Term0``, ``v2``) are still
 # excluded, and those are preserved-token territory, not numbers.
-_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*(?![A-Za-z0-9_.])")
+_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*(?![A-Za-z0-9_]|\.[A-Za-z0-9_])")
 _UNIT_EQUIVALENTS = {
     "km": {"km", "公里", "千米", "kilometer", "kilometers", "kilometre", "kilometres"},
     "kg": {"kg", "公斤", "千克", "kilogram", "kilograms"},

@@ -2652,6 +2652,11 @@ def restore_translation_edit(job_id, index, actor="user"):
             pair[key] = value
         else:
             pair.pop(key, None)
+    if "glossary_evidence" in restore:
+        if restore["glossary_evidence"] is not None:
+            pair["glossary_evidence"] = restore["glossary_evidence"]
+        else:
+            pair.pop("glossary_evidence", None)
     _clear_entity_exceptions_after_edit(state, {index}, actor)
     _c._recount_reviewed_segments(state)
 

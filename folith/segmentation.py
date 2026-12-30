@@ -422,9 +422,12 @@ def _dot_is_ordinal(text: str, index: int, language: Any = "") -> bool:
         return False
     if index + 1 >= len(text) or not text[index + 1].isspace():
         return False
+    next_word = _word_after(text, index)
+    # German bibliography entries also occur in books tagged as English.
+    if next_word == "Jahrhundert":
+        return True
     if not _dot_ordinal_language(language):
         return False
-    next_word = _word_after(text, index)
     if not next_word:
         return False
     if next_word.casefold() in _GERMAN_MONTHS:

@@ -22,6 +22,7 @@ with an explicit, bounded model budget:
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
@@ -209,6 +210,62 @@ def _finding_handled_deterministically(finding: Mapping[str, Any],
             and observed.casefold() not in preferred.casefold())
 
 
+def cross_segment_quotes(pairs):
+    """Flag a missing Chinese close only where the source closes its quote."""
+    start = None
+    depth = 0
+    for index, pair in enumerate(pairs):
+        if pair.get("excluded"):
+            start, depth = None, 0
+            continue
+        # Some books use doubled single marks for nested quotations.
+        source = str(pair.get("source") or "").strip().replace("‘‘", "").replace("’’", "")
+        target = str(pair.get("target") or "").strip()
+        if start is None:
+            if ("“" not in target or not re.search(r"[‘“]", source)
+                    or re.search(r"[’”][.!?]?$", source)):
+                continue
+            start = index
+        depth += target.count("“") - target.count("”")
+        if depth <= 0:
+            start, depth = None, 0
+        elif index > start and re.search(r"(?:[.!?][’”]|[’”][.!?])$", source):
+            if not re.search(r'["」』][.。！？!?]?$', target):
+                yield {"segment_id": index, "type": "check", "category": "quote_balance",
+                       "severity": "actionable",
+                       "reason": f"第 {start + 1} 段起的跨段引文在本段原文结束，译文疑缺右引号，请核对引文范围。"}
+            start, depth = None, 0
+
+
+def build_focus_findings(state: Mapping[str, Any], segment_ids: Iterable[int]) -> List[Dict[str, Any]]:
+    """Collect unresolved findings and cross-segment quote alerts for selected segments."""
+    selected = set(segment_ids)
+    focus_findings = [
+        f for f in cross_segment_quotes(state.get("pairs") or [])
+        if f["segment_id"] in selected
+    ]
+    for finding in state.get("findings") or []:
+        if not isinstance(finding, dict) or finding.get("resolved"):
+            continue
+        raw_index = finding.get("segment_id", finding.get("segment_index"))
+        try:
+            segment_id = int(raw_index)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(raw_index, bool) or segment_id not in selected:
+            continue
+        item = {
+            key: finding.get(key)
+            for key in (
+                "segment_id", "type", "category", "severity", "reason",
+                "source", "preferred_target", "observed_target", "observed_targets",
+            ) if finding.get(key) is not None
+        }
+        item["segment_id"] = segment_id
+        focus_findings.append(item)
+    return focus_findings
+
+
 def _risk_findings(state: Mapping[str, Any],
                    blocked_source_indexes: Set[int]) -> List[Tuple[int, int, bool]]:
     pairs = state.get("pairs") or []
@@ -217,6 +274,10 @@ def _risk_findings(state: Mapping[str, Any],
     entries = _entries_by_id(state)
     severity_rank = {"blocking": 0, "actionable": 1, "informational": 2}
     selected: Dict[int, Dict[str, Any]] = {}
+    for finding in cross_segment_quotes(pairs):
+        index = finding["segment_id"]
+        if index not in blocked_source_indexes:
+            selected[index] = {"score": 1, "deterministic": False}
     for finding in state.get("findings") or []:
         if not isinstance(finding, Mapping) or finding.get("resolved"):
             continue
@@ -279,6 +340,12 @@ def select_targeted_final_review(
             token_cap = max(0, min(MAX_TOKEN_BUDGET, int(token_budget)))
         except (TypeError, ValueError):
             pass
+    if state.get("review_mode") == "always":
+        # Full review includes the consistency pass. Respect explicit cost caps.
+        if limit is None and _configured_budget(state)[0] is None:
+            budget = len(candidate_ids)
+        if token_budget is None and not os.environ.get(TOKEN_BUDGET_ENV, "").strip():
+            token_cap = sum(estimate_targeted_review_tokens(state, [i]) for i in candidate_ids)
     selected: List[int] = []
     used_tokens = 0
     token_blocked = False

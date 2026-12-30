@@ -673,3 +673,11 @@ def test_lowercase_fragments_only_remove_their_own_boundaries():
     assert segmentation.segment_paragraphs(["注意！iPhone 正在更新。更新已完成。"])[0] == [
         "注意！iPhone 正在更新。", "更新已完成。",
     ]
+
+
+def test_german_century_in_english_bibliography():
+    entry = "Handbuch der Stadtgeschichte seit dem 18. Jahrhundert, in Archiv und Quellen."
+    segments, _ = segmentation.segment_paragraphs(
+        [entry + " See note 18. Next entry."], mode="sentence", source_lang="English"
+    )
+    assert segments == [entry, "See note 18.", "Next entry."]
