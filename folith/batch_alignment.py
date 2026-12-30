@@ -18,6 +18,10 @@ _FALLBACK_TAG_LABELS = ("待译条目", "待译项", "ITEM-TAG")
 STRUCTURED_BATCH_MAX_ITEMS = 8
 STRUCTURED_BATCH_SOFT_MAX_ITEMS = 10
 
+#: Text can only slip between segments that were translated together.  Beyond
+#: twice the largest paragraph batch, one number found one way is a coincidence.
+MAX_SINGLE_NUMBER_DISTANCE = 40
+
 ALIGNMENT_ERROR_CODES = frozenset({
     "control_tag_leak",
     "abnormal_expansion",
@@ -318,6 +322,29 @@ def _foreign_anchor_hits(
     return result
 
 
+def _own_anchor(anchor: Tuple[str, str], source: str, target: str, target_lang: str) -> bool:
+    """True when the segment's own source explains an anchor found in its target.
+
+    Either the source holds the same token, or the same value at another scale
+    (``1.2 million`` becomes ``120万``), so nothing came from another segment.
+    """
+    kind, token = anchor
+    if _has_anchor(kind, token, source, target_lang):
+        return True
+    if kind != "num":
+        return False
+    from .engine.glossary_checks import _expand_counts  # noqa: PLC0415  (import cycle)
+
+    ungrouped = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", source)
+    source_values: Dict[str, str] = {}
+    target_values: Dict[str, str] = {}
+    _expand_counts(ungrouped, [], source_values)
+    _expand_counts(target, [], target_values)
+    known = set(source_values) | set(_folded_numbers(ungrouped, target_lang))
+    return any(value in known and token in _folded_numbers(written, target_lang)
+               for value, written in target_values.items())
+
+
 def _is_entry_like_segment(text: str) -> bool:
     s = str(text or "").strip()
     if not s:
@@ -459,10 +486,15 @@ def detect_batch_alignment_issues(
         # 3a) Cross-segment anchor transfer / merge detection.
         strong_transfers: List[Tuple[int, int, List[Tuple[str, str]], bool]] = []
         for idx in range(n):
-            for owner, hits in target_hits_owner[idx].items():
+            for owner, found in target_hits_owner[idx].items():
                 owner_lost_own = not keeps_own[owner]
                 if not owner_lost_own:
                     continue
+                hits = [hit for hit in found
+                        if not _own_anchor(hit, src_list[idx], tgt_list[idx], target_lang)]
+                if (len(hits) == 1 and abs(idx - owner) > MAX_SINGLE_NUMBER_DISTANCE
+                        and idx not in target_hits_owner[owner]):
+                    continue  # one-way; two swapped segments still count
                 has_num = any(kind == "num" for kind, _ in hits)
                 if not (has_num or len(hits) >= 2):
                     continue
