@@ -1,6 +1,7 @@
 import json
 
 import fitz
+import pytest
 
 import core
 from folith import terminology, review_gate, pdf_ingestion
@@ -47,6 +48,40 @@ def test_index_title_and_continuation():
     title, a, b, c = pdf_ingestion._index_layout([block, heading])
     assert title == heading
     assert [x["continuation"] for x in [a, b, c]] == [False, True, False]
+
+
+def _index_pdf(letter_size, letter_indent):
+    document = fitz.open()
+    page = document.new_page()
+    page.insert_text((72, 60), "The last remarks of the closing chapter end here.", fontsize=11)
+    page.insert_text((72, 110), "Index", fontsize=20)
+    for x, groups in ((72, "AB"), (320, "CD")):
+        y = 150
+        for letter in groups:
+            page.insert_text((x + letter_indent, y), letter, fontsize=letter_size)
+            for n in range(1, 6):
+                y += 15
+                page.insert_text((x, y), f"{letter}lpha{n} topic, {n}, {n + 20},", fontsize=10)
+                y += 13
+                page.insert_text((x + 14, y), f"{n + 40}, {n + 60}", fontsize=10)
+            y += 32
+    data = document.tobytes()
+    document.close()
+    return data
+
+
+@pytest.mark.parametrize("letter_size,letter_indent", [(15, 0), (15, 60), (10, 0), (10, 60)])
+def test_index_letters_stay_above_their_entries(letter_size, letter_indent):
+    paragraphs, _, _ = core.extract_document_paragraphs_with_report(
+        "index.pdf", _index_pdf(letter_size, letter_indent))
+    text = "\n".join(paragraphs)
+    expected = ["closing chapter", "Index"]
+    for letter in "ABCD":
+        expected.append(f"\n{letter}\n")
+        expected += [f"{letter}lpha{n} topic, {n}, {n + 20}, {n + 40}, {n + 60}" for n in range(1, 6)]
+    positions = [text.find(item) for item in expected]
+    assert -1 not in positions, text
+    assert positions == sorted(positions), text
 
 
 def test_reflow_notes_survive_and_do_not_duplicate():

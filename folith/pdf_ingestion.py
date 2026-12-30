@@ -1997,12 +1997,29 @@ def _index_layout(blocks):
     pages = {}
     for block in blocks:
         pages.setdefault(block.get("page_number"), []).append(block)
+
+    def top(item, default=float("inf")):
+        value = item.get("y0")
+        return default if value is None else float(value)
+
+    def is_letter(line):
+        text = str(line.get("text") or "").strip()
+        return len(text) == 1 and text.isalpha()
+
     active = False
     for page in pages.values():
         title = next((b for b in page if b.get("role") == "heading"
                       and str(b.get("text", "")).strip().casefold() in
                       {"index", "索引", "register", "sachregister"}), None)
-        rows = [b for b in page if b.get("role") in {"body", "quote"} and b.get("lines")]
+        # Text printed above the index title belongs to the previous section.
+        above = [b for b in page if title and b is not title
+                 and top(b) < top(title, float("-inf"))]
+        rest = [b for b in page if b is not title and not any(b is item for item in above)]
+        # A letter printed close to its first entry shares one heading block.
+        rows = [b for b in rest if b.get("lines") and (
+            b.get("role") in {"body", "quote"}
+            or (b.get("role") == "heading" and len(b["lines"]) > 1
+                and any(is_letter(line) for line in b["lines"])))]
         lines = [line for b in rows for line in b["lines"]]
         if not (active or title) or not lines or sum(
                 bool(re.search(r"[,，] *\d+(?:[–-]\d+)?[, ]*$", str(line.get("text") or "")))
@@ -2011,29 +2028,34 @@ def _index_layout(blocks):
             yield from page
             continue
         active = True
+        yield from above
         if title:
             yield title
         # Infer margins from the gap between columns, before sorting by baseline.
-        margins = sorted({round(float(line.get("x0") or 0)) for line in lines})
+        # A centred group letter is not the start of a column.
+        margins = sorted({round(float(line.get("x0") or 0)) for line in lines
+                          if not is_letter(line)}) or [0]
         starts = [margins[0]]
         for left, right in zip(margins, margins[1:]):
-            if right - left > 4 * float(rows[0].get("font_size") or 10):
+            if right - left > 4 * min(float(b.get("font_size") or 10) for b in rows):
                 starts.append(right)
         ordered = []
-        for block in rows:
+        for block in rest:
+            if not any(block is row for row in rows):
+                # Letter headings and figures keep their place within the column.
+                x = round(float(block.get("x0") or 0)) + 3
+                margin = max((v for v in starts if v <= x), default=starts[0])
+                ordered.append(((margin, top(block)), block))
+                continue
             for line in block["lines"]:
                 x = round(float(line.get("x0") or 0))
-                margin = max(v for v in starts if v <= x)
-                raw_y0 = line.get("y0")
-                y0 = float(raw_y0) if raw_y0 is not None else float(block.get("y0") or 0)
-                key = (margin, y0)
-                ordered.append((key, dict(block, lines=[line], index_row=True,
-                                          continuation=x - margin > 3)))
+                margin = max((v for v in starts if v <= x + 3), default=starts[0])
+                ordered.append(((margin, top(line, top(block, 0.0))), dict(
+                    block, lines=[line], index_row=True,
+                    role="body" if block["role"] == "heading" else block["role"],
+                    continuation=x - margin > 3 and not is_letter(line))))
         for _, row in sorted(ordered, key=lambda item: item[0]):
             yield row
-        for block in page:
-            if block is not title and block not in rows:
-                yield block
 
 
 def reconstruct_paragraph_records(
