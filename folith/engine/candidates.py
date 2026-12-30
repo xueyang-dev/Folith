@@ -595,6 +595,7 @@ def apply_candidate_in_state(
     # update translations (often before the frozen glossary is re-frozen).
     # Keep the regression guard on model-generated/review candidates.
     skip_regression_guard = origin in {
+        "propagation",
         _cand.ORIGIN_TERM,
         _cand.ORIGIN_CONCEPT,
         _cand.ORIGIN_BOOK_BIBLE_RIPPLE,
