@@ -503,6 +503,38 @@ def test_negative_mid_sentence_split_year_reorder_and_short_labels():
         assert rep["ok"], (src, tgt, lang, rep)
 
 
+@pytest.mark.parametrize("owner, donor", [
+    # The same value at another scale: 1.2 million is 120万, not segment 1's 120.
+    (("The seam formed 120 million years ago.", "这条矿脉形成于1.2亿年前。"),
+     ("They bought 1.2 million acres.", "他们买下了120万英亩土地。")),
+    (("The seam formed 12 million years ago.", "这条矿脉形成于1200万年前。"),
+     ("They bought 120,000 acres.", "他们买下了12万英亩土地。")),
+    # The words belong to the segment's own web address.
+    (("Bright lantern harbour festival", "明灯港口节"),
+     ("See https://example.org/bright-lantern-harbour-festival-2031",
+      "见 https://example.org/bright-lantern-harbour-festival-2031")),
+])
+def test_anchor_explained_by_own_source_is_not_a_shift(owner, donor):
+    filler = ("The road was quiet.", "路上很安静。")
+    rows = [owner, filler, filler, donor]
+    report = batch_alignment.detect_batch_alignment_issues(
+        [src for src, _ in rows], [tgt for _, tgt in rows], target_lang="简体中文")
+    assert report["findings"] == []
+
+
+def test_single_shared_number_only_counts_within_batch_reach():
+    def findings(gap):
+        sources = ["He owned 731 sheep.", *(["The road was quiet."] * gap),
+                   "The bell rang at dawn."]
+        targets = ["他有不少羊。", *(["路上很安静。"] * gap), "731头羊归他所有。"]
+        return batch_alignment.detect_batch_alignment_issues(
+            sources, targets, target_lang="简体中文")["findings"]
+
+    reach = batch_alignment.MAX_SINGLE_NUMBER_DISTANCE
+    assert {f["segment_index"] for f in findings(reach - 1)} == {0, reach}
+    assert findings(reach) == []
+
+
 def test_cross_segment_check_stays_fast_on_a_whole_book():
     count = 10_000
     sources = [f"Sentence number {i} for benchmark." for i in range(count)]
