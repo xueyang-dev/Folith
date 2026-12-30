@@ -312,3 +312,34 @@ def test_regression_guard_blocks_review_candidate_but_allows_explicit_term_revis
     res_term, dirty_term = candidates.apply_candidate_in_state(term_state, "j1", "c-1")
     assert dirty_term and res_term["committed"] is True
     assert term_state["pairs"][0]["target"] == "1997年的消费者社会。"
+
+
+def test_review_candidate_cannot_drop_another_number_or_change_a_unit():
+    check = candidates._candidate_regression
+    state = {"target_lang": "简体中文", "pairs": [
+        {"source": "We recruited 24 patients and 24 volunteers."},
+        {"source": "The mean distance was 15 km."},
+    ]}
+    partial = "招募了24名患者和若干志愿者。"
+    assert "数字" in check(state, 0, partial, "招募了患者和志愿者。")
+    assert not check(state, 0, partial, "我们招募了24名患者和若干志愿者。")
+    assert not check(state, 0, partial, "招募了24名患者和24名志愿者。")
+    assert "15" in check(state, 1, "平均距离为15公里。", "平均距离为15米。")
+    assert "15" in check(state, 1, "平均距离为15公里。", "平均距离未知。")
+
+
+def test_review_candidate_distinguishes_context_hint_from_wrong_sense():
+    from folith import concept_cards
+
+    decisions = {}
+    concept_cards.record_concept_decision(
+        decisions, member_keys=["bank"], contextual_variants=[
+            {"target": "银行", "context_cues": ["deposit"], "sense_label": "机构"},
+            {"target": "河岸", "context_cues": ["river"], "sense_label": "地形"},
+        ])
+    state = {"pairs": [{"source": "The bank deposit was large."}],
+             "glossary": [{"source": "bank", "target": "银行", "status": "locked"}],
+             "concept_decisions": decisions}
+    check = candidates._candidate_regression
+    assert not check(state, 0, "银行存款很多。", "金融机构存款很多。")
+    assert "术语" in check(state, 0, "金融机构存款很多。", "河岸存款很多。")

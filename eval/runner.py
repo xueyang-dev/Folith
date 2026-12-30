@@ -54,6 +54,11 @@ def make_mock_llm(glossary_entries):
 
     仅用于 eval/self_test.py 的离线自测，不用于真实评测。
     """
+    # Distinguish similar-length sources with the same locked terms, including
+    # across retries. Use letters so the mock introduces no numeric claims.
+    labels = {}
+    alphabet = str.maketrans("0123456789", "ABCDEFGHIJ")
+
     def llm(provider, api_key, model, system_prompt, user_prompt, temperature=0.1):
         if "术语管理专家" in system_prompt:
             return '[]'
@@ -62,7 +67,8 @@ def make_mock_llm(glossary_entries):
         if "专业翻译人员" in system_prompt:
             out = []
             for _, src in _numbered(user_prompt):
-                parts = []
+                label = labels.setdefault(src, str(len(labels)).translate(alphabet))
+                parts = ["示例译文" + label]
                 for e in glossary_entries:
                     source = str(e.get("source") or "").strip()
                     behavior = str(e.get("behavior") or "translate").lower()
@@ -79,8 +85,6 @@ def make_mock_llm(glossary_entries):
                 for tok, _kind in _core.extract_preserved_tokens(src).items():
                     if tok not in " ".join(parts):
                         parts.append(tok)
-                if not parts:
-                    parts.append("译文")
                 tgt = "。".join(parts) + "。"
                 need = max(int(0.2 * len(src)) + 1 - len(tgt), 0)
                 tgt += "内容填充内容填充" * (need // 6 + 1)

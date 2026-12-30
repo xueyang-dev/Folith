@@ -27,6 +27,13 @@ read_record() {
 }
 VERSION="$(read_record app_version)"; VERSION="${VERSION:-0.0.0}"
 BUILD_ID="$(read_record build_id)"; BUILD_ID="${BUILD_ID:-unknown}"
+# The published support floor is 15.8.2. A local OCR build may require newer
+# libraries, in which case the install instructions must say so.
+MIN_OS="$(/usr/bin/python3 - "$(read_record minimum_system_version)" <<'PYTHON'
+import sys
+print(max("15.8.2", sys.argv[1].strip() or "15.8.2", key=lambda v: tuple(map(int, v.split(".")))))
+PYTHON
+)"
 ARCH="$(uname -m)"
 NAME="Folith-Qt-${VERSION}-macos-${ARCH}.dmg"
 TARGET="$DIST/$NAME"
@@ -77,10 +84,10 @@ ditto "$APP" "$STAGE/Folith.app"
 ln -s /Applications "$STAGE/Applications"
 # A short, honest note inside the image: the candidate is unsigned and the
 # system must be told to allow this specific app once.
-cat > "$STAGE/请先阅读.txt" <<'TXT'
+cat > "$STAGE/请先阅读.txt" <<TXT
 Folith 桌面端（macOS）
 
-系统要求：macOS 15.8.2 或更高，Apple 芯片（M 系列）；不支持 Intel Mac。
+系统要求：macOS ${MIN_OS} 或更高，Apple 芯片（M 系列）；不支持 Intel Mac。
 
 安装：
   1. 把 Folith.app 拖到右侧的「应用程序」文件夹。
@@ -94,7 +101,7 @@ Folith 桌面端（macOS）
 日志位置：~/Library/Logs/Folith
 卸载：把 Folith.app 拖到废纸篓即可；用户数据不会被删除。
 
-已知限制：未签名、未公证；最低要求 macOS 15.8.2，不支持 Intel Mac。
+已知限制：未签名、未公证；最低要求 macOS ${MIN_OS}，不支持 Intel Mac。
 TXT
 
 echo "[2/5] creating $NAME"

@@ -17,6 +17,7 @@
 - **设置重组与错误引导**：译前连接报错可直接跳到对应连接并定位出错字段；「视觉与识别」「存储」「模型」「关于」「CLI 与 MCP」页面重排，首次配置模型时只展示单一入口，支持在「设置 › 通用」和引导中预览并切换「传统 CAT」与「译社」。
 
 ### 质量与性能修复
+- **统一译名时保留复合名称**。例如，“Crown” 和 “Crown colophon” 分别登记后，即使两者出现在同一段，也可以只把“皇冠”改为“皇冠出版社”，保留“皇冠标识”。
 - **长书改译保存大幅提速**：修复人名和术语很多的长书在修改一段译文后全书一致性核对过慢的问题（实测 2,538 段、1,150 个名称的书，核对耗时从约 35 秒降到约 2 秒）。
 - **批次错位检测与定向恢复**：模型把批次内相邻段落译错位、合并或重复时会被自动检出，并且只重译受影响的段落，不波及正常段落。
 - **审校时效、补审与回退守卫**：审校完成后不再立刻被误标为过期，全量审校模式会按每条回执精准对账并自动补齐缺失或失效段；同段存在多处语义问题时先合并为单份完整修订再送盲审，并新增跨段引文缺右引号复核与候选采用回退守卫（拦截删注号、邻段重复译文或新引入术语/数字冲突的候选）。
@@ -55,6 +56,7 @@ This release focuses on **Translator Judgment & Decision Memory**: Folith now re
 - **Settings and setup guidance**: Connection errors on the prepare page link straight to the offending field; Vision & OCR, Storage, Model, About, and CLI & MCP pages are reorganised, with side-by-side previews to switch between Classic CAT and Editorial Studio.
 
 ### Quality and performance fixes
+- **Name unification preserves registered compounds.** When *Crown* and *Crown colophon* are registered separately, you can update the translation of *Crown* without changing the colophon’s name, even in the same paragraph.
 - **Much faster saving on long books with many names**: Checking book-wide consistency after editing a segment no longer re-scans every name over the whole text (measured on a 2,538-segment book with 1,150 names: ~35 s down to ~2 s).
 - **Batch alignment detection and targeted recovery**: Misaligned, merged or duplicated outputs inside a batch are detected automatically, and only the affected segments are retranslated.
 - **Fresh review receipts, backfill and adoption guards**: Reviews no longer turn stale right after finishing; full-review mode reconciles each receipt against its own snapshot, backfills missing/stale segments, combines multi-issue semantic proposals into one full candidate before blind review, checks cross-segment closing quotes, and blocks candidates that drop note marks, duplicate an adjacent segment, or introduce new glossary/number conflicts.

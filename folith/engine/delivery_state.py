@@ -10,13 +10,12 @@ import io
 import zipfile
 from contextlib import contextmanager
 from folith import checkpoint as _checkpoint
-from folith import entity_registry as _entity_registry
 from folith import finalization as _finalization
 from folith import snapshots as _snapshots
 from folith import state_migration as _state_migration
 from folith import translation_evidence as _translation_evidence
 from folith import translation_target as _translation_target
-from folith.engine.glossary_ops import _refresh_entity_consistency
+from folith.engine.glossary_ops import _refresh_entity_consistency, entity_consistency_queue
 from folith.engine.locks import _serialized_job_mutation
 from folith.engine.segments import _recount_reviewed_segments
 from folith.engine.source_quality import _source_quality_finding
@@ -357,13 +356,7 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
     # decisions (e.g. "keep variants"); the delivery validation must use the
     # same decisions or an accepted variant is re-flagged as a conflict.
     if entity_findings is None:
-        from folith import consistency as _consistency
-        entity_findings = _entity_registry.EntityRegistry(
-            state.get("entity_registry") or []
-        ).consistency_findings(
-            pairs, state.get("concept_decisions"),
-            known_forms=_consistency.collect_known_forms(state),
-            document_profile=state.get("document_profile"))
+        entity_findings = entity_consistency_queue(state)
     return {
         **report,
         "issues": issues,

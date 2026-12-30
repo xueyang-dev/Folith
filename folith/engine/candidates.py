@@ -450,7 +450,7 @@ def _conflict_reason(code: str, record: Mapping[str, Any]) -> str:
 def _candidate_regression(state, index, before, after):
     """Reject newly introduced losses, not unrelated pre-existing findings."""
     from folith import terminology
-    from folith.engine.glossary_checks import check_number_structure
+    from folith.engine.glossary_checks import check_number_structure, check_unit_structure
 
     pairs = state["pairs"]
     source = pairs[index].get("source") or ""
@@ -470,15 +470,21 @@ def _candidate_regression(state, index, before, after):
     section = _c._batch_section_profile(state.get("document_profile") or {}, index, 1)
 
     def issues(text):
-        result = set()
+        result = Counter()
         if glossary:
             for finding in terminology.check_glossary_compliance(
                     source, text, glossary, segment_id=index, section_profile=section,
                     target_lang=lang, concept_decisions=state.get("concept_decisions"), state=state):
-                if finding.get("type") == "glossary":
-                    result.add("锁定术语 " + str(finding.get("source_span") or finding.get("entry_id") or ""))
-        for finding in check_number_structure(source, text, lang, index):
-            result.add("数字 " + str(finding.get("summary") or finding.get("source_span")))
+                if (finding.get("type") == "glossary"
+                        and finding.get("severity") in {"blocking", "actionable"}):
+                    term = finding.get("source_span") or finding.get("entry_id") or ""
+                    result["锁定术语 " + str(term)] += 1
+        # The number check deliberately delegates quantities to the unit check.
+        # Repeated missing numbers are grouped into one finding with a count.
+        for check in (check_number_structure, check_unit_structure):
+            for finding in check(source, text, lang, index):
+                label = str(finding.get("summary") or finding.get("source_span"))
+                result[label] += finding.get("occurrence") or 1
         return result
 
     new = issues(after) - issues(before)

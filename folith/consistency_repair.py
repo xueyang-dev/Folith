@@ -473,7 +473,7 @@ def _finding_ids_for_entry(entry: Mapping[str, Any], state: Mapping[str, Any]) -
 
 
 def _glossary_suggestion(entry: Mapping[str, Any], state: Mapping[str, Any],
-                         entries: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+                         entries: Sequence[Mapping[str, Any]], known_forms, known_source_forms) -> Optional[Dict[str, Any]]:
     if str(entry.get("behavior") or "translate") != "translate":
         return None
     if str(entry.get("status") or "") not in ("locked", "provisional"):
@@ -508,8 +508,6 @@ def _glossary_suggestion(entry: Mapping[str, Any], state: Mapping[str, Any],
     pairs = state.get("pairs") or []
     profile = state.get("document_profile") or {}
     matcher = _terminology.compiled_glossary(entries)
-    known_forms = consistency.collect_known_forms(state)
-    known_source_forms = consistency.collect_known_source_forms(state)
     rows = []
     protected = []
     manual = []
@@ -610,7 +608,7 @@ def _scope_key(entry: Mapping[str, Any]) -> str:
 
 
 def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
-                       decisions: Any, known_forms: Sequence[str],
+                       decisions: Any, known_forms: Sequence[str], known_source_forms,
                        records: Sequence[Mapping[str, Any]] = ()) -> Optional[Dict[str, Any]]:
     from . import consistency as _consistency
 
@@ -633,6 +631,7 @@ def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
     # Per-record live finding: same source title/concept records stay separate.
     live = _consistency.findings(
         [dict(record)], pairs, decisions, known_forms=list(known_forms),
+        known_source_forms=known_source_forms,
         usage=(usage if ambiguous else None),
         document_profile=state.get("document_profile"))
     if not live:
@@ -643,7 +642,6 @@ def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
         preferred = str(decision["preferred_target"]).strip() or preferred
     if not preferred:
         return None
-    known_source_forms = _consistency.collect_known_source_forms(state)
     preview = _consistency.preview(
         record, pairs, preferred, known_forms=known_forms,
         known_source_forms=known_source_forms,
@@ -872,13 +870,13 @@ def suggestions(state: Optional[Mapping[str, Any]]) -> list:
     for entry in _book_bible.confirmed_glossary_entries(state):
         if not _glossary_authority_covered(entry, entries):
             entries.append(dict(entry))
-    entries_by_key = entries
+    known_forms = consistency.collect_known_forms(state)
+    known_source_forms = consistency.collect_known_source_forms(state)
     output = []
     for entry in entries:
-        item = _glossary_suggestion(entry, state, entries_by_key)
+        item = _glossary_suggestion(entry, state, entries, known_forms, known_source_forms)
         if item is not None:
             output.append(item)
-    known_forms = consistency.collect_known_forms(state)
     for form in _book_bible.known_target_forms(state):
         if form and form.casefold() not in {item.casefold() for item in known_forms}:
             known_forms.append(form)
@@ -887,7 +885,7 @@ def suggestions(state: Optional[Mapping[str, Any]]) -> list:
     registry_records = _combined_entities(state, registry_records)
     for record in registry_records:
         item = _entity_suggestion(record, state, decisions, known_forms,
-                                  registry_records)
+                                  known_source_forms, registry_records)
         if item is not None:
             output.append(item)
     covered = {

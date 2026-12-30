@@ -1162,6 +1162,8 @@ def entity_consistency_queue(state):
         state.get("entity_registry") or []).consistency_findings(
             state.get("pairs") or [], state.get("concept_decisions"),
             known_forms=consistency.collect_known_forms(state),
+            known_source_forms=consistency.collect_known_source_forms({
+                "glossary": state.get("glossary"), "document_profile": state.get("document_profile")}),
             document_profile=state.get("document_profile"))
 
 
@@ -1175,8 +1177,9 @@ def preview_entity_repair(state, source_form, target, *, usage=None):
     if record is None:
         raise ValueError("找不到该实体")
     known_forms = consistency.collect_known_forms(state)
-    return consistency.preview(record, state.get("pairs") or [], target,
-                               known_forms=known_forms)
+    return consistency.preview(
+        record, state.get("pairs") or [], target, known_forms=known_forms,
+        known_source_forms=consistency.collect_known_source_forms(state), usage=usage)
 
 
 @_serialized_job_mutation
