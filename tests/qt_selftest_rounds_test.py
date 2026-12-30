@@ -113,38 +113,39 @@ def test_windows_current_rss_mb_is_actually_measured():
 
 
 def test_in_process_rounds_share_one_gui_and_sample_rss(tmp_path, monkeypatch):
-    calls: list[int] = []
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QMainWindow
+
+    application = QApplication.instance() or QApplication([])
+    lifecycle = []
 
     class FakeFlow:
         def __init__(self, window, app, *, out_dir, timeout, screenshot=None):
-            calls.append(window)
+            assert app is application
+            self.window = window
 
         def run(self, adapter, core, fixtures):
+            self.window.close()
             return {"ok": True, "steps": ["imported", "reopened"]}
 
     monkeypatch.setattr(selftest, "Flow", FakeFlow)
-    monkeypatch.setattr(selftest_rounds, "_app", lambda: object())
     monkeypatch.setattr(selftest_rounds, "current_rss_mb", lambda: 128.5)
 
-    class FakeWindow:
-        def __init__(self, name):
-            self.name = name
-
-        def show(self):
-            pass
-
-        def deleteLater(self):
-            pass
+    def new_window(number):
+        lifecycle.append(("create", number))
+        window = QMainWindow()
+        window.destroyed.connect(lambda: lifecycle.append(("destroy", number)))
+        return window
 
     summary = selftest_rounds.run_rounds_in_process(
         rounds=3, out_dir=tmp_path / "out",
         report_path=tmp_path / "summary.json",
-        factory=lambda number: FakeWindow(f"window-{number}"), fixtures=[Path("a.docx")],
+        factory=new_window, fixtures=[Path("a.docx")],
         adapter=type("Adapter", (), {"core": object()})(), timeout=10, rss_interval_s=60)
     assert summary["same_gui_process"] is True
     assert summary["rounds_mode"] == "in-process"
     assert summary["ok"] is True and summary["failed"] == 0
-    assert len(calls) == 3
+    assert lifecycle == [(event, n) for n in (1, 2, 3) for event in ("create", "destroy")]
     assert summary["rss"]["measured"] is True
     assert summary["rss"]["first_mb"] == 128.5
     assert (tmp_path / "summary.json").is_file()
