@@ -195,3 +195,10 @@ def test_dmg_readme_discloses_newer_native_minimum(tmp_path):
     text = (tmp_path / "hdiutil-state.readme").read_text(encoding="utf-8")
     assert "macOS 27.0.0" in text
     assert "macOS 15.8.2" not in text
+
+
+@needs_posix
+def test_dmg_empty_minimum_uses_support_floor(tmp_path):
+    result, *_ = _run_build(tmp_path, "ok", minimum="")
+    assert result.returncode == 0, result.stderr
+    assert "macOS 15.8.2" in (tmp_path / "hdiutil-state.readme").read_text(encoding="utf-8")

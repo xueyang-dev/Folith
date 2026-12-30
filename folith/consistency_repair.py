@@ -631,6 +631,7 @@ def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
     # Per-record live finding: same source title/concept records stay separate.
     live = _consistency.findings(
         [dict(record)], pairs, decisions, known_forms=list(known_forms),
+        known_source_forms=known_source_forms,
         usage=(usage if ambiguous else None),
         document_profile=state.get("document_profile"))
     if not live:

@@ -31,7 +31,7 @@ BUILD_ID="$(read_record build_id)"; BUILD_ID="${BUILD_ID:-unknown}"
 # libraries, in which case the install instructions must say so.
 MIN_OS="$(/usr/bin/python3 - "$(read_record minimum_system_version)" <<'PYTHON'
 import sys
-print(max("15.8.2", sys.argv[1], key=lambda v: tuple(map(int, v.split(".")))))
+print(max("15.8.2", sys.argv[1].strip() or "15.8.2", key=lambda v: tuple(map(int, v.split(".")))))
 PYTHON
 )"
 ARCH="$(uname -m)"
