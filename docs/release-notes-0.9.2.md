@@ -26,6 +26,7 @@
   - 译文中的中文数字、德文数字格式（如 `1.000`、`2,5`）、德文日期和常见缩写、其他语言量级词、文字负号以及句末紧贴句号前的数字（如 `1997.`）不再漏检或误报。
   - 注释里的网址带有人名或片名、引号内小写前缀词缀以及带问号书名后的原文括号注释不再触发误报。
   - `making`、`writing` 等词形变化术语恢复正常命中；PDF 多栏索引续行与重排 PDF 上标注号保留进一步完善；批量替换术语后可直接从提示条撤销。
+- **切换主题或阅读字体时偶发闪退**：已修复。
 - **旧任务续跑兼容**：0.9.2 之前开始的任务在继续翻译时保留原有的请求策略。
 
 ### 升级须知
@@ -70,6 +71,7 @@ This release focuses on **Translator Judgment & Decision Memory**: Folith now re
   - Chinese numerals, German number notation (`1.000`, `2,5`), German dates and common abbreviations, multilingual scale words, spelled-out minus signs, and sentence-final numbers directly before a full stop (such as `1997.`) are handled accurately.
   - URLs inside notes containing a name or title, lowercase quoted affixes, and parenthetical source glosses after question-mark titles no longer trigger false alarms.
   - Inflected terms (such as *making* and *writing*) match again, multi-column PDF index continuations and reflow PDF superscript note marks are preserved, and batch term replacements can be undone straight from the notification bar.
+- **Rare crash when switching theme or reading font**: Fixed.
 - **Resume compatibility**: Jobs started before 0.9.2 keep their original request policy when resumed.
 
 ### Upgrading

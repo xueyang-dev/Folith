@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame,
 from . import button_style, delivery_style, feedback_style, i18n, library_style, setting_style, workbench_style
 from . import theme as theme_module
 from .flow_layout import FlowRow
+from .gc_pause import gc_paused
 
 # 状态芯片的语义色调 -> 用哪几个 token
 CHIP_TONES = {
@@ -1151,7 +1152,8 @@ def apply_reading_font(app, family: str | None = None) -> str:
     if app is not None:
         # 只重编译样式表：**不**走 apply_theme——那个会按显式主题钉住原生窗口外观，
         # 用户选的是"跟随系统"时会被钉成当前那一套（macOS 标题栏跟着变）。
-        app.setStyleSheet(build_qss(current_theme()))
+        with gc_paused():
+            app.setStyleSheet(build_qss(current_theme()))
     return theme_module.reading_font()
 
 
@@ -1282,11 +1284,13 @@ def apply_theme(app, theme: str, *, system_dark: bool = False) -> str:
     # existing sheet when they are created/shown.
     sheet = build_qss(resolved)
     if app.styleSheet() != sheet:
-        app.setStyleSheet(sheet)
+        with gc_paused():
+            app.setStyleSheet(sheet)
     button_style.install_focus_ring(app)
     font = font_for(resolved)
     if app.font() != font:
-        app.setFont(font)
+        with gc_paused():
+            app.setFont(font)
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, qcolor(t["bg-page"]))
     palette.setColor(QPalette.ColorRole.WindowText, qcolor(t["text-primary"]))
@@ -1314,7 +1318,8 @@ def apply_theme(app, theme: str, *, system_dark: bool = False) -> str:
         palette.setColor(QPalette.ColorRole.Dark, qcolor(t["bg-surface-sunken"]))
         palette.setColor(QPalette.ColorRole.Shadow, qcolor(t["bg-surface-sunken"]))
     if app.palette() != palette:
-        app.setPalette(palette)
+        with gc_paused():
+            app.setPalette(palette)
     _sync_native_appearance(preference, resolved)
     return resolved
 
