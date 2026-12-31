@@ -408,28 +408,29 @@ def test_every_colour_on_these_pages_is_a_theme_token():
         assert "library-raise" in theme.tokens(theme_name)
 
 
-@pytest.mark.parametrize("key", [Qt.Key.Key_Space, Qt.Key.Key_Return])
-def test_usage_cap_keyboard_reveals_editor_above_footer(app, key):
+def test_usage_cap_keyboard_reveals_editor_above_footer(app):
     panel = _panel(app, size=(980, 720))
     try:
-        trigger = panel.usage_cap_button
+        panel.advanced_toggle.setChecked(True)
+        _settle(app)
+        trigger = panel.usage_cap_choice.button("fixed")
         trigger.setFocus(Qt.FocusReason.TabFocusReason)
-        QTest.keyClick(trigger, key)
+        QTest.keyClick(trigger, Qt.Key.Key_Space)
         _settle(app)
         editor = panel.usage_cap_panel
         assert editor.calls_edit.hasFocus()
         viewport = panel.scroll.viewport()
-        for control in (trigger, editor.calls_edit, editor.tokens_edit, editor.done_button):
+        for control in (trigger, editor.calls_edit, editor.tokens_edit):
             bounds = QRect(control.mapTo(viewport, QPoint()), control.size())
             assert viewport.rect().contains(bounds), (control, bounds)
         editor.calls_edit.setText("0")
-        editor.done_button.click()
+        assert panel.block_invalid_usage_cap()
         _settle(app)
         assert editor.note_label.isVisible() and editor.calls_edit.hasFocus()
         editor.calls_edit.setText("50")
-        editor.done_button.click()
         _settle(app)
-        assert not editor.isVisible() and trigger.hasFocus()
+        assert not panel.block_invalid_usage_cap()
+        assert editor.caps == {"max_calls": 50, "max_tokens": None}
     finally:
         panel.close()
 

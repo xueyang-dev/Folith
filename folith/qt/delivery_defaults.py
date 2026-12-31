@@ -15,8 +15,8 @@ ROWS = (
     ("双语对照", (
         ("deliver_bilingual_box", "deliver_bilingual_docx", True, "DOCX", "", "双语对照 DOCX", ""),
         ("deliver_bilingual_epub_box", "deliver_bilingual_epub", False, "EPUB", "",
-         "双语对照 EPUB", "实验功能：每段原文在上、译文在下交替排版，保留图片与章节目录，支持阅读器"
-         "调整字号；默认关闭，尚未经实机阅读器验收。"))),
+         "双语对照 EPUB", "每段原文在上、译文在下交替排版，保留图片与章节目录，支持阅读器"
+         "调整字号。"))),
     ("保留原格式", (
         ("deliver_original_docx_box", "deliver_original_docx", False, "DOCX", "", "原格式译文 DOCX",
          "仅 DOCX 任务可用：在原 DOCX 文件上写回译文，保留样式、表格与页眉页脚。"),
@@ -38,8 +38,6 @@ class DeliveryDefaults(components.FormGroup):
             row = ChipRow()
             for name, field, default, text, fmt, full, tip in cells:
                 label = text if text in ("DOCX", "PDF", "EPUB", "JSONL") else i18n.tr(text)
-                if name == "deliver_bilingual_epub_box":
-                    label = i18n.tr('{v0} 实验', v0=label)
                 chip = FormatChip(label, fmt or text)
                 chip.setChecked(bool(getattr(config, field, default)))
                 chip.setAccessibleName(i18n.tr(full))

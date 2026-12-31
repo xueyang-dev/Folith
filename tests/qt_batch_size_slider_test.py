@@ -74,13 +74,17 @@ def test_free_sizing_is_a_collapsed_second_level(data_env, qt_app):  # noqa: F81
         panel.advanced_toggle.setChecked(True)
         qt_app.processEvents()
         control = panel.batch_seg
-        assert control.presets.isVisible() and control.hint.isVisible()
+        assert control.presets.isVisible()
+        # 说明平时在悬停提示和读屏描述里，调滑块时才写在下面。
+        assert not control.hint.isVisible()
+        assert "16K" in control.toolTip() or "32K" in control.toolTip()
+        assert control.presets.accessibleDescription() == control.toolTip()
         assert not control.slider.isVisible()
         # 收起时也读得到当前大小。
         assert "2,400" in control.custom_button.text()
         control.custom_button.click()
         qt_app.processEvents()
-        assert control.slider.isVisible()
+        assert control.slider.isVisible() and control.hint.isVisible()
         # 入口和预设在同一行，排在最后一个预设后面。
         last = control.button("快速")
         assert control.custom_button.mapTo(control, control.custom_button.rect().center()).x() \

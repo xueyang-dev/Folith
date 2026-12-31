@@ -1,11 +1,12 @@
-"""Delivery outputs: one row per content, format-coloured chips on the right (#759).
+"""Delivery outputs: a card per main deliverable, one line of chips for the rest (#759).
 
-* one row per **content** (translation / bilingual / notes / source format), and
+* one card per **main content** (translation / bilingual / source format), and
   on it one chip per **format** the backend can produce;
-* a format this *source* cannot give stays visible as a disabled chip that says why
-  (tooltip and accessible description); a format the backend never produces has no
-  chip, and its reason sits on the row title;
-* language assets are one more row of chips;
+* the source-format card is only there for a Word or PDF source, with that format;
+  any other format that cannot be made now stays visible as a disabled chip that says
+  why (tooltip and accessible description); a format the backend never produces has no
+  chip, and its reason sits on the card title;
+* notes and language assets share one line: small extras, not deliverables;
 * exactly one summary line (at the bottom, next to the start action).
 
 It also remembers the user's last selection in the client preferences so a new
@@ -15,14 +16,14 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from PySide6.QtCore import QRectF, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from . import components, file_tiles, i18n, preferences, theme as theme_module
-from .delivery_model import TECHNICAL_KEY
+from . import components, i18n, preferences, style as style_module, theme as theme_module
+from .delivery_cards import FileCard, OutputPreview
 from .delivery_summary import DeliverySummaryRow
-from .format_chips import ChipRow, FormatChip
+from .format_chips import FormatChip
+from .pair_grid import PairGrid, TitleChips
 
 #: (row key, translated title)
 _CONTENT_ROWS = (
@@ -31,18 +32,14 @@ _CONTENT_ROWS = (
     ("annotate", "标记术语与翻译难点"),
     ("original", "保留原格式"),
 )
-#: 主要成品与辅助产物分组顺序（渲染分组，键名与 _CONTENT_ROWS 完全一致）。
+#: 做成卡片的主要成品（键名与 _CONTENT_ROWS 完全一致）；其余的是一行小块。
 _PRIMARY_ROWS = ("plain", "bilingual", "original")
-_SUPPORT_ROWS = ("annotate",)
 _ROW_PATTERNS: dict[str, str] = {
     "plain": "translation",
     "bilingual": "bilingual",
     "original": "translation",
-    "annotate": "bilingual",
-    "assets": "terms",
-    "research": TECHNICAL_KEY,
 }
-_ROW_HINTS: dict[str, str] = {
+_CARD_HINTS: dict[str, str] = {
     "plain": "完整文档",
     "bilingual": "原文译文并列",
 }
@@ -67,9 +64,6 @@ _CELL_REASONS: dict[tuple[str, str], str] = {
     ("annotate", "EPUB"): "术语与难点标注目前只在双语 DOCX 中提供。",
     ("original", "EPUB"): "暂不支持写回 EPUB 原格式；可导出纯译文 EPUB。",
 }
-
-#: Experimental matrix cells carry a visible hint and stay off by default.
-_EXPERIMENTAL_KEYS: frozenset[str] = frozenset({"deliver_bilingual_epub"})
 
 #: Language assets: one chip per format the backend can produce.
 _ASSETS = (
@@ -106,40 +100,6 @@ def _structural_reason(content: str, fmt: str, *, is_pdf: bool, is_docx: bool) -
     return ""
 
 
-class _OutputPreview(QWidget):
-    """Compact delivery file thumbnail reusing :func:`file_tiles.paint_thumbnail`."""
-
-    WIDTH = 24
-    HEIGHT = 30
-
-    def __init__(self, pattern: str, fmt: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._pattern = pattern
-        self._fmt = fmt
-        self._active = False
-        self._available = True
-        self.setFixedSize(self.WIDTH, self.HEIGHT)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-
-    def set_visual(self, pattern: str, fmt: str, *, active: bool, available: bool) -> None:
-        state = (pattern, fmt, bool(active), bool(available))
-        if state != (self._pattern, self._fmt, self._active, self._available):
-            self._pattern, self._fmt, self._active, self._available = state
-            self.update()
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        if not self._available:
-            painter.setOpacity(0.38)
-        elif not self._active:
-            painter.setOpacity(0.68)
-        file_tiles.paint_thumbnail(
-            painter, QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0),
-            self._pattern, self._fmt, broken=False)
-        painter.end()
-
-
 class DeliverySelector(QWidget):
     """Choose delivery outputs: primary deliverables & supporting outputs with live thumbnails."""
 
@@ -152,8 +112,8 @@ class DeliverySelector(QWidget):
         self.summary_row = summary_row
         self.summary_row.chevron.hide()
         self.buttons: dict[str, FormatChip] = {}
-        self.rows: dict[str, components.FormRow] = {}
-        self.previews: dict[str, _OutputPreview] = {}
+        self.rows: dict[str, FileCard | TitleChips] = {}
+        self.previews: dict[str, OutputPreview] = {}
         self._items: dict[str, dict] = {}
         self._research_keys: set[str] = set()
         self._config: dict = {key: False for key in _ALL_KEYS}
@@ -165,65 +125,50 @@ class DeliverySelector(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(theme_module.SPACE["sm"])
+        layout.setSpacing(theme_module.SPACE["md"])
 
         titles = dict(_CONTENT_ROWS)
-        self.primary_group = components.FormGroup(i18n.tr('主要成品'))
-        self.supporting_group = components.FormGroup(i18n.tr('辅助产物'))
+        self.primary_group = QWidget()
         layout.addWidget(self.primary_group)
-        layout.addWidget(self.supporting_group)
-
-        def _compact_row(row: components.FormRow) -> components.FormRow:
-            row.setMinimumHeight(36)
-            row.layout().setContentsMargins(0, theme_module.SPACE["xxs"] + 1, 0, theme_module.SPACE["xxs"] + 1)
-            return row
-
-        def _add_content_row(group: components.FormGroup, content: str) -> None:
-            chips = ChipRow()
-            first_fmt = "DOCX"
-            for fmt in _FORMATS:
-                key = _CELL_KEYS.get((content, fmt))
-                if key:
-                    if first_fmt == "DOCX" and content == "original":
-                        first_fmt = fmt
-                    label = i18n.tr('{v0} 实验', v0=fmt) if key in _EXPERIMENTAL_KEYS else fmt
-                    chips.add(self._chip(key, label, fmt))
-            hint = i18n.tr(_ROW_HINTS[content]) if content in _ROW_HINTS else ""
-            row = _compact_row(components.FormRow(i18n.tr(titles[content]), chips, hint=hint))
-            preview = _OutputPreview(_ROW_PATTERNS.get(content, "translation"), first_fmt, row)
-            row.layout().insertWidget(0, preview, 0, Qt.AlignmentFlag.AlignVCenter)
-            self.previews[content] = preview
-            # Formats the backend never produces have no chip; the row says why.
+        primary = QVBoxLayout(self.primary_group)
+        primary.setContentsMargins(0, 0, 0, 0)
+        primary.setSpacing(theme_module.SPACE["sm"] + 1)
+        heading = components.RowLabel(i18n.tr('主要成品'))
+        style_module.set_text_role(heading, "section")
+        primary.addWidget(heading)
+        cards = PairGrid(gap=theme_module.SPACE["sm"] + 2, row_gap=theme_module.SPACE["sm"] + 2)
+        primary.addWidget(cards)
+        for content in _PRIMARY_ROWS:
+            formats = [fmt for fmt in _FORMATS if (content, fmt) in _CELL_KEYS]
+            wide = content == "original"
+            card = FileCard(i18n.tr(titles[content]),
+                            i18n.tr(_CARD_HINTS[content]) if content in _CARD_HINTS else "",
+                            _ROW_PATTERNS[content], formats[0], wide=wide)
+            for fmt in formats:
+                key = _CELL_KEYS[(content, fmt)]
+                card.add(self._chip(key, fmt, fmt))
+            # Formats the backend never produces have no chip; the card says why.
             missing = "\n".join(f"{fmt}：{i18n.tr(_CELL_REASONS[(content, fmt)])}"
                                 for fmt in _FORMATS if (content, fmt) in _CELL_REASONS)
-            row.title_label.setToolTip(missing)
-            row.title_label.setAccessibleDescription(missing)
-            self.rows[content] = group.add_row(row)
+            card.title_label.setToolTip(missing)
+            card.title_label.setAccessibleDescription(missing)
+            self.previews[content] = card.preview
+            self.rows[content] = cards.add(card, full=wide)
 
-        for content in _PRIMARY_ROWS:
-            _add_content_row(self.primary_group, content)
-        for content in _SUPPORT_ROWS:
-            _add_content_row(self.supporting_group, content)
-
-        assets = ChipRow()
+        extras = self._chip_line(i18n.tr('辅助产物'))
+        self.supporting_group = self.rows["annotate"] = self.rows["assets"] = extras
+        layout.addWidget(extras)
         for key, title, fmt in _ASSETS:
             # The glossary is what people look for by name; the others by format.
-            chip = assets.add(self._chip(key, i18n.tr(title) if fmt == "XLSX" else fmt, fmt))
+            chip = extras.add(self._chip(key, i18n.tr(title) if fmt == "XLSX" else fmt, fmt))
             chip.setAccessibleName(i18n.tr('{v0}（{v1}）', v0=i18n.tr(title), v1=fmt))
-        assets_row = _compact_row(components.FormRow(i18n.tr('语言资产'), assets))
-        assets_preview = _OutputPreview("terms", "XLSX", assets_row)
-        assets_row.layout().insertWidget(0, assets_preview, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.previews["assets"] = assets_preview
-        self.rows["assets"] = self.supporting_group.add_row(assets_row)
+            if fmt == "XLSX":
+                extras.add(self._chip("enable_annotate", i18n.tr('难点批注'), "DOCX"))
 
         # Research products appear only with the research presets.
-        self._research_row = ChipRow()
-        research_row = _compact_row(components.FormRow(i18n.tr('研究产物'), self._research_row))
-        research_preview = _OutputPreview(TECHNICAL_KEY, "JSONL", research_row)
-        research_row.layout().insertWidget(0, research_preview, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.previews["research"] = research_preview
-        self.rows["research"] = self.supporting_group.add_row(research_row)
-        self._research_holder = self.rows["research"]
+        self._research_row = self._research_holder = self.rows["research"] = \
+            self._chip_line(i18n.tr('研究产物'))
+        layout.addWidget(self._research_row)
         self._research_holder.hide()
 
         # The supplement dialog keeps its summary here; the setup page has it in the footer.
@@ -232,6 +177,12 @@ class DeliverySelector(QWidget):
         else:
             self.summary_row.setVisible(False)
         self.refresh()
+
+    @staticmethod
+    def _chip_line(title: str) -> TitleChips:
+        label = components.RowLabel(title)
+        style_module.set_text_role(label, "section")
+        return TitleChips(label)
 
     def _chip(self, key: str, label: str, fmt: str) -> FormatChip:
         chip = FormatChip(label, fmt)
@@ -333,8 +284,7 @@ class DeliverySelector(QWidget):
                 content, fmt = cells[key]
                 reason = _structural_reason(content, fmt, is_pdf=self._is_pdf,
                                             is_docx=self._is_docx) or reason
-                template = ('{v0}（{v1} · 实验）' if key in _EXPERIMENTAL_KEYS else '{v0}（{v1}）')
-                chip.setAccessibleName(i18n.tr(template, v0=i18n.tr(titles[content]), v1=fmt))
+                chip.setAccessibleName(i18n.tr('{v0}（{v1}）', v0=i18n.tr(titles[content]), v1=fmt))
             with QSignalBlocker(chip):
                 chip.setChecked(bool(self._config.get(key)))
             chip.setEnabled(not reason)
@@ -346,37 +296,19 @@ class DeliverySelector(QWidget):
         self.summary_row.set_detail(self.file_summary())
 
     def _sync_previews(self) -> None:
-        """Keep each row's miniature thumbnail synced with its active/available formats."""
-        for content in (*_PRIMARY_ROWS, *_SUPPORT_ROWS):
-            preview = self.previews.get(content)
-            if preview is None:
-                continue
-            row_cells = [(fmt, _CELL_KEYS[(content, fmt)]) for fmt in _FORMATS
-                         if (content, fmt) in _CELL_KEYS]
-            checked_fmt = next((fmt for fmt, k in row_cells if self._config.get(k)), "")
-            enabled_fmt = next((fmt for fmt, k in row_cells
-                                if k in self.buttons and self.buttons[k].isEnabled()), "")
-            fmt = checked_fmt or enabled_fmt or (row_cells[0][0] if row_cells else "DOCX")
-            preview.set_visual(_ROW_PATTERNS.get(content, "translation"), fmt,
-                               active=bool(checked_fmt), available=bool(enabled_fmt))
-        # Language assets thumbnail reflects glossary table vs structured technical data.
-        assets_preview = self.previews.get("assets")
-        if assets_preview is not None:
-            checked = next(((k, fmt) for k, _t, fmt in _ASSETS if self._config.get(k)), None)
-            enabled = any(k in self.buttons and self.buttons[k].isEnabled() for k, _t, _f in _ASSETS)
-            if checked:
-                key, fmt = checked
-                pattern = "terms" if key in ("deliver_terms_xlsx", "deliver_tbx") else TECHNICAL_KEY
-            else:
-                fmt, pattern = "XLSX", "terms"
-            assets_preview.set_visual(pattern, fmt, active=bool(checked), available=enabled)
-        research_preview = self.previews.get("research")
-        if research_preview is not None:
-            active_research = any(self._config.get(k) for k in self._research_keys)
-            enabled_research = any(k in self.buttons and self.buttons[k].isEnabled()
-                                   for k in self._research_keys)
-            research_preview.set_visual(TECHNICAL_KEY, "JSONL",
-                                        active=active_research, available=enabled_research)
+        """Keep each card's thumbnail on the format that will be made."""
+        for content in _PRIMARY_ROWS:
+            cells = [(fmt, _CELL_KEYS[(content, fmt)]) for fmt in _FORMATS
+                     if (content, fmt) in _CELL_KEYS]
+            checked = next((fmt for fmt, key in cells if self._config.get(key)), "")
+            enabled = next((fmt for fmt, key in cells if self.buttons[key].isEnabled()), "")
+            self.previews[content].set_visual(
+                _ROW_PATTERNS[content], checked or enabled or cells[0][0],
+                active=bool(checked), available=bool(enabled))
+        # A source has at most one original format; the other one is not a choice.
+        self.buttons["deliver_original_docx"].setVisible(self._is_docx)
+        self.buttons["deliver_original_pdf"].setVisible(self._is_pdf)
+        self.rows["original"].setVisible(self._is_docx or self._is_pdf)
 
     # ----------------------------------------------------------------- summary
     def file_count(self) -> int:

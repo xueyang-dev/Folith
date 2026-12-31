@@ -855,8 +855,9 @@ def test_every_section_expanded_still_fits_the_narrowest_window(data_env, qt_app
             assert button.width() >= button.minimumWidth(), key
         assert panel.delivery_card.isVisible()
         assert panel.scroll.horizontalScrollBar().maximum() == 0
-        assert len({row.width() for row in panel.delivery_selector.rows.values()
-                    if row.isVisible()}) == 1
+        selector = panel.delivery_selector
+        assert selector.rows["plain"].width() == selector.rows["bilingual"].width()
+        assert selector.rows["assets"].width() == selector.width()
         for chip in panel.delivery_selector.buttons.values():
             if chip.isVisible():
                 assert chip.width() >= chip.minimumSizeHint().width()
@@ -894,8 +895,8 @@ def test_a_long_translated_description_lives_in_the_tooltip(data_env, qt_app):
 
 
 def test_the_card_keeps_one_left_baseline(data_env, qt_app):
-    """分组里的折叠行：标题与展开后的每一行共享同一条左基线，
-    折叠头本身铺满整行（悬停高亮不被内边距切窄）。参差是"手工拼出来"的味道。"""
+    """高级设置：两列各有一条左基线，第一列和标题对齐；折叠头本身铺满整行。
+    参差是"手工拼出来"的味道。"""
     from PySide6.QtCore import QPoint
 
     panel = _panel(data_env, qt_app, show=False)
@@ -905,13 +906,13 @@ def test_the_card_keeps_one_left_baseline(data_env, qt_app):
     qt_app.processEvents()
     try:
         # 默认配置时状态行是隐藏的；只比较屏幕上真的有的行。
-        widgets = [panel.advanced_label,
-                   panel.seg_mode_seg.parent(), panel.auto_term_box.parent(),
-                   panel.tm_box.parent(), panel.review_box.parent(),
-                   panel.strict_terms_box.parent(), panel.concurrency_box.parent(),
-                   panel.batch_seg.parent()]
-        edges = {w.mapTo(panel, QPoint(0, 0)).x() for w in widgets}
-        assert len(edges) == 1, f"左基线不齐：{sorted(edges)}"
+        left = panel.advanced_label.mapTo(panel, QPoint(0, 0)).x()
+        assert panel.option_grid.columns() == 2
+        cells = [cell for cell in panel.option_grid.cells() if cell.isVisible()]
+        edges = {cell.mapTo(panel, QPoint(0, 0)).x() for cell in cells}
+        assert len(edges) == 2 and min(edges) == left, f"左基线不齐：{sorted(edges)}"
+        assert len({cell.width() for cell in cells}) == 1
+        assert panel.batch_seg.mapTo(panel, QPoint(0, 0)).x() == left
         # 折叠头铺满整行。
         assert panel.advanced_toggle.width() == panel.advanced_section.width()
     finally:
@@ -1405,6 +1406,8 @@ def test_the_document_section_folds_from_the_keyboard(data_env, qt_app):
 
     panel = _panel(data_env, qt_app)
     try:
+        panel.advanced_toggle.setChecked(True)
+        panel.doc_section.show()          # 只有 PDF 才显示；这里只看折叠头本身
         panel.doc_section.button.setFocus()
         qt_app.processEvents()
         assert panel.doc_section.button.hasFocus() is True
@@ -1478,8 +1481,8 @@ def test_every_catalog_label_reaches_tr_while_values_stay_internal(
     for expected in ("快速", "标准", "精细",            # 模式（键是 快速/标准/学术增强）
                      "稳妥", "均衡", "高吞吐",          # 请求调度档
                      # #759 contents + assets: labels are i18n'd static strings.
-                     "译文", "双语对照", "标记术语与翻译难点", "保留原格式",
-                     "语言资产", "术语表", "标准术语库", "翻译记忆", "结构化数据",
+                     "译文", "双语对照", "难点批注", "保留原格式",
+                     "辅助产物", "术语表", "标准术语库", "翻译记忆", "结构化数据",
                      "翻译实践报告",                      # 研究产物标题
                      "视觉理解（VLM，默认）", "自动判断"):  # OCR 目录
         assert expected in seen, f"「{expected}」没有经过 i18n.tr()"

@@ -127,6 +127,7 @@ TOKENS: dict[str, dict[str, str]] = {
         'bg-library': '#ffffff',
         'library-field': '#f1f1f0',
         'library-field-hover': '#e8e8e6',
+        'library-tile': '#f5f6f8',       # 内容区里的一块浅底：成品卡、展开的小抽屉
         'library-hover': 'rgba(0,0,0,.05)',
         'library-line': '#e9e9e8',
         'library-raise': '#ffffff',      # 分段开关里选中的那一段
@@ -260,6 +261,7 @@ TOKENS: dict[str, dict[str, str]] = {
         'bg-library': '#1c1c1e',
         'library-field': 'rgba(255,255,255,.08)',
         'library-field-hover': 'rgba(255,255,255,.13)',
+        'library-tile': 'rgba(255,255,255,.055)',
         'library-hover': 'rgba(255,255,255,.07)',
         'library-line': 'rgba(255,255,255,.09)',
         'library-raise': '#3a3a3d',

@@ -10,7 +10,7 @@ import unicodedata
 import zlib
 from functools import lru_cache
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath,
                            QPixmap, QRegion, QTextLayout, QTextOption, QTransform)
 from PySide6.QtWidgets import QWidget
@@ -200,6 +200,9 @@ def line_height(size: int) -> float:
 class BookCover(QWidget):
     """一本书的正面。接口与 ``components.CoverArt`` 相同的那部分供飞行动画使用。"""
 
+    #: 换上（或撤下）了原书封面。在绘制途中也会发出：要改尺寸的接收方须排队处理。
+    artChanged = Signal()
+
     SIZES = theme_module.COVER_SIZES
     SMALL_SIZES = theme_module.COVER_SIZES_SMALL
 
@@ -248,7 +251,12 @@ class BookCover(QWidget):
         else:
             self._motion.stop("art")
             self._art_shown = 1.0
+        self.artChanged.emit()
         self.update()
+
+    def art_aspect(self) -> float:
+        """原书封面的高宽比；还没有原书封面时是 0。"""
+        return self._art.height() / self._art.width() if self._art is not None else 0.0
 
     def _show_art(self, value: float) -> None:
         self._art_shown = max(0.0, min(1.0, float(value)))
@@ -421,7 +429,7 @@ class BookCover(QWidget):
                 self._set_art(found)
         painter = QPainter(self)
         if self._drawn is not None:
-            painter.drawPixmap(0, 0, self._drawn)
+            painter.drawPixmap(self.rect(), self._drawn)
             painter.setOpacity(self._art_shown)
         painter.drawPixmap(0, 0, self._render())
         painter.end()

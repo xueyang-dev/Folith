@@ -1,7 +1,8 @@
-"""Prepare-page usage-cap row and its small inline panel.
+"""Prepare-page usage cap: a three-way choice, and the numbers behind it.
 
-Only the calls and tokens caps live here, and the multiplier helper fills only
-the calls cap.
+* :class:`UsageCapChoice` — 不限 / 固定次数 / 按预估, one segmented control;
+* :class:`UsageCapEditor` — the calls and tokens caps, shown for the last two.
+  The estimate helper fills only the calls cap.
 """
 from __future__ import annotations
 
@@ -10,13 +11,13 @@ from typing import Any, Mapping
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
-    QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from folith.application import task_setup
 
 from . import i18n, style as style_module, theme as theme_module
+from .pair_grid import PairGrid
 
 
 def cap_summary(caps: Mapping[str, Any] | None) -> str:
@@ -50,82 +51,78 @@ def _cap_field_text(value: Any) -> str:
     return "" if not value else str(int(value))
 
 
+class UsageCapChoice(style_module.SegmentedControl):
+    """不限 / 固定次数 / 按预估."""
+
+    UNLIMITED, FIXED, ESTIMATE = "", "fixed", "estimate"
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__([(self.UNLIMITED, i18n.tr('不限')),
+                          (self.FIXED, i18n.tr('固定次数')),
+                          (self.ESTIMATE, i18n.tr('按预估'))], parent=parent)
+        self.setAccessibleName(i18n.tr('用量上限'))
+        self.button(self.ESTIMATE).setToolTip(i18n.tr('按预计的 1.5 倍填'))
+
+    def set_value(self, value: str) -> None:
+        """Here the empty value is a choice of its own, not "nothing picked"."""
+        button = self.button(value)
+        if button is not None:
+            button.setChecked(True)
+            self._value = value
+
+
 class UsageCapEditor(QWidget):
-    """The small panel opened from the prepare page's usage-cap row."""
+    """The two numbers under the usage-cap choice, and one line that explains them."""
 
     changed = Signal()
-    doneRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._caps: dict[str, Any] | None = None
         self._estimate_calls = 0
+        #: 「按预计的 1.5 倍填入」之后的那半句；数字被改掉就不再写。
+        self._filled = ""
         self._syncing = False
         self._invalid_field_name = ""
         self.reason = ""
+        #: 现在的数字是用户亲手输入的（而不是按预估填的、或从任务里读回来的）。
+        self.typed = False
 
         layout = QVBoxLayout(self)
         sp = theme_module.SPACE
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(sp["sm"])
 
-        self.description_label = QLabel(i18n.tr(
-            '到 80% 提醒你，到上限停下，译好的都保留。'))
-        self.description_label.setObjectName("rowHint")
-        self.description_label.setWordWrap(True)
-        layout.addWidget(self.description_label)
-
         self.calls_field, self.calls_edit = self._number_field(
             i18n.tr('最多调用次数'), i18n.tr('次'))
         self.tokens_field, self.tokens_edit = self._number_field(
             i18n.tr('最多 token'), i18n.tr('token'), maximum=2_000_000_000)
-        layout.addWidget(self.calls_field)
-        layout.addWidget(self.tokens_field)
+        self.fields = PairGrid(row_gap=sp["sm"])
+        layout.addWidget(self.fields)
+        # 单位一样宽，排成一列时两个输入框才对得齐。
+        units = [field.findChild(QLabel, "rowHint") for field in (self.calls_field, self.tokens_field)]
+        for unit in units:
+            unit.setMinimumWidth(max(each.sizeHint().width() for each in units))
+        # 两项要么并排、要么都占整行：只有一项退回整行时，输入框会错开。
+        fields = (self.calls_field, self.tokens_field)
+        for field in fields:
+            self.fields.add(field, need=lambda: max(
+                max(each.minimumWidth(), each.minimumSizeHint().width()) for each in fields))
         self.calls_edit.textChanged.connect(self._edited)
         self.tokens_edit.textChanged.connect(self._edited)
 
-        hint_row = QHBoxLayout()
-        layout.addLayout(hint_row)
-        hint_row.setContentsMargins(0, 0, 0, 0)
-        hint_row.setSpacing(sp["sm"])
         self.hint_label = QLabel("")
         self.hint_label.setObjectName("rowHint")
         self.hint_label.setWordWrap(True)
-        hint_row.addWidget(self.hint_label, 1)
-        self.fill_button = QPushButton(i18n.tr('按预计的 1.5 倍填'))
-        style_module.set_button(self.fill_button, "plain", small=True)
-        self.fill_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.fill_button.clicked.connect(self.apply_multiplier)
-        self.fill_button.setAccessibleName(i18n.tr('按预计的 1.5 倍填'))
-        hint_row.addWidget(self.fill_button, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.retry_label = QLabel(i18n.tr('失败重试也算次数。'))
-        self.retry_label.setObjectName("rowHint")
-        self.retry_label.setWordWrap(True)
-        layout.addWidget(self.retry_label)
+        layout.addWidget(self.hint_label)
+        self.set_estimate(0)
 
         self.note_label = QLabel("")
         self.note_label.setObjectName("usageCapNote")
         self.note_label.setWordWrap(True)
         self.note_label.setVisible(False)
         layout.addWidget(self.note_label)
-
-        actions = QHBoxLayout()
-        layout.addLayout(actions)
-        actions.setContentsMargins(0, sp["xxs"], 0, 0)
-        actions.setSpacing(sp["sm"])
-        self.unset_button = QPushButton(i18n.tr('不设上限'))
-        style_module.set_button(self.unset_button, "plain", small=True)
-        self.unset_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.unset_button.clicked.connect(self._unset)
-        actions.addWidget(self.unset_button)
-        actions.addStretch(1)
-        self.done_button = QPushButton(i18n.tr('完成'))
-        style_module.set_button(self.done_button, "secondary", small=True)
-        self.done_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.done_button.clicked.connect(self.doneRequested.emit)
-        actions.addWidget(self.done_button)
 
     def _number_field(self, label: str, suffix: str,
                       maximum: int = 10_000_000) -> tuple[QWidget, QLineEdit]:
@@ -146,7 +143,6 @@ class UsageCapEditor(QWidget):
         line.addWidget(edit, 0)
         unit = QLabel(suffix)
         unit.setObjectName("rowHint")
-        unit.setFixedWidth(64)
         line.addWidget(unit, 0, Qt.AlignmentFlag.AlignVCenter)
         edit.setMinimumWidth(96)
         return holder, edit
@@ -158,11 +154,15 @@ class UsageCapEditor(QWidget):
 
     def set_estimate(self, calls: int) -> None:
         self._estimate_calls = max(0, int(calls or 0))
-        if self._estimate_calls:
-            self.hint_label.setText(i18n.tr(
-                '预计约 {v0} 次', v0=f"{self._estimate_calls:,}"))
-        else:
-            self.hint_label.setText(i18n.tr('还没有预估'))
+        self._sync_hint()
+
+    def _sync_hint(self) -> None:
+        estimate = (i18n.tr('预计约 {v0} 次', v0=f"{self._estimate_calls:,}")
+                    if self._estimate_calls else i18n.tr('还没有预估'))
+        rule = i18n.tr('到 80% 提醒你，到上限停下，译好的都保留。')
+        self.hint_label.setText("".join((
+            estimate, " · ", self._filled, " · " if self._filled else "", rule, "" if rule.endswith("。") else " ",
+            i18n.tr('失败重试也算次数。'))))
 
     def set_caps(self, caps: Mapping[str, Any] | None, *,
                  note: str = "", error: bool = False,
@@ -172,6 +172,9 @@ class UsageCapEditor(QWidget):
         except ValueError:
             normalized = None
         self._caps = normalized
+        self.typed = False
+        self._filled = ""
+        self._sync_hint()
         self._invalid_field_name = ""
         self.reason = str(reason or "")
         self._syncing = True
@@ -195,6 +198,9 @@ class UsageCapEditor(QWidget):
     def _edited(self, *_args) -> None:
         if self._syncing:
             return
+        self.typed = True
+        self._filled = ""
+        self._sync_hint()
         field, error = self._validation()
         if field:
             self._invalid_field_name = field
@@ -236,6 +242,7 @@ class UsageCapEditor(QWidget):
     def apply_multiplier(self) -> bool:
         """Fill only the calls cap from the current strategy estimate."""
         estimate = self._estimate_calls
+        self.typed = False
         if estimate <= 0:
             self.set_caps(None, note=i18n.tr(
                 '没有预估，暂不设上限；开始前可手动填写。'), error=True,
@@ -265,12 +272,12 @@ class UsageCapEditor(QWidget):
         self.reason = ""
         tokens = _parse_cap_text(self.tokens_edit.text())
         self._caps = {"max_calls": int(calls), "max_tokens": tokens}
-        self._set_note(i18n.tr('已按预计的 1.5 倍填入 {v0} 次',
-                               v0=f"{int(calls):,}"))
+        self._filled = i18n.tr('已按预计的 1.5 倍填入 {v0} 次', v0=f"{int(calls):,}")
+        self._sync_hint()
+        self._set_note("")
         self.changed.emit()
         return True
 
-    def _unset(self) -> None:
+    def unset(self) -> None:
         self.set_caps(None)
         self.changed.emit()
-        self.doneRequested.emit()

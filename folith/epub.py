@@ -1791,8 +1791,6 @@ def _build_epub(
         warnings.append(
             f"{len(unmapped_links)} 个正文链接未能映射到译文锚点，已从正文链接中移除"
             "（详见导出报告的 unmapped_links）。")
-    if bilingual:
-        warnings.append("双语对照 EPUB 为实验性导出（原文段在上、译文段在下交替排版），尚未经实机阅读器验收。")
     body_image_count = sum(node["kind"] == "image" for node in nodes)
     heading_node_count = sum(node["kind"] == "text" and node["role"] == "heading"
                              for node in nodes)

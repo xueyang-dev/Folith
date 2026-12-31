@@ -255,16 +255,16 @@ def test_prepare_row_opens_panel_and_multiplier_fills_calls_only(qt_app, isolate
     job_id = _import(isolated, "row.docx", ["A sentence."])
     panel = _panel_for(qt_app, job_id)
     try:
-        assert panel.usage_cap_row.title_label.text() == "用量上限"
-        assert panel.usage_cap_row.summary_label.fullText() == "不限"
-        assert not panel.usage_cap_panel.isVisibleTo(panel.usage_cap_row)
-        panel.usage_cap_button.click()
+        assert panel.usage_cap_choice.accessibleName() == "用量上限"
+        assert panel.usage_cap_summary() == "不限"
+        assert panel.usage_cap_panel.isHidden()
+        panel.usage_cap_choice.button("fixed").click()
         qt_app.processEvents()
-        assert panel.usage_cap_panel.isVisibleTo(panel.usage_cap_row)
+        assert not panel.usage_cap_panel.isHidden()
         assert panel.usage_cap_panel.calls_edit.text() == ""
         assert panel.usage_cap_panel.tokens_edit.text() == ""
         assert "次" in panel.usage_cap_panel.hint_label.text()
-        assert panel.usage_cap_panel.retry_label.text() == "失败重试也算次数。"
+        assert "失败重试也算次数。" in panel.usage_cap_panel.hint_label.text()
         # 38 estimated calls -> max(ceil(57), 43) = 57 calls, tokens stay blank.
         panel.usage_cap_panel.set_estimate(38)
         assert panel.usage_cap_panel.apply_multiplier() is True
@@ -295,10 +295,38 @@ def test_prepare_row_opens_panel_and_multiplier_fills_calls_only(qt_app, isolate
         joined = "\n".join(str(t) for t in texts if t)
         for symbol in ("¥", "$", "€", "£", "元", "金额", "费用", "price", "cost"):
             assert symbol not in joined, symbol
-        panel.usage_cap_panel.unset_button.click()
+        panel.usage_cap_choice.button("").click()
         qt_app.processEvents()
         assert panel.usage_cap_panel.caps is None
-        assert not panel.usage_cap_panel.isVisibleTo(panel.usage_cap_row)
+        assert panel.usage_cap_panel.isHidden()
+        assert panel.payload()["usage_caps"] is None
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
+def test_cap_by_estimate_follows_the_mode_until_a_number_is_typed(qt_app, isolated):
+    job_id = _import(isolated, "follow.docx", ["A sentence about harbours."] * 60)
+    panel = _panel_for(qt_app, job_id)
+    try:
+        def expected():
+            return task_setup.calls_cap_for_multiplier(
+                int(panel._current_estimate().get("calls") or 0), 1.5)
+
+        panel.usage_cap_choice.button("estimate").click()
+        first = panel.usage_cap_panel.caps["max_calls"]
+        assert first == expected()
+        assert f"{first:,}" in panel.usage_cap_panel.hint_label.text()
+        panel.mode_selector.button("快速").click()
+        qt_app.processEvents()
+        assert expected() != first
+        assert panel.usage_cap_panel.caps["max_calls"] == expected()
+        # A typed number is the user's own: it no longer follows the estimate.
+        panel.usage_cap_panel.calls_edit.setText("77")
+        assert panel.usage_cap_choice.value() == "fixed"
+        panel.mode_selector.button("标准").click()
+        qt_app.processEvents()
+        assert panel.usage_cap_panel.caps == {"max_calls": 77, "max_tokens": None}
     finally:
         panel.close()
         panel.deleteLater()
@@ -315,10 +343,10 @@ def test_multiplier_without_estimate_does_not_fill_zero():
             "strategy_preset": "标准", "delivery": {},
             "usage_caps": None, "usage_cap_default": {"mode": "1.5"},
         })
-        panel.usage_cap_button.click()
+        panel.open_usage_cap_panel()
         assert panel.usage_cap_panel.calls_edit.text() == ""
         assert "没有预估" in panel.usage_cap_panel.note_label.text()
-        assert "没有预估" in panel.usage_cap_row.summary_label.fullText()
+        assert "没有预估" in panel.usage_cap_summary()
         panel.usage_cap_panel.apply_multiplier()
         assert panel.usage_cap_panel.calls_edit.text() == ""
         assert panel.usage_cap_panel.caps is None
@@ -341,7 +369,7 @@ def test_default_factor_resolves_from_estimate_on_prepare_page(qt_app, isolated)
         expected = task_setup.calls_cap_for_multiplier(estimate, 1.5)
         assert panel.usage_cap_panel.caps == {
             "max_calls": expected, "max_tokens": None}
-        assert panel.usage_cap_row.summary_label.fullText() == f"{expected:,} 次"
+        assert panel.usage_cap_summary() == f"{expected:,} 次"
         state = core.load_job_state(job_id)
         assert state["usage_caps"] == {
             "max_calls": expected, "max_tokens": None}
@@ -354,7 +382,7 @@ def test_panel_caps_roundtrip_and_refuse_after_start(qt_app, isolated):
     job_id = _import(isolated, "roundtrip.docx", ["A sentence."])
     panel = _panel_for(qt_app, job_id)
     try:
-        panel.usage_cap_button.click()
+        panel.usage_cap_choice.button("fixed").click()
         panel.usage_cap_panel.calls_edit.setText("12")
         panel.usage_cap_panel.tokens_edit.setText("900")
         adapter.apply_task_setup(adapter.EngineConfig(target_lang="简体中文"),
@@ -369,7 +397,7 @@ def test_panel_caps_roundtrip_and_refuse_after_start(qt_app, isolated):
     try:
         assert reopened.usage_cap_panel.caps == {
             "max_calls": 12, "max_tokens": 900}
-        assert reopened.usage_cap_row.summary_label.fullText() == "12 次 · 900 token"
+        assert reopened.usage_cap_summary() == "12 次 · 900 token"
     finally:
         reopened.close()
         reopened.deleteLater()
@@ -912,6 +940,23 @@ def test_cap_input_unit_columns_align_in_panel_and_dialog(qt_app, isolated):
         assert calls_geo.width() == tokens_geo.width()
     finally:
         dialog.close()
+
+
+def test_cap_inputs_stay_aligned_at_every_width(qt_app):
+    from folith.qt.usage_cap_panel import UsageCapEditor
+
+    editor = UsageCapEditor()
+    try:
+        editor.tokens_field.setMinimumWidth(300)
+        editor.show()
+        for width in (320, 500, 600, 640, 700, 900):
+            editor.resize(width, 160)
+            qt_app.processEvents()
+            calls, tokens = editor.calls_edit.geometry(), editor.tokens_edit.geometry()
+            assert (calls.x(), calls.width()) == (tokens.x(), tokens.width()), width
+    finally:
+        editor.close()
+        editor.deleteLater()
 
 
 def test_cap_stop_keeps_resume_button_hidden_across_renders(qt_app, isolated):

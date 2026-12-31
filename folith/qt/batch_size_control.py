@@ -42,7 +42,9 @@ class BatchSizeControl(QWidget):
         top = QHBoxLayout(head)
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(theme_module.SPACE["md"])
-        top.addWidget(style_module.field_label(i18n.tr('批次大小')), 1)
+        title = QLabel(i18n.tr('批次大小'))
+        title.setObjectName("rowTitle")
+        top.addWidget(title, 1)
         top.addWidget(self.presets)
         # 入口同时显示当前字符数：滑块收起时也读得到，自定义值没有对应的预设可亮。
         self.custom_button = QPushButton()
@@ -72,13 +74,14 @@ class BatchSizeControl(QWidget):
         self.amount.setObjectName("hint")
         row.addWidget(self.amount)
         self.slider_row.setVisible(False)
-        self.custom_button.toggled.connect(self.slider_row.setVisible)
+        self.custom_button.toggled.connect(self._show_custom)
 
         # 说明占整行：各语言长短差很多，挤在左半列会折成七八行。
         self.hint = QLabel("")
         self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
         column.addWidget(self.hint)
+        self.hint.setVisible(False)
 
         self._value = ""
         self._syncing = False
@@ -105,6 +108,12 @@ class BatchSizeControl(QWidget):
         return (batch_size.params_for(self._value, BATCH_PROFILES)
                 or batch_size.params_for(_DEFAULT, BATCH_PROFILES))[1]
 
+    def set_hint(self, text: str) -> None:
+        """说明平时在悬停提示和读屏描述里，调滑块时才写在下面。"""
+        self.hint.setText(text)
+        self.setToolTip(text)
+        self.presets.setAccessibleDescription(text)
+
     # -- 内部 -------------------------------------------------------------------
     def _sync(self) -> None:
         self._syncing = True
@@ -119,6 +128,10 @@ class BatchSizeControl(QWidget):
             self.custom_button.setAccessibleName(f"{i18n.tr('自定义大小')} · {amount}")
         finally:
             self._syncing = False
+
+    def _show_custom(self, opened: bool) -> None:
+        self.slider_row.setVisible(opened)
+        self.hint.setVisible(opened)
 
     def _pick_preset(self, value: str) -> None:
         self._commit(value)
