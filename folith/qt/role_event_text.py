@@ -81,9 +81,8 @@ def label(row: Mapping[str, Any]) -> str:
         ref = (artifacts[0].get("ref") if artifacts else "") or ""
         text = f"{role_text} · {ref}".strip(" ·")
     elif role_status == "running":
+        # 操作代号（translation…）是内部名，只放在悬停提示里。
         text = f"{role_text} · {i18n.tr('运行中')}"
-        if operation:
-            text += f" · {operation}"
     else:
         text = f"{role_text} · {_status_text(role_status)}"
     if reason:
