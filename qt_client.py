@@ -22,4 +22,7 @@ if str(ROOT) not in sys.path:
 from folith.qt.app import main  # noqa: E402  (path set up above)
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--tm-native-probe"]:
+        from folith.qt.tm_probe import run
+        sys.exit(run())
     sys.exit(main())

@@ -402,6 +402,23 @@ _FuzzyScan = namedtuple(
     "found truncated reasons evaluated scanned window_size")
 
 
+def _tm_candidate_bounds(matcher, normalized, positions, cutoff):
+    """Yield qualifying multiset bounds in scan order, excluding exact hits."""
+    normalized_query = matcher.b
+    for pos in positions:
+        candidate = normalized[pos]
+        if candidate == normalized_query:
+            # 可证明等价：由 exact/normalized 分支以 100 分返回，不参与模糊计分。
+            continue
+        matcher.set_seq1(candidate)
+        if matcher.real_quick_ratio() < cutoff:
+            continue
+        bound = matcher.quick_ratio()
+        if bound < cutoff:
+            continue
+        yield bound, pos
+
+
 def _tm_fuzzy_scores(index, normalized_query, threshold, *, window=None,
                      best_count=None, max_scan=None, max_evals=None):
     """对索引里的候选算确定性相似度，返回 `_FuzzyScan`。
@@ -447,22 +464,21 @@ def _tm_fuzzy_scores(index, normalized_query, threshold, *, window=None,
     truncated = window_size > max_scan
 
     # ---- 阶段一：廉价上界，保留上界最高的 max_evals 条 ----
-    matcher = difflib.SequenceMatcher()
-    matcher.set_seq2(normalized_query)
     candidates = []          # 小顶堆：(上界, 位置)
     scanned = 0
     dropped = False
-    for pos in _tm_window_positions(index, window, len(normalized_query), max_scan):
-        candidate = normalized[pos]
-        if candidate == normalized_query:
-            # 可证明等价：由 exact/normalized 分支以 100 分返回，不参与模糊计分。
-            continue
-        matcher.set_seq1(candidate)
-        if matcher.real_quick_ratio() < cutoff:
-            continue
-        bound = matcher.quick_ratio()
-        if bound < cutoff:
-            continue
+    matcher = difflib.SequenceMatcher()
+    matcher.set_seq2(normalized_query)
+    positions = _tm_window_positions(index, window, len(normalized_query), max_scan)
+    from folith.engine.tm_native import backend
+    scorer = None
+    if backend is None:
+        bounds = _tm_candidate_bounds(matcher, normalized, positions, cutoff)
+    else:
+        rows = [(pos, normalized[pos]) for pos in positions]
+        bounds = backend.bounds(normalized_query, rows, cutoff)
+        scorer = backend.Scorer(normalized_query, matcher.b2j)
+    for bound, pos in bounds:
         scanned += 1
         if len(candidates) < max_evals:
             heapq.heappush(candidates, (bound, pos))
@@ -485,9 +501,13 @@ def _tm_fuzzy_scores(index, normalized_query, threshold, *, window=None,
         # （required - 0.5）/100，正好是四舍五入的半格。
         if bound < max(cutoff, (required - 0.5) / 100.0):
             continue
-        matcher.set_seq1(normalized[pos])
+        if scorer is None:
+            matcher.set_seq1(normalized[pos])
+            ratio = matcher.ratio()
+        else:
+            ratio = scorer.ratio(normalized[pos])
         evaluated += 1
-        score = int(round(matcher.ratio() * 100))
+        score = int(round(ratio * 100))
         if score > TM_FUZZY_MAX_SCORE:
             score = TM_FUZZY_MAX_SCORE
         if score < threshold:

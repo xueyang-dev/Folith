@@ -97,8 +97,18 @@ jobs:
         run: |
           framework=$(bash scripts/fetch_sparkle.sh "$RUNNER_TEMP/sparkle")
           echo "FOLITH_SPARKLE_FRAMEWORK=$framework" >> "$GITHUB_ENV"
+      - name: Build and verify native TM scoring
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          export RUSTUP_TOOLCHAIN=stable
+          venv/bin/python -m pip install maturin==1.17.3
+          venv/bin/python scripts/build_tm_native.py
+          venv/bin/python -m pytest -q tests/tm_native_equivalence_test.py tests/tm_fuzzy_matching_test.py tests/tm_snapshot_reuse_819_test.py
       - name: Build the Qt bundle
         run: bash scripts/build_qt_desktop.sh
+      - name: Verify packaged native TM scoring and candidate paint
+        run: venv/bin/python scripts/tm_frozen_probe.py dist/qt-desktop/Folith.app/Contents/MacOS/Folith
       - name: Frozen main flow (import/translate/edit/review/deliver/exit/reopen)
         run: |
           venv/bin/python scripts/qt_desktop_probe.py \
@@ -219,10 +229,22 @@ jobs:
           $mkPath = if ($mk.Source) { $mk.Source } else { $mk.FullName }
           Split-Path $mkPath -Parent | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & $mkPath /VERSION
+      - name: Build and verify native TM scoring
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          export RUSTUP_TOOLCHAIN=stable
+          python -m pip install maturin==1.17.3
+          python scripts/build_tm_native.py
+          python -m pytest -q tests/tm_native_equivalence_test.py tests/tm_fuzzy_matching_test.py tests/tm_snapshot_reuse_819_test.py
       - name: Build the Windows x64 bundle, portable ZIP and installer
         shell: powershell
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/build_qt_windows.ps1 -Python python -Clean
+      - name: Verify packaged native TM scoring and candidate paint
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python scripts/tm_frozen_probe.py dist/qt-windows/Folith/Folith.exe
       - name: Frozen main flow (import/translate/edit/review/deliver/exit/reopen)
         shell: powershell
         run: |
@@ -364,6 +386,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: choco install tesseract --no-progress -y
+      - name: Build and verify native TM scoring
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          export RUSTUP_TOOLCHAIN=stable
+          python -m pip install maturin==1.17.3
+          python scripts/build_tm_native.py
+          python -m pytest -q tests/tm_native_equivalence_test.py tests/tm_fuzzy_matching_test.py tests/tm_snapshot_reuse_819_test.py
       - name: Build the macOS candidate
         if: runner.os == 'macOS'
         env:

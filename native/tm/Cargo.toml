@@ -1,0 +1,11 @@
+[package]
+name = "folith_tm_native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = "0.29"
