@@ -1,4 +1,4 @@
-"""文件格式的选择：一排带颜色的小块，选中是「对勾 + 格式色」，没选是「灰底 + 色点」。
+"""文件格式的选择：一排小块，选中是「对勾 + 格式色」，没选是白底细边。
 
 译前准备、补充导出和设置里的默认交付共用。颜色只从 ``format-*`` token 取，按格式固定，
 不随强调色变；选没选中不只靠颜色，前面还有对勾。
@@ -16,10 +16,10 @@ from . import theme as theme_module
 class FormatChip(style_module.CheckBox):
     """一个格式。它就是复选框：空格切换、``isChecked`` / ``toggled`` / 读屏都照旧，只换了画法。"""
 
-    HEIGHT = 28
+    HEIGHT = 26
     PAD = theme_module.SPACE["sm"] + 2
     MARK = 10
-    GAP = theme_module.SPACE["xs"] + 2
+    GAP = theme_module.SPACE["xs"]
 
     def __init__(self, text: str, fmt: str = "", parent: QWidget | None = None, *,
                  tone: str = "") -> None:
@@ -59,8 +59,7 @@ class FormatChip(style_module.CheckBox):
         if self.isChecked():
             return f"format-{self._tone}-soft", f"format-{self._tone}-ink", f"format-{self._tone}-ink"
         lively = self.underMouse() or self.isDown()
-        return ("library-field-hover" if lively else "library-field", "library-ink-2",
-                f"format-{self._tone}-fill")
+        return "library-raise", "library-ink" if lively else "library-ink-2", ""
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         tokens = theme_module.tokens(style_module.current_theme())
@@ -75,10 +74,13 @@ class FormatChip(style_module.CheckBox):
             painter.drawRoundedRect(rect, radius, radius)
             if self.isChecked():
                 edge = theme_module.qcolor(tokens[ink])
-                edge.setAlphaF(.55 if self.isDown() else (.38 if self.underMouse() else .24))
-                painter.setPen(QPen(edge, 1))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(rect.adjusted(.5, .5, -.5, -.5), radius, radius)
+                edge.setAlphaF(.55 if self.isDown() else (.42 if self.underMouse() else .32))
+            else:
+                edge = theme_module.qcolor(tokens[
+                    "border-strong" if self.underMouse() or self.isDown() else "border-subtle"])
+            painter.setPen(QPen(edge, 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(.5, .5, -.5, -.5), radius, radius)
         else:       # 选不了的：虚线轮廓 + 禁用横杠，不靠颜色就能与未选区分
             painter.setPen(QPen(theme_module.qcolor(tokens["border-subtle"]), 1, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -87,7 +89,7 @@ class FormatChip(style_module.CheckBox):
         rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
         left = self.width() - self.PAD - self.MARK if rtl else self.PAD
         middle = self.height() / 2
-        colour = theme_module.qcolor(tokens[mark])
+        colour = theme_module.qcolor(tokens[mark or ink])
         if not self.isEnabled():
             painter.setPen(QPen(colour, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawLine(QPointF(left + 1.5, middle), QPointF(left + self.MARK - 1.5, middle))
@@ -98,17 +100,17 @@ class FormatChip(style_module.CheckBox):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPolyline([QPointF(left + .8, middle + .3), QPointF(left + 3.8, middle + 3.2),
                                   QPointF(left + 9.2, middle - 3.2)])
-        else:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(colour)
-            painter.drawEllipse(QPointF(left + self.MARK / 2, middle), 2.6, 2.6)
         painter.setPen(theme_module.qcolor(tokens[ink]))
         painter.setFont(self._font())
-        start = self.PAD if rtl else self.PAD + self.MARK + self.GAP
-        room = QRectF(start, 0, self.width() - self.PAD * 2 - self.MARK - self.GAP, self.height())
-        side = Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft
-        painter.drawText(room, int(side | Qt.AlignmentFlag.AlignAbsolute
-                                   | Qt.AlignmentFlag.AlignVCenter), self.text())
+        if self.isEnabled() and not self.isChecked():
+            # 没选时前面没有记号，文字居中；宽度不变，勾选时旁边的小块不会挪动。
+            painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), self.text())
+        else:
+            start = self.PAD if rtl else self.PAD + self.MARK + self.GAP
+            room = QRectF(start, 0, self.width() - self.PAD * 2 - self.MARK - self.GAP, self.height())
+            side = Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft
+            painter.drawText(room, int(side | Qt.AlignmentFlag.AlignAbsolute
+                                       | Qt.AlignmentFlag.AlignVCenter), self.text())
         if self.hasFocus():
             painter.setPen(QPen(theme_module.qcolor(tokens["accent"]), 2))
             painter.setBrush(Qt.BrushStyle.NoBrush)

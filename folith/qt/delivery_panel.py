@@ -545,7 +545,7 @@ class DeliveryWorkspace(QWidget):
                 unavailable[key] = i18n.tr('此文件需在翻译前选择。')
         self.delivery_selector.set_research_visible(
             any(config.get(key) for key in self._research_output_keys))
-        self.delivery_selector.load(config, unavailable=unavailable, locked=locked)
+        self.delivery_selector.load(config, unavailable=unavailable, locked=locked, source=view)
         self._sync_supplement_selection()
 
     def _sync_supplement_selection(self) -> None:

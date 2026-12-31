@@ -220,9 +220,9 @@ def test_qt_switch_is_enabled_for_docx_and_round_trips(data_env, qt_app):
 def test_qt_switch_is_disabled_and_explained_for_other_sources(data_env, qt_app):
     panel, _job = _panel(data_env, "notes.txt", b"Chapter One. Opening paragraph.\n")
     box = panel._delivery_boxes[KEY]
-    # The format stays in its row as a disabled chip and says why on hover and to
-    # screen readers.
-    assert not box.isHidden() and not box.isEnabled() and not box.isChecked()
+    # Original format is offered only where the source allows it; the chip still says why.
+    assert panel.delivery_selector.rows["original"].isHidden()
+    assert not box.isEnabled() and not box.isChecked()
     assert "需要原 DOCX 文件" in box.toolTip()
     assert "需要原 DOCX 文件" in box.accessibleDescription()
     box.setChecked(True)          # even if forced, the payload never carries it

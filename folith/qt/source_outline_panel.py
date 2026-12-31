@@ -148,6 +148,8 @@ class SourceOutlineSection(QWidget):
     #: 这里只发出意图——与准备页其它按钮（新建项目、术语库…）同一模式。
     scopeRequested = Signal()
     aiRecoveryRequested = Signal(str)
+    #: 大纲读到了、换了或读不出来：左栏的「翻译范围」跟着更新。
+    outlineChanged = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -263,6 +265,7 @@ class SourceOutlineSection(QWidget):
             self.section.set_summary("")
             self._set_status(i18n.tr('任务已开始；这里只用于开始前查看结构，'
                                      '原文对照请在工作台打开。'))
+            self._set_scope_ready(False)
             return
         self._set_status("")
         self.section.set_summary(i18n.tr('正在读取结构…'))
@@ -271,18 +274,18 @@ class SourceOutlineSection(QWidget):
             # 源文件不在盘上（例如导入中断）：没有结构可看，也别永远停在"读取中"。
             self.section.set_summary(i18n.tr('没有可解析的结构'))
             self._set_status(i18n.tr('本地找不到这份任务的源文件；不影响已有译文。'))
-            self.scope_button.setEnabled(False)
+            self._set_scope_ready(False)
             return
         # Scope controls stay disabled until the outline arrives so the user
         # cannot open the scope dialog against an empty outline (#28).
-        self.scope_button.setEnabled(False)
+        self._set_scope_ready(False)
         # Try the shared OutlineLoader first (prefers the sidecar cache).
         payload = outline_loader().request(self._job_id, self._state)
         if payload is not None and not payload.get("pending"):
             # payload["outline"] is the native outline from outline_anchor;
             # _apply_outline will apply corrections on top of it.
             self._apply_outline(payload["outline"])
-            self.scope_button.setEnabled(True)
+            self._set_scope_ready(True)
             return
         if outline_loader().is_pending(self._job_id):
             # OutlineLoader already queued a parse; don't also trigger the
@@ -294,9 +297,13 @@ class SourceOutlineSection(QWidget):
         outline = loader().request(self._job_id, source, self._filename, priority=10)
         if outline is not None:
             self._apply_outline(outline)
-            self.scope_button.setEnabled(True)
+            self._set_scope_ready(True)
             return
         # 否则等 outline_loader.ready 或 loader.ready（_outline_ready）。
+
+    def _set_scope_ready(self, ready: bool) -> None:
+        self.scope_button.setEnabled(bool(ready))
+        self.outlineChanged.emit()
 
     def _outline_ready(self, job_id: str) -> None:
         if not job_id or job_id != self._job_id:
@@ -314,14 +321,14 @@ class SourceOutlineSection(QWidget):
             if not payload.get("pending"):
                 # payload["outline"] is the native outline; apply corrections here.
                 self._apply_outline(payload["outline"])
-                self.scope_button.setEnabled(True)
+                self._set_scope_ready(True)
                 return
         # Fallback: legacy PreviewLoader.
         source = adapter.source_path(self._job_id)
         outline = loader().request(self._job_id, source, self._filename, priority=10)
         if outline is not None:
             self._apply_outline(outline)
-            self.scope_button.setEnabled(True)
+            self._set_scope_ready(True)
         elif not loader().pending(self._job_id) and not outline_loader().is_pending(self._job_id):
             self.section.set_summary(i18n.tr('没有可解析的结构'))
             self._set_status(i18n.tr('这个文件本地读不出结构；不影响导入与翻译。'))
@@ -361,6 +368,7 @@ class SourceOutlineSection(QWidget):
             row = next((index for index, node in enumerate(self._outline.get("nodes") or [])
                         if self._node_identity(node) == selection), 0)
             self.node_list.setCurrentRow(row)
+        self.outlineChanged.emit()
 
     @staticmethod
     def _node_identity(node: dict) -> tuple:

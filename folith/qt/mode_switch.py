@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QButtonGroup, QFrame, QHBoxLayout, QSizePolicy, QWidget
 
 from . import i18n, icons
@@ -67,154 +67,88 @@ def _mode_caption(kind: str) -> str:
     return i18n.tr("直接翻译")
 
 
-def _paint_page(painter: QPainter, rect: QRectF, paper: QColor, rim: QColor,
-                bar_color: QColor, lines: tuple[tuple[float, float, bool], ...],
-                highlight: QColor | None = None) -> None:
-    """Draw a crisp miniature manuscript page with proportional text bars."""
-    painter.setPen(QPen(rim, 1.0))
-    painter.setBrush(paper)
-    painter.drawRoundedRect(rect, 3.5, 3.5)
+#: 示意图的画布（px）：直接画在卡片上，靠书写起始边对齐。
+_CANVAS = QSize(140, 44)
+
+
+def _paint_page(painter: QPainter, x: float, ink: dict, *, active: bool = False,
+                marks: dict[int, str] | None = None) -> None:
+    """一页稿子：四行字；``marks`` 把某一行换成强调色或审校色。"""
+    painter.setPen(QPen(ink["edge" if active else "rim"], 1.0))
+    painter.setBrush(ink["paper"])
+    painter.drawRoundedRect(QRectF(x + 1, 6, 26, 33), 3.5, 3.5)
     painter.setPen(Qt.PenStyle.NoPen)
-    x0 = rect.left() + 5.0
-    usable = max(4.0, rect.width() - 10.0)
-    y = rect.top() + 7.0
-    for width_ratio, height, accented in lines:
-        painter.setBrush(highlight if (accented and highlight is not None) else bar_color)
-        w = max(4.0, usable * width_ratio)
-        painter.drawRoundedRect(QRectF(x0, y, w, height), height / 2, height / 2)
-        y += height + 3.4
+    for index, width in enumerate((10, 16, 16, 12)):
+        painter.setBrush(ink[(marks or {}).get(index, "line")])
+        painter.drawRoundedRect(QRectF(x + 6, 13 + index * 5.5, width, 1.8), .9, .9)
 
 
-def _paint_arrow(painter: QPainter, x1: float, x2: float, y: float, color: QColor) -> None:
-    pen = QPen(color, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-    painter.setPen(pen)
-    painter.drawLine(QPointF(x1, y), QPointF(x2, y))
-    painter.drawLine(QPointF(x2 - 3.6, y - 3.0), QPointF(x2, y))
-    painter.drawLine(QPointF(x2 - 3.6, y + 3.0), QPointF(x2, y))
+def _paint_arrow(painter: QPainter, x: float, ink: dict) -> None:
+    painter.setPen(QPen(ink["arrow"], 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawLine(QPointF(x + 1, 23), QPointF(x + 14, 23))
+    painter.drawPolyline([QPointF(x + 10, 19), QPointF(x + 14, 23), QPointF(x + 10, 27)])
 
 
-def _paint_mode_illustration(painter: QPainter, rect: QRectF, kind: str, *,
-                             selected: bool, rtl: bool) -> None:
-    """Draw original editorial workflow diagram on a 168x58 logical canvas."""
+def _paint_mode_illustration(painter: QPainter, left: float, top: float, room: float, kind: str, *,
+                             rtl: bool) -> None:
+    """这一档的流程：原文 → 译文；标准多一张术语对照；精细多一遍审校。"""
     tokens = theme_module.tokens(style_module.current_theme())
-    c = theme_module.qcolor
-    paper = c(tokens["format-page"])
-    rim = c(tokens["format-line"])
-    neutral = c(tokens["format-line"])
-    accent = c(tokens["accent"])
-    accent_muted = QColor(accent)
-    accent_muted.setAlphaF(0.72 if selected else 0.48)
-    accent_soft = QColor(accent)
-    accent_soft.setAlphaF(0.24 if selected else 0.16)
-    ink_muted = c(tokens["library-ink-3"])
-    arrow_ink = accent if selected else ink_muted
-    ok_ink = c(tokens["success"])
-
-    # Soft illustration tray
+    colour = theme_module.qcolor
+    accent = colour(tokens["accent"])
+    edge = QColor(accent)
+    edge.setAlphaF(0.55)
+    ink = {"paper": colour(tokens["format-page"]), "rim": colour(tokens["format-line"]),
+           "line": colour(tokens["format-line"]), "edge": edge, "accent": accent,
+           "arrow": colour(tokens["library-ink-3"]), "review": colour(tokens["warning"])}
     painter.save()
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    tray_bg = c(tokens["accent-soft"]) if selected else c(tokens["bg-surface-sunken"])
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(tray_bg)
-    painter.drawRoundedRect(rect, theme_module.RADIUS["sm"], theme_module.RADIUS["sm"])
-
-    # Fit 168x58 logical canvas centered inside rect
-    lw, lh = 168.0, 58.0
-    scale = min((rect.width() - 8.0) / lw, (rect.height() - 6.0) / lh)
-    scale = max(0.55, min(1.15, scale))
-    dx = rect.center().x() - (lw * scale) / 2.0
-    dy = rect.center().y() - (lh * scale) / 2.0
-    painter.translate(dx, dy)
+    painter.translate(left, top)
+    scale = min(1.0, room / _CANVAS.width())
     painter.scale(scale, scale)
     if rtl:
-        painter.translate(lw, 0)
+        painter.translate(_CANVAS.width(), 0)
         painter.scale(-1, 1)
-
-    source_lines = ((0.62, 2.6, False), (0.95, 2.2, False), (0.86, 2.2, False), (0.70, 2.2, False))
-    target_lines = ((0.58, 2.8, True), (0.94, 2.2, False), (0.88, 2.2, False), (0.64, 2.2, False))
-
+    _paint_page(painter, 0, ink)
     if kind == "fast":
-        # Direct 1-pass translation: Source page -> Target page
-        _paint_page(painter, QRectF(32, 10, 34, 38), paper, rim, neutral, source_lines)
-        _paint_arrow(painter, 74, 94, 29, arrow_ink)
-        _paint_page(painter, QRectF(102, 10, 34, 38), paper,
-                    accent_muted if selected else rim, accent_soft, target_lines, accent_muted)
-
+        _paint_arrow(painter, 33, ink)
+        _paint_page(painter, 53, ink, active=True, marks={0: "accent"})
     elif kind == "standard":
-        # Context + Glossary anchored translation: Source + Glossary card -> Term-anchored Target
-        _paint_page(painter, QRectF(20, 14, 32, 36), paper, rim, neutral, source_lines)
-        # Overlapping miniature glossary / profile index card
-        card = QRectF(38, 6, 32, 22)
-        painter.setPen(QPen(accent_muted, 1.0))
-        painter.setBrush(paper)
-        painter.drawRoundedRect(card, 3.0, 3.0)
+        # 压在原文角上的一张术语对照。
+        painter.setPen(QPen(ink["edge"], 1.0))
+        painter.setBrush(ink["paper"])
+        painter.drawRoundedRect(QRectF(16, 1, 24, 13), 3, 3)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(accent_soft)
-        painter.drawRoundedRect(QRectF(card.left() + 1, card.top() + 1, card.width() - 2, 6), 2.0, 2.0)
-        painter.setBrush(accent_muted)
-        painter.drawRoundedRect(QRectF(card.left() + 4.5, card.top() + 3.0, 12, 2.2), 1.1, 1.1)
-        painter.setBrush(neutral)
-        painter.drawRoundedRect(QRectF(card.left() + 4.5, card.top() + 10.5, 21, 2.0), 1.0, 1.0)
-        painter.drawRoundedRect(QRectF(card.left() + 4.5, card.top() + 15.0, 16, 2.0), 1.0, 1.0)
-
-        _paint_arrow(painter, 77, 94, 30, arrow_ink)
-        tgt = QRectF(102, 10, 38, 39)
-        _paint_page(painter, tgt, paper, accent_muted if selected else rim,
-                    accent_soft, target_lines, accent_muted)
-        # Highlighted anchored term pills inside target page
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(accent)
-        painter.drawRoundedRect(QRectF(tgt.left() + 5.0, tgt.top() + 19.0, 11.5, 2.6), 1.3, 1.3)
-        painter.drawRoundedRect(QRectF(tgt.left() + 16.5, tgt.top() + 24.5, 10.0, 2.6), 1.3, 1.3)
-
+        for y in (4.5, 8.5):
+            for x, token in ((20, "line"), (29, "accent")):
+                painter.setBrush(ink[token])
+                painter.drawRoundedRect(QRectF(x, y, 7, 1.8), .9, .9)
+        _paint_arrow(painter, 44, ink)
+        _paint_page(painter, 64, ink, active=True, marks={1: "accent", 2: "accent"})
     else:
-        # Thorough: Source + Glossary -> Draft galley -> Independently proofread & verified galley
-        _paint_page(painter, QRectF(12, 13, 28, 34), paper, rim, neutral, source_lines[:3])
-        # Mini glossary tab perched on source
-        painter.setPen(QPen(accent_muted, 0.9))
-        painter.setBrush(paper)
-        painter.drawRoundedRect(QRectF(24, 6, 20, 12), 2.5, 2.5)
+        _paint_arrow(painter, 33, ink)
+        _paint_page(painter, 53, ink, marks={1: "review"})
+        _paint_arrow(painter, 86, ink)
+        _paint_page(painter, 106, ink, active=True, marks={0: "accent"})
+        seal = QPointF(132, 37)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(accent_muted)
-        painter.drawRoundedRect(QRectF(27.5, 10.5, 12, 2.2), 1.1, 1.1)
-
-        _paint_arrow(painter, 48, 60, 30, arrow_ink)
-        # Draft galley with editorial proof mark
-        galley = QRectF(65, 11, 32, 37)
-        _paint_page(painter, galley, paper, rim, accent_soft, target_lines, accent_muted)
-        warn = c(tokens["warning"])
-        painter.setPen(QPen(warn, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawLine(QPointF(galley.left() + 5.0, galley.top() + 23.0),
-                         QPointF(galley.left() + 19.0, galley.top() + 23.0))
-
-        _paint_arrow(painter, 103, 115, 30, arrow_ink)
-        # Verified final galley with check seal
-        final = QRectF(120, 11, 32, 37)
-        _paint_page(painter, final, paper, accent_muted if selected else rim,
-                    accent_soft, target_lines, accent_muted)
-        seal_center = QPointF(final.right() - 2.0, final.bottom() - 3.0)
-        painter.setPen(QPen(paper, 1.6))
-        painter.setBrush(ok_ink if selected else accent_muted)
-        painter.drawEllipse(seal_center, 8.2, 8.2)
-        # Crisp checkmark inside seal
-        check = QPainterPath(QPointF(seal_center.x() - 3.4, seal_center.y() + 0.2))
-        check.lineTo(QPointF(seal_center.x() - 0.8, seal_center.y() + 2.8))
-        check.lineTo(QPointF(seal_center.x() + 3.8, seal_center.y() - 2.6))
-        painter.setPen(QPen(c(tokens["text-on-accent"]), 1.7, Qt.PenStyle.SolidLine,
+        painter.setBrush(colour(tokens["accent-fill"]))
+        painter.drawEllipse(seal, 6.5, 6.5)
+        painter.setPen(QPen(colour(tokens["text-on-accent"]), 1.5, Qt.PenStyle.SolidLine,
                             Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(check)
-
+        painter.drawPolyline([seal + QPointF(-3, .2), seal + QPointF(-.8, 2.4), seal + QPointF(3.1, -1.9)])
     painter.restore()
 
 
 class ModeSegment(QAbstractButton):
-    """一张翻译模式可视化选择卡：顶部示意图 + 模式名 + 单选标记 + 流程摘要 + 预估。"""
+    """一张翻译模式可视化选择卡：流程示意 + 单选标记，下面是模式名、流程摘要和预估。"""
 
-    _PAD = theme_module.SPACE["xs"] + 2       # 6px
-    _ILLUS_H = 46
-    _MARK = 15
-    _CARD_H = 112
+    _PAD = theme_module.SPACE["md"] + 1
+    _TOP = theme_module.SPACE["md"]
+    _MARK = 17
+    _RADIUS = theme_module.RADIUS["md"] + 1
+    _CARD_H = 132
 
     def __init__(self, key: str, label: str, description: str = "",
                  steps: tuple[tuple[str, bool], ...] = (), parent: QWidget | None = None) -> None:
@@ -244,15 +178,16 @@ class ModeSegment(QAbstractButton):
     def caption(self) -> str:
         return self._caption
 
+    def _title_font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(theme_module.FONT_SIZES["reading"])
+        font.setWeight(QFont.Weight.DemiBold)
+        return font
+
     def displayed_title(self) -> str:
         """Title string as elided for the card's current width."""
-        title_font = QFont(self.font())
-        title_font.setPixelSize(theme_module.FONT_SIZES["reading"])
-        title_font.setWeight(QFont.Weight.DemiBold)
-        inner_w = max(1, self.width() - 2 * self._PAD)
-        title_w = max(1, inner_w - self._MARK - theme_module.SPACE["xs"])
-        return QFontMetrics(title_font).elidedText(
-            self.text(), Qt.TextElideMode.ElideRight, title_w)
+        return QFontMetrics(self._title_font()).elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, max(1, self.width() - 2 * self._PAD))
 
     def description(self) -> str:
         return self._description
@@ -323,59 +258,44 @@ class ModeSegment(QAbstractButton):
         if not self.isEnabled():
             p.setOpacity(0.55)
 
-        outer = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
-        radius = theme_module.RADIUS["md"]
-        fill_token = "accent-soft" if selected else ("bg-hover" if hovered else "bg-surface")
-        border_token = "accent" if selected or focused else ("border-strong" if hovered else "border-subtle")
-        p.setPen(QPen(c(border_token), 2.0 if selected else 1.0))
-        p.setBrush(c(fill_token))
-        p.drawRoundedRect(outer, radius, radius)
+        ring = 1.6 if selected else 1.0
+        outer = QRectF(self.rect()).adjusted(ring / 2, ring / 2, -ring / 2, -ring / 2)
+        p.setPen(QPen(c("accent" if selected or focused
+                        else "border-strong" if hovered else "border-subtle"), ring))
+        p.setBrush(c("accent-soft" if selected else "bg-library"))
+        p.drawRoundedRect(outer, self._RADIUS, self._RADIUS)
 
         if focused and self.window().testAttribute(Qt.WidgetAttribute.WA_KeyboardFocusChange):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QPen(c("accent"), 1.2, Qt.PenStyle.DotLine))
-            p.drawRoundedRect(outer.adjusted(3.5, 3.5, -3.5, -3.5), max(2.0, radius - 3.5),
-                              max(2.0, radius - 3.5))
+            p.drawRoundedRect(outer.adjusted(3.5, 3.5, -3.5, -3.5), self._RADIUS - 3.5, self._RADIUS - 3.5)
 
-        # Top illustration area
-        inset = 5.0
-        illus_rect = QRectF(inset, inset, max(20.0, self.width() - 2 * inset), self._ILLUS_H)
-        _paint_mode_illustration(p, illus_rect, self._kind, selected=selected, rtl=rtl)
-
-        # Text region below illustration
-        pad = self._PAD + 2
-        y = int(illus_rect.bottom()) + 5
+        pad = self._PAD
         inner_w = max(1, self.width() - 2 * pad)
-        align = (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft) \
-            | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter
-
-        # Title + radio checkmark indicator on same row
-        title_font = QFont(self.font())
-        title_font.setPixelSize(theme_module.FONT_SIZES["reading"])
-        title_font.setWeight(QFont.Weight.DemiBold)
-        title_fm = QFontMetrics(title_font)
-        title_h = max(self._MARK, title_fm.height())
-        title_w = max(1, inner_w - self._MARK - theme_module.SPACE["xs"])
-        title_x = pad + self._MARK + theme_module.SPACE["xs"] if rtl else pad
-        p.setFont(title_font)
-        p.setPen(c("library-ink"))
-        p.drawText(
-            QRect(title_x, y, title_w, title_h),
-            int(align | Qt.TextFlag.TextSingleLine),
-            title_fm.elidedText(self.text(), Qt.TextElideMode.ElideRight, title_w),
-        )
-
-        # Radio circle indicator (non-color selection signifier)
+        # 单选标记在书写方向的末端角上（选没选中不只靠颜色）。
         mark_x = pad if rtl else self.width() - pad - self._MARK
-        mark_y = y + (title_h - self._MARK) // 2
-        p.setPen(QPen(c("accent-fill" if selected else "text-muted"), 1.4))
-        p.setBrush(c("accent-fill" if selected else "bg-surface"))
-        p.drawEllipse(QRectF(mark_x, mark_y, self._MARK, self._MARK))
+        p.setPen(QPen(c("accent-fill" if selected else "library-ink-3"), 1.4))
+        p.setBrush(c("accent-fill") if selected else Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QRectF(mark_x, self._TOP, self._MARK, self._MARK).adjusted(.7, .7, -.7, -.7))
         if selected:
             tick = icons.pixmap("check", 11, "text-on-accent", stroke=2.5,
                                 dpr=self.devicePixelRatioF())
-            p.drawPixmap(mark_x + 2, mark_y + 2, tick)
+            p.drawPixmap(mark_x + 3, self._TOP + 3, tick)
 
+        # 窄卡片里示意图等比缩小，不压到单选标记。
+        room = min(_CANVAS.width(), inner_w - self._MARK - theme_module.SPACE["xs"])
+        _paint_mode_illustration(p, self.width() - pad - room if rtl else pad, self._TOP, room,
+                                 self._kind, rtl=rtl)
+
+        y = self._TOP + _CANVAS.height() + theme_module.SPACE["sm"]
+        align = (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft) \
+            | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter
+        title_font = self._title_font()
+        title_h = QFontMetrics(title_font).height()
+        p.setFont(title_font)
+        p.setPen(c("library-ink"))
+        p.drawText(QRect(pad, y, inner_w, title_h), int(align | Qt.TextFlag.TextSingleLine),
+                   self.displayed_title())
         y += title_h + 2
 
         # Workflow difference caption
@@ -383,29 +303,24 @@ class ModeSegment(QAbstractButton):
         cap_font.setPixelSize(theme_module.FONT_SIZES["label"])
         cap_font.setWeight(QFont.Weight.Normal)
         cap_fm = QFontMetrics(cap_font)
+        quiet = c("accent" if selected else "library-ink-3")
         p.setFont(cap_font)
-        p.setPen(c("library-ink-2"))
+        p.setPen(quiet)
         p.drawText(
             QRect(pad, y, inner_w, cap_fm.height()),
             int(align | Qt.TextFlag.TextSingleLine),
             cap_fm.elidedText(self._caption, Qt.TextElideMode.ElideRight, inner_w),
         )
 
-        y += cap_fm.height() + 3
+        y += cap_fm.height() + 2
 
         # Footnote: compact per-tier estimate if available; otherwise subtle step depth pips.
         meta_text = self._compact_estimate
         if meta_text:
-            meta_font = QFont(self.font())
-            meta_font.setPixelSize(theme_module.FONT_SIZES["caption"])
-            meta_font.setWeight(QFont.Weight.Normal)
-            meta_fm = QFontMetrics(meta_font)
-            p.setFont(meta_font)
-            p.setPen(c("accent" if selected else "library-ink-3"))
             p.drawText(
-                QRect(pad, y, inner_w, meta_fm.height()),
+                QRect(pad, y, inner_w, cap_fm.height()),
                 int(align | Qt.TextFlag.TextSingleLine),
-                meta_fm.elidedText(meta_text, Qt.TextElideMode.ElideRight, inner_w),
+                cap_fm.elidedText(meta_text, Qt.TextElideMode.ElideRight, inner_w),
             )
         else:
             # 3-stage depth indicator (translate / profile+terms / independent review)

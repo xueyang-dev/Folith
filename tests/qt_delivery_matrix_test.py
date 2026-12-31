@@ -79,9 +79,10 @@ def test_rows_and_formats_are_the_redesigned_ones(qapp):
                  for content, row in panel.delivery_selector.rows.items()}
         assert shown["plain"] == ["DOCX", "PDF", "EPUB"]
         assert shown["bilingual"] == ["DOCX", "EPUB 实验"]
-        assert shown["annotate"] == ["DOCX"]
+        # Glossary, difficult-passage notes and exchange files share one line.
+        assert shown["annotate"] == ["术语表", "难点批注", "TBX", "TMX", "JSONL"]
         assert shown["original"] == ["DOCX", "PDF"]
-        assert shown["assets"] == ["术语表", "TBX", "TMX", "JSONL"]
+        assert shown["assets"] == shown["annotate"]
     finally:
         panel.deleteLater()
 
@@ -109,17 +110,19 @@ def test_a_format_nobody_can_produce_has_no_chip_and_the_row_says_why(qapp):
         panel.deleteLater()
 
 
-def test_formats_this_source_cannot_give_stay_visible_and_say_why(qapp):
+def test_original_format_only_offers_what_this_source_can_give(qapp):
     panel = _panel(qapp, filename="scan.pdf", is_pdf=True, is_docx=False)
     try:
         selector = panel.delivery_selector
         chip = selector.buttons["deliver_original_docx"]
-        assert not chip.isHidden()
+        assert chip.isHidden()
         assert not chip.isEnabled() and not chip.isChecked()
         assert "仅 DOCX 任务可用" in chip.toolTip()
         assert "仅 DOCX 任务可用" in chip.accessibleDescription()
         # Original-format PDF is available for a PDF source.
         assert selector.buttons["deliver_original_pdf"].isEnabled()
+        assert not selector.buttons["deliver_original_pdf"].isHidden()
+        assert not selector.rows["original"].isHidden()
     finally:
         panel.deleteLater()
 
@@ -325,8 +328,8 @@ def test_only_the_bottom_bar_shows_the_file_count(qapp):
 
 
 @pytest.mark.parametrize("lang", ["zh-CN", "de", "ar"])
-def test_chips_line_up_at_the_trailing_edge_and_never_overlap(qapp, lang):
-    """#836/#945: every row ends on the same edge; neighbours keep a gap."""
+def test_chips_never_overlap_and_the_two_cards_share_a_line(qapp, lang):
+    """#836/#945: neighbours keep a gap; the last line of chips ends on the card edge."""
     from PySide6.QtCore import QPoint, QRect, Qt
 
     from folith.application import task_setup
@@ -344,18 +347,24 @@ def test_chips_line_up_at_the_trailing_edge_and_never_overlap(qapp, lang):
         for _ in range(4):
             qapp.processEvents()
         sel = panel.delivery_selector
-        ends = set()
         for content, row in sel.rows.items():
             if not row.isVisible():
                 continue
-            rects = sorted((QRect(chip.mapTo(sel, QPoint(0, 0)), chip.size())
-                            for chip in row.findChildren(FormatChip)), key=lambda r: r.left())
-            for left, right in zip(rects, rects[1:]):
-                assert right.left() - left.right() > 1, (lang, content)
+            rects = [QRect(chip.mapTo(sel, QPoint(0, 0)), chip.size())
+                     for chip in row.findChildren(FormatChip) if chip.isVisible()]
+            for index, rect in enumerate(rects):
+                assert sel.rect().contains(rect), (lang, content)
+                for other in rects[index + 1:]:
+                    assert not rect.adjusted(-1, -1, 1, 1).intersects(other), (lang, content)
             for chip in row.findChildren(FormatChip):
                 assert chip.width() >= chip.sizeHint().width(), (lang, content, chip.text())
-            ends.add(rects[0].left() if lang == "ar" else rects[-1].right())
-        assert len(ends) == 1, (lang, ends)
+        plain, bilingual = sel.rows["plain"], sel.rows["bilingual"]
+        assert plain.y() == bilingual.y() and plain.height() == bilingual.height(), lang
+        assert plain.width() == bilingual.width(), lang
+        assets = [chip.geometry() for chip in sel.rows["assets"].chips()]
+        edge = (min(rect.left() for rect in assets) if lang == "ar"
+                else sel.rows["assets"].width() - 1 - max(rect.right() for rect in assets))
+        assert edge == 0, (lang, edge)
     finally:
         panel.close()
         panel.deleteLater()
@@ -408,9 +417,10 @@ def test_delivery_is_always_expanded_and_prioritized_above_secondary_settings(qa
         assert y_of(panel.source_box) < y_of(panel.mode_selector)
         assert y_of(panel.mode_selector) < y_of(panel.delivery_card)
         assert y_of(panel.delivery_card) < y_of(panel.options_group)
-        assert y_of(panel.options_group) < y_of(panel.source_section)
-        assert y_of(panel.source_section) < y_of(panel.doc_section)
-        assert y_of(panel.doc_section) < y_of(panel.advanced_section)
+        assert panel.options_group.isAncestorOf(panel.advanced_section)
+        # How the source is read is a rare choice: inside the advanced settings.
+        assert panel.advanced_body.isAncestorOf(panel.source_section)
+        assert panel.advanced_body.isAncestorOf(panel.doc_section)
     finally:
         panel.close()
         panel.deleteLater()
@@ -446,7 +456,7 @@ def test_setup_preview_count_matches_planned_delivery_manifest(
         assert selector.primary_group.isAncestorOf(selector.rows["original"])
         assert selector.supporting_group.isAncestorOf(selector.rows["annotate"])
         assert selector.supporting_group.isAncestorOf(selector.rows["assets"])
-        assert set(selector.previews) >= {"plain", "bilingual", "original", "annotate", "assets"}
+        assert set(selector.previews) >= {"plain", "bilingual", "original"}
 
         cfg = selector.config()
         planned = planned_outputs({
