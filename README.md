@@ -316,6 +316,7 @@ Before upgrading, quit Folith and back up the whole data folder (see Privacy and
 **Next**:
 
 - [x] The command line bundled with the desktop packages, and MCP access for AI agents (0.9.1)
+- [x] Decision memory: context-specific term choices and style rules carried over to the next book in a project (0.9.2)
 - [ ] Code signing and notarization
 - [ ] Acceptance on more Windows versions and a clean VM
 - [ ] Desktop round-trip verification in Trados Studio / memoQ and real-translator trials for bilingual CAT interop (pre-1.0)
@@ -330,7 +331,7 @@ Before upgrading, quit Folith and back up the whole data folder (see Privacy and
 (Most repository documents are in Chinese.)
 
 - [Official website (folith.de)](https://folith.de) · [Online Quick Start](https://folith.de/guide/) · [Privacy notice](https://folith.de/privacy/)
-- [Latest release notes (v0.9.1)](docs/release-notes-0.9.1.md)
+- [Latest release notes (v0.9.2)](docs/release-notes-0.9.2.md)
 - [Support boundary statement for bilingual files](docs/v0.9.0-acceptance/support-boundary.md)
 - [Release plan](docs/release-plan.md)
 - [Projects and long-term memory](docs/project-memory.md)
