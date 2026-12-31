@@ -347,25 +347,45 @@ def test_shared_cache_retains_short_50k_within_the_budget():
     assert stats["bytes"] >= actual, (stats["bytes"], actual)
 
 
-def test_estimate_covers_actual_retained_prose_50k_and_it_exceeds_the_cap():
-    """The long-prose index (with referenced TM records) is over the 64 MiB cap."""
-    sys.path.insert(0, str(ROOT / "tests"))
+def test_prose_50k_fits_the_default_cache_and_avoids_rebuilds():
+    """Measure the actual loaded snapshot including its candidate metadata."""
     import tracemalloc
-
     import tm_fuzzy_performance_test as perf
 
+    project = "prose-50k"
+    core.save_tm(perf._build_tm(50_000, perf._prose_sentence), project)
+    cache = tm_snapshot.TmSnapshotCache()
     tracemalloc.start()
     try:
-        tm = perf._build_tm(50_000, perf._prose_sentence)
-        index = tm_store.tm_candidate_index(tm, perf.TARGET_LANG)
-        del tm
+        index = cache.snapshot(project, LANG)
         gc.collect()
         actual, _peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    estimate = tm_snapshot.estimate_index_bytes(index)
-    assert estimate >= actual, (estimate, actual)
-    assert actual > tm_snapshot.DEFAULT_MAX_INDEX_BYTES, actual
+    assert len(index) == 50_000
+    assert actual <= cache.stats()["bytes"] <= 64 * 1024 * 1024
+    for pos in (0, 999, 49_999):
+        assert cache.candidates(project, LANG, index.sources[pos], limit=1)[0]["score"] == 100
+    assert cache.stats()["hits"] == 3
+    assert cache.stats()["loads"] == cache.stats()["index_builds"] == 1
+
+
+def test_compact_index_preserves_original_keys_and_normalization_collisions():
+    from folith.translation_memory import TM_SCOPE_SEP, tm_context_fingerprint
+
+    # An unscoped key with a declared language and an empty prefix are distinct.
+    keys = ["Alpha beta", TM_SCOPE_SEP + "Alpha  beta",
+            tm_scope_key(LANG, "Ａlpha beta"), tm_scope_key(LANG, "Alpha beta")]
+    tm = {key: tm_record(str(i), LANG, source="tmx_import",
+                         ctx_prev=tm_context_fingerprint("before"))
+          for i, key in enumerate(keys)}
+    index = tm_store.tm_candidate_index(tm, LANG)
+    items = tm_store.tm_candidates({}, "Alpha beta", LANG, index=index,
+                                   previous_source="other", fuzzy=False)
+    assert [item["key"] for item in items] == [keys[0], keys[3], keys[1], keys[2]]
+    assert [item["kind"] for item in items] == ["exact", "exact", "normalized", "normalized"]
+    assert all(item["context_conflict"] and item["provenance"] == "tmx_import"
+               and item["target"] == tm[item["key"]]["target"] for item in items)
 
 
 def test_oversize_index_is_not_cached():
