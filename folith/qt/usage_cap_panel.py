@@ -104,8 +104,11 @@ class UsageCapEditor(QWidget):
         units = [field.findChild(QLabel, "rowHint") for field in (self.calls_field, self.tokens_field)]
         for unit in units:
             unit.setMinimumWidth(max(each.sizeHint().width() for each in units))
-        self.fields.add(self.calls_field)
-        self.fields.add(self.tokens_field)
+        # 两项要么并排、要么都占整行：只有一项退回整行时，输入框会错开。
+        fields = (self.calls_field, self.tokens_field)
+        for field in fields:
+            self.fields.add(field, need=lambda: max(
+                max(each.minimumWidth(), each.minimumSizeHint().width()) for each in fields))
         self.calls_edit.textChanged.connect(self._edited)
         self.tokens_edit.textChanged.connect(self._edited)
 

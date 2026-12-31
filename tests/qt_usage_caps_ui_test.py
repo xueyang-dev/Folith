@@ -942,6 +942,23 @@ def test_cap_input_unit_columns_align_in_panel_and_dialog(qt_app, isolated):
         dialog.close()
 
 
+def test_cap_inputs_stay_aligned_at_every_width(qt_app):
+    from folith.qt.usage_cap_panel import UsageCapEditor
+
+    editor = UsageCapEditor()
+    try:
+        editor.tokens_field.setMinimumWidth(300)
+        editor.show()
+        for width in (320, 500, 600, 640, 700, 900):
+            editor.resize(width, 160)
+            qt_app.processEvents()
+            calls, tokens = editor.calls_edit.geometry(), editor.tokens_edit.geometry()
+            assert (calls.x(), calls.width()) == (tokens.x(), tokens.width()), width
+    finally:
+        editor.close()
+        editor.deleteLater()
+
+
 def test_cap_stop_keeps_resume_button_hidden_across_renders(qt_app, isolated):
     from folith.qt import views
 

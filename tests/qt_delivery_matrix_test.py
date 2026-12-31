@@ -361,9 +361,14 @@ def test_chips_never_overlap_and_the_two_cards_share_a_line(qapp, lang):
         plain, bilingual = sel.rows["plain"], sel.rows["bilingual"]
         assert plain.y() == bilingual.y() and plain.height() == bilingual.height(), lang
         assert plain.width() == bilingual.width(), lang
-        assets = [chip.geometry() for chip in sel.rows["assets"].chips()]
-        edge = (min(rect.left() for rect in assets) if lang == "ar"
-                else sel.rows["assets"].width() - 1 - max(rect.right() for rect in assets))
+        extras = sel.rows["assets"]
+        assets = [chip.geometry() for chip in extras.chips()]
+        left, right = assets[0].left(), extras.width() - 1 - assets[0].right()
+        if assets[0].top() < extras.title_label.geometry().bottom():   # beside the title
+            edge = (min(rect.left() for rect in assets) if lang == "ar"
+                    else extras.width() - 1 - max(rect.right() for rect in assets))
+        else:   # wide fonts wrap the chips below the title, starting on the reading side
+            edge = right if lang == "ar" else left
         assert edge == 0, (lang, edge)
     finally:
         panel.close()
