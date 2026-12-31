@@ -17,6 +17,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QStyledItemDelegate  # noqa: E402
 
 from folith import review_queues  # noqa: E402
+from folith.qt.gc_pause import gc_paused  # noqa: E402
 from folith.qt import i18n, review_panel, style, theme  # noqa: E402
 
 TOTAL = 12_000
@@ -218,7 +219,8 @@ def test_the_list_lies_flat_on_the_grey_column(app):
         panel.close()
         panel.deleteLater()
         style.set_current_theme(before)
-        app.setStyleSheet(sheet)
+        with gc_paused():
+            app.setStyleSheet(sheet)
 
 
 def test_the_focus_ring_appears_only_for_the_keyboard(panel, app):
