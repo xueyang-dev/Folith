@@ -372,10 +372,6 @@ def _duration(minutes: float) -> str:
     return i18n.tr('约 {v0} 小时', v0=f"{minutes / 60:.1f}".rstrip("0").rstrip("."))
 
 
-def _ratio(value: float) -> str:
-    return f"{value:.1f}".rstrip("0").rstrip(".")
-
-
 class TaskSetupPanel(QWidget):
     """译前准备：输入与上下文 / 翻译设置 / 交付内容 / 开始翻译。"""
 
@@ -818,7 +814,7 @@ class TaskSetupPanel(QWidget):
         self.approval_box = components.Switch()
         self.approval_row = SwitchRow(
             i18n.tr('开工前先审批全书设定集'),
-            i18n.tr('只对这个任务生效。抽完术语后先停下，等你批准全书设定集再开始翻译。'),
+            i18n.tr('抽完术语后先停下，等你批准全书设定集再开始翻译。'),
             self.approval_box)
         self.approval_box.stateChanged.connect(self._on_approval_changed)
         body.addWidget(self.approval_row)
@@ -1727,55 +1723,39 @@ class TaskSetupPanel(QWidget):
             self._sync_research_visibility()
 
     def _sync_mode_summary(self) -> None:
-        """翻译模式下方的一句话：当前配置实际会做哪几步（读真实开关，不读模式名）。"""
+        """翻译模式下方的说明：只写选中的卡片上没有的事。
+
+        没改过的模式，步骤和成本都已经写在卡片（和它的提示）里，这里不重复；
+        改过或对不上任何模式时，卡片说的不再是实际配置，才写出步骤与预估。
+        """
         if not hasattr(self, "mode_summary"):
             return
-        text = steps_text({i18n.tr(label): bool(self._strategy_value(flag))
-                           for label, flag in MODE_STEPS})
+        preset = self._preset_config(self.mode_selector.value())
+        custom = not preset or any(
+            self._strategy_value(name) != preset[name]
+            for name in _MANAGED_STRATEGY_KEYS if name in preset)
+        parts = []
+        if custom:
+            parts.append(steps_text({i18n.tr(label): bool(self._strategy_value(flag))
+                                     for label, flag in MODE_STEPS}))
         if self.review_box.isChecked():
-            text += " · " + (i18n.tr('每段都送独立审校') if self.full_review_box.isChecked()
-                             else i18n.tr('仅送审有风险的批次'))
-        # 成本数字**只写一次**：选中某一档时单独占一行；当前配置不对应任何一档时，
-        # 接在步骤后面。偏离「标准」时再补一句倍数。
-        mode = self.mode_selector.value()
+            parts.append(i18n.tr('每段都送独立审校') if self.full_review_box.isChecked()
+                         else i18n.tr('仅送审有风险的批次'))
         estimate = self._current_estimate()
+        if self._local_cost and estimate.get("calls"):
+            parts.append(i18n.tr('翻译使用本地连接'))
+        text = " · ".join(parts)
+        self.mode_summary.setText(text)
+        self.mode_summary.setVisible(bool(text))
         estimate_text = ""
-        if estimate.get("calls"):
-            base = adapter.strategy_estimates(self._size).get("标准") or {}
-            standard = self._preset_config("标准")
+        if custom and estimate.get("calls"):
             estimate_text = i18n.tr('预估：约 {v0} 次模型调用 · 输入约 {v1} token · {v2}',
                                     v0=format(estimate["calls"], ","),
                                     v1=_compact_count(estimate["input_tokens"]),
                                     v2=_duration(estimate["minutes"]))
-            line = "" if mode else estimate_text
-            if self._local_cost and not mode:
-                line += " · " + i18n.tr('翻译使用本地连接')
-            if base.get("input_tokens") and any(
-                    self._strategy_value(key) != value for key, value in standard.items()
-                    if key in _MANAGED_STRATEGY_KEYS):
-                ratio = _ratio(estimate["input_tokens"] / base["input_tokens"])
-                if ratio != "1":  # 「约为标准的 1 倍」没有信息量
-                    line += (i18n.tr('（约为「标准」的 {v0} 倍）', v0=ratio) if line
-                             else i18n.tr('约为「标准」的 {v0} 倍', v0=ratio))
-            if self._local_cost and mode:
-                local_note = i18n.tr('翻译使用本地连接')
-                line = f"{local_note} · {line}" if line else local_note
-            if line:
-                text += "\n" + line
-        self.mode_summary.setText(text)
-        self.estimate_label.setText(estimate_text if mode else "")
-        self.estimate_label.setVisible(bool(estimate_text and mode))
-        if self._size:
-            tip = i18n.tr('按本文约 {v0} 段、{v1} 字符和基准实测比例估算，只计输入 token；'
-                          '术语多、上下文长时实际会更高。',
-                          v0=format(self._size.get("segments", 0), ","),
-                          v1=format(self._size.get("chars", 0), ","))
-            if self._size.get("approximate"):
-                tip += i18n.tr('扫描页按每页约 1,800 字估算。')
-            self.mode_summary.setToolTip(tip)
-        else:
-            self.mode_summary.setToolTip("")
-        self.estimate_label.setToolTip(self.mode_summary.toolTip())
+        self.estimate_label.setText(estimate_text)
+        self.estimate_label.setVisible(bool(estimate_text))
+        self.estimate_label.setToolTip(self._estimate_basis())
         if hasattr(self, "usage_cap_panel"):
             self.usage_cap_panel.set_estimate(int(estimate.get("calls") or 0))
             if not self._loading and self._usage_cap_default_rule is not None:
@@ -1813,6 +1793,18 @@ class TaskSetupPanel(QWidget):
             self._apply_mode_estimates()
         self._sync_mode_summary()
 
+    def _estimate_basis(self) -> str:
+        """预估是怎么算出来的；还没有字数时为空。"""
+        if not self._size:
+            return ""
+        tip = i18n.tr('按本文约 {v0} 段、{v1} 字符和基准实测比例估算，只计输入 token；'
+                      '术语多、上下文长时实际会更高。',
+                      v0=format(self._size.get("segments", 0), ","),
+                      v1=format(self._size.get("chars", 0), ","))
+        if self._size.get("approximate"):
+            tip += i18n.tr('扫描页按每页约 1,800 字估算。')
+        return tip
+
     def _apply_mode_estimates(self) -> None:
         local_suffix = (" · " + i18n.tr('翻译使用本地连接')) if self._local_cost else ""
         self.mode_selector.set_estimates({
@@ -1821,7 +1813,7 @@ class TaskSetupPanel(QWidget):
                   i18n.tr('约 {v0} 次调用', v0=format(value["calls"], ",")))
             for key, value in adapter.strategy_estimates(
                 self._size, is_local=self._local_cost).items()
-            if value.get("calls")})
+            if value.get("calls")}, self._estimate_basis())
 
     def _source_size_ready(self, job_id: str, size) -> None:
         if job_id != self._size_job:

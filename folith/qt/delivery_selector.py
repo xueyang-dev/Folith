@@ -42,10 +42,6 @@ _ROW_PATTERNS: dict[str, str] = {
     "assets": "terms",
     "research": TECHNICAL_KEY,
 }
-_ROW_HINTS: dict[str, str] = {
-    "plain": "完整文档",
-    "bilingual": "原文译文并列",
-}
 _FORMATS = ("DOCX", "PDF", "EPUB")
 
 #: Cells the backend can actually produce: (content, format) -> delivery key.
@@ -188,8 +184,7 @@ class DeliverySelector(QWidget):
                         first_fmt = fmt
                     label = i18n.tr('{v0} 实验', v0=fmt) if key in _EXPERIMENTAL_KEYS else fmt
                     chips.add(self._chip(key, label, fmt))
-            hint = i18n.tr(_ROW_HINTS[content]) if content in _ROW_HINTS else ""
-            row = _compact_row(components.FormRow(i18n.tr(titles[content]), chips, hint=hint))
+            row = _compact_row(components.FormRow(i18n.tr(titles[content]), chips))
             preview = _OutputPreview(_ROW_PATTERNS.get(content, "translation"), first_fmt, row)
             row.layout().insertWidget(0, preview, 0, Qt.AlignmentFlag.AlignVCenter)
             self.previews[content] = preview

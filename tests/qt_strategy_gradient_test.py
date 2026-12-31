@@ -12,7 +12,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -355,27 +354,23 @@ def test_the_mode_cards_show_each_modes_cost(tmp_path, data_dir):
     assert all("token" in text and "分钟" in text and "次调用" in text for text in cards.values()), cards
     assert all(text in panel.mode_selector.button(key).accessibleDescription()
                for key, text in cards.items())
-    # F18（2026-11-04 审查）：成本数字只写在卡片上，下面这句总结不再重复同一组数字；
-    # 卡片已经说了"约 4 次调用 · 620 token · 不到 1 分钟"，这里只补卡片没有的倍数。
-    assert "预估" not in panel.mode_summary.text(), "卡片已经写了数字，总结行不重复"
-    assert "倍" not in panel.mode_summary.text(), "标准 is the reference itself"
-    # 总结行的倍数必须是这次估算算出来的那个数；四舍五入后等于 1 时整句不出现
-    # （实测里学术增强与标准的 token 基本相等）。
-    for preset in ("快速", "学术增强"):
+    # 没改过的模式：步骤、数字和估算依据都在卡片（及其提示）里，下面不再说第二遍。
+    for preset in ("标准", "快速"):
         panel.mode_selector.button(preset).click()
         app.processEvents()
-        summary_text = panel.mode_summary.text()
-        estimates = adapter.strategy_estimates(panel.source_size())
-        expected = (estimates[preset]["input_tokens"]
-                    / max(1, estimates["标准"]["input_tokens"]))
-        match = re.search(r"约为「标准」的 ([\d.]+) 倍", summary_text)
-        if preset == "学术增强" and f"{expected:.1f}" == "1.0":
-            assert "倍" not in summary_text, (summary_text, expected)
-            continue
-        assert match, (summary_text, expected)
-        assert abs(float(match.group(1)) - expected) < 0.1, (summary_text, expected)
-        if preset == "快速":
-            assert float(match.group(1)) < 1.0, (summary_text, expected)
+        assert panel.mode_summary.isHidden() and panel.estimate_label.isHidden(), preset
+        assert "基准实测比例" in panel.mode_selector.button(preset).toolTip()
+    # 审校范围卡片上没有，所以仍然写出来，且只写这一句。
+    panel.mode_selector.button("学术增强").click()
+    app.processEvents()
+    assert panel.mode_summary.text() == "仅送审有风险的批次"
+    assert panel.estimate_label.isHidden()
+    # 改过之后卡片不再代表实际配置：写出实际步骤和重新算过的预估。
+    panel.mode_selector.button("标准").click()
+    panel.review_box.setChecked(True)
+    app.processEvents()
+    assert "译后自动审校" in panel.mode_summary.text()
+    assert "预估" in panel.estimate_label.text() and not panel.estimate_label.isHidden()
     panel.deleteLater()
 
 

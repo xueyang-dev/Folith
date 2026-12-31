@@ -235,6 +235,7 @@ class ModeSegment(QAbstractButton):
         self._description = str(description or "")
         self._estimate = ""
         self._compact_estimate = ""
+        self._basis = ""
         self._sync_tip()
 
     def kind(self) -> str:
@@ -259,9 +260,11 @@ class ModeSegment(QAbstractButton):
     def estimate(self) -> str:
         return self._estimate
 
-    def set_estimate(self, tokens: str, duration: str = "", calls: str = "") -> None:
+    def set_estimate(self, tokens: str, duration: str = "", calls: str = "", *,
+                     basis: str = "") -> None:
         """这一档在这份文档上的大约成本；空串表示还不知道。"""
         self._estimate = " · ".join(part for part in (calls, tokens, duration) if part)
+        self._basis = basis
         # Compact card footnote prefers calls + duration so all 3 cards compare cleanly.
         self._compact_estimate = " · ".join(part for part in (calls, duration) if part) or tokens
         self._sync_tip()
@@ -270,7 +273,7 @@ class ModeSegment(QAbstractButton):
     def _sync_tip(self) -> None:
         included = " · ".join(name for name, on in self.steps.items() if on)
         tip = "\n".join(part for part in (self.text(), self._caption, self._description,
-                                          included, self._estimate) if part)
+                                          included, self._estimate, self._basis) if part)
         self.setToolTip(tip)
         self.setAccessibleDescription(tip)
 
@@ -469,10 +472,10 @@ class ModeSwitch(QFrame):
     def button(self, key: str) -> ModeSegment | None:
         return self._options.get(key)
 
-    def set_estimates(self, texts: dict[str, tuple[str, str, str]]) -> None:
-        """每一档的（token, 耗时, 调用次数）；空字典表示清掉。"""
+    def set_estimates(self, texts: dict[str, tuple[str, str, str]], basis: str = "") -> None:
+        """每一档的（token, 耗时, 调用次数）与估算依据；空字典表示清掉。"""
         for key, button in self._options.items():
-            button.set_estimate(*texts.get(key, ("", "", "")))
+            button.set_estimate(*texts.get(key, ("", "", "")), basis=basis)
 
     def value(self) -> str:
         return self._value

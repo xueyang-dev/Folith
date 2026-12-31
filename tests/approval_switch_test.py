@@ -31,7 +31,7 @@ from folith.qt import adapter  # noqa: E402
 from folith.storage import job_repository  # noqa: E402
 
 TITLE = "开工前先审批全书设定集"
-HINT = "只对这个任务生效。抽完术语后先停下，等你批准全书设定集再开始翻译。"
+HINT = "抽完术语后先停下，等你批准全书设定集再开始翻译。"
 
 
 @pytest.fixture()

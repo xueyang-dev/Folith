@@ -160,8 +160,9 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
         while not panel.source_size() and time.monotonic() < deadline:
             qapp.processEvents()
             time.sleep(0.01)
-        assert panel.mode_summary.text()
-        assert panel.estimate_label.text()
+        # 没改过的模式：步骤和成本只在卡片上，下面不重复。
+        assert not panel.mode_summary.isVisible()
+        assert not panel.estimate_label.isVisible()
         # CX-94: the count lives only in the bottom fixed bar.
         assert "个文件" not in panel.overview.meta_label.text()
         assert panel.delivery_footer_label.text() == "将生成 4 个文件"
