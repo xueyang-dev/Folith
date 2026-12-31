@@ -345,3 +345,34 @@ def test_tm_invariants_are_counts_not_wall_clock(temp_job_env: Path, monkeypatch
     # bound is small enough that a regression to per-batch writes fails here.
     assert counts["tm"] * final_bytes < 40 * final_bytes
     assert len(core.load_tm(None)) == len(result["pairs"]) == 60
+
+
+def test_interleaved_promotions_load_and_save_once_per_project(monkeypatch):
+    import core
+    from folith.tm_promotion import write_tm_promotions
+
+    events, saved = [], {}
+
+    def load(project):
+        events.append(("load", project))
+        return {}
+
+    def save(tm, project):
+        events.append(("save", project))
+        saved[project] = tm
+
+    monkeypatch.setattr(core, "load_tm", load)
+    monkeypatch.setattr(core, "save_tm", save)
+    write_tm_promotions(iter([
+        ("b", "first", "初", "zh"),
+        ("a", "first", "另", "zh"),
+        ("b", "second", "次", "zh"),
+        ("b", "first", "终", "zh", "上", "下", "human_edited"),
+        ("c", "invalid", "空", ""),
+    ]))
+    assert events == [("load", "b"), ("save", "b"), ("load", "a"), ("save", "a"), ("load", "c")]
+    first, second = saved["b"].values()
+    assert [first["target"], second["target"]] == ["终", "次"]
+    assert first[core.TM_CONTEXT_PREV] == "上" and first[core.TM_CONTEXT_NEXT] == "下"
+    assert first["provenance_tier"] == "human_edited"
+    assert next(iter(saved["a"].values()))["target"] == "另"
