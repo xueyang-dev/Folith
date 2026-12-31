@@ -1038,7 +1038,7 @@ def append_epub_delivery_assets(
     *,
     job_id: str = "",
 ) -> None:
-    """Append requested plain and/or experimental bilingual EPUB outputs to a delivery bundle."""
+    """Append requested plain and/or bilingual EPUB outputs to a delivery bundle."""
     import json
     from folith.epub import (
         EpubExportError,

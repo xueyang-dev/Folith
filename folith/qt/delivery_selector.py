@@ -65,9 +65,6 @@ _CELL_REASONS: dict[tuple[str, str], str] = {
     ("original", "EPUB"): "暂不支持写回 EPUB 原格式；可导出纯译文 EPUB。",
 }
 
-#: Experimental matrix cells carry a visible hint and stay off by default.
-_EXPERIMENTAL_KEYS: frozenset[str] = frozenset({"deliver_bilingual_epub"})
-
 #: Language assets: one chip per format the backend can produce.
 _ASSETS = (
     ("deliver_terms_xlsx", "术语表", "XLSX"),
@@ -149,8 +146,7 @@ class DeliverySelector(QWidget):
                             _ROW_PATTERNS[content], formats[0], wide=wide)
             for fmt in formats:
                 key = _CELL_KEYS[(content, fmt)]
-                label = i18n.tr('{v0} 实验', v0=fmt) if key in _EXPERIMENTAL_KEYS else fmt
-                card.add(self._chip(key, label, fmt))
+                card.add(self._chip(key, fmt, fmt))
             # Formats the backend never produces have no chip; the card says why.
             missing = "\n".join(f"{fmt}：{i18n.tr(_CELL_REASONS[(content, fmt)])}"
                                 for fmt in _FORMATS if (content, fmt) in _CELL_REASONS)
@@ -288,8 +284,7 @@ class DeliverySelector(QWidget):
                 content, fmt = cells[key]
                 reason = _structural_reason(content, fmt, is_pdf=self._is_pdf,
                                             is_docx=self._is_docx) or reason
-                template = ('{v0}（{v1} · 实验）' if key in _EXPERIMENTAL_KEYS else '{v0}（{v1}）')
-                chip.setAccessibleName(i18n.tr(template, v0=i18n.tr(titles[content]), v1=fmt))
+                chip.setAccessibleName(i18n.tr('{v0}（{v1}）', v0=i18n.tr(titles[content]), v1=fmt))
             with QSignalBlocker(chip):
                 chip.setChecked(bool(self._config.get(key)))
             chip.setEnabled(not reason)

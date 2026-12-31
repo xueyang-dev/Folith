@@ -11,7 +11,8 @@
 
 ### 界面与交互
 - **视觉与按钮统一**：全局按钮改用纯色交互状态并统一字重、圆角与高度，统一日间与夜间模式的通知、提示、确认框、表单报错与三档外观切换胶囊；语言选择器在名称前显示浅色缩写方块。
-- **翻译模式卡与准备页**：译前准备与「设置 › 任务默认值」共用三张带原创流程示意图的模式卡（快速 / 标准 / 精细），并排显示原文与目标语言、清晰标注工作范围与独立审校范围，全书设定集审批开关移至模式下方。
+- **译前准备页重新设计**：书的封面、翻译范围（按章节显示选中的部分）与所属项目集中在一侧，语言、翻译模式、翻译风格与术语库在另一侧，成品用文件卡片勾选，去掉了重复的说明小字；批次大小、用量上限和全书设定集审批等不常改的选项收进「高级设置」。「设置 › 任务默认值」使用同样的三张模式卡（快速 / 标准 / 精细）。
+- **双语 EPUB 转为正式输出格式**：不再标注「实验」，仍默认关闭，需要时在准备页勾选。
 - **审校与交付**：审校问题列表按问题类型分组并用段号与原文摘录区分条目；交付页将未译段落、待审校与交付阻断整合为可操作的检查清单，合并连续未译段并支持一键定位；译前交付选择复用文件缩略图并区分主要成品与辅助产物。
 - **译社视图**：全书全局进度集中在顶部概览条，右侧工位详情仅展示当前选中成员的模型、批次、负责段落与实际状态，窄窗口保留角色简称，人工解决问题后立即刷新交付状态。
 - **设置重组与错误引导**：译前连接报错可直接跳到对应连接并定位出错字段；「视觉与识别」「存储」「模型」「关于」「CLI 与 MCP」页面重排，首次配置模型时只展示单一入口，支持在「设置 › 通用」和引导中预览并切换「传统 CAT」与「译社」。
@@ -35,6 +36,7 @@
 - **自动审校不能替代人工校对**：个别词义误读可能不会被发现，正式出版前请人工通读。
 - **未登记的人名不检查前后一致**：术语步骤没有收录的人名如果前后译法不同，不会收到提醒；重要人名请在开始翻译前补进术语表。
 - **对话标点可能不统一**：原文用破折号引出对话时，同一本书的译文可能混用引号和破折号，偶尔缺少一侧引号。
+- **EPUB 脚注跳转与局部格式**：导出 EPUB 时，正文与注释之间的跳转链接以及斜体、粗体可能丢失，计划在 0.9.3 改进。
 - **审校修复拒绝后不自动二次修复**：单次修复被判定未通过或拒绝后，不会自动触发第二轮修复。
 - **特定数字与重复文本边界**：德文钟点写法与跨段落重复文本暂未纳入专项检查。
 - **部分原定规划项延后**：译后跨段语义回查（后文定义、回指与隐喻呼应）尚未包含在本版；真实书籍的能力评测基线尚未完成，故本版发布说明不对整书翻译质量提升幅度做量化宣称。
@@ -53,7 +55,8 @@ This release focuses on **Translator Judgment & Decision Memory**: Folith now re
 
 ### Interface and workflow
 - **Consistent controls and themes**: Buttons now use solid interactive states with uniform weights, radii and heights; notices, confirmations, form errors, badges and the three-stop theme switcher (Auto / Light / Dark) are unified across light and dark modes, and language pickers display compact code badges.
-- **Visual mode cards and prepare page**: The prepare page and Settings › Task defaults share three illustrated translation mode cards (Fast / Standard / Thorough) showing pipeline scope and review coverage, with side-by-side source/target language pickers and the Book Bible approval toggle placed directly below the mode cards.
+- **Redesigned prepare page**: The book cover, translation range (with the selected chapters shown on a strip) and project sit on one side; languages, translation mode, style and termbase on the other; outputs are picked as file cards, and repeated small print is gone. Rarely changed options such as batch size, usage cap and Book Bible approval are folded into Advanced settings. Settings › Task defaults uses the same three mode cards (Fast / Standard / Thorough).
+- **Bilingual EPUB is now a regular output**: It is no longer marked experimental. It stays off by default; tick it on the prepare page when you need it.
 - **Review and delivery**: Review findings are grouped by issue type with segment numbers and source excerpts; the delivery page turns untranslated segments, pending reviews and delivery blockers into an actionable checklist with merged untranslated ranges and direct jump links; pre-translation delivery options reuse file thumbnails and separate primary deliverables from supporting outputs.
 - **Editorial Studio view**: Book-wide progress is consolidated in the top overview bar, while the seat inspector shows only the selected member's own model, batch, assigned segments and live status; narrow windows keep compact role labels, and resolving an issue manually refreshes delivery readiness immediately.
 - **Settings and setup guidance**: Connection errors on the prepare page link straight to the offending field; Vision & OCR, Storage, Model, About, and CLI & MCP pages are reorganised, with side-by-side previews to switch between Classic CAT and Editorial Studio.
@@ -77,6 +80,7 @@ This release focuses on **Translator Judgment & Decision Memory**: Folith now re
 - **Automatic review does not replace human proofreading**: Some misread words may go unnoticed; read the translation through before publishing.
 - **Unregistered names are not checked for consistency**: If the term step did not pick up a name, differing translations of it are not flagged. Add important names to the glossary before you start.
 - **Dialogue punctuation may be mixed**: When the source introduces dialogue with dashes, a translation may mix quotation marks and dashes within one book, and occasionally miss one of a pair of quotation marks.
+- **EPUB note links and inline formatting**: Links between the text and its notes, as well as italics and bold, may be lost in exported EPUB files; improvements are planned for 0.9.3.
 - **No automatic second repair pass**: If a repair attempt is rejected, no second repair is triggered automatically.
 - **Specific numeric and repetition boundaries**: German clock times and text repeated across paragraphs are not yet handled specifically.
 - **Deferred items**: A post-draft cross-paragraph semantic retrospective pass is not included in this release, and the real-book capability evaluation baseline is still pending, so these notes make no quantitative claim of overall translation quality gain.

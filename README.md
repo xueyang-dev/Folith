@@ -210,7 +210,7 @@ The Deliver page shows a thumbnail of every file to be created, so formats and c
 - **🛡️ Protected translations**: re-translations and review suggestions are shown as candidates next to the current text and a diff, and replace it only when you accept; batch replacement skips manually edited or manually confirmed translations by default; locked segments stay read-only and can be explicitly unlocked when needed. Review decisions (issue confirmed, confirmed fixed, keep current translation) are recorded separately from text edits.
 - **🧾 Auditable and resumable**: manual edits are recorded faithfully and re-reviewed before being accepted; a review decision enters the project translation memory only after it has been saved; task state is saved continuously, so an interrupted task resumes from the last completed batch.
 - **📍 Source location**: for PDF tasks the workbench shows the original page and highlights the selected segment, so scans can be checked line by line; for DOCX, EPUB, TXT and Markdown it highlights the segment in its source context (no original styling).
-- **📦 Traceable delivery**: translation-only DOCX, bilingual DOCX, EPUB (plus experimental bilingual EPUB, off by default), PDF, glossary, TMX, TBX, JSONL and a `delivery_manifest.json`; a created version cannot be modified.
+- **📦 Traceable delivery**: translation-only DOCX, bilingual DOCX, EPUB (plus bilingual EPUB, off by default), PDF, glossary, TMX, TBX, JSONL and a `delivery_manifest.json`; a created version cannot be modified.
 - **🔐 Zero-egress privacy mode**: optionally restrict network access to loopback local endpoints (`127.0.0.1` / `::1` / `localhost`) and block all remote model calls and online update checks.
 - **🎓 Academic mode** (off by default): exports the translation process, case comparisons and reflections as a practice report, for settings such as MTI (translation master's) assessment.
 
@@ -223,7 +223,7 @@ The Deliver page shows a thumbnail of every file to be created, so formats and c
 | | Supported |
 | :--- | :--- |
 | **Import** | PDF (including scans) / DOCX / EPUB (no DRM) / TXT / Markdown; up to 512 MB per file, split larger documents before importing |
-| **Delivery files** | Translation-only DOCX, bilingual DOCX, reflowable EPUB (plus experimental bilingual EPUB `bilingual.epub`, off by default), PDF (the layout-preserving PDF applies to PDF sources only), original-format DOCX (DOCX sources only, off by default), glossary, TMX, TBX, JSONL, the `delivery_manifest.json` manifest |
+| **Delivery files** | Translation-only DOCX, bilingual DOCX, reflowable EPUB (plus bilingual EPUB `bilingual.epub`, off by default), PDF (the layout-preserving PDF applies to PDF sources only), original-format DOCX (DOCX sources only, off by default), glossary, TMX, TBX, JSONL, the `delivery_manifest.json` manifest |
 | **Language assets** | Glossary and translation memory: XLSX, CSV, TBX (V2), TMX (1.4) import and export; JSONL (`.ttb` / `.sdltb` are not read or written) |
 | **Source language** | Auto-detect, or pick one of 21: English, 简体中文, 繁体中文, 日本語, 한국어, Deutsch, Français, Español, Italiano, Português, Русский, Nederlands, Polski, Українська, Tiếng Việt, Türkçe, العربية, فارسی, עברית, اردو, ئۇيغۇرچە |
 | **Target language** | 21: 简体中文, 繁体中文, English, 日本語, 한국어, Deutsch, Français, Español, Русский, Português, Italiano, Nederlands, Polski, Українська, Tiếng Việt, Türkçe, العربية, فارسی, עברית, اردو, ئۇيغۇرچە |

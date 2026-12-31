@@ -78,7 +78,7 @@ def test_rows_and_formats_are_the_redesigned_ones(qapp):
         shown = {content: [chip.text() for chip in row.findChildren(FormatChip)]
                  for content, row in panel.delivery_selector.rows.items()}
         assert shown["plain"] == ["DOCX", "PDF", "EPUB"]
-        assert shown["bilingual"] == ["DOCX", "EPUB 实验"]
+        assert shown["bilingual"] == ["DOCX", "EPUB"]
         # Glossary, difficult-passage notes and exchange files share one line.
         assert shown["annotate"] == ["术语表", "难点批注", "TBX", "TMX", "JSONL"]
         assert shown["original"] == ["DOCX", "PDF"]
@@ -101,11 +101,11 @@ def test_a_format_nobody_can_produce_has_no_chip_and_the_row_says_why(qapp):
         assert "双语 PDF 暂无导出能力" in row.title_label.toolTip()
         assert "双语 PDF 暂无导出能力" in row.title_label.accessibleDescription()
 
-        # #760: bilingual EPUB works but is experimental — said in text, off by default.
+        # #760: bilingual EPUB is a normal output, off by default.
         bilingual_epub = selector.buttons["deliver_bilingual_epub"]
         assert bilingual_epub.isEnabled() and not bilingual_epub.isChecked()
-        assert "实验" in bilingual_epub.text()
-        assert "实验" in bilingual_epub.accessibleName()
+        assert bilingual_epub.text() == "EPUB"
+        assert "实验" not in bilingual_epub.accessibleName()
     finally:
         panel.deleteLater()
 

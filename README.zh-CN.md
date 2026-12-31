@@ -212,7 +212,7 @@ folith doctor --json                            # data folder, connections, priv
 - **🛡️ 译文受保护**：重译和审校建议先作为候选显示，对比当前译文与差异，明确采用才替换；批量替换默认跳过人工编辑或人工确认过的译文；锁定段保持只读，可按需显式解锁。审校决定（确认问题、确认已解决、保留当前译文）与改写译文分开记录。
 - **🧾 可审计、可恢复**：人工修改如实记录，改过的段落在采信前重新审校；审校决定保存成功后才进入项目翻译记忆；任务状态随时落盘，中断后从最后完成的批次继续。
 - **📍 原位置定位**：PDF 任务可在工作台左侧打开原页，选中一段即在原页定位并高亮，扫描件也能逐句核对；DOCX、EPUB、TXT、Markdown 在原文上下文里高亮（不还原原版式）。
-- **📦 可追溯的交付**：纯译文 DOCX、双语对照 DOCX、EPUB（以及默认关闭的实验性双语 EPUB）、PDF、术语表、TMX、TBX、JSONL，以及 `delivery_manifest.json` 交付清单；生成后的版本不可修改。
+- **📦 可追溯的交付**：纯译文 DOCX、双语对照 DOCX、EPUB（以及默认关闭的双语 EPUB）、PDF、术语表、TMX、TBX、JSONL，以及 `delivery_manifest.json` 交付清单；生成后的版本不可修改。
 - **🔐 零出境隐私模式**：可开启仅放行本机回环端点（`127.0.0.1` / `::1` / `localhost`）的隐私模式，拒绝全部远程模型调用与联网更新检查。
 - **🎓 学术模式**（默认关闭）：把翻译过程、案例对比与反思导出为实践报告，适合翻译硕士（MTI）等评估场景。
 
@@ -225,7 +225,7 @@ folith doctor --json                            # data folder, connections, priv
 | | 支持 |
 | :--- | :--- |
 | **导入** | PDF（含扫描件）/ DOCX / EPUB（无 DRM）/ TXT / Markdown；单个文件上限 512 MB，超过请拆分后再导入 |
-| **交付文件** | 纯译文 DOCX、双语对照 DOCX、流式译文 EPUB（以及默认关闭的实验性双语 EPUB `bilingual.epub`）、PDF（保留原版式的 PDF 只适用于 PDF 来源）、原格式译文 DOCX（只适用于 DOCX 来源，默认关闭）、术语表、TMX、TBX、JSONL、`delivery_manifest.json` 交付清单 |
+| **交付文件** | 纯译文 DOCX、双语对照 DOCX、流式译文 EPUB（以及默认关闭的双语 EPUB `bilingual.epub`）、PDF（保留原版式的 PDF 只适用于 PDF 来源）、原格式译文 DOCX（只适用于 DOCX 来源，默认关闭）、术语表、TMX、TBX、JSONL、`delivery_manifest.json` 交付清单 |
 | **语言资产** | 术语表与翻译记忆：XLSX、CSV、TBX（V2）、TMX（1.4）导入导出；JSONL（不读写 `.ttb` / `.sdltb`） |
 | **原文语言** | 自动识别，或手动选择 21 种之一：English、简体中文、繁体中文、日本語、한국어、Deutsch、Français、Español、Italiano、Português、Русский、Nederlands、Polski、Українська、Tiếng Việt、Türkçe、العربية、فارسی、עברית、اردو、ئۇيغۇرچە |
 | **目标语言** | 21 种：简体中文、繁体中文、English、日本語、한국어、Deutsch、Français、Español、Русский、Português、Italiano、Nederlands、Polski、Українська、Tiếng Việt、Türkçe、العربية、فارسی、עברית、اردو、ئۇيغۇرچە |
