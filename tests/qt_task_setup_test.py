@@ -1677,11 +1677,11 @@ def test_a_long_mode_title_elides_instead_of_being_cut(qt_app):
     # 模式开关上的一档也一样：窄了就省略，完整名字留在悬停提示和读屏名称里。
     switch = mode_switch.ModeSwitch()
     switch.set_options([{"key": "k", "label": "Стандартный"}])
-    switch.resize(56, 32)
+    segment = switch.button("k")
+    segment.setFixedWidth(56)      # narrower than any platform font needs
     switch.show()
     qt_app.processEvents()
     try:
-        segment = switch.button("k")
         assert segment.text() == "Стандартный"
         assert segment.displayed_title() != "Стандартный", "放不下时要省略"
         assert "Стандартный" in segment.toolTip()
