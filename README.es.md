@@ -316,6 +316,7 @@ Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (
 **Próximos pasos**:
 
 - [x] Línea de comandos incluida en los paquetes de escritorio y acceso por MCP para agentes de IA (0.9.1)
+- [x] Memoria de decisiones: traducciones de términos según el contexto y reglas de estilo que se conservan para el siguiente libro del proyecto (0.9.2)
 - [ ] Firma de código y notarización
 - [ ] Aceptación en más versiones de Windows y en una VM limpia
 - [ ] Verificación de lectura en Trados Studio / memoQ y pruebas con traductores reales para interoperabilidad CAT bilingüe (antes de 1.0)
@@ -330,7 +331,7 @@ Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (
 (La mayoría de los documentos del repositorio están en chino.)
 
 - [Sitio web oficial (folith.de)](https://folith.de) · [Guía rápida en línea](https://folith.de/guide/) · [Privacidad](https://folith.de/privacy/)
-- [Notas de la última versión (v0.9.1)](docs/release-notes-0.9.1.md)
+- [Notas de la última versión (v0.9.2)](docs/release-notes-0.9.2.md)
 - [Declaración de límites de soporte para archivos bilingües](docs/v0.9.0-acceptance/support-boundary.md)
 - [Plan de publicación](docs/release-plan.md)
 - [Proyectos y memoria a largo plazo](docs/project-memory.md)

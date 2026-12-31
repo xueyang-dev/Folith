@@ -318,6 +318,7 @@ Folith 本身免费开源。翻译产生的模型调用费用由你和模型服�
 **下一步**：
 
 - [x] 安装包自带命令行，并支持通过 MCP 让 AI Agent 接入（0.9.1）
+- [x] 决策记忆：按语境保留的译法和风格规则，可在同一项目的下一本书沿用（0.9.2）
 - [ ] 代码签名与公证
 - [ ] 在更多 Windows 版本和干净虚拟机上验收
 - [ ] 双语 CAT 文件在 Trados Studio / memoQ 桌面端的实机回读与真人译员试用（1.0 前）
@@ -330,7 +331,7 @@ Folith 本身免费开源。翻译产生的模型调用费用由你和模型服�
 ## 📖 文档
 
 - [官方网站（folith.de）](https://folith.de/zh/) · [在线快速上手](https://folith.de/zh/guide/) · [隐私说明](https://folith.de/zh/privacy/)
-- [最新发布说明（v0.9.1）](docs/release-notes-0.9.1.md)
+- [最新发布说明（v0.9.2）](docs/release-notes-0.9.2.md)
 - [双语文件支持边界声明](docs/v0.9.0-acceptance/support-boundary.md)
 - [发布计划](docs/release-plan.md)
 - [项目与长期记忆](docs/project-memory.md)
