@@ -100,7 +100,7 @@ def gui(root, queries):
                 and "paint" not in readings
             ):
                 readings["paint"] = now()
-                QTimer.singleShot(0, loop.quit)
+                QTimer.singleShot(0, loop, loop.quit)
             return False
 
     watcher = Watch()
@@ -118,7 +118,7 @@ def gui(root, queries):
     view.show_page("translate")
     for index in range(len(queries)):
         if index:
-            QTimer.singleShot(60, loop.quit)
+            QTimer.singleShot(60, loop, loop.quit)
             loop.exec()
             readings.clear()
             start = now()
