@@ -23,6 +23,7 @@ from . import theme as theme_module
 from .flow_layout import FlowRow
 from .learned_style_dialogs import AddSourcesDialog, RemoveSourceDialog
 from .style_rules_panel import _clear_layout
+from .style_trial_panel import StyleTrialPage
 from .workers import TaskRunner
 
 EXAMPLES_SHOWN = 2
@@ -94,7 +95,7 @@ class _Bar(QWidget):
         super().__init__(parent)
         self._share = max(0.0, min(1.0, share))
         self.setFixedHeight(8)
-        self.setMinimumWidth(60)
+        self.setMinimumWidth(30)
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         tokens = theme_module.tokens(style_module.current_theme())
@@ -182,7 +183,9 @@ class SourceCard(QFrame):
         painter.setBrush(theme_module.qcolor(tokens["bg-surface"]) if on else Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(rect, theme_module.RADIUS["md"], theme_module.RADIUS["md"])
         # 书脊：勾选框和书名之间的一条颜色。
-        x = (self.check.geometry().right() + self.name.geometry().left()) / 2 - 2
+        box, name = self.check.geometry(), self.name.geometry()
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        x = ((name.right() + box.left()) if rtl else (box.right() + name.left())) / 2 - 2
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setOpacity(1.0 if on and self.check.isEnabled() else 0.4)
         painter.setBrush(theme_module.qcolor(tokens[self._tone]))
@@ -264,6 +267,7 @@ class TraitDetail(style_module.Card):
 
     requirementChanged = Signal(str, str)
     allExamplesRequested = Signal(str)
+    trialRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -296,6 +300,10 @@ class TraitDetail(style_module.Card):
         foot.addWidget(self.cancel_button)
         foot.addStretch(1)
         foot.addWidget(self.reset_button)
+        self.trial_button = QPushButton(i18n.tr('用这条试译'))
+        style_module.set_button(self.trial_button, "quiet", small=True)
+        self.trial_button.clicked.connect(lambda: self.trialRequested.emit(self.trait["key"]))
+        foot.addWidget(self.trial_button)
         self.editor: QPlainTextEdit | None = None
         self.requirement: QLabel | None = None
 
@@ -318,6 +326,7 @@ class TraitDetail(style_module.Card):
         self.edit_button.setVisible(not on)
         self.save_button.setVisible(on)
         self.cancel_button.setVisible(on)
+        self.trial_button.setVisible(not on)
         self.reset_button.setVisible(not on and bool(self.trait and self.trait["rewritten"]))
         if on:
             self.editor.setFocus()
@@ -360,16 +369,16 @@ class TraitDetail(style_module.Card):
         for part in trait["by_source"] if len(trait["by_source"]) > 1 else []:
             line = QHBoxLayout()
             box.addLayout(line)
-            line.setSpacing(12)
+            line.setSpacing(10)
             full = sources.get(part["id"], {}).get("name", "")
             name = _label(role="meta")
-            name.setText(name.fontMetrics().elidedText(full, Qt.TextElideMode.ElideRight, 88))
+            name.setText(name.fontMetrics().elidedText(full, Qt.TextElideMode.ElideRight, 72))
             name.setToolTip(full)
-            name.setFixedWidth(96)
+            name.setFixedWidth(76)
             line.addWidget(name)
             line.addWidget(_Bar(part["value"] if trait["kind"] == "ratio" else part["value"] / largest), 1)
             count = _label(wording.source_text(trait, part, language), "meta")
-            count.setMinimumWidth(92)
+            count.setMinimumWidth(76)
             count.setAlignment(Qt.AlignmentFlag.AlignTrailing | Qt.AlignmentFlag.AlignVCenter)
             line.addWidget(count)
         box.addSpacing(6)
@@ -477,7 +486,7 @@ class LearnedStylePage(QWidget):
 
     messageRequested = Signal(str)
 
-    def __init__(self, guide: QWidget, parent: QWidget | None = None) -> None:
+    def __init__(self, guide: QWidget, parent: QWidget | None = None, *, config=lambda: None) -> None:
         super().__init__(parent)
         self.setObjectName("transparent")
         self.guide = guide
@@ -485,7 +494,7 @@ class LearnedStylePage(QWidget):
         self._project_id, self._generation, self._busy = "", 0, False
         self._view: dict = {"enabled": True, "sources": [], "traits": [], "target_lang": ""}
         self._rule_count, self._selected, self._tab, self._loaded = 0, "", "traits", False
-        self._filter = "all"
+        self._filter, self._trying, self._tasks = "all", False, []
         self.source_cards: list[SourceCard] = []
         self.trait_rows: list[TraitRow] = []
 
@@ -503,6 +512,10 @@ class LearnedStylePage(QWidget):
         self.stack.addWidget(self.loading)
         self.stack.addWidget(self.first_use)
         self.stack.addWidget(self.main)
+        self.trial = StyleTrialPage(config)
+        self.trial.closed.connect(self._close_trial)
+        self.trial.traitRequested.connect(self._show_trait)
+        self.stack.addWidget(self.trial)
         self._render()
 
     # ---- 搭界面 ---------------------------------------------------------------
@@ -522,6 +535,10 @@ class LearnedStylePage(QWidget):
         line.addWidget(self.switch)
         self.switch_hint = _label("", "meta", wrap=True)
         line.addWidget(self.switch_hint, 1)
+        self.trial_button = QPushButton(i18n.tr('试译对比'))
+        style_module.set_button(self.trial_button, "primary")
+        self.trial_button.clicked.connect(lambda: self.open_trial())
+        line.addWidget(self.trial_button)
         cards = QWidget()
         cards.setObjectName("transparent")
         self.card_row = FlowRow(cards, spacing=10, fill=False)
@@ -560,6 +577,27 @@ class LearnedStylePage(QWidget):
         self.search_button = style_module.icon_button("search", i18n.tr('搜索特点'))
         self.search_button.clicked.connect(self._toggle_search)
         bar.addWidget(self.search_button)
+        self.rule_bar = QWidget()
+        self.rule_bar.setObjectName("transparent")
+        tools = QHBoxLayout(self.rule_bar)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(8)
+        self.rule_search = QLineEdit()
+        self.rule_search.setPlaceholderText(i18n.tr('搜索规则'))
+        self.rule_search.setClearButtonEnabled(True)
+        self.rule_search.setMinimumWidth(90)
+        self.rule_search.setMaximumWidth(190)
+        self.rule_search.textChanged.connect(self.guide.rules_panel.set_filter)
+        self.guide_button = QPushButton(i18n.tr('导入风格指南') + " ▾")
+        self.guide_button.clicked.connect(lambda: self.build_guide_menu().popup(
+            self.guide_button.mapToGlobal(self.guide_button.rect().bottomLeft())))
+        self.new_rule_button = QPushButton(i18n.tr('添加规则'))
+        self.new_rule_button.clicked.connect(self._add_rule)
+        tools.addWidget(self.rule_search)
+        for button in (self.guide_button, self.new_rule_button):
+            style_module.set_button(button, "secondary", small=True)
+            tools.addWidget(button)
+        bar.addWidget(self.rule_bar)
         self.search = QLineEdit()
         self.search.setPlaceholderText(i18n.tr('搜索特点'))
         self.search.setClearButtonEnabled(True)
@@ -571,22 +609,51 @@ class LearnedStylePage(QWidget):
         self.trait_area, self.trait_box = _scroll()
         self.nothing = _label("", "body", wrap=True)
         self.nothing.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        rules = QWidget()
-        rules.setObjectName("transparent")
-        rules_box = QVBoxLayout(rules)
-        rules_box.setContentsMargins(0, 0, 0, 0)
-        rules_box.setSpacing(8)
-        rules_box.addWidget(_label(i18n.tr('原意和锁定术语优先，其次是自定规则，最后是学到的文风。'), "meta", wrap=True))
-        rules_box.addWidget(self.guide, 1)
-        for body in (self.trait_area, self.nothing, rules):
+        for body in (self.trait_area, self.nothing, self.guide):
             self.bodies.addWidget(body)
-        self.rules_body = rules
         self.detail = TraitDetail()
         self.detail.requirementChanged.connect(
             lambda key, text: self._write(ops.set_trait, key, requirement=text))
         self.detail.allExamplesRequested.connect(lambda key: self._load_examples(key, 0))
+        self.detail.trialRequested.connect(self.open_trial)
         row.addWidget(self.detail, 11)
         return page
+
+    def build_guide_menu(self) -> QMenu:
+        menu = QMenu(self)
+        for text, slot in ((i18n.tr('从 Markdown 导入…'), self.guide.import_md_button.click),
+                           (i18n.tr('从 Word 导入…'), self.guide.import_docx_button.click),
+                           ("", None),
+                           (i18n.tr('编辑全部栏目'), self.guide.edit_guide),
+                           (i18n.tr('导出 Markdown'), self.guide.export_button.click)):
+            if slot is None:
+                menu.addSeparator()
+            else:
+                menu.addAction(text).triggered.connect(lambda _c=False, fn=slot: fn())
+        return menu
+
+    def _add_rule(self) -> None:
+        self.rule_search.clear()
+        self.guide.rules_panel.start_new_rule()
+
+    # ---- 试译 -----------------------------------------------------------------
+    def open_trial(self, key: str = "") -> None:
+        if self.detail.editing():
+            self.messageRequested.emit(i18n.tr('请先保存或取消正在改写的要求。'))
+            return
+        title = next((i18n.tr_dynamic(t["title"]) for t in self._view["traits"] if t["key"] == key), "")
+        self._trying = True
+        self._render()
+        self.trial.open(self._project_id, self._tasks, key, title)
+
+    def _close_trial(self) -> None:
+        self._trying = False
+        self._render()
+
+    def _show_trait(self, key: str) -> None:
+        self._trying, self._tab, self._selected, self._filter = False, "traits", key, "all"
+        self.search.clear()
+        self._render()
 
     def _filters(self) -> tuple:
         return (("all", i18n.tr('全部')), ("on", i18n.tr('已启用')), ("off", i18n.tr('已停用')),
@@ -666,14 +733,18 @@ class LearnedStylePage(QWidget):
         rules = (detail or {}).get("style_rules") or []
         self._rule_count = len(rules) + sum(1 for field in (*STYLE_GUIDE_FIELDS, "banned_words", "free_notes")
                                                   if guide.get(field))
+        self._tasks = [dict(task) for task in (detail or {}).get("tasks") or []]
         if project_id != self._project_id:
+            self._trying = False
+            self.rule_search.clear()
             self._project_id, self._selected, self._tab, self._loaded = project_id, "", "traits", False
             self._view = {"enabled": True, "sources": [], "traits": [], "target_lang": ""}
             self._busy = False
         self.reload()
 
     def clear_project(self) -> None:
-        self._project_id = ""
+        self._project_id, self._trying = "", False
+        self.trial.close_page()
         self._generation += 1
 
     def has_unsaved_changes(self) -> bool:
@@ -702,7 +773,10 @@ class LearnedStylePage(QWidget):
     # ---- 显示 -----------------------------------------------------------------
     def _render(self) -> None:
         sources = self._view["sources"]
-        self.head.setVisible(bool(sources))
+        self.head.setVisible(bool(sources) and not self._trying)
+        usable = any(trait["enabled"] for trait in self._view["traits"])
+        self.trial_button.setEnabled(usable)
+        self.trial_button.setToolTip("" if usable else i18n.tr('没有启用的特点，两版译文不会有区别。'))
         on = self._view["enabled"]
         self.switch.blockSignals(True)
         self.switch.setChecked(on)
@@ -723,15 +797,16 @@ class LearnedStylePage(QWidget):
         self.tabs.set_value(key)
         first = not self._view["sources"] and key == "traits"
         # 还没读完时不先闪一下「首次使用」。
-        self.stack.setCurrentWidget(self.loading if first and not self._loaded
+        self.stack.setCurrentWidget(self.trial if self._trying else self.loading if first and not self._loaded
                                     else self.first_use if first else self.main)
         listing = key == "traits" and bool(self._view["traits"])
         self.filter_button.setVisible(listing)
         self.search_button.setVisible(listing)
+        self.rule_bar.setVisible(key == "rules")
         self.search.setVisible(listing and bool(self.search.text() or self.search.isVisible()))
         self.detail.setVisible(listing and bool(self.trait_rows))
         if key == "rules":
-            self.bodies.setCurrentWidget(self.rules_body)
+            self.bodies.setCurrentWidget(self.guide)
         else:
             self.bodies.setCurrentWidget(self.trait_area if self._view["traits"] else self.nothing)
             self.nothing.setText(

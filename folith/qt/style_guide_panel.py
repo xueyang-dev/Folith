@@ -54,7 +54,18 @@ class StyleGuidePanel(QWidget):
         self.rules_panel = StyleRulesPanel(self)
         self.rules_panel.sourceRequested.connect(self.sourceRequested)
         self.rules_panel.changed.connect(self._on_rules_changed)
-        box.addWidget(self.rules_panel)
+        self.rules_panel.guideFieldRequested.connect(self.edit_guide)
+        # 整张表单平时收起：每一栏在下面的规则列表里已经各占一行，要改时才展开。
+        self.guide_host = QWidget(holder)
+        self.guide_host.setObjectName("transparent")
+        outer_box, box = box, QVBoxLayout(self.guide_host)
+        box.setContentsMargins(0, 0, 0, 14)
+        box.setSpacing(10)
+        outer_box.addWidget(self.guide_host)
+        outer_box.addWidget(self.rules_panel)
+        outer_box.addStretch(1)
+        self.guide_host.setVisible(False)
+        self._scroll = scroll
 
         self.style_header = QHBoxLayout()
         box.addLayout(self.style_header)
@@ -67,7 +78,8 @@ class StyleGuidePanel(QWidget):
         self.import_docx_button = QPushButton(i18n.tr('导入 DOCX'))
         self.export_button = QPushButton(i18n.tr('导出 Markdown'))
         self.save_button = QPushButton(i18n.tr('保存风格指南'))
-        for button in (self.import_md_button, self.import_docx_button, self.export_button):
+        self.close_button = QPushButton(i18n.tr('收起'))
+        for button in (self.import_md_button, self.import_docx_button, self.export_button, self.close_button):
             style_module.set_button(button, "quiet", small=True)
         style_module.set_button(self.save_button, "primary", small=True)
         self.import_md_button.clicked.connect(
@@ -77,8 +89,9 @@ class StyleGuidePanel(QWidget):
         self.export_button.clicked.connect(self.exportRequested.emit)
         self.save_button.clicked.connect(
             lambda: self.saveRequested.emit(self.guide()))
+        self.close_button.clicked.connect(self._close_guide)
         for button in (self.import_md_button, self.import_docx_button,
-                       self.export_button, self.save_button):
+                       self.export_button, self.close_button, self.save_button):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.style_header.addWidget(button)
 
@@ -142,7 +155,23 @@ class StyleGuidePanel(QWidget):
         self.warning.setProperty("role", "muted")
         self.warning.setVisible(False)
         box.addWidget(self.warning)
-        box.addStretch(1)
+
+    def edit_guide(self, field: str = "") -> None:
+        """展开表单，光标放到 ``field`` 这一栏。"""
+        self.guide_host.setVisible(True)
+        self._scroll.verticalScrollBar().setValue(0)
+        self._field_widget(field or "register").setFocus()
+
+    def _close_guide(self) -> None:
+        if self._guide_changed():
+            self.set_warning(i18n.tr('风格指南有未保存的修改，请先保存。'))
+            return
+        self.set_warning("")
+        self.guide_host.setVisible(False)
+
+    def _guide_changed(self) -> bool:
+        current = self._guide_texts(self.guide())
+        return any(current[key] != self._guide_baselines.get(key, "") for key in self._GUIDE_KEYS)
 
     def _on_rules_changed(self, message: str) -> None:
         if message:
@@ -191,6 +220,7 @@ class StyleGuidePanel(QWidget):
         incoming = detail.get("style_guide") or {}
         if not self._guide_project_id or project_id != self._guide_project_id:
             self._guide_project_id = project_id
+            self.guide_host.setVisible(False)
             self.load(incoming)
         else:
             self._merge_guide_on_reload(incoming)
@@ -205,11 +235,11 @@ class StyleGuidePanel(QWidget):
             if current[key] == self._guide_baselines.get(key, ""):
                 self._set_field_text(key, new_text)
         self._guide_baselines = dict(texts)
-        self.set_warning("")
         self.rules_panel.set_style_guide(guide)
 
     def clear_project(self) -> None:
         self._guide_project_id = ""
+        self.guide_host.setVisible(False)
         self.rules_panel.clear_project()
 
     def has_unsaved_changes(self) -> bool:
@@ -217,15 +247,14 @@ class StyleGuidePanel(QWidget):
 
         按保存后的写法比较：禁用词用逗号分隔、行尾多空格，都不算改动。
         """
-        current = self._guide_texts(self.guide())
-        if any(current[key] != self._guide_baselines.get(key, "")
-               for key in self._GUIDE_KEYS):
+        if self._guide_changed():
             return True
         return self.rules_panel.has_unsaved_changes()
 
     def discard_unsaved_changes(self) -> None:
         for key in self._GUIDE_KEYS:
             self._set_field_text(key, self._guide_baselines.get(key, ""))
+        self._close_guide()
         self.rules_panel.discard_unsaved_changes()
 
     def set_style_guide(self, value: Any) -> None:
@@ -255,3 +284,5 @@ class StyleGuidePanel(QWidget):
         message = str(text or "").strip()
         self.warning.setText(message)
         self.warning.setVisible(bool(message))
+        if message:
+            self.guide_host.setVisible(True)

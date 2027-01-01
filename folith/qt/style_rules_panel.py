@@ -17,12 +17,14 @@ from PySide6.QtWidgets import (
 )
 
 from folith.application import style_rule_ops
+from folith.project_style import STYLE_GUIDE_LABELS
 from folith.textual import text_direction
 from . import i18n, prompts, style as style_module, theme as theme_module
 from .workers import TaskRunner
 
 ACTOR = "user"
-MAX_VISIBLE_RULES = 4
+MAX_VISIBLE_RULES = 12
+NEW_RULE = "new"
 
 
 def _scan_task(job_id: str):
@@ -251,65 +253,67 @@ class _BudgetBar(QWidget):
 
 
 class StyleRuleRow(QWidget):
-    """一条已确认的规则：规则正文、来源任务与段数、悬停出现的「看出处」「删除」。"""
+    """一条规则占一行：勾选即启用，右边是来源；悬停出现「改写」「看出处」「删除」。
 
-    def __init__(self, rule: dict, source_name: str, *,
+    风格指南的一栏也是一行（``rule["guide_field"]``），不能从这里删除，改写时去编辑那一栏。
+    """
+
+    def __init__(self, rule: dict, source_name: str, *, on_toggle, on_edit,
                  on_source, on_delete, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.rule = dict(rule or {})
         self.setObjectName("styleRuleRow")
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        text, enabled = str(self.rule.get("rule") or ""), not self.rule.get("disabled")
+        guide = bool(self.rule.get("guide_field"))
         row = QHBoxLayout(self)
-        row.setContentsMargins(0, 8, 0, 8)
-        row.setSpacing(8)
-        text_box = QVBoxLayout()
-        row.addLayout(text_box, 1)
-        text_box.setContentsMargins(0, 0, 0, 0)
-        text_box.setSpacing(2)
-        self.rule_label = QLabel(str(self.rule.get("rule") or ""))
+        row.setContentsMargins(2, 5, 2, 6)
+        row.setSpacing(12)
+        self.check = style_module.CheckBox("")
+        self.check.setChecked(enabled)
+        self.check.setAccessibleName(text)
+        self.check.toggled.connect(lambda on: on_toggle(self.rule, on))
+        row.addWidget(self.check, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.rule_label = QLabel(text)
         self.rule_label.setWordWrap(True)
         self.rule_label.setTextFormat(Qt.TextFormat.PlainText)
         self.rule_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.rule_label.setMinimumWidth(0)
-        style_module.set_text_role(self.rule_label, "body")
-        _apply_content_direction(self.rule_label, self.rule_label.text())
-        text_box.addWidget(self.rule_label)
-        self.source_label = _elide("", "meta", parent=self)
-        source_segments = [item for item in (self.rule.get("source_segments") or [])
-                           if isinstance(item, dict)]
-        name = str(source_name or self.rule.get("source_job_name") or "")
-        if name and source_segments:
-            meta = i18n.tr('《{v0}》 · {v1} 段', v0=name, v1=len(source_segments))
-        elif name:
-            meta = i18n.tr('《{v0}》', v0=name)
-        elif source_segments:
-            meta = i18n.tr('{v0} 段', v0=len(source_segments))
-        else:
-            meta = ""
-        self.source_label.setText(meta)
-        self.source_label.setVisible(bool(meta))
-        text_box.addWidget(self.source_label)
+        style_module.set_text_role(self.rule_label, "body" if enabled else "meta")
+        _apply_content_direction(self.rule_label, text)
+        row.addWidget(self.rule_label, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self.actions = QWidget(self)
         self.actions.setObjectName("transparent")
         actions = QHBoxLayout(self.actions)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(2)
-        self.source_button = style_module.icon_button(
-            "external-link", i18n.tr('看出处'))
-        self.source_button.setAccessibleName(i18n.tr('看出处'))
+        segments = [item for item in (self.rule.get("source_segments") or []) if isinstance(item, dict)]
+        self.edit_button = style_module.icon_button("edit", i18n.tr('改写'))
+        self.source_button = style_module.icon_button("external-link", i18n.tr('看出处'))
         self.delete_button = style_module.icon_button("trash", i18n.tr('删除'))
-        self.delete_button.setAccessibleName(i18n.tr('删除'))
-        self.source_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.delete_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        has_source = bool(self.rule.get("source_job_id")) and bool(source_segments)
-        self.source_button.setEnabled(has_source)
-        if not has_source:
-            self.source_button.setToolTip(i18n.tr('没有来源段落'))
-        actions.addWidget(self.source_button)
-        actions.addWidget(self.delete_button)
-        row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignTop)
+        self._buttons = (self.edit_button, self.source_button, self.delete_button)
+        for button, shown in zip(self._buttons, (True, bool(self.rule.get("source_job_id")) and bool(segments),
+                                                 not guide)):
+            button.setAccessibleName(button.toolTip())
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            button.installEventFilter(self)
+            actions.addWidget(button)
+            button.setVisible(shown)
+        row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        confirmed = bool(self.rule.get("candidate_key") or self.rule.get("source_job_id"))
+        self.source_label = QLabel(
+            i18n.tr('已停用') if not enabled else i18n.tr('风格指南') if guide
+            else i18n.tr('修改中确认') if confirmed else i18n.tr('手写'))
+        style_module.set_text_role(self.source_label, "meta")
+        self.source_label.setMinimumWidth(84)
+        name = str(source_name or self.rule.get("source_job_name") or "")
+        if name:
+            self.source_label.setToolTip(
+                i18n.tr('《{v0}》 · {v1} 段', v0=name, v1=len(segments)) if segments else i18n.tr('《{v0}》', v0=name))
+        row.addWidget(self.source_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         from PySide6.QtWidgets import QGraphicsOpacityEffect
 
@@ -317,18 +321,19 @@ class StyleRuleRow(QWidget):
         self._actions_effect.setOpacity(0.0)
         self.actions.setGraphicsEffect(self._actions_effect)
         self._hovered = False
-        for button in (self.source_button, self.delete_button):
-            button.installEventFilter(self)
+        self.edit_button.clicked.connect(lambda _checked=False: on_edit(self.rule))
         self.source_button.clicked.connect(
             lambda _checked=False: on_source(self.rule, self.source_button))
         self.delete_button.clicked.connect(
             lambda _checked=False: on_delete(self.rule))
 
+    def set_busy(self, busy: bool) -> None:
+        for widget in (self.check, self.edit_button, self.delete_button):
+            widget.setEnabled(not busy)
+
     def _sync_actions(self) -> None:
-        focused = QApplication.focusWidget()
-        in_actions = focused is not None and (focused is self.source_button
-                                              or focused is self.delete_button)
-        self._actions_effect.setOpacity(1.0 if self._hovered or in_actions else 0.0)
+        self._actions_effect.setOpacity(
+            1.0 if self._hovered or QApplication.focusWidget() in self._buttons else 0.0)
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().paintEvent(event)
@@ -352,6 +357,48 @@ class StyleRuleRow(QWidget):
         if event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
             self._sync_actions()
         return super().eventFilter(watched, event)
+
+
+class RuleEditor(QWidget):
+    """新写或改写一条规则，就在列表里编辑。"""
+
+    saved = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("transparent")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 8, 0, 10)
+        box.setSpacing(6)
+        row = QHBoxLayout()
+        box.addLayout(row)
+        row.setSpacing(8)
+        self.edit = _RuleTextEdit(text)
+        self.edit.setPlaceholderText(i18n.tr('写一条规则，例如：长辈称“您”，平辈称“你”'))
+        self.edit.setAccessibleName(i18n.tr('规则措辞'))
+        row.addWidget(self.edit, 1)
+        self.cancel_button = QPushButton(i18n.tr('取消'))
+        self.save_button = QPushButton(i18n.tr('保存'))
+        for button, kind in ((self.cancel_button, "secondary"), (self.save_button, "primary")):
+            style_module.set_button(button, kind, small=True)
+            row.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
+        self.error_label = QLabel("")
+        self.error_label.setObjectName("statusWarn")
+        self.error_label.setWordWrap(True)
+        box.addWidget(self.error_label)
+        self.error_label.setVisible(False)
+        self.cancel_button.clicked.connect(self.cancelled)
+        self.save_button.clicked.connect(lambda: self.saved.emit(self.edit.text().strip()))
+        self.edit.textChanged.connect(self._sync)
+        self._sync()
+
+    def _sync(self) -> None:
+        self.save_button.setEnabled(bool(self.edit.text().strip()))
+
+    def show_error(self, message: str) -> None:
+        self.error_label.setText(message)
+        self.error_label.setVisible(bool(message))
 
 
 class _RuleTextEdit(QPlainTextEdit):
@@ -614,10 +661,15 @@ class StyleRulesPanel(QWidget):
 
     sourceRequested = Signal(str, int)
     changed = Signal(str)
+    guideFieldRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("transparent")
+        self._guide_disabled: set[str] = set()
+        self._filter = ""
+        self._editing = ""               # 正在改写的规则编号；新写的一条是 NEW_RULE
+        self.editor: RuleEditor | None = None
         self._runner = TaskRunner(self, max_threads=2)
         self._project_id = ""
         self._project_direction: Dict[str, str] = {}
@@ -646,13 +698,10 @@ class StyleRulesPanel(QWidget):
         root.addLayout(self.rules_header)
         self.rules_header.setContentsMargins(0, 0, 0, 0)
         self.rules_header.setSpacing(8)
-        self.rules_title = QLabel(i18n.tr('已确认的规则'))
-        style_module.set_text_role(self.rules_title, "section")
-        self.rules_count = QLabel(i18n.tr('还没有'))
-        style_module.set_text_role(self.rules_count, "meta")
-        self.rules_header.addWidget(self.rules_title)
-        self.rules_header.addWidget(self.rules_count)
-        self.rules_header.addStretch(1)
+        self.priority_label = QLabel(i18n.tr('原意和锁定术语优先，其次是自定规则，最后是学到的文风。'))
+        self.priority_label.setWordWrap(True)
+        style_module.set_text_role(self.priority_label, "meta")
+        self.rules_header.addWidget(self.priority_label, 1)
         self.budget_bar = _BudgetBar(self)
         self.budget_label = QLabel("")
         style_module.set_text_role(self.budget_label, "meta")
@@ -718,6 +767,8 @@ class StyleRulesPanel(QWidget):
         self._project_direction = {}
         self._style_rules = []
         self._style_guide = {}
+        self._guide_disabled = set()
+        self._editing, self.editor = "", None
         self._tasks = []
         self._tasks_by_id = {}
         self._selected_job_id = ""
@@ -740,13 +791,15 @@ class StyleRulesPanel(QWidget):
     def set_style_guide(self, guide: Any) -> None:
         self._style_guide = dict(guide or {})
         self._render_budget()
+        self._render_rules()
         self._refresh_fits()
 
     def has_unsaved_changes(self) -> bool:
         """候选措辞框里还有没确认/没保存的用户改动。"""
-        return bool(self._candidate_drafts)
+        return bool(self._candidate_drafts) or self._edit_changed()
 
     def discard_unsaved_changes(self) -> None:
+        self._stop_editing()
         if not self._candidate_drafts:
             return
         self._candidate_drafts = {}
@@ -763,6 +816,7 @@ class StyleRulesPanel(QWidget):
             self._project_id = project_id
             self._hidden_keys = set()
             self._rules_expanded = False
+            self._editing, self.editor = "", None
             self._candidates = []
             self._candidates_loaded = False
             self._scanning = False
@@ -776,6 +830,7 @@ class StyleRulesPanel(QWidget):
         self._style_rules = [dict(rule) for rule in (detail.get("style_rules") or [])
                              if isinstance(rule, dict)]
         self._style_guide = dict(detail.get("style_guide") or {})
+        self._guide_disabled = set(detail.get("style_guide_disabled") or [])
         raw_tasks = [task for task in (detail.get("tasks") or []) if isinstance(task, dict)]
         ordered = sorted(
             enumerate(raw_tasks),
@@ -877,7 +932,8 @@ class StyleRulesPanel(QWidget):
     # ---------------- 渲染 ----------------
     def _render_budget(self) -> None:
         budget = style_rule_ops.style_budget(
-            style_rules=self._style_rules, style_guide=self._style_guide)
+            style_rules=self._style_rules, style_guide=self._style_guide,
+            style_guide_disabled=self._guide_disabled)
         self.budget_bar.set_values(
             rules_chars=budget["rules_chars"], guide_chars=budget["guide_chars"],
             used=budget["used"], limit=budget["limit"], over=budget["over"])
@@ -888,61 +944,149 @@ class StyleRulesPanel(QWidget):
         style_module.repolish(self.budget_label)
         crowded = bool(budget["guide_crowded_out"])
         self.budget_warning.set_text(
-            i18n.tr('规则先占位置，下面的风格指南已经放不下，新任务不会带上它。'
-                    '删几条规则就能腾出位置。') if crowded else "")
+            i18n.tr('规则先占位置，风格指南已经放不下，新任务不会带上它。'
+                    '停用几条规则就能腾出位置。') if crowded else "")
+
+    def _guide_rows(self) -> List[dict]:
+        """风格指南里填了的每一栏算一行。"""
+        rows = []
+        for field, label in STYLE_GUIDE_LABELS.items():
+            value = self._style_guide.get(field)
+            text = i18n.tr('、').join(value) if isinstance(value, list) else " ".join(str(value or "").split())
+            if text:
+                shown = text if len(text) <= 160 else text[:160] + "…"
+                rows.append({"rule": i18n.tr_dynamic(label) + i18n.tr('：') + shown,
+                             "guide_field": field, "disabled": field in self._guide_disabled})
+        return rows
+
+    def set_filter(self, text: str) -> None:
+        self._filter = str(text or "").strip().casefold()
+        self._render_rules()
 
     def _render_rules(self) -> None:
+        draft = self.editor.edit.text() if self.editor is not None else None
+        typing = self.editor is not None and self.editor.edit.hasFocus()
+        focused = next((self._row_key(row.rule) for row in self.rule_rows if row.check.hasFocus()), "")
         self._clear_host(self.rules_layout)
-        self.rule_rows = []
-        rules = list(self._style_rules)
-        self.rules_count.setText(
-            i18n.tr('{v0} 条，以后新建的任务都会带上', v0=len(rules))
-            if rules else i18n.tr('还没有'))
-        self.rules_host.setVisible(bool(rules))
-        if not rules:
-            return
+        self.rule_rows, self.editor = [], None
+        rules = [rule for rule in [*self._style_rules, *self._guide_rows()]
+                 if self._filter in str(rule.get("rule") or "").casefold()]
         holder = QWidget(self.rules_host)
         holder.setObjectName("transparent")
         holder.setMinimumWidth(0)
         box = QVBoxLayout(holder)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
-        line = QFrame(holder)
-        line.setObjectName("hairline")
-        line.setFixedHeight(1)
-        box.addWidget(line)
-        grid = QGridLayout()
-        box.addLayout(grid)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(26)
-        grid.setVerticalSpacing(0)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
+        if self._editing == NEW_RULE:
+            self._add_editor(box, "" if draft is None else draft)
         visible = rules if self._rules_expanded else rules[:MAX_VISIBLE_RULES]
-        for index, rule in enumerate(visible):
-            job_id = str(rule.get("source_job_id") or "")
-            task = self._tasks_by_id.get(job_id) or {}
+        for rule in visible:
+            if self._editing and self._editing == str(rule.get("rule_id") or ""):
+                self._add_editor(box, str(rule["rule"]) if draft is None else draft)
+                continue
+            task = self._tasks_by_id.get(str(rule.get("source_job_id") or "")) or {}
             name = str(task.get("name") or rule.get("source_job_name") or "")
-            row = StyleRuleRow(rule, name, on_source=self._show_rule_source,
-                               on_delete=self._delete_rule, parent=holder)
-            grid.addWidget(row, index // 2, index % 2)
+            row = StyleRuleRow(rule, name, on_toggle=self._toggle_rule, on_edit=self._edit_rule,
+                               on_source=self._show_rule_source, on_delete=self._delete_rule, parent=holder)
+            box.addWidget(row)
             self.rule_rows.append(row)
+        if not rules and not self._editing:
+            empty = QLabel(i18n.tr('没有符合条件的规则。') if self._filter
+                           else i18n.tr('还没有规则。可以自己写，也可以导入风格指南。'))
+            empty.setWordWrap(True)
+            style_module.set_text_role(empty, "body")
+            box.addWidget(empty)
         remaining = len(rules) - len(visible)
-        if remaining > 0:
+        if remaining > 0 or (self._rules_expanded and len(rules) > MAX_VISIBLE_RULES):
             self._expand_button = QPushButton(
-                i18n.tr('显示其余 {v0} 条', v0=remaining))
+                i18n.tr('显示其余 {v0} 条', v0=remaining) if remaining > 0 else i18n.tr('收起'))
             style_module.set_button(self._expand_button, "plain", small=True)
-            style_module.set_button_icon(self._expand_button, "chevron-down", 13)
-            self._expand_button.clicked.connect(self._toggle_rules)
-            box.addWidget(self._expand_button, 0, Qt.AlignmentFlag.AlignLeft)
-        elif self._rules_expanded and len(rules) > MAX_VISIBLE_RULES:
-            self._expand_button = QPushButton(i18n.tr('收起'))
-            style_module.set_button(self._expand_button, "plain", small=True)
-            style_module.set_button_icon(self._expand_button, "chevron-up", 13)
+            style_module.set_button_icon(self._expand_button, "chevron-down" if remaining > 0 else "chevron-up", 13)
             self._expand_button.clicked.connect(self._toggle_rules)
             box.addWidget(self._expand_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.rules_layout.addWidget(holder)
         self._sync_write_busy()
+        if typing and self.editor is not None:
+            self.editor.edit.setFocus()
+        for row in self.rule_rows:            # 键盘勾选后列表会重建，焦点留在原处
+            if focused and self._row_key(row.rule) == focused:
+                row.check.setFocus()
+
+    @staticmethod
+    def _row_key(rule: dict) -> str:
+        return str(rule.get("guide_field") or rule.get("rule_id") or "")
+
+    # ---------------- 手写、改写与停用 ----------------
+    def _add_editor(self, box, text: str) -> None:
+        self.editor = RuleEditor(text, self.rules_host)
+        self.editor.saved.connect(self._save_rule)
+        self.editor.cancelled.connect(self._stop_editing)
+        box.addWidget(self.editor)
+
+    def _edit_changed(self) -> bool:
+        if self.editor is None:
+            return False
+        before = next((str(rule["rule"]) for rule in self._style_rules
+                       if rule.get("rule_id") == self._editing), "")
+        return self.editor.edit.text().strip() != before
+
+    def _start_editing(self, key: str) -> None:
+        if self._edit_changed():
+            self.editor.show_error(i18n.tr('请先保存或取消这条规则。'))
+            self.editor.edit.setFocus()
+            return
+        self._editing, self.editor = key, None
+        self._render_rules()
+        if self.editor is not None:
+            self.editor.edit.setFocus()
+
+    def _stop_editing(self) -> None:
+        if self._editing:
+            self._editing, self.editor = "", None
+            self._render_rules()
+
+    def start_new_rule(self) -> None:
+        self._start_editing(NEW_RULE)
+
+    def _edit_rule(self, rule: dict) -> None:
+        if rule.get("guide_field"):
+            self.guideFieldRequested.emit(rule["guide_field"])
+        else:
+            self._start_editing(str(rule.get("rule_id") or ""))
+
+    def _save_rule(self, text: str) -> None:
+        new = self._editing == NEW_RULE
+        args = (style_rule_ops.add_rule, self._project_id, text) if new else (
+            style_rule_ops.edit_rule, self._project_id, self._editing, text)
+
+        def done(project: dict) -> None:
+            self._editing, self.editor = "", None
+            self._apply_rules(project, i18n.tr('规则已保存。'))
+
+        def failed(message: str) -> None:
+            if self.editor is not None:
+                self.editor.show_error(i18n.tr_dynamic(message))
+        self._submit_write(*args, on_done=done, on_failed=failed, label="style-rule-save")
+
+    def _toggle_rule(self, rule: dict, on: bool) -> None:
+        field = rule.get("guide_field")
+        change = style_rule_ops.set_guide_field_enabled if field else style_rule_ops.set_rule_enabled
+
+        def failed(message: str) -> None:
+            self._render_rules()              # 勾选回到没保存之前的样子
+            self.changed.emit(i18n.tr('操作失败：{v0}', v0=i18n.tr_dynamic(message)))
+        self._submit_write(change, self._project_id, field or str(rule.get("rule_id") or ""), on,
+                           on_done=lambda project: self._apply_rules(project, ""), on_failed=failed,
+                           label="style-rule-toggle")
+
+    def _apply_rules(self, project: dict, message: str) -> None:
+        self._style_rules = [dict(rule) for rule in (project.get("style_rules") or [])
+                             if isinstance(rule, dict)]
+        self._guide_disabled = set(project.get("style_guide_disabled") or [])
+        self._render_budget()
+        self._render_rules()
+        self._refresh_fits()
+        self.changed.emit(message)
 
     def _toggle_rules(self) -> None:
         self._rules_expanded = not self._rules_expanded
@@ -1027,6 +1171,7 @@ class StyleRulesPanel(QWidget):
             project_direction=self._project_direction,
             task_direction=(str(task.get("source_lang") or ""),
                             str(task.get("target_lang") or "")),
+            style_guide_disabled=self._guide_disabled,
             actor=ACTOR,
         )
 
@@ -1054,7 +1199,9 @@ class StyleRulesPanel(QWidget):
         for card in self.candidate_cards.values():
             card.set_busy(self._write_busy)
         for row in self.rule_rows:
-            row.delete_button.setEnabled(not self._write_busy)
+            row.set_busy(self._write_busy)
+        if self.editor is not None:
+            self.editor.save_button.setEnabled(not self._write_busy and bool(self.editor.edit.text().strip()))
 
     def _submit_write(self, fn, *args, on_done, on_failed, label: str = "", **kwargs) -> None:
         if self._write_busy:

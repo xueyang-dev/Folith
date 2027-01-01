@@ -256,6 +256,7 @@ class ProjectsView(QWidget):
                  margins: tuple[int, int, int, int] = (0, 0, 0, 0)) -> None:
         super().__init__(parent)
         self.changed = False
+        self.engine_config = lambda: None   # 窗口换成当前的模型连接，试译对比要用
         self._overview: dict = {}
         self._detail: dict = {}
         self._selected = ""                 # 项目 id；"unsorted" = 未分类
@@ -547,7 +548,7 @@ class ProjectsView(QWidget):
         self.page_style.saveRequested.connect(self._save_style_guide)
         self.page_style.importRequested.connect(self._import_style_guide)
         self.page_style.exportRequested.connect(self._export_style_guide)
-        self.page_learned_style = LearnedStylePage(self.page_style)
+        self.page_learned_style = LearnedStylePage(self.page_style, config=lambda: self.engine_config())
         self.page_learned_style.messageRequested.connect(self._note)
         self.page_precedents = PrecedentsPanel()
         self.page_precedents.openJobRequested.connect(
