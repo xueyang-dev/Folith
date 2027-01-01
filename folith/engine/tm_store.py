@@ -476,8 +476,13 @@ def _tm_fuzzy_scores(index, normalized_query, threshold, *, window=None,
         bounds = _tm_candidate_bounds(matcher, normalized, positions, cutoff)
     else:
         rows = [(pos, normalized[pos]) for pos in positions]
-        bounds = backend.bounds(normalized_query, rows, cutoff)
-        scorer = backend.Scorer(normalized_query, matcher.b2j)
+        # PyO3 converts the query and every scanned candidate before scoring.
+        # Replay the consumed window in order if any string contains a surrogate.
+        try:
+            bounds = backend.bounds(normalized_query, rows, cutoff)
+            scorer = backend.Scorer(normalized_query, matcher.b2j)
+        except UnicodeEncodeError:
+            bounds = _tm_candidate_bounds(matcher, normalized, (pos for pos, _ in rows), cutoff)
     for bound, pos in bounds:
         scanned += 1
         if len(candidates) < max_evals:

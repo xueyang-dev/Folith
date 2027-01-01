@@ -88,3 +88,31 @@ def test_cached_long_queries(tmp_path, monkeypatch):
         measurements.append(sorted(times)[math.ceil(0.95 * len(times)) - 1])
     assert cache.stats()["index_builds"] == 1
     assert statistics.median(measurements) <= 100, measurements
+
+
+@pytest.mark.parametrize(("query_suffix", "candidate_suffix"), [("\ud800", "x"), ("x", "\udfff")])
+def test_surrogate_falls_back_for_whole_query(monkeypatch, query_suffix, candidate_suffix):
+    prefix = "Translation memory example "
+    tm = {
+        f"zh␟{prefix}{suffix}": dict(target=str(i), reviewed=True, target_lang="zh", ctx_prev="before")
+        for i, suffix in enumerate(("a", candidate_suffix, "b"))
+    }
+    index = tm_store.tm_candidate_index(tm, "zh")
+
+    def run(backend):
+        monkeypatch.setattr(tm_native, "backend", backend)
+        items = tm_store.tm_candidates({}, prefix + query_suffix, "zh", index=index, previous_source="other", limit=5)
+        return (list(items), items.reason, items.scan_truncated, items.scanned, items.evaluated, items.window_size)
+
+    expected = run(None)
+    assert len(expected[0]) == 3
+    assert run(native) == expected
+
+
+def test_native_errors_other_than_encoding_propagate(monkeypatch):
+    def fail(*args):
+        raise ValueError("unexpected scoring error")
+
+    monkeypatch.setattr(native, "bounds", fail)
+    with pytest.raises(ValueError, match="unexpected scoring error"):
+        tm_store.tm_candidates({"zh␟example": dict(target="例子", reviewed=True)}, "examples", "zh")
