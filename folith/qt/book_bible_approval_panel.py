@@ -638,6 +638,7 @@ class BookBibleApprovalPanel(QDialog):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.scroll.viewport().setObjectName("transparent")
+        self.scroll.viewport().setAutoFillBackground(False)
         self.cards_host = QWidget()
         self.cards_host.setObjectName("transparent")
         content = QVBoxLayout(self.cards_host)

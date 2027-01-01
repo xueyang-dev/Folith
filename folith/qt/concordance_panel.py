@@ -222,6 +222,7 @@ class ConcordancePanel(QWidget):
         self.results_layout.setSpacing(theme_module.SPACE["sm"])
         self.results_layout.addStretch(1)
         self.scroll.setWidget(self.results_container)
+        self.results_container.setAutoFillBackground(False)   # setWidget 会把它打开
         root.addWidget(self.scroll, 1)
 
     # -- context ----------------------------------------------------------

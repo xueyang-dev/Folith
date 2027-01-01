@@ -890,6 +890,7 @@ class WorkbenchView(QWidget):
         self.terms_side_scroll.setWidgetResizable(True)
         self.terms_side_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.terms_side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.terms_side_scroll.viewport().setAutoFillBackground(False)
         self.terms_side_scroll.setWidget(self.terms_panel)
         terms_layout.addWidget(self.terms_side_scroll, 1)
         self._terms_side_layout = terms_layout

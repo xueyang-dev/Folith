@@ -6,6 +6,7 @@ Folith 0.9.2.1 是 0.9.2 的小更新，只改界面，不影响任务、术语�
 - **原文可以直接选中复制**：在工作台里，用鼠标拖过任意一段的原文就能选中文字并复制，不用先点进那一段。
 - **运行日志对齐**：时间、状态和说明各占一列，连续重复的记录合并显示；状态标签按文字长短显示，不再留出空白。
 - **滚动页面不会误改设置**：鼠标停在下拉框上滚动时，只滚动页面。
+- **「风格指南」页不再发黑**：系统用深色、Folith 用浅色时，项目的「风格指南」页底色发黑、文字看不清。已修复，PDF 对照、语料检索和术语侧栏的同类问题一并处理。
 
 已安装 0.9.0.1 或更新版本的用户可以在应用内一键更新。Windows 便携版（ZIP）需要重新下载。
 
@@ -19,6 +20,7 @@ Folith 0.9.2.1 is a small update to 0.9.2. It only changes the interface; tasks,
 - **Select and copy source text**: in the workbench, drag across the source of any segment to select and copy it, without opening that segment first.
 - **Aligned run log**: time, status and message each have their own column, and consecutive identical entries are merged. The status tab fits its text.
 - **Scrolling no longer changes a setting**: with the pointer over a drop-down, the wheel only scrolls the page.
+- **Style guide page no longer turns black**: with a dark system appearance and the light Folith theme, a project's style guide page had a black background and unreadable text. This is fixed, along with the same problem in the PDF view, concordance search and the term side panel.
 
 If you have 0.9.0.1 or later, update from inside the app. The Windows portable ZIP has to be downloaded again.
 
