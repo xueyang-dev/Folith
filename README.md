@@ -86,7 +86,7 @@ The package `foliothread` exists on PyPI (the code module is `folith`), but it i
 
 1. **Add a model connection**: open Settings → Model, press Add connection, choose a provider, enter the API key and model name, then press Test and save; the connection is saved only after the test passes.
 2. **Import a document**: in the task library press Import, or drop in a PDF / DOCX / EPUB / TXT / Markdown file.
-3. **Pick a mode**: on the prepare page choose Fast, Standard or Thorough. The estimated number of calls, input tokens and time for this document appear below the selected mode.
+3. **Pick a mode**: on the prepare page choose Fast, Standard or Thorough. Each card shows roughly how many calls and how much time this document needs.
 4. **Translate and review**: press Start translation. When it finishes, check it segment by segment in the workbench, then handle the listed issues on the Review page.
 5. **Create the delivery**: once the issues are resolved and the gate passes, press Create delivery on the Deliver page to get the translation, bilingual copy, glossary and delivery manifest. Translation memory and other formats can be ticked on the prepare page. A created version never changes; later edits are saved as the next version.
 
@@ -135,7 +135,7 @@ Tasks are shown as covers with their current status and segment count. The sideb
 </p>
 
 ### Projects: termbase and translation memory
-The termbase and translation memory are kept per project. Confirmed terms are used automatically in new tasks; sentence pairs that pass review enter the project's translation memory and never leak into unrelated projects. Each project can also have its own style guide. XLSX / TBX / TMX import and export are supported.
+The termbase and translation memory are kept per project. Confirmed terms are used automatically in new tasks; sentence pairs that pass review enter the project's translation memory and never leak into unrelated projects. Each project can also have its own style guide. Translation judgments keep the concept translations you confirmed, with your reasons, so the next book in the project can reuse them. XLSX / TBX / TMX import and export are supported.
 
 <p align="center">
   <img src="docs/assets/qt-02-projects.en.png" alt="Folith project termbase" width="1000">
@@ -149,14 +149,14 @@ Add connections under Settings → Model, and pick which one is used for transla
 </p>
 
 ### Preparing a task
-After import, the prepare page lets you pick the source and target language and a translation mode, and shows the calls, tokens and time that mode is expected to take. You also choose the delivery formats, the project and the translation style here. Under Advanced settings, a slider sets the batch size from 1,200 to 8,000 characters.
+After import, the prepare page lets you pick the source and target language and a translation mode; each mode card shows the expected calls and time. You also choose the chapters to translate, the project, the translation style, the termbase and the files to deliver here. Options you rarely change are under Advanced settings: translation workflow, segmentation, batch size (1,200 to 8,000 characters), concurrency, usage cap and how scanned pages are recognized.
 
 <p align="center">
   <img src="docs/assets/qt-06-prepare.en.png" alt="Folith prepare page" width="1000">
 </p>
 
 ### Translation workbench
-Source and translation side by side, segment by segment; the step bar at the top shows Prepare → Translation → Review → Delivery. The right-hand panel offers actions for the current segment: review, comment, re-translate, re-translate on instruction, ask a question, add to the termbase, annotate. For PDF tasks you can open the original page; selecting a segment locates and highlights it there. For DOCX, EPUB, TXT and Markdown sources the same entry shows the source context (heading path, chapter or line number, plus neighbouring paragraphs) with the matching block highlighted.
+Source and translation side by side, segment by segment; source text can be selected and copied directly. The step bar at the top shows Prepare → Translation → Review → Delivery. The right-hand panel offers actions for the current segment: review, comment, re-translate, re-translate on instruction, ask a question, add to the termbase, annotate. For PDF tasks you can open the original page; selecting a segment locates and highlights it there. For DOCX, EPUB, TXT and Markdown sources the same entry shows the source context (heading path, chapter or line number, plus neighbouring paragraphs) with the matching block highlighted.
 
 <p align="center">
   <img src="docs/assets/qt-03-workbench.en.png" alt="Folith translation workbench" width="1000">
@@ -170,7 +170,7 @@ See the progress of a book by role: Brief, Terms, Translator, Reviewers and Deli
 </p>
 
 ### Delivery gate
-While unreviewed segments or blocking issues remain, delivery is stopped and the reason is shown. You can still export a working copy of the current translation.
+While untranslated or unreviewed segments or blocking issues remain, delivery is stopped and each reason is listed with a link to the segments concerned. You can still export a working copy of the current translation.
 
 <p align="center">
   <img src="docs/assets/qt-04-delivery-gate.en.png" alt="Folith delivery gate" width="1000">
@@ -205,6 +205,7 @@ The Deliver page shows a thumbnail of every file to be created, so formats and c
 - **🧠 Whole-book context**: a document profile (with adaptive sampling for long documents) and term extraction come first, so pronouns, abbreviations and terms line up across pages.
 - **📖 Book Bible**: people, places, terms and concepts across the whole book in one list, where you accept candidates and change translations; auto-locked entries are labelled separately. Relationships and forms of address are passed to the translation prompt. Open it from the Terms panel in the workbench.
 - **🧭 Whole-book consistency report and repair**: finds different renderings of the same name or term; you preview and confirm before anything is changed.
+- **🗂️ Decision memory**: a concept can keep several translations, each tied to its context and with the reason recorded; when you start the next book in the project, you tick which ones to reuse. Edits you make repeatedly become style-rule candidates, added to the project only after you confirm them.
 - **💎 Project-level language assets and concordance**: locked terms are injected into every request with controlled inflection matching and output-side enforcement; translation memory and bilingual concordance search stay scoped per project; the project style guide goes into the translation and review prompts and has its own checks; identical-source propagation lets you preview and apply updates in one action.
 - **🔍 Independent review, AI explain and cross-segment checks**: review is done by a separate model, not the translator grading itself; segments are batched by sentence so one sentence is never split. The workbench table displays row-level QA markers, and the review panel offers on-demand read-only AI explain (using linked entities and decision history without editing text). Issues are graded by category and severity, and only blocking ones stop delivery.
 - **🛡️ Protected translations**: re-translations and review suggestions are shown as candidates next to the current text and a diff, and replace it only when you accept; batch replacement skips manually edited or manually confirmed translations by default; locked segments stay read-only and can be explicitly unlocked when needed. Review decisions (issue confirmed, confirmed fixed, keep current translation) are recorded separately from text edits.
@@ -265,8 +266,8 @@ Folith itself is free and open source. The model calls made while translating ar
 - Bilingual file interoperability (XLIFF 1.2 safe round-trip, and restricted XLIFF 2.0 / SDLXLIFF / MQXLIFF handling on synthetic fixtures and public vendor sample sets) has not been round-trip tested in Trados Studio or memoQ desktop clients and has not undergone real-translator trials (deferred to pre-1.0); `.ttb` / `.sdltb` files are not read or written. See the [support boundary statement](docs/v0.9.0-acceptance/support-boundary.md) (in Chinese).
 - The macOS package supports Apple silicon and macOS 15.8.2 or later only; it is unsigned and not notarized.
 - The Windows package is unsigned; compatibility with Windows 10 x64, ARM64 Windows and clean virtual machines has not been verified.
-- Some manual acceptance items for the final packages (native file panels, Chinese input method, sleep / wake, first-launch approval, a real model service and so on) may only be completed after publication; what each release has and has not verified is recorded in the [release notes](docs/release-notes-0.9.0.md) (in Chinese) for the release in question.
-- EPUB files with DRM are not supported; bilingual EPUB (`bilingual.epub`) is experimental and off by default.
+- Some manual acceptance items for the final packages (native file panels, Chinese input method, sleep / wake, first-launch approval, a real model service and so on) may only be completed after publication; what each release has and has not verified is recorded in the [release notes](docs/release-notes-0.9.2.1.md) (in Chinese) for the release in question.
+- EPUB files with DRM are not supported; bilingual EPUB (`bilingual.epub`) is off by default; tick it on the prepare page when you need it.
 - Images inside tables and text boxes are not kept in the translated DOCX; the bilingual DOCX contains no images.
 - By default output is newly generated files, not written back into the original DOCX layout. For DOCX sources you can switch on "Original-format translation" in the delivery options (`original_format.docx`): it writes the translation into the original file, keeping styles, tables, footnotes, headers and footers. Off by default; no native macOS / Windows manual acceptance yet.
 - Interface languages other than Simplified Chinese are experimental; a few status texts in the Editorial Studio and the Book Bible still appear in Chinese.
@@ -275,6 +276,9 @@ Folith itself is free and open source. The model calls made while translating ar
 - Changing a translated name after translation marks every segment whose source contains that entry as must-fix and blocks delivery until you confirm each one on the Review page.
 - The right-hand panel of the Editorial Studio can show full local paths, including your computer account name; check before sharing screenshots.
 - Scanned pages are recognized by the vision model and can contain errors; check against the original page.
+- Automatic review does not replace human proofreading and may miss a misread word; read the translation through before publishing.
+- Names the term step did not pick up are not checked for consistency; add important names to the glossary before you start.
+- Exported EPUB files may lose the links between the text and its notes, as well as italics and bold; improvements are planned for 0.9.3.
 
 ---
 
@@ -296,7 +300,7 @@ The interface is Simplified Chinese by default. English, Español, Русски�
 
 **How do I update, uninstall or clear my data?** Folith can check for a new version in the background at startup and show a notice in the sidebar (turn it off in Settings; skipped in privacy mode), or you can press Check for Updates at any time. From 0.9.0.1 on, the macOS app and the installed Windows version download, verify, install and reopen by themselves after one click. Versions 0.9.0 and earlier, and the Windows portable ZIP, need the new package from [folith.de](https://folith.de) or the [GitHub release page](https://github.com/xueyang-dev/Folith/releases/latest): on macOS, drag it into Applications to replace the old version; on Windows, run the new installer. Tasks and settings are kept.
 
-Before upgrading, quit Folith and back up the whole data folder (see Privacy and data for its location). In 0.8.9 and earlier, a save could overwrite a translation memory file that was temporarily unreadable, so we recommend upgrading to 0.9.0; going back to an older version afterwards is not recommended. Before uninstalling or deleting anything, export the translations and TMX / TBX you want to keep.
+Before upgrading, quit Folith and back up the whole data folder (see Privacy and data for its location). In 0.8.9 and earlier, a save could overwrite a translation memory file that was temporarily unreadable, so we recommend upgrading to the latest version; going back to an older version afterwards is not recommended. Before uninstalling or deleting anything, export the translations and TMX / TBX you want to keep.
 
 - macOS: dragging `Folith.app` to the Trash removes only the app; tasks and settings stay. To remove everything, quit the app and delete `~/Library/Application Support/Folith`, `~/Library/Logs/Folith` and `~/Library/Preferences/com.folith.QtDesktop.plist`.
 - Windows: uninstalling the installer version from Settings → Apps, or deleting the portable folder, removes only the app. To remove everything, quit the app and delete `%LOCALAPPDATA%\Folith`.
@@ -311,12 +315,14 @@ Before upgrading, quit Folith and back up the whole data folder (see Privacy and
 
 ## 🗺️ Roadmap
 
-**Available today**: a native Qt desktop client (Windows x64 installer / portable, macOS on Apple silicon); PDF (including scans) / DOCX / EPUB / TXT / Markdown import with incremental re-translation on source updates; virtualized table for large manuscripts; the vision model as the primary reader of scanned pages; per-project terms, translation memory and bilingual concordance search; zero-egress privacy mode and direct local Ollama / LM Studio connections; multiple model connections with per-role reasoning effort; cross-segment review, row-level QA markers and read-only AI explain; identical-source propagation; candidate previews that protect human translations; source location; the delivery gate and immutable delivery versions; the Folio Editorial Studio; the Book Bible, consistency report and project style guide; the command line; startup update notices. See the [Changelog](CHANGELOG.md) for what changed in each release.
+**Available today**: a native Qt desktop client (Windows x64 installer / portable, macOS on Apple silicon); PDF (including scans) / DOCX / EPUB / TXT / Markdown import with incremental re-translation on source updates; virtualized table for large manuscripts; the vision model as the primary reader of scanned pages; per-project terms, translation memory and bilingual concordance search; zero-egress privacy mode and direct local Ollama / LM Studio connections; multiple model connections with per-role reasoning effort; cross-segment review, row-level QA markers and read-only AI explain; identical-source propagation; candidate previews that protect human translations; source location; the delivery gate and immutable delivery versions; the Folio Editorial Studio; the Book Bible, consistency report and project style guide; decision memory and style-rule candidates; the command line and MCP access; in-app updates. See the [Changelog](CHANGELOG.md) for what changed in each release.
 
 **Next**:
 
 - [x] The command line bundled with the desktop packages, and MCP access for AI agents (0.9.1)
 - [x] Decision memory: context-specific term choices and style rules carried over to the next book in a project (0.9.2)
+- [ ] Learning a translator's style from their past translations and using it in new books (planned for 0.9.3)
+- [ ] EPUB note links, italics and bold kept, and more e-book formats for import (planned for 0.9.3)
 - [ ] Code signing and notarization
 - [ ] Acceptance on more Windows versions and a clean VM
 - [ ] Desktop round-trip verification in Trados Studio / memoQ and real-translator trials for bilingual CAT interop (pre-1.0)
