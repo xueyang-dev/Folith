@@ -57,13 +57,14 @@ def reader_state(state: Dict[str, Any], target_lang: str = "") -> Dict[str, Any]
 
     Only documents that people read use this copy.  Translation memory, JSONL
     and evidence files keep the empty target, so a source sentence can never
-    enter them as if it were a translation.
+    enter them as if it were a translation.  ``untranslated`` lets the export
+    reports count these paragraphs although their target is filled in.
     """
     if not untranslated_segments(state):
         return state
     label = _label(str(state.get("target_lang") or target_lang or "简体中文"))
     return dict(state, pairs=[
-        dict(pair, target=f"{label}{str(pair.get('source')).strip()}")
+        dict(pair, target=f"{label}{str(pair.get('source')).strip()}", untranslated=True)
         if _is_untranslated(pair) else pair
         for pair in state.get("pairs") or []
     ])

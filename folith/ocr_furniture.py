@@ -23,6 +23,9 @@ from folith.textual import has_textual_content
 
 #: A head or a page-number sequence must be seen on this many pages.
 MIN_PAGES = 3
+#: Repeats of one head are at most this many pages apart; recto and verso heads
+#: alternate, and a chapter opening or a plate may interrupt them.
+_MAX_GAP = 4
 #: OCR misspells heads ("Anaiety", "Angiety"), so the comparison is fuzzy.
 _SIMILAR = 0.75
 #: Half-height of a confirmed band, as a share of the page height.
@@ -31,7 +34,13 @@ _TERMINAL = tuple(".!?:;…。！？：；")
 _CLOSERS = "\"'”’»)]）】」』*†‡§°®"
 _NUMBER_LIKE = re.compile(r"\W*([0-9IVXLCivxlcOoSsaBgqzZl|]{1,4})\W*")
 _ROMAN = re.compile(r"[ivxlc]{1,7}", re.I)
-_NOTE_MARK = re.compile(r"[\d*†‡§¹²³⁴-⁹]")
+_NOTE_MARK = re.compile(r"\d{1,2}(?!\d)|[*†‡§¹²³⁴-⁹]")
+#: "CHAPTER 3", "Part Two", "Table 1. Results": the number belongs to the text.
+_LABEL = re.compile(
+    r"\W*(?:chapter|part|book|section|volume|vol|lecture|appendix|act|scene|table|figure|fig|plate"
+    r"|chapitre|partie|kapitel|teil|cap[ií]tulo|parte|capitolo)\b\W*"
+    r"(\d+|[ivxlc]+\b|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+    r"|(?:thir|four|fif|six|seven|eigh|nine)teen|twenty)", re.I)
 
 
 class _Line:
@@ -123,20 +132,21 @@ def _mark_heads(pages: Sequence[_Page]) -> None:
         rows = []
         for page in pages:
             row = page.row(top)
-            key = _letters("".join(line.text for line in row))
+            text = " ".join(line.text for line in row)
+            key = _letters(text)
             if len(key) >= 4 and len(key) <= 90:
-                rows.append((page, row, key, _share(page, row)))
+                rows.append((page, row, key, _share(page, row), _label(text)))
         groups: List[List[tuple]] = []
         for entry in rows:
             for group in groups:
-                if _similar(entry[2], group[0][2]) and abs(
+                if entry[4] == group[0][4] and _similar(entry[2], group[0][2]) and abs(
                         entry[3] - median(item[3] for item in group)) <= _BAND:
                     group.append(entry)
                     break
             else:
                 groups.append([entry])
-        confirmed = [group for group in groups
-                     if len(group) >= MIN_PAGES and _above_different_text(group)]
+        groups = [run for group in groups for run in _runs(group)]
+        confirmed = [group for group in groups if _is_head_run(group)]
         bands = [median(item[3] for item in group) for group in confirmed]
         numbers = [item[0].index for group in confirmed for item in group]
         for group in confirmed:
@@ -150,7 +160,9 @@ def _mark_heads(pages: Sequence[_Page]) -> None:
         for group in groups:
             if len(group) >= MIN_PAGES:
                 continue
-            for page, row, _key, share in group:
+            for page, row, _key, share, label in group:
+                if label:
+                    continue  # the opening page of a chapter, not its running head
                 # Title pages and back matter lie outside the run of heads.
                 if not min(numbers) < page.index < max(numbers):
                     continue
@@ -162,10 +174,39 @@ def _mark_heads(pages: Sequence[_Page]) -> None:
                     _mark([row], "page_header" if top else "page_footer", "running_head_position")
 
 
+def _label(text: str) -> str:
+    """The number in a chapter-like label, or ``""`` for any other row."""
+    match = _LABEL.match(text)
+    return match.group(1).casefold() if match else ""
+
+
+def _runs(group: Sequence[tuple]) -> List[List[tuple]]:
+    """Split repeats of one text wherever they stop being close together."""
+    runs: List[List[tuple]] = []
+    for entry in group:
+        if runs and entry[0].index - runs[-1][-1][0].index <= _MAX_GAP:
+            runs[-1].append(entry)
+        else:
+            runs.append([entry])
+    return runs
+
+
+def _is_head_run(run: Sequence[tuple]) -> bool:
+    """Enough close repeats, on at least two pages in five of their range.
+
+    A row that ends like a sentence or a speaker name ("HAMLET.") needs twice
+    the evidence, because real text looks like that too.
+    """
+    closed = sum(row[-1].text.rstrip(_CLOSERS).endswith(_TERMINAL) for _page, row, *_ in run)
+    needed = MIN_PAGES * 2 if closed * 2 > len(run) else MIN_PAGES
+    span = run[-1][0].index - run[0][0].index + 1
+    return len(run) >= needed and len(run) * 5 >= span * 2 and _above_different_text(run)
+
+
 def _above_different_text(group: Sequence[tuple]) -> bool:
     """A head repeats while the page under it changes; identical pages prove nothing."""
     rest = {"".join(line.text for line in page.lines() if line not in row)
-            for page, row, _key, _share_ in group}
+            for page, row, *_ in group}
     return len(rest - {""}) >= 2
 
 
@@ -262,9 +303,15 @@ def _join(pages: Sequence[_Page], direction: str) -> List[Dict[str, Any]]:
                               "first": kept[0], "last": kept[-1], "lines": kept})
         if page.known:
             # Notes are the run of smaller type at the foot of the page.
-            for item in reversed(items):
-                if not _is_note(item, body_height):
-                    break
+            start = len(items)
+            while start and _is_note(items[start - 1], body_height):
+                start -= 1
+            # A low last line of the text is small too.  It is no note when it
+            # goes on with an open sentence, or has neither a mark nor a gap.
+            while 0 < start < len(items) and not _starts_note(
+                    items[start - 1], items[start], body_height):
+                start += 1
+            for item in items[start:]:
                 item["note"] = True
         for item in items:
             if item.get("note"):
@@ -323,6 +370,13 @@ def _is_note(item: Mapping[str, Any], body_height: float) -> bool:
     height = median(line.box[3] - line.box[1] for line in item["lines"])
     limit = 0.93 if _NOTE_MARK.match(item["text"]) else 0.84
     return bool(body_height) and height < limit * body_height
+
+
+def _starts_note(above: Mapping[str, Any], item: Mapping[str, Any], body_height: float) -> bool:
+    if _continues(above, item):
+        return False
+    return bool(_NOTE_MARK.match(item["text"])) or (
+        item["first"].box[1] - above["last"].box[3] > 0.6 * body_height)
 
 
 # ── Small helpers ────────────────────────────────────────────────────────────

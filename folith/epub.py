@@ -1508,11 +1508,13 @@ def _translation_groups(state: dict, paragraphs: list[str]):
             groups[-1]["targets"].append(pair.get("target") or "")
             groups[-1]["sources"].append(pair.get("source") or "")
             groups[-1]["pair_indices"].append(pair_index)
+            groups[-1]["untranslated"].append(bool(pair.get("untranslated")))
         else:
             groups.append({"refs": refs, "targets": [pair.get("target") or ""],
                            "sources": [pair.get("source") or ""],
                            "source": pair.get("source") or "",
-                           "pair_indices": [pair_index]})
+                           "pair_indices": [pair_index],
+                           "untranslated": [bool(pair.get("untranslated"))]})
     groups_by_ref = {}
     for index, group in enumerate(groups):
         for ref in group["refs"]:
@@ -1783,7 +1785,8 @@ def _build_epub(
         warnings.append(f"{caption_count} 条 PDF 图注保留原文；图片内部文字保持原样。")
     elif media and not filename.lower().endswith(".epub"):
         warnings.append("图片内部文字保持原样。")
-    missing = sum(bool(str(pair.get("source") or "").strip()) and not str(pair.get("target") or "").strip() for pair in pairs)
+    missing = sum(bool(str(pair.get("source") or "").strip()) and (
+        bool(pair.get("untranslated")) or not str(pair.get("target") or "").strip()) for pair in pairs)
     if missing:
         warnings.append(f"{missing} 个翻译单元尚无译文。")
     unmapped_links = list(stats.get("unmapped_links") or []) + unmapped_target_links

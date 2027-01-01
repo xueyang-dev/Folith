@@ -154,3 +154,61 @@ def test_scripts_without_letter_case_are_not_joined_by_guess(direction, first, s
     pages[2]["blocks"][1] = block(line(second, 158), line(second, 172))
     paragraphs = run(pages, direction=direction)["paragraphs"]
     assert not any(first in text and second in text for text in paragraphs)
+
+
+def _opening(label, index):
+    return page(block(line(label, 180, x0=187, x1=280)),
+                block(line(f"Part {index} {FILL}", 264), line("quite freely.", 279, x1=200)),
+                block(line("Every chapter opens on a page like this.", 400, x1=300)))
+
+
+@pytest.mark.parametrize("labels", [
+    [f"- CHAPTER {n} -" for n in range(1, 6)],
+    ["Chapter One", "Chapter Two", "Chapter Three", "Chapter Four", "Chapter Five"],
+    [f"Table {n}. Results" for n in range(1, 6)],
+])
+@pytest.mark.parametrize("between", [0, 1, 5])
+def test_numbered_labels_are_never_running_heads(labels, between):
+    pages = []
+    for index, label in enumerate(labels):
+        pages += [_opening(label, index), *plain_pages(between, start=40 + len(pages) + 1)]
+    result = run(pages)
+    assert all(label in result["paragraphs"] for label in labels)
+    if between == 5:
+        assert "Anxiety" not in result["paragraphs"]
+
+
+def test_running_head_that_names_its_chapter_is_still_removed():
+    assert "Chapter 3" not in run(plain_pages(6, heads=["Chapter 3"] * 6))["paragraphs"]
+
+
+def _prose(index, opening=None):
+    words = ["rivers", "merchants", "winter", "glass", "bakers", "letters", "horses"]
+    first = opening or f"{words[index % 7]} {words[index // 7 % 7]} {words[(index * 3 + 1) % 7]} were mentioned"
+    return page(block(line(first, 140, x1=250)),
+                block(line(f"Body {index} {FILL}", 264),
+                      line(f"{words[index % 7]} ended {words[index // 7 % 7]}.", 279 + index % 5 * 30, x1=200)))
+
+
+def test_scattered_repeats_without_running_heads_stay():
+    result = run([_prose(i, "HAMLET" if i % 6 == 0 else None) for i in range(30)])
+    assert result["paragraphs"].count("HAMLET") == 5
+
+
+def test_close_speaker_names_stay():
+    result = run([_prose(i, "HAMLET." if i in (10, 11, 12) else None) for i in range(30)])
+    assert result["paragraphs"].count("HAMLET.") == 3
+
+
+def test_low_last_line_of_the_text_is_not_a_note():
+    # One block per printed line, as Paddle returns them.
+    pages = plain_pages(4)
+    pages[1] = page(block(head()), block(line(f"They {FILL} and", 300)),
+                    block(line("the boat that carried the winter mail across to", 314, size=8)),
+                    block(number("41", 1)))
+    pages[2]["blocks"][1] = block(line("island towns without news.", 158, x1=250))
+    assert any("margin and the boat that carried the winter mail across to island towns" in text
+               for text in run(pages)["paragraphs"])
+    # A capital does not show that the line goes on, but it is no note either.
+    pages[1]["blocks"][2] = block(line("London and the boat that carried the mail across to", 314, size=8))
+    assert any("across to island towns" in text for text in run(pages)["paragraphs"])

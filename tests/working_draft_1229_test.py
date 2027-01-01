@@ -119,5 +119,31 @@ def test_segment_ranges():
 def test_rows_of_roman_numerals_need_no_translation():
     for text in ("II IV", "VI. VII. VIII.", "VI VII VU IX", "XX XI XI XII XIV XXVIII"):
         assert is_no_translation_needed(text)
-    for text in ("I", "MIX", "CIVIL", "VI The Quest", "I saw"):
+    for text in ("I", "MIX", "CIVIL", "VI The Quest", "I saw",
+                 "LI XIU", "LIU XIU", "CUI LI", "LU XI", "LI XI", "C. L."):
         assert not is_no_translation_needed(text)
+
+
+def test_reports_count_marked_paragraphs_as_untranslated():
+    from folith.docx_roundtrip import write_roundtrip_docx
+    from folith.epub import build_bilingual_epub, build_translation_epub
+
+    document = Document()
+    for text in (BODY, "Stray heading"):
+        document.add_paragraph(text)
+    buffer = BytesIO()
+    document.save(buffer)
+    source = buffer.getvalue()
+    state = core.new_job_state("book.docx")
+    state.update(p1_done=True, p2_done=True, target_lang="简体中文",
+                 paras=[BODY, "Stray heading"], source_paras=[BODY, "Stray heading"],
+                 pairs=[{"source": BODY, "target": "博物馆敞开了大门。"},
+                        {"source": "Stray heading", "target": ""}])
+    marked = working_draft.reader_state(state)
+    for build in (build_translation_epub, build_bilingual_epub):
+        _data, report = build(marked, source, job_id="draft")
+        assert report["missing_translation_count"] == 1
+        assert "1 个翻译单元尚无译文。" in report["warnings"]
+    data, report = write_roundtrip_docx(source, marked)
+    assert "【未译】Stray heading" in _docx_text(data)
+    assert [item["reason"] for item in report["untranslated_units"]] == ["no_target"]

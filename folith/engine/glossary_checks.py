@@ -1235,6 +1235,29 @@ def _is_no_trans_cell(text: str) -> bool:
     )
 
 
+_ROMAN_NUMERAL = re.compile(r"(?=.)(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})")
+
+
+def _is_roman_numeral_row(text: str) -> bool:
+    """A row of volume numbers, as on a scanned series page ("VI. VII. VIII.").
+
+    OCR reads "VII" as "VU", so a minority of such tokens is accepted.  Names in
+    capitals use the same letters ("LI XIU"), so two tokens are only numerals
+    when both are valid, free of L, and rising.
+    """
+    tokens = [token.rstrip(".") for token in re.split(r"[\s,–-]+", text) if token]
+    if len(tokens) < 2 or not all(_ROMAN_NUMERAL.fullmatch(token.replace("U", "II"))
+                                  for token in tokens):
+        return False
+    if len(tokens) > 2:
+        return sum("U" not in token for token in tokens) * 2 > len(tokens)
+    if re.search("[LU]", "".join(tokens)):
+        return False
+    values = [sum({"I": 1, "V": 5, "X": 10}[char] for char in token)
+              - 2 * ("IV" in token or "IX" in token) for token in tokens]
+    return values[0] < values[1]
+
+
 def is_no_translation_needed(src: str) -> bool:
     """Return True if the whole source segment deterministically needs no translation.
 
@@ -1256,9 +1279,7 @@ def is_no_translation_needed(src: str) -> bool:
         return True
     if _is_no_trans_cell(s):
         return True
-    # A row of Roman numerals, such as the volume numbers of a scanned series
-    # page; OCR reads "VII" as "VU".
-    if re.fullmatch(r"[IVXLCU]+\.?(?:[\s,–-]+[IVXLCU]+\.?)+", s):
+    if _is_roman_numeral_row(s):
         return True
     # Table row: pipe- or tab-delimited; suppress only when ALL cells are
     # in-scope (a row that mixes numbers with translated labels is not safe).
