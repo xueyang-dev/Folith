@@ -236,6 +236,13 @@ def test_opposite_sources_cancel_instead_of_averaging():
     assert traits.derive([source(95), source(80)], ZH)[0]["hits"] == 175
 
 
+def test_low_ratio_reports_the_share_its_title_talks_about():
+    analysis = {"measures": {"zh.numbers": {"kind": "ratio", "hits": 5, "total": 100, "examples": [], "others": []}}}
+    found = traits.derive([{"id": "a", "analysis": analysis}], ZH)[0]
+    assert found["title"] == "数字多用阿拉伯数字" and found["metric"] == "用阿拉伯数字的比例"
+    assert (found["hits"], found["by_source"][0]["hits"]) == (95, 95)
+
+
 def test_every_measure_has_a_rule_and_examples_point_into_the_text():
     assert {rule.key for rule in traits.RULES} == set(measures.MEASURES)
     texts = STORY * 20

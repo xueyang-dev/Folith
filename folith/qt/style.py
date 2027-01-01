@@ -998,6 +998,14 @@ QPushButton#pill:checked {{
     background: {t['accent-soft']}; border-color: transparent;
     color: {t['accent']}; font-weight: 600;
 }}
+/* 纯文字页签：选中加粗，不带底色 */
+QFrame#textTrack {{ background: transparent; border: none; }}
+QPushButton#textTab {{
+    background: transparent; border: none; min-height: 24px;
+    padding: 0 {sp['md']}px 0 0; font-size: 14px; color: {t['text-secondary']}; font-weight: 400;
+}}
+QPushButton#textTab:hover {{ background: transparent; color: {t['text-primary']}; }}
+QPushButton#textTab:checked {{ background: transparent; color: {t['text-primary']}; font-weight: 600; }}
 /* 容器卡 + 头部条；卡内的表格不再自带描边（外框由卡片给） */
 QFrame#sectionHeader {{
     background: transparent; border: none; border-bottom: 1px solid {t['border-hairline']};

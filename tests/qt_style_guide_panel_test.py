@@ -87,7 +87,8 @@ def test_project_page_exposes_the_style_tab_and_saves(env, app):  # noqa: F811
     view.apply_detail(adapter.project_detail(project_id))
     assert view.tab_bar.button("style") is not None
     view.tab_bar.button("style").click()
-    assert view.pages.currentWidget() is view.page_style
+    assert view.pages.currentWidget() is view.page_learned_style
+    assert view.page_learned_style.guide is view.page_style
     assert view.page_style.register_edit.text() == "正式"
     assert view.page_style.banned_edit.toPlainText() == "进行"
 
