@@ -135,9 +135,11 @@ class TitleChips(_Arranged):
 
     GAP = theme_module.SPACE["xs"] + 3
 
-    def __init__(self, title: QWidget, parent: QWidget | None = None, *, gap: int = GAP) -> None:
+    def __init__(self, title: QWidget, parent: QWidget | None = None, *, gap: int = GAP,
+                 line: int = 0) -> None:
+        """``line``：标题行至少多高（小块出现或隐藏时，下面的内容不跳动）。"""
         super().__init__(parent)
-        self._gap = int(gap)
+        self._gap, self._line = int(gap), int(line)
         self.title_label = title
         title.setParent(self)
         self._chips: list[QWidget] = []
@@ -168,7 +170,7 @@ class TitleChips(_Arranged):
         sizes = [chip.sizeHint().boundedTo(QSize(max(1, width), 10_000)) for chip in shown]
         title = self.title_label.sizeHint()
         total = sum(size.width() for size in sizes) + self._gap * max(0, len(sizes) - 1)
-        line = max([title.height(), *(size.height() for size in sizes)])
+        line = max([self._line, title.height(), *(size.height() for size in sizes)])
         if title.width() + theme_module.SPACE["lg"] + total <= width:
             if apply:
                 self._place(self.title_label, QRect(0, 0, title.width(), line))

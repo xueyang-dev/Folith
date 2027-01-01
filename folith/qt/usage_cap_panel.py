@@ -1,6 +1,6 @@
-"""Prepare-page usage cap: a three-way choice, and the numbers behind it.
+"""Prepare-page usage cap: a small drop-down, and the numbers behind it.
 
-* :class:`UsageCapChoice` — 不限 / 固定次数 / 按预估, one segmented control;
+* :class:`UsageCapChoice` — 不限 / 固定次数 / 按预估;
 * :class:`UsageCapEditor` — the calls and tokens caps, shown for the last two.
   The estimate helper fills only the calls cap.
 """
@@ -51,28 +51,32 @@ def _cap_field_text(value: Any) -> str:
     return "" if not value else str(int(value))
 
 
-class UsageCapChoice(style_module.SegmentedControl):
+class UsageCapChoice(style_module.ComboBox):
     """不限 / 固定次数 / 按预估."""
 
     UNLIMITED, FIXED, ESTIMATE = "", "fixed", "estimate"
+    #: Only the user's own pick; :meth:`set_value` stays silent.
+    changed = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__([(self.UNLIMITED, i18n.tr('不限')),
-                          (self.FIXED, i18n.tr('固定次数')),
-                          (self.ESTIMATE, i18n.tr('按预估'))], parent=parent)
+        super().__init__(parent)
+        for label, value in ((i18n.tr('不限'), self.UNLIMITED), (i18n.tr('固定次数'), self.FIXED),
+                             (i18n.tr('按预估'), self.ESTIMATE)):
+            self.addItem(label, value)
+        self.setItemData(self.findData(self.ESTIMATE), i18n.tr('按预计的 1.5 倍填'),
+                         Qt.ItemDataRole.ToolTipRole)
         self.setAccessibleName(i18n.tr('用量上限'))
-        self.button(self.ESTIMATE).setToolTip(i18n.tr('按预计的 1.5 倍填'))
+        self.activated.connect(lambda _index: self.changed.emit(self.value()))
+
+    def value(self) -> str:
+        return str(self.currentData() or "")
 
     def set_value(self, value: str) -> None:
-        """Here the empty value is a choice of its own, not "nothing picked"."""
-        button = self.button(value)
-        if button is not None:
-            button.setChecked(True)
-            self._value = value
+        self.setCurrentIndex(max(0, self.findData(value)))
 
 
 class UsageCapEditor(QWidget):
-    """The two numbers under the usage-cap choice, and one line that explains them."""
+    """The two numbers under the usage-cap choice, and one line with the estimate."""
 
     changed = Signal()
 
@@ -159,10 +163,7 @@ class UsageCapEditor(QWidget):
     def _sync_hint(self) -> None:
         estimate = (i18n.tr('预计约 {v0} 次', v0=f"{self._estimate_calls:,}")
                     if self._estimate_calls else i18n.tr('还没有预估'))
-        rule = i18n.tr('到 80% 提醒你，到上限停下，译好的都保留。')
-        self.hint_label.setText("".join((
-            estimate, " · ", self._filled, " · " if self._filled else "", rule, "" if rule.endswith("。") else " ",
-            i18n.tr('失败重试也算次数。'))))
+        self.hint_label.setText(" · ".join(part for part in (estimate, self._filled) if part))
 
     def set_caps(self, caps: Mapping[str, Any] | None, *,
                  note: str = "", error: bool = False,

@@ -1,5 +1,7 @@
-"""「批次大小」这一项：一行三个预设，最右是「自定义大小」的入口，点开才出现滑块；
-下面是一句「适合多大上下文的模型」。
+"""「批次大小」这一项：一行三个预设，最右是「自定义大小」的入口。
+
+点开入口才出现 :attr:`BatchSizeControl.detail`（滑块和一句「适合多大上下文的模型」）；
+它要占整行，由准备面板放在这一行的下面。
 
 对外的取值接口与 :class:`folith.qt.style.SegmentedControl` 相同（``value`` /
 ``set_value`` / ``set_options`` / ``button`` / ``changed``），准备面板照原样读写。
@@ -32,19 +34,11 @@ class BatchSizeControl(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        column = QVBoxLayout(self)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(theme_module.SPACE["sm"])
         self.presets = style_module.SegmentedControl([])
         self.presets.changed.connect(self._pick_preset)
-        head = QWidget()
-        column.addWidget(head)
-        top = QHBoxLayout(head)
+        top = QHBoxLayout(self)
         top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(theme_module.SPACE["md"])
-        title = QLabel(i18n.tr('批次大小'))
-        title.setObjectName("rowTitle")
-        top.addWidget(title, 1)
+        top.setSpacing(theme_module.SPACE["xs"])
         top.addWidget(self.presets)
         # 入口同时显示当前字符数：滑块收起时也读得到，自定义值没有对应的预设可亮。
         self.custom_button = QPushButton()
@@ -56,6 +50,12 @@ class BatchSizeControl(QWidget):
         style_module.set_button(self.custom_button, "quiet", small=True)
         top.addWidget(self.custom_button)
 
+        self.detail = QWidget()
+        self.detail.setObjectName("transparent")
+        column = QVBoxLayout(self.detail)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(theme_module.SPACE["sm"])
+        self.detail.setVisible(False)
         self.slider_row = QWidget()
         column.addWidget(self.slider_row)
         row = QHBoxLayout(self.slider_row)
@@ -73,7 +73,6 @@ class BatchSizeControl(QWidget):
         self.amount = QLabel("")
         self.amount.setObjectName("hint")
         row.addWidget(self.amount)
-        self.slider_row.setVisible(False)
         self.custom_button.toggled.connect(self._show_custom)
 
         # 说明占整行：各语言长短差很多，挤在左半列会折成七八行。
@@ -81,7 +80,6 @@ class BatchSizeControl(QWidget):
         self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
         column.addWidget(self.hint)
-        self.hint.setVisible(False)
 
         self._value = ""
         self._syncing = False
@@ -130,8 +128,7 @@ class BatchSizeControl(QWidget):
             self._syncing = False
 
     def _show_custom(self, opened: bool) -> None:
-        self.slider_row.setVisible(opened)
-        self.hint.setVisible(opened)
+        self.detail.setVisible(opened)
 
     def _pick_preset(self, value: str) -> None:
         self._commit(value)

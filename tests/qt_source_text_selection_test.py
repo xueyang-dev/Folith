@@ -104,3 +104,14 @@ def test_the_pointer_says_the_source_is_text(bench):
                         table.visualRect(table.model().index(2, column)).center())
         app.processEvents()
         assert table.viewport().cursor().shape() == shape
+
+
+def test_selected_source_text_stands_out_from_the_current_row():
+    """In the light theme the old colour equalled the row tint: selecting looked like nothing."""
+    from folith.qt import style, theme, workbench_style
+
+    for name in theme.theme_names():
+        tokens = theme.tokens(name)
+        colour = workbench_style.text_selection(tokens)
+        assert colour.endswith(",.30)")
+        assert f"selection-background-color: {colour}" in style.build_qss(name)

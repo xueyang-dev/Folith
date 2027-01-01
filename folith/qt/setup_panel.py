@@ -15,8 +15,8 @@
   （:mod:`doc_overview`、:mod:`prepare_side`）。右栏：语言 → 翻译模式 → 主要成品 →
   辅助产物 → 高级设置（默认收起，标题后面写着现在的取值）。
 * **不相干的东西不长一个样**。翻译风格和术语库是标题行上的两个小入口
-  （:mod:`prepare_entries`），成品是带缩略图的卡片（:mod:`delivery_cards`），执行参数是
-  两列小控件（:mod:`pair_grid`）；不要把它们都排成「名称 取值 箭头」。
+  （:mod:`prepare_entries`），成品是带缩略图的卡片（:mod:`delivery_cards`），高级设置是
+  三段流程、一行小控件和识别方式（:mod:`advanced_settings`）；不要把它们都排成「名称 取值 箭头」。
 * **每个决定只写自己的字段**。「翻译模式」与「交付内容」是两组互不覆盖的用户决定：
   换模式只改策略模板，绝不动用户挑好的产物清单（见 :meth:`TaskSetupPanel._on_strategy_preset`）——
   "初始默认值"由 ``adapter.task_setup_view`` 的 pending 分支负责，与"用户改过的值"是两件事。
@@ -31,11 +31,14 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel,
+    QButtonGroup, QComboBox, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
 from . import adapter
+from .advanced_settings import (EvenRow, FieldCombo, FieldRow, LanguageFieldCombo, OcrSource,
+                                OutlineLink, ReviewScope, SettingCheck, SettingRadio, StageCard,
+                                TextAction, explain, group_heading)
 from .batch_size_control import BatchSizeControl, hint_text as batch_hint_text
 from . import components
 from . import i18n
@@ -56,7 +59,7 @@ from folith.application.task_setup import (
 )
 from .source_outline_panel import SourceOutlineSection
 from . import style as style_module
-from .pair_grid import PairGrid, TitleChips
+from .pair_grid import TitleChips
 from .prepare_entries import EntrySection
 from .prepare_side import planned_ranges
 from .usage_cap_panel import UsageCapChoice, UsageCapEditor, cap_summary
@@ -86,103 +89,6 @@ _MANAGED_STRATEGY_KEYS: tuple[str, ...] = (
     "strict_terminology_governance", "segmentation_mode",
     "translation_concurrency", "batch_profile", "knowledge_feedback",
 )
-
-#: 「识别语言」在两条提取路径上含义不同，提示语跟着换（键 = 是否本机 OCR）。
-_OCR_LANGUAGE_HINTS: dict[bool, str] = {
-    False: '视觉理解下只用于本机的定位证据；缺失或语言不符不影响翻译。',
-    True: '本机 OCR 的识别语言，必须与扫描文字一致，不会自动检测。',
-}
-
-#: 高级设置里的名称最多为它留这么宽，再长就折行。
-OPTION_NAME = 150
-
-#: 扫描件识别区块的底部说明（键 = 是否本机 OCR）。
-_OCR_SOURCE_HINTS: dict[bool, str] = {
-    False: '只影响没有可用文本层的页面（扫描件）；文本层 PDF 与 DOCX 不走这一步。'
-           '视觉理解需要可用的模型连接，缺凭据会明确报错，不会静默退回 OCR。',
-    True: '只影响没有可用文本层的页面（扫描件）；文本层 PDF 与 DOCX 不走这一步。'
-          '已选本机 OCR，本次不走视觉理解。',
-}
-
-
-def _field(label: str, widget: QWidget, hint: str = "") -> QWidget:
-    """表单字段：标签在上、控件在下（与设置页/旧界面一致）。"""
-    holder = QWidget()
-    column = QVBoxLayout(holder)
-    column.setContentsMargins(0, 0, 0, 0)
-    column.setSpacing(theme_module.SPACE["xxs"])
-    column.addWidget(style_module.field_label(label))
-    column.addWidget(widget)
-    if hint:
-        note = QLabel(hint)
-        note.setObjectName("hint")
-        note.setWordWrap(True)
-        column.addWidget(note)
-    return holder
-
-
-def _option(title: str, control: QWidget, tip: str = "") -> QWidget:
-    """高级设置里的一项：名称在前，控件在后；说明在悬停提示和读屏描述里。"""
-    holder = QWidget()
-    row = QHBoxLayout(holder)
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(theme_module.SPACE["md"])
-    _add_option_title(row, title, tip, holder, control)
-    row.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
-    return holder
-
-
-def _option_need(holder: QWidget, title: str, control: QWidget) -> int:
-    """名称不折行时这一项要多宽；名称太长就允许它折成两行。"""
-    name = min(OPTION_NAME, holder.fontMetrics().horizontalAdvance(title) + 2)
-    return name + theme_module.SPACE["md"] + control.sizeHint().width()
-
-
-def _add_option_title(row: QHBoxLayout, title: str, tip: str, holder: QWidget,
-                      control: QWidget) -> None:
-    holder.setMinimumHeight(theme_module.CONTROL["sm"])
-    label = components.RowLabel(title)
-    label.setObjectName("rowTitle")
-    label.setWordWrap(True)
-    row.addWidget(label, 1)
-    if tip:
-        holder.setToolTip(tip)
-        control.setAccessibleDescription(tip)
-
-
-class ToggleRow(QWidget):
-    """开关行：名称在左、开关在右，**整行都能点**；说明在悬停提示和读屏描述里。
-
-    开关本身的可点区域很小，而这一行的名称比它宽得多。整行可点以后，点击目标和视觉目标一致（设置页的偏好行手感）。
-    复选框自己的文字留空（由左侧标签承担），但它的 ``accessibleName`` 仍是那句话，
-    读屏与自动化不会因此丢标签。
-    """
-
-    def __init__(self, title: str, hint: str, box: QCheckBox,
-                 parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._box = box
-        box.setText("")
-        box.setAccessibleName(title)
-        box.setCursor(Qt.CursorShape.PointingHandCursor)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(theme_module.SPACE["md"])
-        _add_option_title(row, title, hint, self, box)
-        row.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        """空白处（标签、行内空隙）按下即切换。
-
-        ⚠️ 点在复选框**本身**上时事件由它自己接受、不会冒泡到这里，所以不会翻两次。
-        """
-        if (event.button() == Qt.MouseButton.LeftButton
-                and self.rect().contains(event.position().toPoint())):
-            self._box.toggle()
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
 
 class ElidedLabel(QLabel):
     """单行文案：宽度不够时**省略**，而不是把字切掉。
@@ -521,12 +427,10 @@ class TaskSetupPanel(QWidget):
         self.auto_term_box.stateChanged.connect(self._on_advanced_changed)
         self.tm_box.stateChanged.connect(self._on_advanced_changed)
         self.review_box.stateChanged.connect(self._on_review_changed)
-        self.full_review_box.stateChanged.connect(self._on_advanced_changed)
+        self.full_review_box.toggled.connect(self._on_advanced_changed)
         self.strict_terms_box.stateChanged.connect(self._on_advanced_changed)
         self.knowledge_box.stateChanged.connect(self._on_advanced_changed)
-        # 「建立文档画像」既是策略模板的一份子（要更新"已自定义"），也决定折叠摘要
-        # 里的那段话，所以走一个同时管两件事的槽。
-        self.understanding_box.stateChanged.connect(self._on_understanding_changed)
+        self.understanding_box.stateChanged.connect(self._on_advanced_changed)
         self.seg_mode_seg.changed.connect(self._on_advanced_changed)
         self.concurrency_box.valueChanged.connect(self._on_advanced_changed)
         self.batch_seg.changed.connect(self._on_advanced_changed)
@@ -648,68 +552,100 @@ class TaskSetupPanel(QWidget):
         self.theory_field.setVisible(False)
         return self.theory_field
 
-    def _build_document_section(self) -> DisclosureSection:
-        """「文档识别」：扫描件怎么读成文字。只对 PDF 有意义，其他原文不显示这一项。"""
-        # 这里刻意不叫「OCR」。2026-10-07 的 VLM 迁移之后默认走的是**视觉理解**——而它
-        # 恰恰是通过 `ocr_backend == "online"` 触发的（`core.py:2304`），旧标签
-        # 「联网识别（默认）」是迁移前一天的词汇。用 OCR 当区块名会让用户以为自己的
-        # 转向没生效（实测就是这一条被提出来了）。
-        section = DisclosureSection(i18n.tr('文档识别'))
+    def _build_document_section(self) -> QWidget:
+        """「文档识别」：扫描件怎么读成文字。只对 PDF 有意义，其他原文不显示这一项。
 
+        这里刻意不叫「OCR」：默认走的是**视觉理解**，它恰恰由 ``ocr_backend == "online"``
+        触发；用 OCR 当区块名会让用户以为自己的选择没生效。
+        """
+        section = QWidget()
+        section.setObjectName("transparent")
+        column = QVBoxLayout(section)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(theme_module.SPACE["xs"] + 2)
+        heading = group_heading(i18n.tr('文档识别'))
+        self.outline_link = heading.add(OutlineLink(self.source_section.section))
+        column.addWidget(heading)
+
+        # 真值是 ocr_backend_box（不显示）：两个单选框和「引擎」只是它的两半。
         self.ocr_box = QWidget()
+        self.ocr_box.setObjectName("transparent")
+        column.addWidget(self.ocr_box)
         ocr_layout = QVBoxLayout(self.ocr_box)
         ocr_layout.setContentsMargins(0, 0, 0, 0)
         ocr_layout.setSpacing(theme_module.SPACE["sm"])
-        self.ocr_language_box = LanguageComboBox()
-        self.ocr_language_box.setEditable(True)
-        self.ocr_language_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.ocr_backend_box = style_module.ComboBox(self.ocr_box)
+        self.ocr_backend_box.hide()
+        self.ocr_vision_radio = SettingRadio(i18n.tr('视觉理解'), i18n.tr(
+            '把页面图像交给模型直接读成结构，需要可用的模型连接。只影响没有文本层的页面。'))
+        self.ocr_local_radio = SettingRadio(i18n.tr('本机 OCR'), i18n.tr(
+            '用本机引擎识别文字，不走视觉理解。只影响没有文本层的页面。'))
+        self._ocr_sources = QButtonGroup(self)
+        for button in (self.ocr_vision_radio, self.ocr_local_radio):
+            self._ocr_sources.addButton(button)
+        self._ocr_sources.buttonClicked.connect(lambda _button: self._pick_ocr_source())
+
+        when = QWidget()
+        when.setObjectName("transparent")
+        when_row = QHBoxLayout(when)
+        when_row.setContentsMargins(0, 0, 0, 0)
+        when_row.setSpacing(theme_module.SPACE["sm"])
+        when_label = QLabel(i18n.tr('何时识别'))
+        when_label.setObjectName("rowHint")
+        when_row.addWidget(when_label)
         self.ocr_mode_box = style_module.ComboBox()
-        self.ocr_backend_box = style_module.ComboBox()
-        self.ocr_quality_box = style_module.ComboBox()
-        for box in (self.ocr_language_box, self.ocr_mode_box,
-                    self.ocr_backend_box, self.ocr_quality_box):
-            box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        # 三个下拉都会改变摘要 / 警示（来源改方式，时机与语言改"读得对不对"）。
+        self.ocr_mode_box.setAccessibleName(i18n.tr('何时识别'))
+        when_row.addWidget(self.ocr_mode_box)
+        ocr_layout.addWidget(OcrSource((self.ocr_vision_radio, self.ocr_local_radio), when))
+
+        # 引擎、语言、精度只有本机 OCR 用得上（视觉理解固定按 150 DPI 送图）。
+        self.ocr_engine_box = FieldCombo()
+        self.ocr_engine_box.set_caption(i18n.tr('引擎'))
+        self.ocr_engine_box.activated.connect(lambda _index: self._pick_ocr_source())
+        self.ocr_language_box = LanguageFieldCombo()
+        self.ocr_language_box.set_caption(i18n.tr('识别语言'))
+        explain(self.ocr_language_box, i18n.tr('必须与扫描文字一致，不会自动检测。'))
+        self.ocr_quality_box = FieldCombo()
+        self.ocr_quality_box.set_caption(i18n.tr('精度'))
+        self.ocr_local_row = EvenRow(
+            self.ocr_engine_box, self.ocr_language_box, self.ocr_quality_box)
+        ocr_layout.addWidget(self.ocr_local_row)
+        self.ocr_warning = QLabel("")
+        self.ocr_warning.setObjectName("statusError")
+        self.ocr_warning.setWordWrap(True)
+        self.ocr_warning.setVisible(False)
+        ocr_layout.addWidget(self.ocr_warning)
+
         self.ocr_backend_box.currentIndexChanged.connect(
             lambda _index: self._sync_ocr_visibility())
-        self.ocr_mode_box.currentIndexChanged.connect(
-            lambda _index: self._sync_document_summary())
         self.ocr_language_box.currentIndexChanged.connect(
-            lambda _index: self._sync_document_summary())
-        ocr_layout.addWidget(style_module.SectionLabel(i18n.tr('扫描件识别')))
-        ocr_grid = QGridLayout()
-        ocr_layout.addLayout(ocr_grid)
-        ocr_grid.setContentsMargins(0, 0, 0, 0)
-        ocr_grid.setHorizontalSpacing(theme_module.SPACE["md"])
-        ocr_grid.setVerticalSpacing(theme_module.SPACE["sm"])
-        # 来源放第一行、跨两列：它是这一块唯一的主决定，其余三项都是它的参数。
-        ocr_grid.addWidget(_field(
-            i18n.tr('提取来源'), self.ocr_backend_box,
-            i18n.tr('「视觉理解」把页面图像交给模型直接读成结构；「本机 OCR」用本机引擎'
-                    '识别文字。两者互斥，选本机 OCR 就不再走视觉理解。')), 0, 0, 1, 2)
-        ocr_grid.addWidget(_field(i18n.tr('何时识别'), self.ocr_mode_box), 1, 0)
-        # 「识别语言」两条路径上都有意义，只是含义不同：本机 OCR 时它是语义识别语言，
-        # 视觉理解时它只喂"本机定位证据"那个可选 pass。所以改提示语，不隐藏。
-        # 提示语由 `_sync_ocr_visibility` 按来源改写，这里给的是视觉理解那一版。
-        self.ocr_language_field = _field(
-            i18n.tr('识别语言'), self.ocr_language_box,
-            i18n.tr(_OCR_LANGUAGE_HINTS[False]))
-        ocr_grid.addWidget(self.ocr_language_field, 1, 1)
-        self.ocr_language_hint = self.ocr_language_field.findChild(
-            QLabel, "hint")
-        self.ocr_quality_field = _field(
-            i18n.tr('识别精度'), self.ocr_quality_box,
-            i18n.tr('只在本机 OCR 时生效；视觉理解固定按 150 DPI 送图，这一项无效。'))
-        ocr_grid.addWidget(self.ocr_quality_field, 2, 0, 1, 2)
-        ocr_grid.setColumnStretch(0, 1)
-        ocr_grid.setColumnStretch(1, 1)
-        self.ocr_hint = QLabel(i18n.tr(_OCR_SOURCE_HINTS[False]))
-        self.ocr_hint.setObjectName("hint")
-        self.ocr_hint.setWordWrap(True)
-        ocr_layout.addWidget(self.ocr_hint)
+            lambda _index: self._sync_ocr_warning())
         self.ocr_box.setVisible(False)
-        section.body_layout.addWidget(self.ocr_box)
         return section
+
+    def _pick_ocr_source(self) -> None:
+        """单选框 / 引擎 → 真值（``ocr_backend_box``）。"""
+        value = "online"
+        if self.ocr_local_radio.isChecked():
+            value = str(self.ocr_engine_box.currentData() or "tesseract")
+        index = self.ocr_backend_box.findData(value)
+        if index >= 0:
+            self.ocr_backend_box.setCurrentIndex(index)
+
+    def _fill_ocr_engines(self) -> None:
+        """「引擎」只列本机的两种；没装的不能选。"""
+        box = self.ocr_engine_box
+        box.clear()
+        for row in range(self.ocr_backend_box.count()):
+            value = str(self.ocr_backend_box.itemData(row) or "")
+            if value == "online":
+                continue
+            box.addItem(self.ocr_backend_box.itemText(row).rpartition(" · ")[2], value)
+            usable = self.ocr_backend_box.model().item(row).isEnabled()
+            box.model().item(box.count() - 1).setEnabled(usable)
+        usable = [row for row in range(box.count()) if box.model().item(row).isEnabled()]
+        if usable:
+            box.setCurrentIndex(usable[0])
 
     def _build_strategy_card(self) -> QWidget:
         """翻译模式：快速 / 标准 / 精细。标题右边是翻译风格和术语库两个小入口。"""
@@ -744,28 +680,10 @@ class TaskSetupPanel(QWidget):
             body.addWidget(label)
         self.estimate_label.hide()
 
-        # 自定义状态：只在**实际生效的配置**与所选预设不同时亮出来，
-        # 并且同时给出"退回该预设默认值"的出口（否则用户只能靠记忆手动改回去）。
-        self.strategy_note = QLabel("")
-        self.strategy_note.setObjectName("hint")
-        self.strategy_note.setWordWrap(True)
-        self.restore_button = QPushButton(i18n.tr('恢复默认'))
-        style_module.set_button(self.restore_button, "plain")
-        self.restore_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.restore_button.clicked.connect(self._restore_strategy_preset)
-        status_row = QWidget()
-        status_layout = QHBoxLayout(status_row)
-        status_layout.setContentsMargins(0, 0, 0, 0)
-        status_layout.setSpacing(theme_module.SPACE["sm"])
-        status_layout.addWidget(self.strategy_note, 1)
-        status_layout.addWidget(self.restore_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        body.addWidget(status_row)
-        # 默认配置时这一行不出现；只在"已自定义 / 对应不上预设"时出现（见 _sync_strategy_note）。
-        self.strategy_status_row = status_row
         return card
 
     def _build_execution_options(self) -> None:
-        """高级设置（默认收起）：两列小控件，下面是占整行的几项。
+        """高级设置（默认收起）：翻译流程、切分与请求、文档识别，三块各有各的样子。
 
         模式已经是其中大部分的模板，多数人不需要逐项改；收起时标题后面写着现在的取值。
         """
@@ -775,80 +693,90 @@ class TaskSetupPanel(QWidget):
         self.advanced_chevron = self.advanced_section.chevron
         self.advanced_body = self.advanced_section.body
         self.advanced_toggle.setToolTip(i18n.tr('展开或收起审校与执行参数'))
-        self.option_grid = grid = PairGrid()
-        self.advanced_section.body_layout.setSpacing(theme_module.SPACE["md"] + 2)
-        self.advanced_section.body_layout.addWidget(grid)
+        self.advanced_section.toggled.connect(lambda _on: self._sync_ocr_warning())
+        body = self.advanced_section.body_layout
+        body.setSpacing(theme_module.SPACE["sm"])
 
-        def add_option(title: str, control: QWidget, tip: str) -> QWidget:
-            holder = _option(title, control, tip)
-            return grid.add(holder, need=lambda: _option_need(holder, title, control))
+        # ---- 翻译流程：译前 → 翻译中 → 译后 ------------------------------------
+        # 自定义状态只在**实际生效的配置**与所选模式不同时亮出来，同时给出退回默认的出口。
+        self.workflow_heading = group_heading(i18n.tr('翻译流程'))
+        self.strategy_note = QLabel(i18n.tr('已自定义'))
+        self.strategy_note.setObjectName("rowHint")
+        self.restore_button = TextAction(i18n.tr('恢复默认'))
+        self.restore_button.clicked.connect(self._restore_strategy_preset)
+        for chip in (self.strategy_note, self.restore_button):
+            self.workflow_heading.add(chip).setVisible(False)
+        body.addWidget(self.workflow_heading)
 
-        # 用量上限：不限 / 固定次数 / 按预估；后两种在下面一行给出数字。
-        self.usage_cap_choice = UsageCapChoice()
-        self.usage_cap_choice.changed.connect(self._pick_usage_cap_mode)
-        self.usage_cap_row = add_option(
-            i18n.tr('用量上限'), self.usage_cap_choice,
-            i18n.tr('到 80% 提醒你，到上限停下，译好的都保留。'))
-        self.concurrency_box = components.RollingCounter(
-            4, minimum=1, maximum=16, step=1, size="md", show_separator=False)
-        self.concurrency_box.setAccessibleName(i18n.tr('并发请求数'))
-        add_option(
-            i18n.tr('并发请求数'), self.concurrency_box,
-            i18n.tr('同时请求的批次数；提高并发可能加速，也可能影响上下文衔接。重视连续性可选 1。'))
-        self.usage_cap_panel = UsageCapEditor()
-        self.usage_cap_panel.changed.connect(self._on_usage_cap_changed)
-        self.usage_cap_panel.setVisible(False)
-        grid.add(self.usage_cap_panel, full=True)
+        self.understanding_box = SettingCheck(
+            i18n.tr('建立文档画像'), i18n.tr('先分析全文，术语与上下文更准；更慢'))
+        self.auto_term_box = SettingCheck(
+            i18n.tr('自动识别术语'), i18n.tr('提取关键术语，保持译名一致'))
+        self.strict_terms_box = SettingCheck(
+            i18n.tr('确认并锁定术语'), i18n.tr('确认候选术语，锁定要沿用的译名'))
+        self.approval_box = SettingCheck(
+            i18n.tr('审批全书设定集'),
+            i18n.tr('抽完术语后先停下，等你批准全书设定集再开始翻译。'))
+        self.approval_box.stateChanged.connect(self._on_approval_changed)
+        self.tm_box = SettingCheck(
+            i18n.tr('使用翻译记忆'), i18n.tr('参考已保存的历史译文'))
+        self.knowledge_box = SettingCheck(
+            i18n.tr('每批知识反馈'),
+            i18n.tr('每批译完后记下专名与候选术语，保持前后译名一致；关闭可省约 15% token'))
+        self.review_box = SettingCheck(
+            i18n.tr('自动审校'), i18n.tr('完成初译后进行额外检查'))
+        self.review_scope = ReviewScope()
+        self.full_review_box = self.review_scope.every
+        self.stage_card = StageCard()
+        self.stage_card.add_stage(i18n.tr('译前'), self.understanding_box, self.auto_term_box,
+                                  self.strict_terms_box, self.approval_box)
+        self.stage_card.add_stage(i18n.tr('翻译中'), self.tm_box, self.knowledge_box)
+        self.stage_card.add_stage(i18n.tr('译后'), self.review_box, self.review_scope)
+        self._sync_full_review_enabled()
+        body.addWidget(self.stage_card)
 
+        # ---- 切分与请求：一行四个小控件 ----------------------------------------
+        body.addSpacing(theme_module.SPACE["sm"])
+        body.addWidget(group_heading(i18n.tr('切分与请求')))
+        self.request_row = FieldRow()
+        body.addWidget(self.request_row)
         self.seg_mode_seg = style_module.SegmentedControl([
             ("sentence", i18n.tr('按句')),
             ("paragraph", i18n.tr('按段')),
             ("lines", i18n.tr('保留换行（诗歌/歌词/剧本）'))])
-        add_option(
+        self.request_row.add(
             i18n.tr('文本切分方式'), self.seg_mode_seg,
             i18n.tr('按句提供主流 CAT 工具的逐句对照；按段保留清洗后的整段；'
                     'TXT 诗歌/歌词/剧本可显式保留换行，每个非空行保持行结构，'
                     '空行分诗节。默认关闭。'))
-
-        def switch(title: str, tip: str) -> tuple[QCheckBox, ToggleRow]:
-            box = components.Switch()
-            return box, grid.add(ToggleRow(title, tip, box))
-
-        self.approval_box, self.approval_row = switch(
-            i18n.tr('开工前先审批全书设定集'),
-            i18n.tr('抽完术语后先停下，等你批准全书设定集再开始翻译。'))
-        self.approval_box.stateChanged.connect(self._on_approval_changed)
-        self.review_box, _row = switch(
-            i18n.tr('译后自动审校'), i18n.tr('完成初译后进行额外检查'))
-        self.full_review_box, self.full_review_row = switch(
-            i18n.tr('每段都送独立审校'),
-            i18n.tr('默认只送被规则判为有风险的批次；打开后每个批次都送模型审阅，'
-                    '调用次数与耗时会明显增加'))
-        # 默认（审校未勾）就是置灰状态，先对齐一次，别等第一次刷新。
-        self._sync_full_review_enabled()
-        self.auto_term_box, _row = switch(
-            i18n.tr('自动识别术语'), i18n.tr('提取关键术语，保持译名一致'))
-        self.strict_terms_box, _row = switch(
-            i18n.tr('确认并锁定术语'), i18n.tr('确认候选术语，锁定要沿用的译名'))
-        self.tm_box, _row = switch(
-            i18n.tr('使用翻译记忆'), i18n.tr('参考已保存的历史译文'))
-        self.knowledge_box, _row = switch(
-            i18n.tr('每批知识反馈'),
-            i18n.tr('每批译完后记下专名与候选术语，保持前后译名一致；关闭可省约 15% token'))
-        self.understanding_box, _row = switch(
-            i18n.tr('建立文档画像'), i18n.tr('先分析全文，术语与上下文更准；更慢'))
-
         self.batch_seg = BatchSizeControl()
         self.batch_seg.changed.connect(lambda _v: self._sync_batch_hint())
         self.batch_hint = self.batch_seg.hint
-        self.advanced_section.body_layout.addWidget(self.batch_seg)
+        self.request_row.add(i18n.tr('批次大小'), self.batch_seg)
+        self.concurrency_box = components.RollingCounter(
+            4, minimum=1, maximum=16, step=1, size="md", show_separator=False)
+        self.concurrency_box.setAccessibleName(i18n.tr('并发请求数'))
+        self.request_row.add(
+            i18n.tr('并发请求数'), self.concurrency_box,
+            i18n.tr('同时请求的批次数；提高并发可能加速，也可能影响上下文衔接。重视连续性可选 1。'))
+        # 用量上限：不限 / 固定次数 / 按预估；后两种在下面一行给出数字。
+        self.usage_cap_choice = UsageCapChoice()
+        self.usage_cap_choice.changed.connect(self._pick_usage_cap_mode)
+        self.usage_cap_row = self.request_row.add(
+            i18n.tr('用量上限'), self.usage_cap_choice,
+            ('' if i18n.language().startswith('zh') else ' ').join((
+                i18n.tr('到 80% 提醒你，到上限停下，译好的都保留。'), i18n.tr('失败重试也算次数。'))))
+        body.addWidget(self.batch_seg.detail)
+        self.usage_cap_panel = UsageCapEditor()
+        self.usage_cap_panel.changed.connect(self._on_usage_cap_changed)
+        self.usage_cap_panel.setVisible(False)
+        body.addWidget(self.usage_cap_panel)
 
-        # 原文怎么读：扫描件的识别方式（只有 PDF）和读到的结构。
-        reading = components.FormGroup()
-        self.advanced_section.body_layout.addWidget(reading)
+        # ---- 原文怎么读：扫描件的识别方式（只有 PDF）和读到的结构 -----------------
+        body.addSpacing(theme_module.SPACE["sm"])
         self.doc_section = self._build_document_section()
-        reading.add_row(self.doc_section)
-        reading.add_row(self.source_section)
+        body.addWidget(self.doc_section)
+        body.addWidget(self.source_section)
 
     def _build_style_card(self) -> None:
         """翻译风格：标题行上的小入口（默认收起，取值是当前风格）。
@@ -1230,7 +1158,8 @@ class TaskSetupPanel(QWidget):
             self.ocr_language_box.clear()
             for label, value in self._choices.get("ocr_languages") or []:
                 # 语言自称：见方法文档的例外说明。
-                self.ocr_language_box.add_language(str(label), str(value))
+                self.ocr_language_box.add_language(
+                    str(label) if value else i18n.tr(str(label)), str(value))
             if not self.ocr_language_box.count():
                 for label, value in _fallback_ocr_languages():
                     self.ocr_language_box.add_language(label, value)
@@ -1241,6 +1170,7 @@ class TaskSetupPanel(QWidget):
             if local_index >= 0:
                 from . import adapter
                 self.ocr_backend_box.model().item(local_index).setEnabled(bool(adapter.core._find_tesseract()))
+            self._fill_ocr_engines()
             self._fill_combo(self.ocr_quality_box,
                              self._choices.get("ocr_quality") or [])
             self.theory_box.clear()
@@ -1430,7 +1360,12 @@ class TaskSetupPanel(QWidget):
 
             if is_pdf:
                 ocr = self._view.get("ocr") or {}
-                self._set_combo_data(self.ocr_language_box, ocr.get("language"))
+                language = str(ocr.get("language") or "")
+                if self.ocr_language_box.findData(language) < 0:
+                    # 列表里没有的语言包（用户自己装的）：照样显示、照样保存。
+                    self.ocr_language_box.add_language(
+                        language or i18n.tr('未指定'), language)
+                self._set_combo_data(self.ocr_language_box, language)
                 self._set_combo_data(self.ocr_mode_box,
                                      _normalize_ocr_mode(ocr.get("mode")))
                 self._set_combo_data(self.ocr_backend_box,
@@ -1685,7 +1620,7 @@ class TaskSetupPanel(QWidget):
         self.batch_seg.set_value(str(preset.get("batch_profile") or "保守"))
         self._sync_batch_hint()
         self._sync_research_visibility()
-        self._sync_document_summary()
+        self._sync_ocr_warning()
 
     def _restore_strategy_preset(self) -> None:
         """把当前模式的默认配置重新套回去。
@@ -1838,40 +1773,27 @@ class TaskSetupPanel(QWidget):
         self._sync_mode_summary()
         key = self.mode_selector.value()
         preset = self._preset_config(key)
-        if not preset:
-            # 配置对应不上任何预设（任务是从别处带配置进来的）：不假装停在某个模式上。
-            self.strategy_note.setText(
-                i18n.tr('当前配置不对应任何预设；可直接调整下面的选项。'))
-            self.restore_button.setVisible(False)
-            self.strategy_status_row.setVisible(True)
-            self._sync_advanced_summary()
-            return
-        label = self._preset_label(key)
-        changed = sum(1 for name in _MANAGED_STRATEGY_KEYS
-                      if name in preset and self._strategy_value(name) != preset[name])
+        changed = not preset or any(self._strategy_value(name) != preset[name]
+                                    for name in _MANAGED_STRATEGY_KEYS if name in preset)
         self._sync_advanced_summary()
-        if changed:
-            self.strategy_note.setText(
-                i18n.tr('{label}模式 · 已自定义', label=label))
-            self.restore_button.setText(i18n.tr('恢复「{label}」默认', label=label))
-            self.restore_button.setVisible(True)
-            self.strategy_status_row.setVisible(True)
-        else:
-            self.strategy_note.setText(
-                i18n.tr('当前使用「{label}」默认配置', label=label))
-            self.restore_button.setVisible(False)
-            # 默认配置不需要再说一遍：选中的模式本身已经说明了。
-            self.strategy_status_row.setVisible(False)
+        # 配置对应不上任何预设（任务从别处带来的配置）时，没有可退回的默认值。
+        self.strategy_note.setToolTip(
+            i18n.tr('{label}模式 · 已自定义', label=self._preset_label(key)) if preset
+            else i18n.tr('当前配置不对应任何预设；可直接调整下面的选项。'))
+        self.restore_button.setToolTip(
+            i18n.tr('恢复「{label}」默认', label=self._preset_label(key)) if preset else "")
+        self.strategy_note.setVisible(changed)
+        self.restore_button.setVisible(changed and bool(preset))
 
     def _on_review_changed(self, *_args) -> None:
-        """审校关掉时，"每段都送独立审校"没有意义：置灰并说明原因。"""
         self._sync_full_review_enabled()
         self._on_advanced_changed()
 
     def _sync_full_review_enabled(self) -> None:
+        """审校关掉时，"每段都送"没有意义：收起来，并退回默认。"""
         enabled = self.review_box.isChecked()
         self.full_review_box.setEnabled(enabled)
-        self.full_review_row.setEnabled(enabled)
+        self.review_scope.setVisible(enabled)
         if not enabled:
             self.full_review_box.setChecked(False)
 
@@ -1880,12 +1802,6 @@ class TaskSetupPanel(QWidget):
             return
         self._dirty.add("strategy")  # 用户手动改了策略开关或下拉框
         self._sync_strategy_note()
-
-    def _on_understanding_changed(self, *_args) -> None:
-        """「建立文档画像」有两个后果：它属于策略模板（更新"已自定义"），
-        也决定「文档识别」的折叠摘要。两件事都做，别只做一半。"""
-        self._sync_document_summary()
-        self._on_advanced_changed()
 
     def _strategy_value(self, key: str):
         return {
@@ -1916,57 +1832,35 @@ class TaskSetupPanel(QWidget):
             in ("tesseract", "paddle")
 
     def _sync_ocr_visibility(self) -> None:
-        """按「提取来源」决定扫描件这一块显示哪几项、说明怎么写。
+        """真值 → 界面：引擎、语言、精度只在本机 OCR 时出现。
 
-        两处刻意的不对称：
-
-        * **`识别精度` 只在本机 OCR 时出现。** 视觉理解路径在 core 里固定 `dpi=150`
-          （`core.py:2336`），本机路径才读 `ocr_dpi`（`core.py:2384`）。把 220/300/350
-          留在默认路径上，就是一个"转了没反应"的旋钮——比缺一个选项更糟。
-        * **`识别语言` 不隐藏，只换说明。** 两条路径都用得到它，但含义不同（语义识别
-          语言 vs. 本机定位证据的语言），隐藏会让视觉理解下的定位质量没法调。
+        视觉理解在 core 里固定 ``dpi=150``，把 220/300/350 留在那条路径上就是一个
+        "转了没反应"的旋钮。原文结构：PDF 从标题右端的链接打开，其他原文自己占一行。
         """
         self.ocr_box.setVisible(self._is_pdf)
         self.doc_section.setVisible(self._is_pdf)
+        self.source_section.section.button.setVisible(not self._is_pdf)
         local = self._is_local_ocr()
-        self.ocr_quality_field.setVisible(local)
-        if self.ocr_language_hint is not None:
-            self.ocr_language_hint.setText(i18n.tr(_OCR_LANGUAGE_HINTS[local]))
-        self.ocr_hint.setText(i18n.tr(_OCR_SOURCE_HINTS[local]))
-        self._sync_document_summary()
+        (self.ocr_local_radio if local else self.ocr_vision_radio).setChecked(True)
+        if local:
+            index = self.ocr_engine_box.findData(self.ocr_backend_box.currentData())
+            self.ocr_engine_box.setCurrentIndex(index)
+        self.ocr_local_row.setVisible(local)
+        self._sync_ocr_warning()
 
-    def _sync_document_summary(self) -> None:
-        """「文档识别」收起时的那行答案 + 可执行的警示。
+    def _sync_ocr_warning(self) -> None:
+        """本机 OCR 没指定识别语言时，核心会静默退回英语，不提醒就要到译文出来才发现。
 
-        摘要回答"这个文档现在按什么方式读"：``来源 · 时机 [· 含文档画像]``。非 PDF
-        没有扫描路径，就直接说"文本层解析"——不要拿一个不生效的来源去糊。
-
-        警示挂在折叠头右侧，**收起状态下同样可见**：选本机 OCR 却没指定识别语言时，
-        核心会静默退回英语（`core.py:1344` / `core.py:1370` 的 `ocr_language or "eng"`），
-        不提醒的话用户要到译文出来才发现。这种"可执行的错误"不能关在折叠体里。
+        高级设置收起时挂在它的标题右侧，展开后写在识别语言下面。
         """
-        # 说效果，不说实现：用户关心的是"扫描页能不能读、版面会不会被理解"，
-        # 不是"视觉理解 · 自动判断"这种技术选项名（技术名在展开后的控件里）。
-        mode = str(self.ocr_mode_box.currentData() or "auto")
-        if not self._is_pdf:
-            text = i18n.tr('直接读取正文结构')
-        elif mode == "off":
-            text = i18n.tr('只读取文字层')
-        elif self._is_local_ocr():
-            text = (i18n.tr('每页都用本机 OCR 识别') if mode == "force"
-                    else i18n.tr('扫描页用本机 OCR 识别'))
-        else:
-            text = (i18n.tr('每页都按版面理解') if mode == "force"
-                    else i18n.tr('按版面理解页面，扫描页也能读取'))
-        self.doc_section.set_summary(text)
-
         warning = ""
         if self._is_pdf and self._is_local_ocr() and not str(
                 self.ocr_language_box.currentData() or "").strip():
             warning = i18n.tr('未指定识别语言，本机 OCR 会退回英语')
-        self.doc_section.set_warning(warning)
-        # 高级设置收起时，这条警示也要看得见。
-        self.advanced_section.set_warning(warning)
+        opened = self.advanced_section.is_expanded()
+        self.ocr_warning.setText(warning)
+        self.ocr_warning.setVisible(bool(warning))
+        self.advanced_section.set_warning("" if opened else warning)
 
     def _sync_research_visibility(self) -> None:
         """研究产物只在研究级策略下出现（与 Web 端的 `_research_outputs_visible` 一致）。"""

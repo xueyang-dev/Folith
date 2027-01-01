@@ -413,9 +413,14 @@ def test_usage_cap_keyboard_reveals_editor_above_footer(app):
     try:
         panel.advanced_toggle.setChecked(True)
         _settle(app)
-        trigger = panel.usage_cap_choice.button("fixed")
+        trigger = panel.usage_cap_choice
         trigger.setFocus(Qt.FocusReason.TabFocusReason)
-        QTest.keyClick(trigger, Qt.Key.Key_Space)
+        QTest.keyClick(trigger, Qt.Key.Key_Down)
+        popup = app.activePopupWidget()
+        if popup is not None:                  # macOS opens the list first
+            QTest.keyClick(trigger.view(), Qt.Key.Key_Down)
+            QTest.keyClick(trigger.view(), Qt.Key.Key_Return)
+        assert trigger.value() == "fixed"
         _settle(app)
         editor = panel.usage_cap_panel
         assert editor.calls_edit.hasFocus()
