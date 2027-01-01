@@ -1256,6 +1256,10 @@ def is_no_translation_needed(src: str) -> bool:
         return True
     if _is_no_trans_cell(s):
         return True
+    # A row of Roman numerals, such as the volume numbers of a scanned series
+    # page; OCR reads "VII" as "VU".
+    if re.fullmatch(r"[IVXLCU]+\.?(?:[\s,–-]+[IVXLCU]+\.?)+", s):
+        return True
     # Table row: pipe- or tab-delimited; suppress only when ALL cells are
     # in-scope (a row that mixes numbers with translated labels is not safe).
     # Pipe rows are checked on the normalised string.  Tab rows must be split

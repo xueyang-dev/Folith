@@ -129,11 +129,11 @@ def test_legacy_empty_target_without_finding_still_counts_as_blocking(job_env):
     assert payload["blockers"]
     assert any("译文" in str(issue) for issue in payload["delivery"]["issues"])
     from folith.application import cli_run
-    with pytest.raises(cli_run.CliCommandError) as export_error:
-        cli_run.export_job("legacy-empty-heading", job_env, working=True,
-                           output_dir=str(job_env / "exported"))
-    assert export_error.value.code == "export_not_ready"
-    assert "译文" in str(export_error.value) or "阻塞" in str(export_error.value)
+    # #1229: a working draft lists the untranslated segment instead of refusing.
+    exported = cli_run.export_job("legacy-empty-heading", job_env, working=True,
+                                  output_dir=str(job_env / "exported"))
+    assert exported["frozen"] is False
+    assert exported["untranslated"]["segments"] == [1]
 
     routes = review_queues.summary(state, job_id="legacy-empty-heading")
     assert routes["segments"]["0"]["queue"] == review_queues.MUST_REVIEW

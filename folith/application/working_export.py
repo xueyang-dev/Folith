@@ -29,13 +29,22 @@ def _blocker(code: str, message: str, *, severity: str = "blocking",
 
 def validation_summary(state: Mapping[str, Any],
                        validation: Mapping[str, Any] | None = None) -> Dict[str, Any]:
-    """Normalise the shared delivery validation for export and wait views."""
+    """Normalise the shared delivery validation for export and wait views.
+
+    ``blockers`` holds only what stops a *working* draft.  Paragraphs without a
+    translation are listed under ``untranslated`` instead: the draft keeps their
+    source text, and only the formal delivery waits for them (#1229).
+    """
+    from folith import working_draft
+    from folith.delivery import is_untranslated_target_blocker
     from folith.engine import delivery_state
 
     if validation is None:
         validation = delivery_state.validate_delivery_translation_state(dict(state))
     validation = validation if isinstance(validation, Mapping) else {}
-    blocking = bool(validation.get("blocking"))
+    untranslated = working_draft.untranslated_segments(state)
+    state = dict(state)
+    skipped = 0
     reason_codes: List[str] = []
     blockers: List[Dict[str, Any]] = []
 
@@ -44,16 +53,23 @@ def validation_summary(state: Mapping[str, Any],
         if text and text not in reason_codes:
             reason_codes.append(text)
 
-    def add_blocker(code: Any, message: Any, *, severity: str = "blocking") -> None:
+    def add_blocker(code: Any, message: Any, *, severity: str = "blocking",
+                    segment: Any = None) -> None:
         text = str(message or "").strip()
         if not text:
             return
         add_code(code)
-        blockers.append(_blocker(str(code or ""), text, severity=severity))
+        blocker = _blocker(str(code or ""), text, severity=severity)
+        if isinstance(segment, int) and not isinstance(segment, bool):
+            blocker["segment"] = segment + 1
+        blockers.append(blocker)
 
     for issue in _as_list(validation.get("issues")):
         if not isinstance(issue, Mapping):
             add_blocker("validation_issue", issue, severity="blocking")
+            continue
+        if is_untranslated_target_blocker(state, issue):
+            skipped += 1
             continue
         severity = str(issue.get("severity") or "blocking")
         if severity != "blocking":
@@ -62,14 +78,19 @@ def validation_summary(state: Mapping[str, Any],
         add_blocker(issue.get("code") or issue.get("invariant_code"),
                     issue.get("message") or issue.get("reason")
                     or issue.get("summary") or "译文未通过交付检查",
-                    severity=severity)
+                    severity=severity, segment=issue.get("segment_index"))
     for finding in _as_list(validation.get("blocking_findings")):
         if not isinstance(finding, Mapping):
+            continue
+        if is_untranslated_target_blocker(state, finding):
+            skipped += 1
             continue
         add_blocker(finding.get("invariant_code") or finding.get("code")
                     or finding.get("type") or "blocking_finding",
                     finding.get("summary") or finding.get("reason")
-                    or finding.get("message") or "译文未通过交付检查")
+                    or finding.get("message") or "译文未通过交付检查",
+                    segment=finding.get("segment_index"))
+    blocking = bool(blockers) or (bool(validation.get("blocking")) and not skipped)
     if blocking and not blockers:
         add_blocker("validation_blocked", "译文未通过交付检查")
     if blocking:
@@ -81,13 +102,20 @@ def validation_summary(state: Mapping[str, Any],
                                      "这个任务还没有可导出的译文。",
                                      source="translation"))
     exportable = bool(state.get("p2_done")) and not blocking
-    return {
+    summary = {
         "exportable": exportable,
         "blocking": blocking,
         "blockers": blockers,
         "reason_codes": reason_codes,
         "validation_status": str(validation.get("status") or ""),
     }
+    if untranslated and state.get("p2_done"):
+        summary["untranslated"] = {
+            "count": len(untranslated), "segments": untranslated,
+            "summary": f"{len(untranslated)} 段没有译文，工作稿保留原文并标注："
+                       f"第 {working_draft.format_segments(untranslated)} 段",
+        }
+    return summary
 
 
 def business_status(job_id: str, state: Mapping[str, Any], *,
@@ -127,6 +155,9 @@ def business_status(job_id: str, state: Mapping[str, Any], *,
         if key not in seen_blockers:
             deliverable_blockers.append(item)
             seen_blockers.add(key)
+    if working.get("untranslated"):
+        deliverable_blockers.append(
+            _blocker("empty_target", working["untranslated"]["summary"]))
     return {
         "translated": translated,
         "reviewed": reviewed,

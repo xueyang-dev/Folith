@@ -101,7 +101,7 @@ from folith import entity_registry as _entity_registry
 from folith import dynamic_context as _dynamic_context
 from folith import request_control as _request_control
 from folith import model_roles as _model_roles
-from folith import pdf_ingestion as _pdf_ingestion
+from folith import ocr_furniture as _ocr_furniture, pdf_ingestion as _pdf_ingestion
 from folith import source_cleanup as _source_cleanup
 from folith import segmentation as _segmentation, line_break_review as _line_break
 from folith import source_quality as _source_quality
@@ -1868,49 +1868,13 @@ def _ocr_pdf_text_with_warnings(
                 more = f"（另有 {len(failed_pages) - 3} 页失败）" if len(failed_pages) > 3 else ""
                 warnings.append(f"OCR 部分页面失败：{sample}{more}")
             postprocess_started = time.perf_counter()
-            paragraph_confidences = []
-            chunks = []
-            repeated = {}
-            all_blocks = []
-            for idx in indices:
-                record = page_records.get(str(idx)) or {}
-                height = float(record.get("page_height") or 0)
-                for block in record.get("blocks") or []:
-                    text = re.sub(r"\s+", " ", str(block.get("text") or "").strip())
-                    if not text:
-                        continue
-                    normalized = re.sub(r"\d+", "#", text).casefold()
-                    repeated[normalized] = repeated.get(normalized, 0) + 1
-                    all_blocks.append((idx, height, block, text, normalized))
-            repeat_threshold = max(2, int((len(indices) * 0.2) + 0.999)) if len(indices) > 1 else 99
-            by_page = {}
-            geometry_pages = 0
-            coordinate_less_pages = 0
-            for idx, height, block, text, normalized in all_blocks:
-                mapped = block.get("bbox_pdf")
-                # A block whose geometry is explicitly unknown must never be
-                # treated as "at the top of the page": that would silently drop
-                # repeated body lines as if they were running heads.
-                known = bool(block.get("geometry_known", True)) and bool(mapped)
-                top = float(mapped[1] if mapped else block.get("top") or 0)
-                bottom = float(mapped[3] if mapped else block.get("bottom") or 0)
-                is_edge = known and (top < height * 0.12 or bottom > height * 0.88)
-                if known:
-                    geometry_pages += 1
-                if _OCR_PAGE_NUMBER_RE.fullmatch(text) and is_edge:
-                    continue
-                if repeated.get(normalized, 0) >= repeat_threshold and is_edge:
-                    continue
-                by_page.setdefault(idx, []).append((text, block.get("confidence")))
-            for record in page_records.values():
-                if record.get("geometry_known") is False:
-                    coordinate_less_pages += 1
-            for idx in indices:
-                page_chunks = by_page.get(idx) or []
-                if not page_chunks:
-                    continue
-                chunks.append("\n\n".join(text for text, _ in page_chunks))
-                paragraph_confidences.extend(conf for _, conf in page_chunks)
+            body = _ocr_furniture.body_paragraphs(
+                page_records, indices,
+                str(runtime_metadata.get("ocr_text_direction") or "ltr"))
+            paragraph_confidences = body["confidences"]
+            geometry_pages = body["known_blocks"]
+            coordinate_less_pages = sum(
+                record.get("geometry_known") is False for record in page_records.values())
             valid_confidences = [float(value) for value in paragraph_confidences
                                  if value is not None]
             completed_indices = [index for index in indices
@@ -1956,6 +1920,7 @@ def _ocr_pdf_text_with_warnings(
                 "ocr_page_requests": {key: page_requests[key]
                                       for key in sorted(page_requests, key=lambda v: int(v))},
                 "paragraph_confidences": paragraph_confidences,
+                "excluded_blocks": body["excluded"],
                 "mean_confidence": (
                     sum(valid_confidences) / len(valid_confidences)
                     if valid_confidences else None
@@ -1969,7 +1934,7 @@ def _ocr_pdf_text_with_warnings(
                 "cache_identity": _identity(0, base_dpi).to_dict(),
                 "page_failures": [{"page_number": n, "error": e} for n, e in failed_pages],
             }
-            text = "\n\n".join(chunks)
+            text = "\n\n".join(body["paragraphs"])
             if not text:
                 warnings.append("OCR 未识别到有效文本。")
             result = (text, warnings, details)
@@ -2434,7 +2399,8 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
         filename, paragraphs, ocr_used=ocr_used, unsupported=unsupported,
         facts=facts, warnings=warnings,
         excluded_blocks=(_pdf_ingestion.excluded_text_blocks(_pdf_layouts)
-                         if _pdf_layouts and not ocr_used else None))
+                         if _pdf_layouts and not ocr_used
+                         else ocr_details.pop("excluded_blocks", None) if ocr_used else None))
     if name.endswith(".epub"):
         report["extracted"]["chapters"] = facts.get("chapters", 0)
         report["notes"].append("按 EPUB 主阅读顺序提取正文；目录及未列入主阅读顺序的资源不纳入翻译。")
@@ -11585,22 +11551,13 @@ def _original_format_docx_notes(report):
 def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     """Build the configured delivery set used by both preview and snapshots."""
     from folith import assets as _assets, verbatim_blocks as _verbatim
-    from folith import report_evidence as _report_evidence
+    from folith import report_evidence as _report_evidence, working_draft as _working_draft
 
     renderer_notes: list = []
     original_layout = None
     validation = validate_delivery_translation_state(state)
     _record_delivery_validation_findings(state, validation)
-    blocking_issues = [
-        issue for issue in validation.get("issues") or []
-        if issue.get("severity") == "blocking"
-        and not _delivery.is_untranslated_target_blocker(state, issue)
-    ]
-    blocking_findings = [
-        finding for finding in validation.get("blocking_findings") or []
-        if finding.get("severity") == "blocking"
-        and not _delivery.is_untranslated_target_blocker(state, finding)
-    ]
+    blocking_issues, blocking_findings = _working_draft.remaining_blockers(state, validation)
     if blocking_issues or blocking_findings:
         save_job_state(job_id, state)
         blockers = [issue.get("message", "目标文本未通过交付检查")
@@ -11625,7 +11582,8 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             configured, enable_report=state.get("report_enabled", False),
             enable_annotate=state.get("enable_annotate", False))
         bundle = {}
-        pairs = _verbatim.delivery_pairs(state)
+        reader_state = _working_draft.reader_state(state, target_lang)
+        pairs = _verbatim.delivery_pairs(reader_state)
         glossary = state.get("glossary") or []
         # Requested artifacts that cannot exist for this source.  Initialised
         # outside the translation branch because the delivery manifest is built
@@ -11639,7 +11597,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
         if state.get("p2_done") and pairs:
             if config["deliver_plain_docx"]:
                 from folith.engine.document_export import build_translation_docx
-                docx_state = dict(state, target_lang=state.get("target_lang") or target_lang)
+                docx_state = dict(reader_state, target_lang=state.get("target_lang") or target_lang)
                 roundtrip_requested = bool(
                     docx_state.get("docx_roundtrip")
                     or config.get("deliver_roundtrip_docx")
@@ -11709,7 +11667,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             if config["deliver_epub"] or config["deliver_bilingual_epub"]:
                 from folith.engine.document_export import append_epub_delivery_assets
                 append_epub_delivery_assets(
-                    bundle, skipped_assets, config, state, source, job_id=job_id)
+                    bundle, skipped_assets, config, reader_state, source, job_id=job_id)
             if config["enable_annotate"]:
                 bundle["annotated_bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, annotations=state.get("annotations"),
@@ -11785,7 +11743,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
         bundle["auto_terms.xlsx"] = _bytes(dict_to_excel(state["auto_terms"]))
     if state.get("p2_done") and state.get("pairs"):
         bundle["stage2_bilingual.docx"] = _bytes(pairs_to_word(
-            _verbatim.delivery_pairs(state), annotations=state.get("annotations"), colors=ANNOTATION_COLORS,
+            _verbatim.delivery_pairs(_working_draft.reader_state(state, target_lang)), annotations=state.get("annotations"), colors=ANNOTATION_COLORS,
             source_lang=state.get("source_lang"), target_lang=state.get("target_lang") or target_lang,
             state=state))
     if state.get("p3_md"):

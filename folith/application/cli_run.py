@@ -1188,6 +1188,8 @@ def _export_plan_details(plan: Mapping[str, Any], mapped: Mapping[str, Any],
         "files": [{**item, "size": None, "sha256": ""}
                   for item in mapped["potential"]],
     }
+    if plan.get("untranslated"):
+        details["untranslated"] = dict(plan["untranslated"])
     if extra:
         details.update(dict(extra))
     return details
@@ -1230,7 +1232,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                 message = "这个任务还没有可导出的译文。"
                 hint = "先完成翻译再导出工作稿。"
             else:
-                messages = [str(item.get("message") or "")
+                messages = [(f"第 {item['segment']} 段" if item.get("segment") else "")
+                            + str(item.get("message") or "")
                             for item in plan.get("blockers") or []
                             if isinstance(item, Mapping)
                             and str(item.get("message") or "").strip()]
@@ -1259,6 +1262,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                 "impossible_reasons": dict(mapped["impossible_reasons"]),
                 "file_plan": [dict(item) for item in mapped["entries"]],
             }
+            if plan.get("untranslated"):
+                result["untranslated"] = dict(plan["untranslated"])
             scope = page_scope_for_state(state)
             if scope:
                 add_scope_fields(result, scope)
@@ -1345,6 +1350,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
             "skipped_files": skipped_files,
             "skipped_assets": skipped_assets,
         }
+        if plan.get("untranslated"):
+            result["untranslated"] = dict(plan["untranslated"])
         destination.mkdir(parents=True, exist_ok=True)
         for item in actual_files:
             (destination / item["name"]).write_bytes(

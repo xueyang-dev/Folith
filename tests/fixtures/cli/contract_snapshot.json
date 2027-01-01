@@ -3336,6 +3336,28 @@
                 },
                 "validation_status": {
                   "type": "string"
+                },
+                "untranslated": {
+                  "type": "object",
+                  "required": [
+                    "count",
+                    "segments",
+                    "summary"
+                  ],
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "summary": {
+                      "type": "string"
+                    },
+                    "segments": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -4250,6 +4272,28 @@
                 },
                 "validation_status": {
                   "type": "string"
+                },
+                "untranslated": {
+                  "type": "object",
+                  "required": [
+                    "count",
+                    "segments",
+                    "summary"
+                  ],
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "summary": {
+                      "type": "string"
+                    },
+                    "segments": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -6723,6 +6767,28 @@
             },
             "validation_status": {
               "type": "string"
+            },
+            "untranslated": {
+              "type": "object",
+              "required": [
+                "count",
+                "segments",
+                "summary"
+              ],
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "segments": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -9016,6 +9082,28 @@
                 },
                 "validation_status": {
                   "type": "string"
+                },
+                "untranslated": {
+                  "type": "object",
+                  "required": [
+                    "count",
+                    "segments",
+                    "summary"
+                  ],
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "summary": {
+                      "type": "string"
+                    },
+                    "segments": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -14407,6 +14495,28 @@
                 },
                 "validation_status": {
                   "type": "string"
+                },
+                "untranslated": {
+                  "type": "object",
+                  "required": [
+                    "count",
+                    "segments",
+                    "summary"
+                  ],
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "summary": {
+                      "type": "string"
+                    },
+                    "segments": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  }
                 }
               },
               "required": [
