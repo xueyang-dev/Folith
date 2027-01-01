@@ -331,7 +331,7 @@ Before upgrading, quit Folith and back up the whole data folder (see Privacy and
 (Most repository documents are in Chinese.)
 
 - [Official website (folith.de)](https://folith.de) · [Online Quick Start](https://folith.de/guide/) · [Privacy notice](https://folith.de/privacy/)
-- [Latest release notes (v0.9.2)](docs/release-notes-0.9.2.md)
+- [Latest release notes (v0.9.2.1)](docs/release-notes-0.9.2.1.md)
 - [Support boundary statement for bilingual files](docs/v0.9.0-acceptance/support-boundary.md)
 - [Release plan](docs/release-plan.md)
 - [Projects and long-term memory](docs/project-memory.md)
