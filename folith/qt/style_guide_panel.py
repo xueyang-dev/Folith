@@ -41,6 +41,8 @@ class StyleGuidePanel(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        # 视口自己填的底色来自系统外观，不是 Folith 的主题：系统深色、界面浅色时整页会发黑。
+        scroll.viewport().setAutoFillBackground(False)
         outer.addWidget(scroll)
         holder = QWidget()
         holder.setObjectName("transparent")

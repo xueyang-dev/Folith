@@ -8,6 +8,12 @@ from __future__ import annotations
 from . import theme as theme_module
 
 
+def text_selection(t: dict) -> str:
+    """选中文字的底色：要在当前行的淡底色上也看得出来（``accent-soft`` 和它几乎一样）。"""
+    colour = theme_module.qcolor(t["accent"])
+    return f"rgba({colour.red()},{colour.green()},{colour.blue()},.30)"
+
+
 def rules(t: dict, *, control_box, reading_family: str) -> str:
     return "".join((_header(t), _table(t, control_box, reading_family),
                     _inspector(t, control_box), _review(t)))
@@ -89,6 +95,7 @@ QTableView#segmentGrid::item:selected {{ background: transparent; border: none; 
 QPlainTextEdit#inlineSource, QPlainTextEdit#targetEdit,
 QPlainTextEdit#inlineSource:focus, QPlainTextEdit#targetEdit:focus {{
     background: transparent; border: none; border-radius: 0; padding: 0; color: {t['library-ink']};
+    selection-background-color: {text_selection(t)}; selection-color: {t['library-ink']};
 }}
 /* #764：选中段滚出可视区时的回跳提示，浮在表格上方。 */
 QPushButton#segmentOffscreenHint {{

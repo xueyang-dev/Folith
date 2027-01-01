@@ -9,11 +9,13 @@
 from __future__ import annotations
 
 import time
+from math import ceil
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QFontMetrics, QTextLayout, QTextOption
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem, QPushButton,
+    QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
 from . import i18n, platform_ui
@@ -30,6 +32,69 @@ PIN_TOLERANCE = 40
 JUMP_DISTANCE = 120
 #: 用户刚滚动 / 按键后的这段时间（ms）里，新记录不抢视口。
 INPUT_GRACE_MS = 150
+
+_LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class _RowDelegate(QStyledItemDelegate):
+    """一条记录分三列：标记、时间、说明。说明换行时仍从自己那一列开始。"""
+
+    MARK = 20
+    GAP = 12
+    PAD = 7
+
+    def _columns(self, metrics: QFontMetrics, width: int) -> tuple[int, int]:
+        """（说明列的起点，说明列的宽度）。"""
+        start = self.MARK + metrics.horizontalAdvance("00:00:00") + self.GAP
+        return start, max(1, width - start - 4)
+
+    def _layout(self, option, index, width: int) -> tuple[QTextLayout, float]:
+        """排好的说明，以及它的总高。"""
+        layout = QTextLayout(str(index.data(_LABEL_ROLE) or ""), option.font)
+        wrap = QTextOption(QStyle.visualAlignment(option.direction, Qt.AlignmentFlag.AlignLeft)
+                           | Qt.AlignmentFlag.AlignAbsolute)
+        wrap.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        wrap.setTextDirection(option.direction)
+        layout.setTextOption(wrap)
+        height = 0.0
+        layout.beginLayout()
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(width)
+            line.setPosition(QPointF(0, height))
+            height += line.height()
+        layout.endLayout()
+        return layout, height
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt naming
+        self.initStyleOption(option, index)
+        width = self.parent().viewport().width()
+        _start, room = self._columns(option.fontMetrics, width)
+        _layout, height = self._layout(option, index, room)
+        return QSize(width, max(ceil(height), option.fontMetrics.height()) + 2 * self.PAD)
+
+    def paint(self, painter, option, index) -> None:
+        self.initStyleOption(option, index)
+        row = index.data(Qt.ItemDataRole.UserRole) or {}
+        area = option.rect.adjusted(0, self.PAD, 0, -self.PAD)
+        start, room = self._columns(option.fontMetrics, area.width())
+        layout, _height = self._layout(option, index, room)
+        painter.save()
+        painter.setFont(option.font)
+        painter.setPen(index.data(Qt.ItemDataRole.ForegroundRole).color())
+
+        def left(x: int, width: int) -> int:
+            return QStyle.visualRect(option.direction, area,
+                                     QRect(area.x() + x, area.y(), width, 1)).x()
+
+        layout.draw(painter, QPointF(left(start, room), area.y()))
+        # 标记和时间坐在说明第一行的基线上：中文与数字用的字体不同，各自顶对齐会差一两像素。
+        first = layout.lineAt(0)
+        baseline = area.y() + (first.ascent() if first.isValid() else option.fontMetrics.ascent())
+        mark = _MARK.get(str(row.get("status") or "completed"), "·")
+        for x, text in ((0, mark), (self.MARK, str(row.get("timestamp") or ""))):
+            painter.drawText(
+                QPointF(left(x, option.fontMetrics.horizontalAdvance(text)), baseline), text)
+        painter.restore()
 
 
 class ActivityPanel(QWidget):
@@ -53,6 +118,8 @@ class ActivityPanel(QWidget):
         # 浮层窄：长步骤换行，不横向滚动。
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setWordWrap(True)
+        self.list.setResizeMode(QListView.ResizeMode.Adjust)
+        self.list.setItemDelegate(_RowDelegate(self.list))
         self.list.verticalScrollBar().valueChanged.connect(self._scrolled)
         self.list.verticalScrollBar().rangeChanged.connect(self._range_changed)
         self.list.verticalScrollBar().sliderPressed.connect(self._user_input)
@@ -98,6 +165,7 @@ class ActivityPanel(QWidget):
         live = bool(rows) and str(rows[-1].get("status") or "") == "running"
         self._rebuilding = True
         self.list.clear()
+        last = None
         for row in rows:
             status = str(row.get("status") or "completed")
             if row.get("role_event"):
@@ -106,9 +174,14 @@ class ActivityPanel(QWidget):
             else:
                 label = i18n.tr_dynamic(str(row.get("label") or ""))
                 detail = str(row.get("detail") or "")
+            shown = (row.get("timestamp"), status, label)
+            if row.get("role_event") and shown == last and not row.get("artifacts"):
+                continue  # 同一秒里一模一样的一行不写两遍
+            last = shown
             item = QListWidgetItem(
                 f"{_MARK.get(status, '·')}  {row.get('timestamp') or ''}   {label}")
             item.setData(Qt.ItemDataRole.UserRole, dict(row))
+            item.setData(_LABEL_ROLE, label)
             item.setForeground(style_module.qcolor(
                 style_module.text_color(_TONE.get(status, "text-secondary"))))
             # 步骤的完整说明（例如失败原因）放在悬停提示里。
@@ -123,7 +196,7 @@ class ActivityPanel(QWidget):
         else:
             scrollbar.setValue(position)
             if rows and before:
-                self._unseen += max(0, len(rows) - before)
+                self._unseen += max(0, self.list.count() - before)
         self._rebuilding = False
         self._scrolled()
 

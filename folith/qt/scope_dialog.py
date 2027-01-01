@@ -87,6 +87,7 @@ class ScopeDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
         holder = QWidget()
         holder.setObjectName("transparent")
         holder.setLayout(body)

@@ -251,6 +251,14 @@ def _panel_for(qt_app, job_id: str, *, config=None):
     return panel
 
 
+def _pick_cap(panel, value):
+    """Pick an entry the way a user does: the change is an ``activated``."""
+    box = panel.usage_cap_choice
+    index = box.findData(value)
+    box.setCurrentIndex(index)
+    box.activated.emit(index)
+
+
 def test_prepare_row_opens_panel_and_multiplier_fills_calls_only(qt_app, isolated):
     job_id = _import(isolated, "row.docx", ["A sentence."])
     panel = _panel_for(qt_app, job_id)
@@ -258,13 +266,15 @@ def test_prepare_row_opens_panel_and_multiplier_fills_calls_only(qt_app, isolate
         assert panel.usage_cap_choice.accessibleName() == "用量上限"
         assert panel.usage_cap_summary() == "不限"
         assert panel.usage_cap_panel.isHidden()
-        panel.usage_cap_choice.button("fixed").click()
+        _pick_cap(panel, "fixed")
         qt_app.processEvents()
         assert not panel.usage_cap_panel.isHidden()
         assert panel.usage_cap_panel.calls_edit.text() == ""
         assert panel.usage_cap_panel.tokens_edit.text() == ""
         assert "次" in panel.usage_cap_panel.hint_label.text()
-        assert "失败重试也算次数。" in panel.usage_cap_panel.hint_label.text()
+        # The rule is in the tooltip and the screen-reader text, not on the page.
+        assert "失败重试也算次数。" not in panel.usage_cap_panel.hint_label.text()
+        assert "失败重试也算次数。" in panel.usage_cap_row.toolTip()
         # 38 estimated calls -> max(ceil(57), 43) = 57 calls, tokens stay blank.
         panel.usage_cap_panel.set_estimate(38)
         assert panel.usage_cap_panel.apply_multiplier() is True
@@ -295,7 +305,7 @@ def test_prepare_row_opens_panel_and_multiplier_fills_calls_only(qt_app, isolate
         joined = "\n".join(str(t) for t in texts if t)
         for symbol in ("¥", "$", "€", "£", "元", "金额", "费用", "price", "cost"):
             assert symbol not in joined, symbol
-        panel.usage_cap_choice.button("").click()
+        _pick_cap(panel, "")
         qt_app.processEvents()
         assert panel.usage_cap_panel.caps is None
         assert panel.usage_cap_panel.isHidden()
@@ -313,7 +323,7 @@ def test_cap_by_estimate_follows_the_mode_until_a_number_is_typed(qt_app, isolat
             return task_setup.calls_cap_for_multiplier(
                 int(panel._current_estimate().get("calls") or 0), 1.5)
 
-        panel.usage_cap_choice.button("estimate").click()
+        _pick_cap(panel, "estimate")
         first = panel.usage_cap_panel.caps["max_calls"]
         assert first == expected()
         assert f"{first:,}" in panel.usage_cap_panel.hint_label.text()
@@ -382,7 +392,7 @@ def test_panel_caps_roundtrip_and_refuse_after_start(qt_app, isolated):
     job_id = _import(isolated, "roundtrip.docx", ["A sentence."])
     panel = _panel_for(qt_app, job_id)
     try:
-        panel.usage_cap_choice.button("fixed").click()
+        _pick_cap(panel, "fixed")
         panel.usage_cap_panel.calls_edit.setText("12")
         panel.usage_cap_panel.tokens_edit.setText("900")
         adapter.apply_task_setup(adapter.EngineConfig(target_lang="简体中文"),

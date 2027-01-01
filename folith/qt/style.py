@@ -785,6 +785,14 @@ QCheckBox::indicator:disabled {{
 }}
 QRadioButton {{ background: transparent; spacing: {sp['sm']}px; color: {t['text-secondary']}; }}
 QRadioButton:hover {{ color: {t['text-primary']}; }}
+QCheckBox#settingChoice, QRadioButton#settingChoice {{ color: {t['text-primary']}; }}
+QCheckBox#settingChoice::indicator:unchecked, QRadioButton#settingChoice::indicator:unchecked {{
+    border-color: {t['disabled-ink']};
+}}
+QCheckBox#settingChoice::indicator:unchecked:hover, QRadioButton#settingChoice::indicator:unchecked:hover {{
+    border-color: {t['accent']};
+}}
+QLabel#stageTitle {{ background: transparent; color: {t['text-primary']}; font-weight: 600; }}
 QRadioButton::indicator {{
     width: 16px; height: 16px;
     border: 1px solid {t['border-strong']};
@@ -2364,8 +2372,17 @@ class RadioButton(QRadioButton):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(qcolor(theme_module.tokens(current_theme())["text-on-accent"]))
         radius = max(2.0, rect.width() * 0.22)
-        painter.drawEllipse(QPointF(rect.center()), radius, radius)
+        painter.drawEllipse(QRectF(rect).center(), radius, radius)
         painter.end()
+
+
+def combo_arrow(combo):
+    """下拉框的箭头图（颜色跟着主题和可用状态）。"""
+    from . import icons
+
+    return icons.pixmap("chevron-down", combo.ARROW,
+                        "text-secondary" if combo.isEnabled() else "text-muted",
+                        dpr=combo.devicePixelRatioF())
 
 
 class ComboBox(QComboBox):
@@ -2390,6 +2407,10 @@ class ComboBox(QComboBox):
         super().__init__(parent)
         self.setObjectName("combo")
 
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        """页面要滚动：鼠标停在下拉框上滚轮时翻页，不改取值。"""
+        event.ignore()
+
     def showPopup(self) -> None:  # noqa: N802 - Qt 命名
         from . import combo_popup
 
@@ -2400,7 +2421,6 @@ class ComboBox(QComboBox):
         super().paintEvent(event)
         from PySide6.QtWidgets import QStyle, QStyleOptionComboBox
 
-        from . import icons
 
         option = QStyleOptionComboBox()
         self.initStyleOption(option)
@@ -2410,9 +2430,7 @@ class ComboBox(QComboBox):
         if rect.width() <= 0 or rect.height() <= 0:
             # 少数平台样式在可编辑态下返回空矩形：退回 QSS 预留的右侧 22px 带。
             rect = QRect(self.width() - 22, 0, 22, self.height())
-        token = "text-secondary" if self.isEnabled() else "text-muted"
-        arrow = icons.pixmap("chevron-down", self.ARROW, token,
-                             dpr=self.devicePixelRatioF())
+        arrow = combo_arrow(self)
         painter = QPainter(self)
         painter.drawPixmap(
             int(rect.center().x() - self.ARROW / 2),

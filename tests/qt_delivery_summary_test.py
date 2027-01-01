@@ -148,8 +148,7 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
         panel = workbench.setup_panel
         assert workbench.setup_page.isVisible()
         assert not workbench.translation_split.isVisible()
-        for section in (panel.source_section.section, panel.doc_section,
-                        panel.advanced_section):
+        for section in (panel.source_section.section, panel.advanced_section):
             assert not section.button.isChecked()
         # #836: delivery is promoted out of a disclosure dropdown and stays expanded.
         assert not hasattr(panel, "delivery_section")

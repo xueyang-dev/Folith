@@ -33,6 +33,7 @@ from . import style as style_module
 from . import theme as theme_module
 from . import workbench_grid
 from .flow_layout import FlowRow
+from .source_select import SourceDragSelect
 
 
 def clear_reverted_draft(view, clear_draft) -> None:
@@ -363,6 +364,7 @@ class InlineSegmentEditor(QWidget):
         self.source_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.source_view.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.source_view.hide()
+        self.source_drag = SourceDragSelect(table, self.source_view)
 
     def set_source(self, text: str) -> None:
         if self.source_view.toPlainText() != (text or ""):
