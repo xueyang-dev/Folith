@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import core
 from folith import project as project_core
 from folith.engine import projects
-from folith.learned_style import measures, reader, store, traits
+from folith.learned_style import measures, prompt, reader, store, traits
 
 MAX_REQUIREMENT = 400
 
@@ -118,30 +118,6 @@ def add_sources(project_id: str, candidates: Sequence[Candidate]) -> List[str]:
     return added
 
 
-def _current(directory: Path, index: Dict[str, Any], target: str) -> bool:
-    """统计口径更新后用保存的正文重算；返回是否有变化。"""
-    changed = False
-    for source in index["sources"]:
-        analysis = source.get("analysis") or {}
-        if analysis.get("version") == measures.VERSION and analysis.get("lang") == measures.family(target):
-            continue
-        rows = store.read_text(directory, source["id"])
-        source["analysis"] = measures.analyse([row[0] for row in rows], target, analysis.get("genre", ""))
-        changed = True
-    return changed
-
-
-def _trait_rows(index: Dict[str, Any], target: str, sources: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    rows = traits.derive([{"id": s["id"], "analysis": s["analysis"]} for s in sources], target)
-    for row in rows:
-        choice = index["traits"].get(row["key"]) or {}
-        row["enabled"] = choice.get("enabled", True)
-        row["learned_requirement"] = row["requirement"]
-        row["rewritten"] = bool(choice.get("requirement"))
-        row["requirement"] = choice.get("requirement") or row["requirement"]
-    return rows
-
-
 def _mutate(project_id: str, change) -> Any:
     with core.project_mutation_lock(project_id):
         directory = _directory(_project(project_id))
@@ -157,13 +133,13 @@ def view(project_id: str) -> Dict[str, Any]:
     directory = _directory(project)
     index = store.load(directory)
     target = projects.project_direction(project)["target_lang"]
-    if index["sources"] and target and _current(directory, index, target):
-        _mutate(project_id, lambda where, fresh: _current(where, fresh, target))
+    if index["sources"] and target and prompt.refresh(directory, index, target):
+        _mutate(project_id, lambda where, fresh: prompt.refresh(where, fresh, target))
         index = store.load(directory)
     sources = [{"id": s["id"], "name": s["name"], "format": s["format"], "enabled": bool(s["enabled"]),
                 "language": s["language"], "source_language": s["source_language"], "notes": s["notes"],
                 "genre": s["analysis"]["genre"], "units": s["analysis"]["units"]} for s in index["sources"]]
-    rows = _trait_rows(index, target, [s for s in index["sources"] if s["enabled"]]) if target else []
+    rows = prompt.trait_rows(index, target, [s for s in index["sources"] if s["enabled"]]) if target else []
     return {"enabled": bool(index["enabled"]), "sources": sources, "traits": rows, "target_lang": target}
 
 
@@ -244,8 +220,8 @@ def removal_impact(project_id: str, source_id: str) -> List[str]:
     _source(index, source_id)
     target = _target(project)
     used = [s for s in index["sources"] if s["enabled"]]
-    left = {t["key"] for t in _trait_rows(index, target, [s for s in used if s["id"] != source_id])}
-    return [t["title"] for t in _trait_rows(index, target, used) if t["key"] not in left]
+    left = {t["key"] for t in prompt.trait_rows(index, target, [s for s in used if s["id"] != source_id])}
+    return [t["title"] for t in prompt.trait_rows(index, target, used) if t["key"] not in left]
 
 
 def remove_source(project_id: str, source_id: str) -> None:

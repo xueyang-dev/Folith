@@ -225,14 +225,19 @@ def split_literary_zh_block(style_rules: str) -> Tuple[str, str]:
 
 def merge_user_style_rules(style_rules: str, user_rules: str) -> str:
     """Put user/project rules after the 5-rule block; keep legacy order otherwise."""
-    text = str(style_rules or "")
-    extra = str(user_rules or "").strip()
-    if not extra:
-        return text
+    from .learned_style.prompt import split
+    extra, learned = split(user_rules)
+    text, earlier = split(style_rules)
+    extra, learned = extra.strip(), learned or earlier
     stripped = text.strip()
-    if LITERARY_ZH_BLOCK in stripped:
-        return stripped + "\n" + extra
-    return "；".join(part for part in (extra, stripped) if part)
+    if not extra:
+        merged = stripped if learned else text
+    elif LITERARY_ZH_BLOCK in stripped:
+        merged = stripped + "\n" + extra
+    else:
+        merged = "；".join(part for part in (extra, stripped) if part)
+    # 译者文风优先级最低，又要压过通用文体要求，所以总放在最后。
+    return "\n".join(part for part in (merged, learned) if part)
 
 
 def _recommended_rule_texts(value: Any) -> List[str]:

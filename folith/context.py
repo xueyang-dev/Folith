@@ -1692,6 +1692,13 @@ def _clip_glossary_lines(value: Any, limit: int) -> str:
     return _clean(text, limit)
 
 
+def _style_rules_body(value: Any) -> str:
+    """风格规则沿用原来的上限；学到的文风自己有上限，另外计算，不挤掉前面的规则。"""
+    from .learned_style.prompt import split
+    rules, learned = split(value)
+    return "\n".join(part for part in (_clean(rules, 1600), learned) if part)
+
+
 def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """Render a packet and return prompt text plus bounded-context diagnostics."""
     profile = _compact_profile(packet.get("document_profile") or {})
@@ -1712,7 +1719,7 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
     sections = [
         # -- document-level (identical across the whole book) ----------------
         ("【文档画像】", profile),
-        ("【文体与翻译规则】", _clean(packet.get("style_rules"), 1600)),
+        ("【文体与翻译规则】", _style_rules_body(packet.get("style_rules"))),
         # One whole-document narrative and one local narrative.  The synopsis
         # also carries `document_arc`, which is a second whole-document
         # narrative produced from the same section digests; measured 8-gram

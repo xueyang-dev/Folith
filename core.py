@@ -4458,7 +4458,7 @@ def _native_translation_response_format(provider, model, expected):
 def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, target_lang,
                     provider, api_key, model, context_packet=None, call_llm_fn=None,
                     prompt_stats=None, result_cache=None, legacy_policy=False,
-                    rendered_prompt=None, enforce_alignment=False, max_attempts=3):
+                    rendered_prompt=None, enforce_alignment=False, max_attempts=3, style_reference=""):
     """翻译一个语义批次，返回与 segments 等长的译文列表；失败抛出 RuntimeError。
 
     ``prompt_stats`` (optional list) collects one compact cost record per real
@@ -4515,6 +4515,8 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
     if any(_batch_alignment.is_reference_or_index_item(v) for v in segments):
         sys_prompt += ("\n书目条目遵循项目体例。没有明确保留原文要求时，翻译作品标题，"
                        "保留真实注号、年份、页码及作者缩写。逐条对齐，不把下一条的出版信息提前。")
+    if style_reference and not legacy_policy:
+        sys_prompt += "\n\n" + style_reference
     if legacy_policy:
         temp = _qt.LEGACY_TRANSLATION_TEMPERATURE
     else:
@@ -6242,6 +6244,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
 
     # 批次大小直接影响调用次数与耗时（本仓库 82 段文档实测：4/2400 → 32 批，
     # 6/4800 → 17 批）。默认沿用模块常量以保持既有行为，只有显式配置时才改变。
+    from folith.engine import learned_style as _learned_style
+    learned_reference = _learned_style.reference_text(state, style_rules)
+    learned_kwargs = {"style_reference": learned_reference} if learned_reference else {}
     effective_batch_size = int(batch_size or BATCH_SIZE)
     effective_max_chars = int(max_batch_chars or TRANSLATION_MAX_BATCH_CHARS)
     state["batch_plan"] = {
@@ -6824,7 +6829,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                                   legacy_policy=legacy_policy,
                                                   result_cache=_result_cache,
                                                   rendered_prompt=_rendered_prompt,
-                                                  enforce_alignment=not legacy_policy)
+                                                  enforce_alignment=not legacy_policy, **learned_kwargs)
                 except RuntimeError as batch_error:
                     targets = _translation_recovery.recover_failed_batch(
                         batch_error, bi=bi, offset=offset, job_id=job_id, texts=texts,

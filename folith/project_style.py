@@ -954,7 +954,9 @@ def effective_style_rules(state: Any, fallback: str = "", *,
     memory = state_map.get("project_memory")
     guide = memory.get("style_guide") if isinstance(memory, Mapping) else None
     if guide and prompt_block(guide) and "【项目风格指南】" not in base:
-        base = bounded_style_rules(base, guide)
+        from .learned_style.prompt import split
+        rules, learned = split(base)
+        base = "\n".join(part for part in (bounded_style_rules(rules, guide), learned) if part)
     return base
 
 

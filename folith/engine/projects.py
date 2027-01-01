@@ -1026,7 +1026,16 @@ def project_injection(project_id, target_lang=None, source_lang=None):
     project = load_project(project_id)
     if project is None or not _injection_allowed(project, target_lang, source_lang):
         return _empty_injection()
-    return _project.injection_for(project)
+    return _with_learned_style(_project.injection_for(project), project)
+
+
+def _with_learned_style(injection, project):
+    from folith.engine import learned_style
+    from folith.style_profile import merge_user_style_rules
+    learned = learned_style.injection_text(project)
+    if learned:
+        injection["style_rules"] = merge_user_style_rules(injection["style_rules"], learned)
+    return injection
 
 
 def _project_now_iso():
@@ -1051,7 +1060,7 @@ def _project_memory_injection(state, target_lang=None):
         if not _injection_allowed(project, target_lang or (state or {}).get("target_lang"),
                                   (state or {}).get("source_lang")):
             return [], "", {}
-        injection = _project.injection_for(project)
+        injection = _with_learned_style(_project.injection_for(project), project)
     except Exception:  # 项目记忆损坏不应阻断翻译
         return [], "", {}
     meta = {

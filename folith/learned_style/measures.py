@@ -23,6 +23,7 @@ FICTION, ACADEMIC, GENERAL = "fiction", "academic", "general"
 GENRES = (FICTION, ACADEMIC, GENERAL)
 MAX_EXAMPLES = 12
 _MASK = "\ufffc"
+_RAW = "_all"                   # 全部位置，只在内存里用，不随结果保存
 
 Hit = Tuple[int, int, int]      # (段落下标, 起, 止)
 
@@ -74,11 +75,11 @@ def spread(hits: List[Hit], limit: int = MAX_EXAMPLES) -> List[List[int]]:
 
 def _ratio(hits: List[Hit], rest: List[Hit]) -> Dict[str, Any]:
     return {"hits": len(hits), "total": len(hits) + len(rest),
-            "examples": spread(hits), "others": spread(rest)}
+            "examples": spread(hits), "others": spread(rest), _RAW: (hits, rest)}
 
 
 def _rate(corpus: Corpus, hits: List[Hit]) -> Dict[str, Any]:
-    return {"hits": len(hits), "total": corpus.units, "examples": spread(hits), "others": []}
+    return {"hits": len(hits), "total": corpus.units, "examples": spread(hits), "others": [], _RAW: (hits, [])}
 
 
 def _split(hits: List[Hit], corpus: Corpus, wanted: Callable[[str], bool]) -> Dict[str, Any]:
@@ -324,5 +325,11 @@ def analyse(texts: Sequence[str], language: str, genre: str = "") -> Dict[str, A
     corpus = Corpus(texts, lang)
     genre = genre if genre in GENRES else guess_genre(corpus)
     return {"version": VERSION, "lang": lang, "genre": genre, "units": corpus.units,
-            "measures": {key: {"kind": kind, **measure(corpus)}
+            "measures": {key: {"kind": kind, **{k: v for k, v in measure(corpus).items() if k != _RAW}}
                          for key, (kind, _genres, measure) in MEASURES.items() if applies(key, lang, genre)}}
+
+
+def occurrences(text: str, key: str, language: str, *, other: bool = False) -> List[List[int]]:
+    """一段译文里这个统计项的全部位置；``other`` 取比例的另一半。平均值类没有位置。"""
+    raw = MEASURES[key][2](Corpus([text], family(language))).get(_RAW, ((), ()))
+    return [[start, end] for _segment, start, end in raw[other]]

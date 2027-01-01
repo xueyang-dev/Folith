@@ -377,7 +377,7 @@ def style_show_view(
     limit: Any = None,
 ) -> Dict[str, Any]:
     """Read a project's structured style guide and confirmed style rules."""
-    from folith import project_style  # noqa: PLC0415
+    from folith import project as project_core, project_style  # noqa: PLC0415
     from folith.application.inspection import pin_data_dir  # noqa: PLC0415
 
     pin_data_dir(data_dir)
@@ -397,8 +397,9 @@ def style_show_view(
         rules = []
     total_rules = len(rules)
     confirmed_text = "；".join(
-        _style_rule_text(rule) for rule in rules if _style_rule_text(rule))
-    effective_rules = project_style.bounded_style_rules(confirmed_text, guide)
+        _style_rule_text(rule) for rule in rules if _style_rule_text(rule) and not rule.get("disabled"))
+    effective_rules = project_style.bounded_style_rules(
+        confirmed_text, project_core.active_style_guide({**record, "style_guide": guide}))
     if needle:
         rules = [
             rule for rule in rules
