@@ -331,7 +331,7 @@ Folith 本身免费开源。翻译产生的模型调用费用由你和模型服�
 ## 📖 文档
 
 - [官方网站（folith.de）](https://folith.de/zh/) · [在线快速上手](https://folith.de/zh/guide/) · [隐私说明](https://folith.de/zh/privacy/)
-- [最新发布说明（v0.9.2）](docs/release-notes-0.9.2.md)
+- [最新发布说明（v0.9.2.1）](docs/release-notes-0.9.2.1.md)
 - [双语文件支持边界声明](docs/v0.9.0-acceptance/support-boundary.md)
 - [发布计划](docs/release-plan.md)
 - [项目与长期记忆](docs/project-memory.md)
