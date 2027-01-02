@@ -161,6 +161,14 @@ def build_parser() -> argparse.ArgumentParser:
                                help="本任务最多使用的 token 数（正整数；到上限暂停，退出码 3）")
             child.add_argument("--max-usd", dest="max_usd", default=None,
                                help="暂不支持按金额设上限（传入会以退出码 2 拒绝）")
+            child.add_argument("--ocr-mode", dest="ocr_mode", default=None,
+                               metavar="MODE",
+                               help="OCR 模式：auto 自动判断；force 强制 OCR；"
+                                    "off 仅用文本层（可选 auto / force / off）")
+            child.add_argument("--ocr-engine", dest="ocr_engine", default=None,
+                               metavar="ENGINE",
+                               help="OCR 引擎：auto 自动选择；tesseract / paddle 本机引擎；"
+                                    "online 视觉模型（可选 auto / tesseract / paddle / online）")
         elif name == "connections":
             child.add_argument("action", metavar="ACTION", nargs="?",
                                choices=("add", "test"), default=None,
@@ -1412,6 +1420,13 @@ def _render_run(result: Dict[str, Any]) -> str:
         lines.append(
             f"估算（非实际用量）：段数：{segment_text}；"
             f"预计调用次数：{calls_text}；预计输入 token：{tokens_text}")
+        ocr_mode_val = plan.get("ocr_mode") or "auto"
+        ocr_engine_val = plan.get("ocr_engine") or "auto"
+        ocr_lang_val = plan.get("ocr_language") or ""
+        ocr_line = f"OCR 模式：{ocr_mode_val}，引擎：{ocr_engine_val}"
+        if ocr_lang_val:
+            ocr_line += f"，语言：{ocr_lang_val}"
+        lines.append(ocr_line)
         lines.extend(_render_resolution_lines(plan.get("resolution"), planned=True))
         tab_map = result.get("tabular_mapping") or plan.get("tabular_mapping")
         if isinstance(tab_map, Mapping):
@@ -1995,7 +2010,9 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         max_calls=getattr(ns, "max_calls", None),
                         max_tokens=getattr(ns, "max_tokens", None),
                         max_usd=getattr(ns, "max_usd", None),
-                        on_started=_on_started)
+                        on_started=_on_started,
+                        ocr_mode=getattr(ns, "ocr_mode", None),
+                        ocr_engine=getattr(ns, "ocr_engine", None))
                 else:
                     run_payload = run_job(
                         ns.source, data_dir, target_lang=getattr(ns, "target", None),
@@ -2015,7 +2032,10 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         max_calls=getattr(ns, "max_calls", None),
                         max_tokens=getattr(ns, "max_tokens", None),
                         max_usd=getattr(ns, "max_usd", None),
-                        on_started=_on_started, **_progress_kw)
+                        on_started=_on_started,
+                        ocr_mode=getattr(ns, "ocr_mode", None),
+                        ocr_engine=getattr(ns, "ocr_engine", None),
+                        **_progress_kw)
                 result = {
                     "schema_version": SCHEMA_VERSION,
                     "command": "run",
