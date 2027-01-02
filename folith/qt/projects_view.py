@@ -33,11 +33,12 @@ from . import status_voice
 from . import style as style_module
 from . import theme as theme_module
 from . import transitions
+from .learned_style_panel import LearnedStylePage
 from .style_guide_panel import StyleGuidePanel
 from .precedents_panel import PrecedentsPanel
 
 TABS = (("overview", "概览"), ("terms", "术语库"), ("tm", "翻译记忆"),
-        ("precedents", "翻译判断"), ("style", "风格指南"))
+        ("precedents", "翻译判断"), ("style", "风格"))
 UNSORTED_TABS = (("terms", "各任务的术语"), ("tm", "共享翻译记忆"))
 #: 术语库里「待确认」的来源筛选。
 BASIS_FILTERS = (("all", "全部来源"), ("task", "任务术语表"), ("reviewed", "已审校译文"),
@@ -255,6 +256,7 @@ class ProjectsView(QWidget):
                  margins: tuple[int, int, int, int] = (0, 0, 0, 0)) -> None:
         super().__init__(parent)
         self.changed = False
+        self.engine_config = lambda: None   # 窗口换成当前的模型连接，试译对比要用
         self._overview: dict = {}
         self._detail: dict = {}
         self._selected = ""                 # 项目 id；"unsorted" = 未分类
@@ -430,7 +432,8 @@ class ProjectsView(QWidget):
     def has_unsaved_changes(self) -> bool:
         """当前项目里是否有未保存的翻译判断编辑或风格指南改动。"""
         return (self.page_precedents.has_unsaved_changes()
-                or self.page_style.has_unsaved_changes())
+                or self.page_style.has_unsaved_changes()
+                or self.page_learned_style.has_unsaved_changes())
 
     def _confirm_leave_project(self) -> bool:
         if not self.has_unsaved_changes():
@@ -460,6 +463,7 @@ class ProjectsView(QWidget):
         if self.has_unsaved_changes():
             self.page_precedents.discard_unsaved_changes()
             self.page_style.discard_unsaved_changes()
+            self.page_learned_style.discard_unsaved_changes()
         self._selected = key
         self._tab = "terms" if key == "unsorted" else "overview"
         self._basis, self._show_singles, self._term_status = "all", False, "all"
@@ -544,6 +548,8 @@ class ProjectsView(QWidget):
         self.page_style.saveRequested.connect(self._save_style_guide)
         self.page_style.importRequested.connect(self._import_style_guide)
         self.page_style.exportRequested.connect(self._export_style_guide)
+        self.page_learned_style = LearnedStylePage(self.page_style, config=lambda: self.engine_config())
+        self.page_learned_style.messageRequested.connect(self._note)
         self.page_precedents = PrecedentsPanel()
         self.page_precedents.openJobRequested.connect(
             lambda job_id: self.openJobRequested.emit(job_id, -1))
@@ -553,7 +559,7 @@ class ProjectsView(QWidget):
         self.page_style.messageRequested.connect(self._note)
         self.page_unsorted_terms = self._build_unsorted_terms()
         for page in (self.page_overview, self.page_terms, self.page_tm,
-                     self.page_precedents, self.page_style, self.page_unsorted_terms):
+                     self.page_precedents, self.page_learned_style, self.page_unsorted_terms):
             self.pages.addWidget(page)
         box.addWidget(self.pages, 1)
         self.status = _text("", "meta", wrap=True)
@@ -616,7 +622,7 @@ class ProjectsView(QWidget):
         target = {"overview": self.page_overview, "tm": self.page_tm,
                   "terms": self.page_unsorted_terms if unsorted else self.page_terms,
                   "precedents": self.page_precedents,
-                  "style": self.page_style}[self._tab]
+                  "style": self.page_learned_style}[self._tab]
         transitions.switch(self.pages, target)
 
     # ================= 详情 =================
@@ -652,6 +658,7 @@ class ProjectsView(QWidget):
             self._fill_unsorted_terms()
             self._fill_tm()
             self.page_style.clear_project()
+            self.page_learned_style.clear_project()
         else:
             project = self._detail.get("project") or {}
             self.title.setText(str(project.get("name") or ""))
@@ -666,6 +673,7 @@ class ProjectsView(QWidget):
             self._fill_tm()
             self.page_precedents.load(self._detail)
             self.page_style.apply_project(self._selected, self._detail)
+            self.page_learned_style.apply_project(self._selected, self._detail)
         self._show_tab()
 
     # ================= 风格指南 =================

@@ -249,6 +249,7 @@ def empty_project(project_id: str, name: str, *,
         "glossary_versions": [],
         "style_rules": [],
         "style_guide": _style_guide.empty_style_guide(),
+        "style_guide_disabled": [],
         "human_decisions": [],
         "promotion_log": [],
         # 导入时发现的冲突：不是报告里的临时信息，而是**待人工决定**的持久条目。
@@ -464,6 +465,8 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     project["style_rules"] = _confirmed_style_rules(raw.get("style_rules") or [])
     project["style_guide"] = _style_guide.normalize_style_guide(
         raw.get("style_guide") or {})
+    project["style_guide_disabled"] = sorted(
+        {str(key) for key in raw.get("style_guide_disabled") or []} & set(_style_guide.STYLE_GUIDE_LABELS))
     project["human_decisions"] = _human_records(raw.get("human_decisions") or [])
     project["promotion_log"] = [
         dict(item) for item in raw.get("promotion_log") or []
@@ -692,7 +695,8 @@ def merge_confirmed_knowledge(
         _append_glossary_version(project, actor=actor, source_job_id=source_job_id)
 
     style = list(project["style_rules"])
-    style_keys = {_key(item) for item in style}
+    # 停用标记不算内容：任务再次提交同一条规则时，不会多出一条启用的。
+    style_keys = {_key({k: v for k, v in item.items() if k != "disabled"}) for item in style}
     for rule in _confirmed_style_rules(style_rules or []):
         if _key(rule) in style_keys:
             continue
@@ -889,13 +893,20 @@ INJECTED_STATUS = "locked"
 DEFAULT_STYLE_RULE_LIMIT = 40
 
 
+def active_style_guide(project: Mapping[str, Any]) -> Dict[str, Any]:
+    """风格指南去掉用户停用的栏目；停用的内容仍留在项目里。"""
+    off = project.get("style_guide_disabled") or []
+    return _style_guide.normalize_style_guide({
+        key: value for key, value in (project.get("style_guide") or {}).items() if key not in off})
+
+
 def confirmed_style_rules_text(project: Mapping[str, Any], *,
                                style_limit: int = DEFAULT_STYLE_RULE_LIMIT) -> str:
     """拼接进入提示词的已确认风格规则（不含项目风格指南）。"""
     project = normalize_project(project)
     return "；".join(
         str(rule.get("rule") or rule.get("text") or "").strip()
-        for rule in project["style_rules"][:max(0, style_limit)]
+        for rule in [r for r in project["style_rules"] if not r.get("disabled")][:max(0, style_limit)]
         if str(rule.get("rule") or rule.get("text") or "").strip())
 
 
@@ -916,9 +927,9 @@ def injection_for(project: Mapping[str, Any], *, glossary_limit: int = 400,
         entries.append(injected)
     rules = _style_guide.bounded_style_rules(
         confirmed_style_rules_text(project, style_limit=style_limit),
-        project.get("style_guide"))
+        active_style_guide(project))
     return {"glossary": entries, "style_rules": rules,
-            "style_guide": dict(project["style_guide"]),
+            "style_guide": active_style_guide(project),
             "glossary_version": (latest_glossary_version(project) or {}).get("version"),
             "glossary_hash": (latest_glossary_version(project) or {}).get(
                 "glossary_hash", "")}
