@@ -55,6 +55,11 @@ def _text_layer_decision(quality, ocr_mode, filename=""):
                 command = format_cli("run", filename, "--ocr-mode", "force")
             except Exception:  # noqa: BLE001 - advice must never break extraction
                 pass
+        if (quality or {}).get("scan_choice_required"):
+            return True, "text_layer_uncertain", (
+                "扫描件的内嵌文字层可能有错字，无法自动确认；"
+                "已按设置沿用内嵌文字层。如需重新识别，请在准备页选择「重新识别」"
+                f"或运行 {command}。")
         return True, "text_layer_uncertain", (
             "PDF 含有文本层，但其提取质量不确定；已按「自动」使用文本层。"
             f"如结果异常，请用 {command} 重新运行，或在桌面端任务设置中改用「强制 OCR」。")

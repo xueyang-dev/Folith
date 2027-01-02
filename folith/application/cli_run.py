@@ -33,7 +33,7 @@ from folith.application.task_setup import STRATEGY_PRESETS, batch_params
 from folith.application.working_export import working_export_plan
 from folith.job_ids import require_job_id
 from folith.command_line import (
-    connections_command, doctor_command, export_command, jobs_command,
+    connections_command, doctor_command, export_command, format_cli, jobs_command,
     resume_command, schema_command, show_command, status_command,
 )
 
@@ -1185,6 +1185,82 @@ def _validate_ocr_engine_available(engine: Optional[str], contract: JobConfig,
         next_command=doctor_command(resolved), exit_code=2)
 
 
+def _scan_choice_next_command(source: Any, data_dir: Path, *,
+                              target_lang: Optional[str] = None,
+                              preset: str = "standard",
+                              source_lang: Optional[str] = None,
+                              style: Optional[str] = None,
+                              project_id: Optional[str] = None,
+                              connection: Optional[str] = None,
+                              reviewer_connection: Optional[str] = None,
+                              auxiliary_connection: Optional[str] = None,
+                              vision_connection: Optional[str] = None,
+                              pages: Optional[str] = None,
+                              reuse_existing: bool = False,
+                              new_task: bool = False,
+                              detach: bool = False,
+                              ocr_engine: Optional[str] = None,
+                              max_calls: Any = None,
+                              max_tokens: Any = None,
+                              ocr_mode: str = "force") -> str:
+    args: list[Any] = ["run", str(source)]
+    for flag, value in (
+            ("--target", target_lang),
+            ("--preset", preset if preset != "standard" else None),
+            ("--source", source_lang),
+            ("--style", style),
+            ("--project", project_id),
+            ("--connection", connection),
+            ("--reviewer-connection", reviewer_connection),
+            ("--auxiliary-connection", auxiliary_connection),
+            ("--vision-connection", vision_connection),
+            ("--pages", pages),
+            ("--max-calls", max_calls),
+            ("--max-tokens", max_tokens),
+            ("--ocr-engine", ocr_engine)):
+        if value is not None and str(value) != "":
+            args += [flag, value]
+    if reuse_existing:
+        args.append("--reuse-existing")
+    if new_task:
+        args.append("--new-task")
+    if detach:
+        args.append("--detach")
+    args += ["--ocr-mode", ocr_mode, "--json"]
+    return format_cli(*args, data_dir=data_dir)
+
+
+def _ensure_scan_choice(path: Path, data: bytes, *, source_language: Any,
+                        ocr_mode: Optional[str], next_command: str) -> None:
+    """Ask for an explicit choice when a scanned layer cannot be verified."""
+    if ocr_mode is not None or path.suffix.lower() != ".pdf":
+        return
+    try:
+        from folith import text_layer_quality as _quality  # noqa: PLC0415
+        report = _quality.assess_pdf_text_layer(
+            data, source_language=source_language)
+    except Exception:  # noqa: BLE001 - the extraction gate still runs later
+        return
+    if not report.get("scan_choice_required"):
+        return
+    layer = str(report.get("scan_layer_sample") or "").strip()[:160]
+    ocr = str(report.get("scan_ocr_sample") or "").strip()[:160]
+    lines = ["扫描件的内嵌文字层可能有错字，无法自动确认。"]
+    if layer:
+        lines.append(f"内嵌文字：{layer}")
+    reason = str((report.get("tesseract") or {}).get("reason") or "")
+    if ocr:
+        lines.append(f"本机 OCR：{ocr}")
+    elif reason == "not_installed":
+        lines.append("本机 OCR：未安装 Tesseract，无法生成对照。")
+    else:
+        lines.append("本机 OCR：不可用，无法生成对照。")
+    raise _fail(
+        "needs_human", "\n".join(lines),
+        hint="请对照两种识别结果，选择使用内嵌文字（--ocr-mode auto）或重新识别（--ocr-mode force）后重试。",
+        next_command=next_command, exit_code=3)
+
+
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, source_lang: Optional[str] = None,
@@ -1258,6 +1334,17 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=status_command(job_id, resolved))
+    if resolution.get("action") == "new":
+        _ensure_scan_choice(
+            path, data, source_language=effective_source, ocr_mode=ocr_mode,
+            next_command=_scan_choice_next_command(
+                path, resolved, target_lang=target_lang, preset=preset,
+                source_lang=source_lang, style=style, project_id=project_id,
+                connection=connection, reviewer_connection=reviewer_connection,
+                auxiliary_connection=auxiliary_connection,
+                vision_connection=vision_connection, pages=pages,
+                reuse_existing=reuse_existing, new_task=new_task,
+                max_calls=max_calls, max_tokens=max_tokens, ocr_engine=ocr_engine))
     if dry_run:
         figures = _plan_figures(path, data, contract)
         plan_obj = _plan(path, contract, conn, preset, str(proj or "") or None,

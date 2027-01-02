@@ -57,6 +57,8 @@ from folith import model_family
 from folith.application.task_setup import (
     resolve_usage_cap_default as _resolve_usage_cap_default,
 )
+from folith.application import workspace as _ws
+from .scan_choice import ScanChoiceCard
 from .source_outline_panel import SourceOutlineSection
 from . import style as style_module
 from .pair_grid import TitleChips
@@ -316,6 +318,9 @@ class TaskSetupPanel(QWidget):
         self._size_runner = TaskRunner(self, max_threads=1)
         #: 当前任务是不是 PDF。扫描件识别整块只对 PDF 出现（见 `_sync_ocr_visibility`）。
         self._is_pdf = False
+        #: 文字层质量后台检查的任务 ID 与最近一次结果。
+        self._tlq_job: str = ""
+        self._scan_quality: dict = {}
 
         # 两栏：左边是这份文档（agent 读到了什么），右边是要做的决定。
         # 右栏自上而下按"必须 → 常用 → 可以不管"排列，「开始翻译」紧跟在决定之后。
@@ -385,6 +390,10 @@ class TaskSetupPanel(QWidget):
         self.source_hint.setWordWrap(True)
         self.source_hint.hide()
         pair.addWidget(self.source_hint, 2, 0)
+        # 扫描件的文字层不可靠时，先让用户决定用哪一份识别结果。
+        self.scan_choice_card = ScanChoiceCard()
+        self.scan_choice_card.choiceChanged.connect(self._on_scan_choice_changed)
+        column.addWidget(self.scan_choice_card)
         # ② 翻译模式：快速 / 标准 / 精细
         column.addWidget(self._build_strategy_card())
         # ③ 交付内容（#836 常驻展开，不藏进二级折叠）
@@ -620,6 +629,7 @@ class TaskSetupPanel(QWidget):
             lambda _index: self._sync_ocr_visibility())
         self.ocr_language_box.currentIndexChanged.connect(
             lambda _index: self._sync_ocr_warning())
+        self.ocr_mode_box.currentIndexChanged.connect(self._on_ocr_mode_changed)
         self.ocr_box.setVisible(False)
         return section
 
@@ -1361,7 +1371,7 @@ class TaskSetupPanel(QWidget):
                         "is_markdown": is_markdown})
             self._set_combo_data(self.theory_box, self._view.get("translation_theory"))
 
-            if is_pdf:
+            if is_pdf and "ocr" not in self._dirty:
                 ocr = self._view.get("ocr") or {}
                 language = str(ocr.get("language") or "")
                 if self.ocr_language_box.findData(language) < 0:
@@ -1704,6 +1714,10 @@ class TaskSetupPanel(QWidget):
         self._size = {}
         self.scope_entry.set_excluded([])
         self.mode_selector.set_estimates({})
+        # Reset the scan-choice state whenever the source task changes.
+        self._tlq_job = ""
+        self._scan_quality = {}
+        self.scan_choice_card.setVisible(False)
         if not job_id or self._view.get("started"):
             return
         self._size_runner.submit(
@@ -1715,6 +1729,20 @@ class TaskSetupPanel(QWidget):
             on_done=lambda ranges, job=job_id: self.scope_entry.set_excluded(ranges)
             if job == self._size_job else None,
             on_error=lambda *_args: None)
+        # Background text-layer quality check: only for PDF sources.
+        if bool(self._view.get("is_pdf")):
+            self._tlq_job = job_id
+            self._size_runner.submit(
+                _ws.pdf_text_layer_quality, job_id, label="tlq-check",
+                on_done=lambda report, job=job_id: self._scan_quality_ready(job, report),
+                on_error=lambda *_args: None)
+
+    def _scan_quality_ready(self, job_id: str, report) -> None:
+        """Background text-layer check finished; update the scan-choice card."""
+        if job_id != self._tlq_job:
+            return
+        self._scan_quality = dict(report or {})
+        self._sync_scan_choice()
 
     def set_local_cost(self, is_local: bool) -> None:
         """只描述翻译连接。审校和辅助用途可能另用付费服务。"""
@@ -1864,6 +1892,55 @@ class TaskSetupPanel(QWidget):
         self.ocr_warning.setText(warning)
         self.ocr_warning.setVisible(bool(warning))
         self.advanced_section.set_warning("" if opened else warning)
+
+    # ── Scan text-layer choice ────────────────────────────────────────────
+
+    def _sync_scan_choice(self) -> None:
+        """Show the card and pick the cautious default when the scan is uncertain."""
+        report = self._scan_quality
+        show = (bool(report.get("scan_choice_required"))
+                and not bool(self._view.get("started")))
+        self.scan_choice_card.setVisible(show)
+        if not show:
+            return
+        self.scan_choice_card.set_report(report)
+        mode = str(self.ocr_mode_box.currentData() or "auto")
+        if mode == "off":
+            self.scan_choice_card.set_choice("layer")
+            return
+        if mode != "force":
+            self._dirty.add("ocr")
+            self._set_ocr_mode("force")
+        self.scan_choice_card.set_choice("ocr")
+
+    def _set_ocr_mode(self, value: str) -> None:
+        index = self.ocr_mode_box.findData(value)
+        if index < 0:
+            return
+        self.ocr_mode_box.blockSignals(True)
+        try:
+            self.ocr_mode_box.setCurrentIndex(index)
+        finally:
+            self.ocr_mode_box.blockSignals(False)
+
+    def _on_scan_choice_changed(self, value: str) -> None:
+        self._dirty.add("ocr")
+        if str(value) == "ocr":
+            self._set_ocr_mode("force")
+        else:
+            # Keep an explicit "text layer only" choice instead of weakening
+            # it to "auto" just because the user re-clicked the layer option.
+            current = str(self.ocr_mode_box.currentData() or "auto")
+            self._set_ocr_mode("off" if current == "off" else "auto")
+
+    def _on_ocr_mode_changed(self, _index: int) -> None:
+        if self._loading:
+            return
+        self._dirty.add("ocr")
+        if not self.scan_choice_card.isVisible():
+            return
+        mode = str(self.ocr_mode_box.currentData() or "auto")
+        self.scan_choice_card.set_choice("ocr" if mode == "force" else "layer")
 
     def _sync_research_visibility(self) -> None:
         """研究产物只在研究级策略下出现（与 Web 端的 `_research_outputs_visible` 一致）。"""

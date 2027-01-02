@@ -32,12 +32,14 @@ from folith.application.cli_run import (
     _connection_view,
     _contract,
     _core,
+    _ensure_scan_choice,
     _fail,
     _job_result,
     _ocr_explicit_settings,
     _preset_values,
     _read_source,
     _record_page_range,
+    _scan_choice_next_command,
     _resolve_role_targets,
     _run_project_id,
     _select_pdf_pages,
@@ -461,6 +463,17 @@ def detached_run_job(
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=status_command(job_id, resolved))
+    if resolution.get("action") == "new":
+        _ensure_scan_choice(
+            path, data, source_language=effective_source, ocr_mode=ocr_mode,
+            next_command=_scan_choice_next_command(
+                path, resolved, target_lang=target_lang, preset=preset,
+                source_lang=source_lang, style=style, project_id=project_id,
+                connection=connection, reviewer_connection=reviewer_connection,
+                auxiliary_connection=auxiliary_connection,
+                vision_connection=vision_connection, pages=pages,
+                reuse_existing=reuse_existing, new_task=new_task,
+                max_calls=max_calls, max_tokens=max_tokens, ocr_engine=ocr_engine, detach=True))
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）后重试；先用 doctor 查看状态。",

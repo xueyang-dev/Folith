@@ -1151,7 +1151,10 @@
         "style_rules": "忠实原文语义与体裁语气，表达自然流畅；遵循术语表与专名一致译法；保留数字、引用标注与 URL；标点遵循目标语言规范。",
         "target_lang": "English",
         "translation_concurrency": 4,
-        "use_tm": true
+        "use_tm": true,
+        "ocr_backend": "online",
+        "ocr_language": "",
+        "ocr_mode": "auto"
       },
       "egress": "external",
       "egress_note": "按角色披露外发目标：翻译（external）、辅助（external）。本机端点无法确认是否转发到外部，已标记转发的本机网关也不得解读为「不会外发」。",
@@ -1328,7 +1331,10 @@
       "source": "<SOURCE>",
       "source_lang": "English",
       "style": "",
-      "target_lang": "English"
+      "target_lang": "English",
+      "ocr_engine": "online",
+      "ocr_language": "",
+      "ocr_mode": "auto"
     },
     "progress": {
       "done": null,
@@ -4960,6 +4966,18 @@
             "type": "boolean"
           },
           {
+            "description": "OCR 模式：auto 自动判断是否需要 OCR；force 强制 OCR；off 禁用 OCR 仅用文本层（可选 auto / force / off）",
+            "name": "--ocr-mode",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "OCR 引擎：auto 自动选择；tesseract / paddle 本机引擎；online 调用视觉模型（需配置 vision 连接）（可选 auto / tesseract / paddle / online）",
+            "name": "--ocr-engine",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
             "name": "--max-calls",
             "required": false,
@@ -5463,6 +5481,18 @@
                   ]
                 },
                 "target_lang": {
+                  "type": "string"
+                },
+                "ocr_engine": {
+                  "description": "OCR 引擎：auto / tesseract / paddle / online",
+                  "type": "string"
+                },
+                "ocr_language": {
+                  "description": "OCR 识别语言代码（如 eng / chi_sim；由 --source 推导）",
+                  "type": "string"
+                },
+                "ocr_mode": {
+                  "description": "OCR 模式：auto / force / off",
                   "type": "string"
                 }
               },
@@ -6436,6 +6466,18 @@
                   ]
                 },
                 "target_lang": {
+                  "type": "string"
+                },
+                "ocr_engine": {
+                  "description": "OCR 引擎：auto / tesseract / paddle / online",
+                  "type": "string"
+                },
+                "ocr_language": {
+                  "description": "OCR 识别语言代码（如 eng / chi_sim；由 --source 推导）",
+                  "type": "string"
+                },
+                "ocr_mode": {
+                  "description": "OCR 模式：auto / force / off",
                   "type": "string"
                 }
               },
@@ -14085,6 +14127,18 @@
                   ]
                 },
                 "target_lang": {
+                  "type": "string"
+                },
+                "ocr_engine": {
+                  "description": "OCR 引擎：auto / tesseract / paddle / online",
+                  "type": "string"
+                },
+                "ocr_language": {
+                  "description": "OCR 识别语言代码（如 eng / chi_sim；由 --source 推导）",
+                  "type": "string"
+                },
+                "ocr_mode": {
+                  "description": "OCR 模式：auto / force / off",
                   "type": "string"
                 }
               },

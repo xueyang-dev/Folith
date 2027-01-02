@@ -2191,13 +2191,12 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
             # Text existence is not text quality: judge the layer before
             # trusting it, and let the user's ocr_mode override the verdict.
             text_layer_report = _text_layer_quality.assess_pdf_text_layer(
-                file_bytes, source_language=source_language, max_pages=3,
+                file_bytes, source_language=source_language,
                 _page_dict_cache=_pdf_page_cache)
-            # Sampling is deliberately shallow (first/middle/last).  If those
-            # pages are empty but the document does have text pages elsewhere,
-            # the layer is partial, not absent — do not silently force OCR on a
-            # real digital document because its first/last page happens to be a
-            # cover.
+            # The sampler spreads across the document body, skipping the cover.
+            # If sampled pages are all empty but the document does have text
+            # pages elsewhere, the layer is partial, not absent — do not
+            # silently force OCR on a real digital document.
             if (text_layer_report.get("status") == "absent"
                     and int(facts.get("text_pages") or 0) > 0):
                 text_layer_report = {
@@ -2291,6 +2290,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                                "pdf_text_layer_quality_score":text_layer_report.get("score"),
                                "pdf_text_layer_rejection_reasons":list(text_layer_report.get("reasons") or []),
                                "pdf_text_layer_evidence":text_layer_report.get("evidence") or {},
+                               "pdf_text_layer_scan":_text_layer_quality.scan_summary(text_layer_report),
                                "page_diagnostics":document["provenance"]["page_diagnostics"]})
                 if recovery_notes["partial"] or (
                         ocr_max_pages is not None and len(document["provenance"]["page_diagnostics"])
@@ -2430,6 +2430,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
     report["pdf_text_layer_rejection_reasons"] = list(
         text_layer_report.get("reasons") or [])
     report["pdf_text_layer_evidence"] = text_layer_report.get("evidence") or {}
+    report["pdf_text_layer_scan"] = _text_layer_quality.scan_summary(text_layer_report)
     report["ocr_mode"] = resolved_ocr_mode
     report["ocr_trigger"] = ocr_trigger or (
         "ocr_used" if ocr_used else "text_layer_accepted")
