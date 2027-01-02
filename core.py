@@ -3396,6 +3396,18 @@ def check_translation_batch(sources, targets, glossary, target_lang,
     alignment_report = _batch_alignment.detect_batch_alignment_issues(
         sources, targets, target_lang=target_lang)
     findings.extend(alignment_report["findings"])
+    dialogue_findings = _qt.check_dialogue_quote_sequence(
+        sources, targets, target_lang)
+    if dialogue_findings:
+        actionable_dialogue = {
+            finding["segment_index"] for finding in dialogue_findings}
+        findings = [
+            finding for finding in findings
+            if not (finding.get("kind") == "quote_missing"
+                    and finding.get("severity") == "informational"
+                    and finding.get("segment_index") in actionable_dialogue)
+        ]
+        findings.extend(dialogue_findings)
     # Defaults are applied once after the segment loop: the previous placement
     # was inside it, making every batch O(segments x findings) (with #101's
     # extra structure findings that showed up as +170 µs/segment on 2 000
