@@ -606,7 +606,7 @@ class WorkbenchView(QWidget):
                 (self.back_button.clicked, self.backRequested.emit),
                 (self.stage_bar.pageRequested, self.show_page),
                 (self.stage_bar.artifactRequested, self.revealRequested.emit),
-                (self.run_status.clicked, self.open_activity),
+                (self.run_status.clicked, self._toggle_activity),
                 (header.activity_action.triggered, self.open_activity),
                 (self.privacy_badge.clicked, self.privacyBadgeClicked.emit),
                 (self.check_button.clicked, self._toggle_followup_drawer),
@@ -1085,7 +1085,8 @@ class WorkbenchView(QWidget):
         self.drawer_escape = drawer_escape
         # 运行记录从进度条下面展开（tether）：没有标题和关闭按钮，点外面或 Esc 收回。
         self.activity_popover = components.Popover(i18n.tr('运行记录'), self.activity_panel, self,
-                                                   size=QSize(440, 320), header=False)
+                                                   size=QSize(440, 320), header=False,
+                                                   persistent=True)
         self.details_panel = TaskDetailsPanel()
         self.details_panel.profileEditRequested.connect(self.profileEditRequested.emit)
         self.details_panel.promoteRequested.connect(self.promoteMemoryRequested.emit)
@@ -1709,6 +1710,13 @@ class WorkbenchView(QWidget):
             self.activity_popover.open_at(anchor, align="center", tether=True)
         else:
             self.activity_popover.open_at(anchor)
+
+    def _toggle_activity(self) -> None:
+        """Clicking the progress group opens the run log; clicking again closes it."""
+        if self.activity_popover.isVisible():
+            self.activity_popover.close()
+        else:
+            self.open_activity()
 
     def open_details(self) -> None:
         """任务详情浮窗：锚定在顶栏的 ⓘ 上。"""
