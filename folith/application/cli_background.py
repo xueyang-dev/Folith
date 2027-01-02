@@ -55,6 +55,7 @@ from folith.application.inspection import job_status_view, pin_data_dir
 from folith.application.job_config import DEFAULT_TARGET_LANG
 from folith.application.read_models import get_job
 from folith.application.settings import SettingsSources
+from folith.ebook_convert import imported_filename
 from folith.job_ids import require_job_id
 from folith.command_line import (
     connections_command, doctor_command, jobs_command, status_command,
@@ -430,7 +431,8 @@ def detached_run_job(
     source_value = _source_language(source_lang)
     from folith import source_languages  # noqa: PLC0415
 
-    effective_source = source_value or source_languages.detect_from_bytes(path.name, data)
+    effective_source = source_value or source_languages.detect_from_bytes(
+        imported_filename(path.name), data)
     style_rules, style_id = _style_rules(style, target, effective_source)
     ocr_extra = _ocr_explicit_settings(ocr_mode, ocr_engine, source_value, resolved)
     explicit = {**_preset_values(preset), "target_lang": target,
@@ -483,7 +485,7 @@ def detached_run_job(
         raise _conflict_error(resolution, resolved)
     reused = summary is not None
     if not reused:
-        imported = import_document(path.name, data, sources, project_id=proj,
+        imported = import_document(imported_filename(path.name), data, sources, project_id=proj,
                                    source_path=str(path), job_id=job_id)
         job_id, reused = imported.job_id, not imported.created
         if job_id != resolution.get("target_job_id"):

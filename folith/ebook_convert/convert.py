@@ -6,12 +6,13 @@ to populate the import-scope explanation.
 """
 from __future__ import annotations
 
+import io
 import zipfile
 
 from .fb2 import convert_fb2
 from .kepub import convert_kepub
 from .htmlconv import convert_html
-from .epub_builder import wrap_spine_in_epub, EbookConvertError  # noqa: F401
+from .epub_builder import EbookConvertError, attach_record
 
 # ---------------------------------------------------------------------------
 # Public suffix list — single authority, imported by job_config
@@ -55,11 +56,10 @@ def convert_to_epub(filename: str, data: bytes) -> tuple[bytes, dict]:
     record:
         A plain dict with keys: ``format``, ``encoding``, ``title``, ``author``,
         ``language``, ``paragraphs``, ``chapters``, ``images_kept``,
-        ``dropped`` (list of ``{kind, count}`` dicts), ``notes`` (list of
-        human-readable strings describing what was simplified or omitted), and
-        ``error`` (present only when conversion fails, in which case both return
-        values are still valid — ``epub_bytes`` will be empty and the caller
-        must check ``record["error"]``).
+        ``dropped`` (list of ``{kind, count}`` dicts) and ``notes``
+        (human-readable strings).  It is also stored inside the EPUB.
+
+    Raises :class:`EbookConvertError` when the file cannot be converted.
     """
     lower = filename.lower()
     _check_zip_safety(lower, data)
@@ -83,8 +83,27 @@ def convert_to_epub(filename: str, data: bytes) -> tuple[bytes, dict]:
     except Exception as exc:
         raise EbookConvertError(f"转换失败：{exc}") from exc
 
-    record.setdefault("source_filename", filename)
-    return epub_bytes, record
+    return attach_record(epub_bytes, record), record
+
+
+def imported_filename(filename: str) -> str:
+    """The name a file has once imported: converted formats become ``.epub``."""
+    lower = filename.lower()
+    for suffix in sorted(CONVERTIBLE_SUFFIXES, key=len, reverse=True):
+        if lower.endswith(suffix):
+            return filename[:-len(suffix)] + ".epub"
+    return filename
+
+
+def import_bytes(filename: str, data: bytes) -> bytes:
+    """What a task stores for this file: the converted book, or *data* as it is.
+
+    Converting where the file is read keeps every later step (cover, outline,
+    context, export) on one format.  The user's own file is never changed.
+    """
+    if imported_filename(filename) == filename:
+        return data
+    return convert_to_epub(filename, data)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +116,7 @@ def _check_zip_safety(lower: str, data: bytes) -> None:
     if not (lower.endswith(".fb2.zip") or lower.endswith(".kepub")):
         return
     try:
-        with zipfile.ZipFile(__import__("io").BytesIO(data)) as zf:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
             entries = zf.infolist()
             if len(entries) > _MAX_ZIP_ENTRIES:
                 raise EbookConvertError(
@@ -132,14 +151,13 @@ def _check_zip_safety(lower: str, data: bytes) -> None:
 
 def _unzip_fb2_and_convert(data: bytes) -> tuple[bytes, dict]:
     """Extract a single .fb2 from a .fb2.zip, then convert it."""
-    import io
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         fb2_names = [n for n in zf.namelist() if n.lower().endswith(".fb2")]
         if not fb2_names:
             raise EbookConvertError(".fb2.zip 内没有找到 .fb2 文件。")
         if len(fb2_names) > 1:
-            # Use first; document the choice in the record
-            pass
+            raise EbookConvertError(
+                f".fb2.zip 内有 {len(fb2_names)} 本书，请解压后逐本导入。")
         fb2_data = zf.read(fb2_names[0])
     epub_bytes, record = convert_fb2(fb2_data)
     record["format"] = "fb2.zip"

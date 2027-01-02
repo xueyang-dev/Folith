@@ -832,27 +832,19 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
     unread_samples: dict[str, list[str]] = {}
     facts = {}
     chapter_groups: list[list[str]] = []
-
-    # Pre-convert formats that are not natively EPUB.
-    # The conversion runs before any other branch so the EPUB path below handles
-    # the result without knowing the original format.
-    from folith.ebook_convert import CONVERTIBLE_SUFFIXES, convert_to_epub
-    _needs_conversion = (
-        lower.endswith(".fb2.zip")
-        or any(lower.endswith(s) for s in CONVERTIBLE_SUFFIXES if s != ".fb2.zip")
-    )
-    if _needs_conversion:
-        from folith.ebook_convert.epub_builder import EbookConvertError
-        try:
-            data, _conv_record = convert_to_epub(filename, data)
-            filename = filename.rsplit(".", 1)[0] + ".epub"
-            lower = filename.lower()
-            facts["conversion_record"] = _conv_record
-        except EbookConvertError as _exc:
-            raise ValueError(str(_exc)) from _exc
-
     if lower.endswith(".epub"):
         with open_epub(data) as (book, package_path, _package, manifest, spine, encrypted):
+            from .ebook_convert.epub_builder import read_record
+            conversion = read_record(book)
+            if conversion:
+                facts["conversion_record"] = conversion
+                shown = {"image": "image", "external_image": "external_image", "svg": "image",
+                         "audio": "media", "video": "media", "annotation": "annotation",
+                         "cover_image": "cover_image", "uncited_note": "uncited_note"}
+                for item in conversion.get("dropped") or ():
+                    kind = shown.get(item.get("kind"))
+                    if kind:
+                        omitted[kind] = omitted.get(kind, 0) + int(item.get("count") or 0)
             paragraphs = []
             chapters = 0
             source_links: list[dict] = []
@@ -1012,7 +1004,9 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
             facts["txt_preserve_indent"] = True
         else:
             paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
-    labels = {"code": "代码块", "image": "图片", "media": "音视频", "non_body": "非正文阅读项"}
+    labels = {"code": "代码块", "image": "图片", "media": "音视频", "non_body": "非正文阅读项",
+              "external_image": "外部链接图片", "annotation": "内容简介", "cover_image": "封面图片",
+              "uncited_note": "正文没有引用的注释"}
     unsupported = [{"kind": kind, "label": labels[kind], "count": count,
                     "detail": "未纳入文本翻译；保留在源文件中。", "sample": ""}
                    for kind, count in omitted.items()]

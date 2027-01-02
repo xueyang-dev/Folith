@@ -26,7 +26,7 @@ from typing import Any
 from defusedxml import ElementTree
 from defusedxml import DefusedXmlException
 
-from .epub_builder import EbookConvertError
+from .epub_builder import EbookConvertError, add_entry
 
 # Kobo-specific class patterns to strip
 _KOBO_SPAN_CLASSES = re.compile(
@@ -86,14 +86,15 @@ def convert_kepub(data: bytes) -> tuple[bytes, dict]:
     except (DefusedXmlException, ElementTree.ParseError):
         pass  # malformed encryption.xml → treat as no encryption
 
-    if encrypted:
-        raise EbookConvertError(
-            "KEPUB 文件已加密，无法导入；请提供无 DRM 的版本。"
-        )
-
     # 5. Walk archive and strip Kobo artefacts from HTML files; copy everything else
     manifest_items = _manifest_map(opf, opf_dir)
     spine_types = {"application/xhtml+xml", "text/html"}
+    # Obfuscated fonts are listed as encrypted too; only encrypted text is DRM.
+    if any(path not in manifest_items
+           or manifest_items[path].get("media-type") in spine_types for path in encrypted):
+        raise EbookConvertError(
+            "KEPUB 文件已加密，无法导入；请提供无 DRM 的版本。"
+        )
 
     chapters_stripped = 0
     chapters_failed = 0
@@ -102,14 +103,10 @@ def convert_kepub(data: bytes) -> tuple[bytes, dict]:
     out_buf = io.BytesIO()
     with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
         # mimetype must be stored and first
-        zout.writestr(
-            zipfile.ZipInfo("mimetype"),
-            "application/epub+zip",
-            compress_type=zipfile.ZIP_STORED,
-        )
+        add_entry(zout, "mimetype", "application/epub+zip", stored=True)
 
         for entry in zin.infolist():
-            if entry.filename == "mimetype":
+            if entry.filename == "mimetype" or entry.is_dir():
                 continue
             raw = zin.read(entry.filename)
 
@@ -127,7 +124,7 @@ def convert_kepub(data: bytes) -> tuple[bytes, dict]:
             if item and (item.get("media-type", "") or "").startswith("image/"):
                 images_found += 1
 
-            zout.writestr(entry.filename, raw)
+            add_entry(zout, entry.filename, raw)
 
     epub_bytes = out_buf.getvalue()
 
@@ -180,45 +177,24 @@ def _strip_kobo(data: bytes) -> bytes:
 
 def _strip_kobo_spans(html: str) -> str:
     """Remove <span> tags that have only Kobo-specific class attributes."""
-    # Match opening Kobo span tags (possibly with id) and their closing tags.
-    # We do this with a regex because lxml would re-serialize the whole document
-    # and might change encoding/formatting; a regex is safe for known patterns.
-    def _replace_open(m: re.Match) -> str:
-        attrs = m.group(1)
-        # Only strip when the class is exclusively Kobo-controlled
-        class_match = re.search(r'class="([^"]*)"', attrs)
-        if class_match and _KOBO_SPAN_CLASSES.search(class_match.group(1)):
-            return ""
-        return m.group(0)
-
-    text = re.sub(r"<span([^>]*)>", _replace_open, html)
-
-    # Remove closing </span> that no longer have an opening tag.
-    # We remove ALL </span> that directly follow stripped opens — simpler:
-    # just remove </span> whose matching open was a Kobo span.
-    # Since we removed all opening Kobo spans, residual </span> are orphans.
-    # Use a counter approach for balanced removal.
-    text = _balance_spans(text)
-    return text
-
-
-def _balance_spans(html: str) -> str:
-    """Remove orphaned </span> tags left by stripping opening Kobo spans."""
-    # Count open vs closed spans; remove extra closes.
+    # A tag scan, because lxml would re-serialize the whole document.  Each closing
+    # tag is matched to its own opening tag, so other spans keep their extent.
     result: list[str] = []
-    depth = 0
+    dropped: list[bool] = []    # one entry per open <span>
     pos = 0
-    for m in re.finditer(r"<(/?)span(\s[^>]*)?>", html, re.IGNORECASE):
-        result.append(html[pos:m.start()])
-        pos = m.end()
-        if m.group(1) == "/":  # closing
-            if depth > 0:
-                depth -= 1
-                result.append(m.group(0))
-            # else: orphan – drop it
-        else:  # opening
-            depth += 1
-            result.append(m.group(0))
+    for match in re.finditer(r"<(/?)span\b([^>]*)>", html, re.IGNORECASE):
+        result.append(html[pos:match.start()])
+        pos = match.end()
+        attrs = match.group(2)
+        if match.group(1):
+            drop = dropped.pop() if dropped else True
+        else:
+            classes = re.search(r"""class=["']([^"']*)["']""", attrs)
+            drop = bool(classes and _KOBO_SPAN_CLASSES.search(classes.group(1)))
+            if not attrs.rstrip().endswith("/"):
+                dropped.append(drop)
+        if not drop:
+            result.append(match.group(0))
     result.append(html[pos:])
     return "".join(result)
 

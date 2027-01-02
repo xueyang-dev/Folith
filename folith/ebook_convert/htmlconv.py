@@ -17,42 +17,35 @@ No Qt, no core, no network access.
 from __future__ import annotations
 
 import base64
+import codecs
 import hashlib
 import re
-from html import escape
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote
 
 from lxml import html as lxml_html
 
-from .epub_builder import EbookConvertError, wrap_spine_in_epub
+from .epub_builder import EbookConvertError, wrap_spine_in_epub, xml_text
 
 _MAX_HTML_BYTES = 64 * 1024 * 1024  # 64 MiB
 
-# Tags to completely drop (content discarded)
-_DROP_TAGS = frozenset({"script", "noscript", "style", "iframe", "object", "embed",
-                         "form", "input", "button", "select", "textarea", "meta",
-                         "link", "base"})
+# Dropped with everything in them.  A <form> is not here: older sites wrap the
+# whole page in one.
+_DROP_TAGS = frozenset({"script", "noscript", "style", "template", "iframe", "object",
+                        "embed", "input", "button", "select", "textarea", "meta",
+                        "link", "base", "svg", "audio", "video", "canvas", "head"})
 
-# Tags to unwrap (keep content, drop tag itself)
-_UNWRAP_TAGS = frozenset({"span", "div", "section", "article", "main", "aside",
-                           "header", "footer", "nav", "figure", "figcaption",
-                           "time", "mark", "ins", "del", "abbr", "acronym",
-                           "cite", "dfn", "var", "kbd", "samp", "q",
-                           "small", "big", "font", "center"})
+_HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 
-# Tags to keep with sanitized attributes
-_KEEP_TAGS = frozenset({
-    "p", "h1", "h2", "h3", "h4", "h5", "h6",
-    "em", "strong", "b", "i", "u", "s", "sub", "sup",
-    "br", "hr",
-    "ul", "ol", "li",
-    "table", "thead", "tbody", "tfoot", "tr", "th", "td",
-    "blockquote",
-    "pre", "code",
-    "a",
-    "img",
-})
+_CONTAINERS = frozenset({
+    "html", "body", "div", "section", "article", "main", "aside", "header", "footer",
+    "nav", "figure", "figcaption", "form", "fieldset", "legend", "details", "summary",
+    "address", "center", "dl", "dt", "dd", "hgroup", "blockquote"})
+
+_BLOCKS = _HEADINGS | _CONTAINERS | frozenset({"p", "ul", "ol", "table", "pre", "hr"})
+
+_INLINE = {"em": "em", "i": "em", "strong": "strong", "b": "strong", "u": "u",
+           "s": "s", "del": "s", "strike": "s", "sub": "sub", "sup": "sup", "code": "code"}
 
 
 def convert_html(data: bytes) -> tuple[bytes, dict]:
@@ -83,11 +76,11 @@ def convert_html(data: bytes) -> tuple[bytes, dict]:
         body = doc
 
     # 4. Render to XHTML body fragment
-    images: dict[str, bytes] = {}
-    dropped: dict[str, int] = {}
-    stats: dict[str, Any] = {"paragraphs": 0, "images": 0}
-
-    body_html = _render_body(body, images, dropped, stats)
+    renderer = _Renderer(body)
+    body_html = renderer.flow(body)
+    images, dropped = renderer.images, renderer.dropped
+    if not "".join(re.sub(r"<[^>]+>", "", body_html).split()) and not images:
+        raise EbookConvertError("HTML 文件内没有找到正文。")
 
     # 5. Build EPUB
     chapters = [{
@@ -125,9 +118,9 @@ def convert_html(data: bytes) -> tuple[bytes, dict]:
         "title": title,
         "author": author,
         "language": language,
-        "paragraphs": stats["paragraphs"],
+        "paragraphs": renderer.paragraphs,
         "chapters": 1,
-        "images_kept": stats["images"],
+        "images_kept": renderer.pictures,
         "dropped": dropped_list,
         "notes": notes,
     }
@@ -139,188 +132,162 @@ def convert_html(data: bytes) -> tuple[bytes, dict]:
 # ---------------------------------------------------------------------------
 
 
-def _render_body(
-    el,
-    images: dict[str, bytes],
-    dropped: dict[str, int],
-    stats: dict[str, Any],
-) -> str:
-    parts: list[str] = []
-    # Text that sits directly inside <body> before the first child element
-    if el.text and el.text.strip():
-        stats["paragraphs"] += 1
-        parts.append(f"<p>{escape(el.text)}</p>")
-    for child in el:
-        tag = _tag_name(child)
-        if tag in _DROP_TAGS:
-            dropped[tag] = dropped.get(tag, 0) + 1
-        else:
-            fragment = _render_element(child, images, dropped, stats, depth=0)
-            if fragment:
-                parts.append(fragment)
-        # Text that sits between sibling elements (tail of the preceding element)
-        if child.tail and child.tail.strip():
-            stats["paragraphs"] += 1
-            parts.append(f"<p>{escape(child.tail)}</p>")
-    return "\n".join(parts)
+class _Renderer:
+    """Turn a parsed page into clean XHTML.
 
+    Text and inline markup between two blocks are one paragraph: a ``<div>``
+    holding "a <b>c</b> d" must not fall apart into three.
+    """
 
-def _render_element(el, images, dropped, stats, *, depth: int) -> str:  # noqa: C901
-    tag = _tag_name(el)
+    def __init__(self, body) -> None:
+        self.images: dict[str, bytes] = {}
+        self.dropped: dict[str, int] = {}
+        self.paragraphs = 0
+        self.pictures = 0
+        self.targets = {
+            unquote(str(link.get("href"))[1:]) for link in body.iter("a")
+            if str(link.get("href") or "").startswith("#")}
+        self.used_ids: set[str] = set()
 
-    if tag in _DROP_TAGS:
-        dropped[tag] = dropped.get(tag, 0) + 1
-        return ""
+    # -- blocks --------------------------------------------------------------
 
-    if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
-        inner = _inline_content(el, images, dropped, stats)
-        stats["paragraphs"] += 1
-        return f"<{tag}>{inner}</{tag}>"
+    def flow(self, el) -> str:
+        parts: list[str] = []
+        run = [xml_text(el.text or "")]
 
-    if tag == "p":
-        inner = _inline_content(el, images, dropped, stats)
-        if inner.strip():
-            stats["paragraphs"] += 1
-            return f"<p>{inner}</p>"
-        return ""
+        def flush() -> None:
+            inline = "".join(run)
+            run.clear()
+            if re.sub(r"<(?!img)[^>]+>", "", inline).strip():
+                self.paragraphs += 1
+                parts.append(f"<p>{inline.strip()}</p>")
 
-    if tag in ("ul", "ol"):
-        items = []
-        for li in el:
-            if _tag_name(li) == "li":
-                inner = _inline_content(li, images, dropped, stats)
-                items.append(f"<li>{inner}</li>")
-                stats["paragraphs"] += 1
-        return f"<{tag}>{''.join(items)}</{tag}>" if items else ""
-
-    if tag in ("table", "thead", "tbody", "tfoot"):
-        rows = []
-        for row in el:
-            if _tag_name(row) in ("tr", "thead", "tbody", "tfoot"):
-                rows.append(_render_element(row, images, dropped, stats, depth=depth+1))
-        inner = "".join(r for r in rows if r)
-        return f"<{tag}>{inner}</{tag}>" if inner else ""
-
-    if tag == "tr":
-        cells = []
-        for cell in el:
-            cell_tag = _tag_name(cell)
-            if cell_tag in ("td", "th"):
-                inner = _inline_content(cell, images, dropped, stats)
-                cells.append(f"<{cell_tag}>{inner}</{cell_tag}>")
-                stats["paragraphs"] += 1
-        return f"<tr>{''.join(cells)}</tr>" if cells else ""
-
-    if tag in ("pre", "code"):
-        text = escape(_all_text(el))
-        inner_tag = "pre" if tag == "pre" else "code"
-        return f"<{inner_tag}>{text}</{inner_tag}>"
-
-    if tag == "blockquote":
-        inner_parts = []
         for child in el:
-            inner_parts.append(_render_element(child, images, dropped, stats, depth=depth+1))
-        inner = "\n".join(p for p in inner_parts if p)
+            if self._has_block(child):
+                flush()
+                parts.append(self.block(child))
+            else:
+                run.append(self.element(child))
+            run.append(xml_text(child.tail or ""))
+        flush()
+        return "\n".join(filter(None, parts))
+
+    def _has_block(self, el) -> bool:
+        tag = _tag_name(el)
+        if not tag or tag in _DROP_TAGS:
+            return False
+        return tag in _BLOCKS or any(_tag_name(item) in _BLOCKS for item in el.iterdescendants())
+
+    def block(self, el) -> str:
+        tag = _tag_name(el)
+        anchor = self._anchor(el)
+        if tag in _HEADINGS or tag == "p":
+            inner = self.inline(el)
+            if not inner.strip():
+                return ""
+            self.paragraphs += 1
+            return f"<{tag}{anchor}>{inner}</{tag}>"
+        if tag == "pre":
+            self.paragraphs += 1
+            return f"<pre{anchor}>{xml_text(_all_text(el))}</pre>"
+        if tag == "hr":
+            return "<hr/>"
+        if tag in ("ul", "ol"):
+            items = "".join(
+                f"<li{self._anchor(item)}>{self._content(item)}</li>"
+                if _tag_name(item) == "li" else f"<li>{self.block(item)}</li>"
+                for item in el if _tag_name(item) == "li" or self._has_block(item))
+            return f"<{tag}{anchor}>{items}</{tag}>" if items else ""
+        if tag == "table":
+            return self._table(el, anchor)
+        inner = self.flow(el)
         if not inner:
-            inner_text = _inline_content(el, images, dropped, stats)
-            inner = f"<p>{inner_text}</p>" if inner_text.strip() else ""
-        return f"<blockquote>{inner}</blockquote>" if inner else ""
+            return ""
+        if tag == "blockquote":
+            return f"<blockquote{anchor}>{inner}</blockquote>"
+        return f"<div{anchor}>{inner}</div>" if anchor else inner
 
-    if tag == "br":
-        return "<br/>"
+    def _content(self, el) -> str:
+        """A list item or cell: plain inline text, or blocks when it has any."""
+        if any(self._has_block(child) for child in el):
+            return self.flow(el)
+        self.paragraphs += 1
+        return self.inline(el).strip()
 
-    if tag == "hr":
-        return "<hr/>"
-
-    if tag == "img":
-        src = el.get("src") or ""
-        alt = escape(el.get("alt") or "")
-        if src.startswith("data:"):
-            img_path, img_bytes = _extract_data_uri_image(src)
-            if img_path and img_bytes:
-                images[img_path] = img_bytes
-                stats["images"] += 1
-                return f'<img src="../{escape(img_path, quote=True)}" alt="{alt}"/>'
-        else:
-            # External image: do not fetch
-            dropped["external_image"] = dropped.get("external_image", 0) + 1
-        return ""
-
-    if tag in _UNWRAP_TAGS or tag not in _KEEP_TAGS:
-        # Recurse into children; treat mixed content as paragraphs
+    def _table(self, el, anchor: str) -> str:
         parts = []
-        if el.text and el.text.strip():
-            stats["paragraphs"] += 1
-            parts.append(f"<p>{escape(el.text)}</p>")
+        for item in el.iterdescendants():
+            tag = _tag_name(item)
+            if tag not in ("caption", "tr") or next(item.iterancestors("table"), None) is not el:
+                continue
+            if tag == "caption":
+                parts.insert(0, f"<caption>{self._content(item)}</caption>")
+                continue
+            cells = []
+            for cell in item:
+                cell_tag = _tag_name(cell)
+                if cell_tag not in ("td", "th"):
+                    continue
+                spans = "".join(
+                    f' {name}="{int(cell.get(name))}"' for name in ("colspan", "rowspan")
+                    if str(cell.get(name) or "").isdecimal())
+                cells.append(f"<{cell_tag}{self._anchor(cell)}{spans}>"
+                             f"{self._content(cell)}</{cell_tag}>")
+            if cells:
+                parts.append(f"<tr{self._anchor(item)}>{''.join(cells)}</tr>")
+        return f"<table{anchor}>{''.join(parts)}</table>" if parts else ""
+
+    # -- inline --------------------------------------------------------------
+
+    def inline(self, el) -> str:
+        parts = [xml_text(el.text or "")]
         for child in el:
-            fragment = _render_element(child, images, dropped, stats, depth=depth+1)
-            if fragment:
-                parts.append(fragment)
-            if child.tail and child.tail.strip():
-                stats["paragraphs"] += 1
-                parts.append(f"<p>{escape(child.tail)}</p>")
-        return "\n".join(parts)
+            parts.append(self.element(child))
+            parts.append(xml_text(child.tail or ""))
+        return "".join(parts)
 
-    # Generic keep-tag: render inline content
-    inner = _inline_content(el, images, dropped, stats)
-    if inner.strip():
-        stats["paragraphs"] += 1
-        return f"<{tag}>{inner}</{tag}>"
-    return ""
-
-
-def _inline_content(el, images, dropped, stats) -> str:
-    """Flatten an element's mixed inline content to safe XHTML."""
-    parts: list[str] = []
-    if el.text:
-        parts.append(escape(el.text))
-    for child in el:
-        tag = _tag_name(child)
+    def element(self, el) -> str:
+        tag = _tag_name(el)
+        if not tag:             # a comment or processing instruction
+            return ""
         if tag in _DROP_TAGS:
-            dropped[tag] = dropped.get(tag, 0) + 1
-        elif tag in ("em", "i"):
-            parts.append(f"<em>{_inline_content(child, images, dropped, stats)}</em>")
-        elif tag in ("strong", "b"):
-            parts.append(f"<strong>{_inline_content(child, images, dropped, stats)}</strong>")
-        elif tag in ("u",):
-            parts.append(f"<u>{_inline_content(child, images, dropped, stats)}</u>")
-        elif tag in ("s", "del"):
-            parts.append(f"<s>{_inline_content(child, images, dropped, stats)}</s>")
-        elif tag == "sub":
-            parts.append(f"<sub>{escape(_all_text(child))}</sub>")
-        elif tag == "sup":
-            parts.append(f"<sup>{escape(_all_text(child))}</sup>")
-        elif tag == "code":
-            parts.append(f"<code>{escape(_all_text(child))}</code>")
-        elif tag == "br":
-            parts.append("<br/>")
-        elif tag == "a":
-            href = child.get("href") or ""
-            link_text = _inline_content(child, images, dropped, stats)
-            # Only keep internal links (fragment-only or same-document)
-            parsed = urlparse(href)
-            if not parsed.scheme and not parsed.netloc:
-                safe_href = escape(href, quote=True)
-                parts.append(f'<a href="{safe_href}">{link_text}</a>')
-            else:
-                parts.append(link_text)
-        elif tag == "img":
-            src = child.get("src") or ""
-            alt = escape(child.get("alt") or "")
-            if src.startswith("data:"):
-                img_path, img_bytes = _extract_data_uri_image(src)
-                if img_path and img_bytes:
-                    images[img_path] = img_bytes
-                    stats["images"] += 1
-                    parts.append(f'<img src="../{escape(img_path, quote=True)}" alt="{alt}"/>')
-            else:
-                dropped["external_image"] = dropped.get("external_image", 0) + 1
-        else:
-            # Recurse into unknown inline tags (span, etc.)
-            parts.append(_inline_content(child, images, dropped, stats))
-        if child.tail:
-            parts.append(escape(child.tail))
-    return "".join(parts)
+            self.dropped[tag] = self.dropped.get(tag, 0) + 1
+            return ""
+        if tag == "br":
+            return "<br/>"
+        if tag == "img":
+            return self._image(el)
+        inner = self.inline(el)
+        anchor = self._anchor(el)
+        if tag == "a":
+            href = str(el.get("href") or "")
+            if href.startswith("#") and len(href) > 1:
+                return f'<a{anchor} href="{xml_text(href)}">{inner}</a>'
+            return f"<a{anchor}>{inner}</a>" if anchor else inner
+        if tag in _INLINE:
+            return f"<{_INLINE[tag]}{anchor}>{inner}</{_INLINE[tag]}>"
+        return f"<span{anchor}>{inner}</span>" if anchor else inner
+
+    def _image(self, el) -> str:
+        src = str(el.get("src") or "")
+        if not src.startswith("data:"):
+            self.dropped["external_image"] = self.dropped.get("external_image", 0) + 1
+            return ""
+        path, data = _extract_data_uri_image(src)
+        if not path or not data:
+            self.dropped["image"] = self.dropped.get("image", 0) + 1
+            return ""
+        self.images[path] = data
+        self.pictures += 1
+        return f'<img src="{path}" alt="{xml_text(el.get("alt") or "")}"/>'
+
+    def _anchor(self, el) -> str:
+        """Keep an id only when a link on the page points at it, and only once."""
+        name = str(el.get("id") or (el.get("name") if _tag_name(el) == "a" else "") or "")
+        if name not in self.targets or name in self.used_ids:
+            return ""
+        self.used_ids.add(name)
+        return f' id="{xml_text(name)}"'
 
 
 def _extract_data_uri_image(src: str) -> tuple[str, bytes] | tuple[None, None]:
@@ -342,11 +309,11 @@ def _extract_data_uri_image(src: str) -> tuple[str, bytes] | tuple[None, None]:
 def _extract_title(doc) -> str:
     title_el = doc.find(".//title")
     if title_el is not None and title_el.text:
-        return title_el.text.strip()
+        return " ".join(title_el.text.split())
     for level in ("h1", "h2", "h3"):
         el = doc.find(f".//{level}")
         if el is not None:
-            return _all_text(el).strip()
+            return " ".join(_all_text(el).split())
     return ""
 
 
@@ -358,12 +325,14 @@ def _extract_author(doc) -> str:
 
 
 def _tag_name(el) -> str:
-    tag = str(el.tag)
+    if not isinstance(el.tag, str):
+        return ""
+    tag = el.tag
     return tag.split("}")[-1].lower() if "}" in tag else tag.lower()
 
 
 def _all_text(el) -> str:
-    parts = [el.text or ""]
+    parts = [el.text or ""] if isinstance(el.tag, str) else []
     for child in el:
         parts.append(_all_text(child))
         parts.append(child.tail or "")
@@ -373,11 +342,22 @@ def _all_text(el) -> str:
 def _detect_encoding(data: bytes) -> str:
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         return "utf-16"
-    head = data[:2048].decode("latin-1")
-    m = re.search(r'charset=["\']?([a-zA-Z0-9\-]+)', head, re.IGNORECASE)
-    if m:
-        return m.group(1).lower()
-    m2 = re.search(r'encoding=["\']([^"\']+)["\']', head, re.IGNORECASE)
-    if m2:
-        return m2.group(1).lower()
-    return "utf-8"
+    if data.startswith(b"\xef\xbb\xbf"):
+        return "utf-8"
+    head = data[:4096].decode("latin-1")
+    declared = (re.search(r'charset\s*=\s*["\']?\s*([\w\-]+)', head, re.IGNORECASE)
+                or re.search(r'encoding=["\']([^"\']+)["\']', head, re.IGNORECASE))
+    if declared:
+        name = declared.group(1).lower()
+        if name in ("gb2312", "gbk", "x-gbk"):
+            return "gb18030"        # what browsers do; pages use characters beyond it
+        try:
+            codecs.lookup(name)
+            return name
+        except LookupError:
+            pass
+    try:
+        data.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        return "windows-1252"

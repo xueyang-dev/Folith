@@ -13,6 +13,10 @@ Public API
 ``CONVERTIBLE_SUFFIXES``
     Tuple of lower-cased suffixes this package handles.
 """
-from .convert import convert_to_epub, CONVERTIBLE_SUFFIXES
+from .convert import (
+    CONVERTIBLE_SUFFIXES, convert_to_epub, import_bytes, imported_filename,
+)
+from .epub_builder import EbookConvertError
 
-__all__ = ["convert_to_epub", "CONVERTIBLE_SUFFIXES"]
+__all__ = ["CONVERTIBLE_SUFFIXES", "EbookConvertError", "convert_to_epub",
+           "import_bytes", "imported_filename"]

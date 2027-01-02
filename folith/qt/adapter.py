@@ -30,6 +30,7 @@ from folith.desktop import legacy_import
 from folith.desktop import paths as desktop_paths
 from folith import role_events as _role_events
 from folith import source_languages as _source_languages
+from folith.ebook_convert import EbookConvertError, import_bytes, imported_filename
 from folith.subprocess_bounds import run_bounded as _run_bounded
 # Architecture Phase 1/3: the shared, frontend-neutral application layer.  Qt only
 # translates `EngineConfig` into it and adapts desktop-specific values back out.
@@ -535,8 +536,8 @@ def read_source_file(path: str | os.PathLike[str]) -> tuple[str, bytes]:
     target = Path(path).expanduser()
     if not target.is_file():
         raise AdapterError(f"找不到文件：{target}")
-    if not is_supported_source(target.suffix or target.name):
-        raise AdapterError(_source_suffix_problem(target.suffix or target.name))
+    if not is_supported_source(target.name):
+        raise AdapterError(_source_suffix_problem(target.name))
     size = target.stat().st_size
     if size == 0:
         raise AdapterError(f"{target.name} 是空文件，没有可翻译的内容。")
@@ -545,7 +546,9 @@ def read_source_file(path: str | os.PathLike[str]) -> tuple[str, bytes]:
             f"{target.name} 超过 {MAX_SOURCE_BYTES // (1024 * 1024)} MB，"
             "请拆分后再导入。")
     try:
-        return target.name, target.read_bytes()
+        return imported_filename(target.name), import_bytes(target.name, target.read_bytes())
+    except EbookConvertError as exc:
+        raise AdapterError(f"{target.name}：{exc}") from exc
     except OSError as exc:
         raise AdapterError(f"读取 {target.name} 失败：{exc}") from exc
 

@@ -31,6 +31,7 @@ from folith.application.settings import (
 )
 from folith.application.task_setup import STRATEGY_PRESETS, batch_params
 from folith.application.working_export import working_export_plan
+from folith.ebook_convert import EbookConvertError, import_bytes, imported_filename
 from folith.job_ids import require_job_id
 from folith.command_line import (
     connections_command, doctor_command, export_command, format_cli, jobs_command,
@@ -178,7 +179,10 @@ def _read_source(source: str, data_dir: Optional[Path] = None) -> tuple[Path, by
     if len(data) > MAX_SOURCE_BYTES:
         raise _fail("invalid_source", f"{path.name} 超过 {MAX_SOURCE_BYTES // (1024 * 1024)} MB，请拆分后再导入。",
                     next_command=recovery)
-    return path, data
+    try:
+        return path, import_bytes(path.name, data)
+    except EbookConvertError as exc:
+        raise _fail("invalid_source", f"{path.name}：{exc}", next_command=recovery) from exc
 
 
 def _preset_values(name: str) -> Dict[str, Any]:
@@ -668,10 +672,7 @@ def _select_pdf_pages(path: Path, data: bytes,
                     hint="DOCX/TXT/EPUB 等格式不支持按页选择。",
                     next_command=recovery)
     try:
-        try:
-            import pymupdf as fitz  # noqa: PLC0415 - PyMuPDF >=1.24 public import name
-        except ImportError:
-            import fitz  # noqa: PLC0415 - fallback for older PyMuPDF aliases
+        import pymupdf as fitz  # noqa: PLC0415 - the old ``fitz`` name prints to stdout
     except Exception as exc:  # noqa: BLE001
         raise _fail("internal_error", "无法加载 PDF 页码支持。",
                     hint="请确认 PyMuPDF 已安装。",
@@ -737,7 +738,7 @@ def _plan_figures(path: Path, data: bytes, contract: JobConfig) -> Dict[str, Any
     try:
         core = _core()
         paragraphs, _warnings, _report = core.extract_document_paragraphs_with_report(
-            path.name, data, ocr_mode="off", ocr_max_pages=0)
+            imported_filename(path.name), data, ocr_mode="off", ocr_max_pages=0)
         paragraphs = [str(item).strip() for item in paragraphs if str(item).strip()]
         if not paragraphs:
             return {}
@@ -1298,7 +1299,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     source_value = _source_language(source_lang)
     from folith import source_languages  # noqa: PLC0415
     effective_source = source_value or source_languages.detect_from_bytes(
-        path.name, data)
+        imported_filename(path.name), data)
     style_rules, style_id = _style_rules(style, target, effective_source)
     ocr_extra = _ocr_explicit_settings(ocr_mode, ocr_engine, source_value, resolved)
     explicit = {**_preset_values(preset), "target_lang": target,
@@ -1373,7 +1374,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     reused = summary is not None
     file_bytes = None
     if not reused:
-        imported = import_document(path.name, data, sources, project_id=proj,
+        imported = import_document(imported_filename(path.name), data, sources, project_id=proj,
                                    source_path=str(path), job_id=job_id)
         job_id, reused = imported.job_id, not imported.created
         file_bytes = data if imported.created else None
@@ -1400,7 +1401,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         return res_done
     _emit_pre_translation_tabular_notices(tab_opened)
     try:
-        start_job(job_id, sources, filename=path.name, file_bytes=file_bytes,
+        start_job(job_id, sources, filename=imported_filename(path.name), file_bytes=file_bytes,
                   project_id=proj, target_lang=target)
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",

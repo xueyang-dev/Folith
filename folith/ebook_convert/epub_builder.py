@@ -11,12 +11,54 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
+import re
 import zipfile
 from html import escape
 
 
 class EbookConvertError(ValueError):
     """Raised when a file cannot be converted (damaged, DRM, unsupported)."""
+
+
+#: Where a converted book keeps the record of how it was converted.
+RECORD_PATH = "META-INF/folith-conversion.json"
+
+# Fixed, so that converting one file twice gives the same bytes: a task is
+# recognised by the content of its source.
+_ZIP_DATE = (1980, 1, 1, 0, 0, 0)
+_MODIFIED = "2000-01-01T00:00:00Z"
+
+_NOT_XML_RE = re.compile("[^\\t\\n\\r\\x20-\\ud7ff\\ue000-\\ufffd\\U00010000-\\U0010ffff]")
+
+
+def xml_text(text: str) -> str:
+    """Escape *text* for XHTML, without the characters XML cannot hold."""
+    return escape(_NOT_XML_RE.sub("", text), quote=True)
+
+
+def add_entry(archive: zipfile.ZipFile, name: str, data, *, stored: bool = False) -> None:
+    info = zipfile.ZipInfo(name, _ZIP_DATE)
+    info.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
+    archive.writestr(info, data)
+
+
+def attach_record(epub_bytes: bytes, record: dict) -> bytes:
+    """Store the conversion record inside the converted book."""
+    buf = io.BytesIO(epub_bytes)
+    with zipfile.ZipFile(buf, "a") as archive:
+        add_entry(archive, RECORD_PATH,
+                  json.dumps(record, ensure_ascii=False, sort_keys=True, indent=1))
+    return buf.getvalue()
+
+
+def read_record(archive: zipfile.ZipFile) -> dict:
+    """The record of a converted book, or ``{}`` for any other EPUB."""
+    try:
+        record = json.loads(archive.read(RECORD_PATH))
+    except (KeyError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +98,8 @@ _OPF_TEMPLATE = """\
 _CHAPTER_TEMPLATE = """\
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}">
+<html xmlns="http://www.w3.org/1999/xhtml"
+      xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{lang}">
 <head>
   <meta charset="UTF-8"/>
   <title>{title}</title>
@@ -131,8 +174,6 @@ def wrap_spine_in_epub(
     if not uid:
         uid = hashlib.md5(title.encode()).hexdigest()
 
-    now = _iso_now()
-
     # Validate image paths
     for img_path in images:
         if ".." in img_path or not img_path.startswith("images/"):
@@ -143,12 +184,8 @@ def wrap_spine_in_epub(
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         # mimetype must be stored (not compressed) and first
-        zf.writestr(
-            zipfile.ZipInfo("mimetype"),
-            _MIMETYPE,
-            compress_type=zipfile.ZIP_STORED,
-        )
-        zf.writestr("META-INF/container.xml", _CONTAINER_XML)
+        add_entry(zf, "mimetype", _MIMETYPE, stored=True)
+        add_entry(zf, "META-INF/container.xml", _CONTAINER_XML)
 
         manifest_items: list[str] = []
         spine_items: list[str] = []
@@ -160,11 +197,11 @@ def wrap_spine_in_epub(
             ctitle = chapter.get("title") or title
             body = chapter.get("body") or ""
             xhtml = _CHAPTER_TEMPLATE.format(
-                lang=escape(lang, quote=True),
-                title=escape(ctitle, quote=True),
+                lang=xml_text(lang),
+                title=xml_text(ctitle),
                 body=body,
             )
-            zf.writestr(chapter_path, xhtml)
+            add_entry(zf, chapter_path, xhtml)
             manifest_items.append(
                 f'<item id="{cid}" href="{cid}.xhtml"'
                 f' media-type="application/xhtml+xml"/>'
@@ -175,7 +212,7 @@ def wrap_spine_in_epub(
             # img_path is relative to OEBPS; the manifest href must be relative
             # to the OPF document which lives at OEBPS/content.opf
             zf_path = f"OEBPS/{img_path}"
-            zf.writestr(zf_path, img_data)
+            add_entry(zf, zf_path, img_data)
             ext = img_path.rsplit(".", 1)[-1] if "." in img_path else ""
             mtype = _image_media_type(f".{ext.lower()}")
             img_id = _safe_id(img_path)
@@ -183,20 +220,27 @@ def wrap_spine_in_epub(
                 f'<item id="{img_id}" href="{img_path}" media-type="{mtype}"/>'
             )
 
+        # Contents page: EPUB 3 requires one; it is not part of the reading order.
+        entries = "".join(
+            f'<li><a href="{chapter.get("id") or f"ch{i:04d}"}.xhtml">'
+            f'{xml_text(chapter.get("title") or title)}</a></li>'
+            for i, chapter in enumerate(chapters))
+        add_entry(zf, "OEBPS/nav.xhtml", _CHAPTER_TEMPLATE.format(
+            lang=xml_text(language or "und"), title=xml_text(title),
+            body=f'<nav epub:type="toc"><ol>{entries}</ol></nav>'))
+        manifest_items.append('<item id="nav" href="nav.xhtml" properties="nav"'
+                              ' media-type="application/xhtml+xml"/>')
+
         opf = _OPF_TEMPLATE.format(
             uid=escape(uid, quote=True),
-            title=escape(title, quote=True),
-            author=escape(author, quote=True),
+            title=xml_text(title),
+            author=xml_text(author),
             lang=escape(language or "und", quote=True),
-            modified=now,
+            modified=_MODIFIED,
             manifest_items="\n    ".join(manifest_items),
             spine_items="\n    ".join(spine_items),
         )
-        zf.writestr("OEBPS/content.opf", opf)
+        add_entry(zf, "OEBPS/content.opf", opf)
 
     return buf.getvalue()
 
-
-def _iso_now() -> str:
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

@@ -27,6 +27,7 @@ from folith.application.inspection import pin_data_dir
 from folith.application.job_config import DEFAULT_TARGET_LANG
 from folith.application.settings import SettingsSources
 from folith.command_line import schema_command
+from folith.ebook_convert import EbookConvertError, import_bytes, imported_filename
 
 _ERROR_HINT = "用 folith schema batch --json 查看命令用法。"
 EXPORT_LOCK_WAIT_SECONDS = 10.0
@@ -139,7 +140,8 @@ def _file_contract(ctx: Mapping[str, Any], path: Path, data: bytes) -> Dict[str,
     from folith import source_languages  # noqa: PLC0415
 
     source_value = str(ctx.get("source_lang") or "")
-    effective_source = source_value or source_languages.detect_from_bytes(path.name, data)
+    effective_source = source_value or source_languages.detect_from_bytes(
+        imported_filename(path.name), data)
     style_rules, style_id = cli_run._style_rules(
         ctx.get("style"), str(ctx["target_lang"]), effective_source)
     explicit = {
@@ -1405,8 +1407,9 @@ def _export_and_complete(record: Dict[str, Any], item: Dict[str, Any],
 def _recorded_source(item: Mapping[str, Any]) -> Optional[bytes]:
     """The item's original file, only while it is still what the batch planned."""
     try:
-        data = Path(str(item.get("path") or "")).read_bytes()
-    except OSError:
+        path = Path(str(item.get("path") or ""))
+        data = import_bytes(path.name, path.read_bytes())
+    except (OSError, EbookConvertError):
         return None
     digest = hashlib.sha256(data).hexdigest()
     return data if digest == item.get("content_sha256") else None

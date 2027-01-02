@@ -539,7 +539,7 @@ class HomeView(QWidget):
 
     @staticmethod
     def _importable(path: str) -> bool:
-        return Path(path).suffix.lower() in (*adapter.SOURCE_SUFFIXES, *xliff_io.BILINGUAL_SUFFIXES)
+        return path.lower().endswith((*adapter.SOURCE_SUFFIXES, *xliff_io.BILINGUAL_SUFFIXES))
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         paths = self._dropped_paths(event)

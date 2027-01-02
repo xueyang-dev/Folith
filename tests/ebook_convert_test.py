@@ -11,7 +11,9 @@ import zipfile
 
 import pytest
 
-from folith.ebook_convert import convert_to_epub, CONVERTIBLE_SUFFIXES
+from folith.ebook_convert import (
+    CONVERTIBLE_SUFFIXES, convert_to_epub, import_bytes, imported_filename,
+)
 from folith.ebook_convert.epub_builder import EbookConvertError
 
 
@@ -622,30 +624,31 @@ def test_extract_text_source_epub_unchanged():
 
 
 def test_extract_text_source_fb2():
-    """FB2 must go through the conversion hook and produce paragraphs."""
+    """FB2 is converted when read, and then imports as paragraphs."""
     from folith.text_import import extract_text_source
-    paragraphs, omitted, facts = extract_text_source("test.fb2", _FB2_MINIMAL)
+    paragraphs, omitted, facts = extract_text_source("test.epub", import_bytes("test.fb2", _FB2_MINIMAL))
     assert len(paragraphs) >= 1
     assert "conversion_record" in facts
     assert facts["conversion_record"]["format"] == "fb2"
 
 
 def test_extract_text_source_html():
-    """HTML must go through the conversion hook and produce paragraphs."""
+    """HTML is converted when read, and then imports as paragraphs."""
     from folith.text_import import extract_text_source
-    paragraphs, omitted, facts = extract_text_source("page.html", _HTML_SIMPLE)
+    paragraphs, omitted, facts = extract_text_source("page.epub", import_bytes("page.html", _HTML_SIMPLE))
     assert len(paragraphs) >= 1
     assert "conversion_record" in facts
     assert facts["conversion_record"]["format"] == "html"
 
 
 def test_extract_text_source_fb2_zip():
-    """FB2.ZIP must go through the conversion hook and produce paragraphs."""
+    """FB2.ZIP is converted when read, and then imports as paragraphs."""
     from folith.text_import import extract_text_source
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("book.fb2", _FB2_MINIMAL)
-    paragraphs, _omitted, facts = extract_text_source("book.fb2.zip", buf.getvalue())
+    paragraphs, _omitted, facts = extract_text_source(
+        "book.epub", import_bytes("book.fb2.zip", buf.getvalue()))
     assert len(paragraphs) >= 1
     assert "conversion_record" in facts
     assert facts["conversion_record"]["format"] == "fb2.zip"
@@ -726,3 +729,129 @@ def test_html_body_direct_text_preserved():
     assert "Lead-in prose" in all_text, (
         "Text directly in <body> before first child element was silently dropped."
     )
+
+
+# ---------------------------------------------------------------------------
+# What reaches the translator
+# ---------------------------------------------------------------------------
+
+def _paragraphs(filename: str, data: bytes) -> list[str]:
+    from folith.text_import import extract_text_source
+    return extract_text_source(imported_filename(filename), import_bytes(filename, data))[0]
+
+
+def _chapters(epub: bytes) -> str:
+    with zipfile.ZipFile(io.BytesIO(epub)) as zf:
+        return "".join(zf.read(name).decode() for name in zf.namelist()
+                       if name.endswith(".xhtml") and "nav" not in name)
+
+
+def _page(body: str) -> bytes:
+    return f"<html><head><meta charset=utf-8><title>T</title></head><body>{body}</body></html>".encode()
+
+
+def test_fb2_note_is_not_read_into_the_sentence_that_cites_it():
+    paragraphs = _paragraphs("notes.fb2", _FB2_WITH_NOTES)
+    citing = next(text for text in paragraphs if "text with a note" in text)
+    assert "footnote content" not in citing
+    assert any("footnote content" in text for text in paragraphs)
+    body = _chapters(convert_to_epub("notes.fb2", _FB2_WITH_NOTES)[0])
+    assert 'epub:type="noteref"' in body and '<aside epub:type="footnote" id="n1">' in body
+
+
+def test_fb2_without_namespace_title_lines_and_text_outside_sections():
+    data = """<?xml version="1.0"?><FictionBook><description><title-info>
+      <book-title>B</book-title><lang>en</lang><annotation><p>Blurb</p></annotation>
+      </title-info></description><body><title><p>The Book</p></title>
+      <epigraph><p>Motto words</p><text-author>Somebody</text-author></epigraph>
+      <section><title><p>Part One</p><p>The Start</p></title><p>Body.</p>
+      <poem><stanza><v>First line</v><v>Second line</v></stanza></poem></section>
+      </body></FictionBook>""".encode()
+    text = "\n".join(_paragraphs("b.fb2", data))
+    for words in ("The Book", "Motto words", "Somebody", "First line", "Second line"):
+        assert words in text
+    assert "OneThe" not in text and "lineSecond" not in text
+    assert {"kind": "annotation", "count": 1} in convert_to_epub("b.fb2", data)[1]["dropped"]
+
+
+def test_fb2_picture_path_resolves():
+    data = """<FictionBook xmlns:l="http://www.w3.org/1999/xlink"><body><section>
+      <p>Look.</p><image l:href="#pic.png"/></section></body>
+      <binary id="pic.png" content-type="image/png">iVBORw0KGgo=</binary></FictionBook>""".encode()
+    epub, record = convert_to_epub("p.fb2", data)
+    source = _chapters(epub).split('<img src="', 1)[1].split('"', 1)[0]
+    with zipfile.ZipFile(io.BytesIO(epub)) as zf:
+        assert f"OEBPS/{source}" in zf.namelist()
+    assert record["images_kept"] == 1
+
+
+def test_html_comments_never_become_text():
+    text = "\n".join(_paragraphs("c.html", _page(
+        "<!-- secret one --><p>Shown <!-- secret two -->words.</p>")))
+    assert "secret" not in text and "words." in text
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("<div>One <b>bold</b> sentence.</div>", ["One bold sentence."]),
+    ("<blockquote>Quoted <i>words</i> here.</blockquote>", ["Quoted words here."]),
+    ("<form><p>Inside a form.</p></form>", ["Inside a form."]),
+    ("<span><p>Wrapped block.</p></span> tail", ["Wrapped block.", "tail"]),
+    ("<dl><dt>Term</dt><dd>Meaning</dd></dl>", ["Term", "Meaning"]),
+    ("<ul><li>Outer<ul><li>Inner</li></ul></li></ul>", ["Outer", "Inner"]),
+])
+def test_html_text_is_kept_whole(body, expected):
+    assert _paragraphs("x.html", _page(body)) == expected
+
+
+def test_html_chinese_page_in_gb2312():
+    data = ('<html><head><meta charset="gb2312"><title>书</title></head>'
+            '<body><p>镕字不在旧字表里。</p></body></html>').encode("gb18030")
+    assert _paragraphs("g.html", data) == ["镕字不在旧字表里。"]
+
+
+def test_kepub_keeps_the_extent_of_other_spans():
+    kepub = _make_kepub("S", '<p><span class="it"><span class="koboSpan">a</span> b</span> c</p>')
+    assert '<span class="it">a b</span> c' in _chapters(convert_to_epub("s.kepub", kepub)[0])
+
+
+@pytest.mark.parametrize("name, data", [
+    ("book.fb2", _FB2_WITH_NOTES), ("page.html", _HTML_SIMPLE), ("book.kepub", _make_kepub())])
+def test_conversion_is_repeatable(name, data, monkeypatch):
+    """A task is recognised by its source, so one file must always give the same bytes."""
+    import time
+    first = import_bytes(name, data)
+    monkeypatch.setattr(time, "time", lambda: 2_000_000_000.0)
+    monkeypatch.setattr(time, "localtime", lambda *_a: (2033, 5, 18, 3, 33, 20, 2, 138, 0))
+    assert import_bytes(name, data) == first
+
+
+def test_imported_filename():
+    assert imported_filename("Book.FB2.zip") == "Book.epub"
+    assert imported_filename("page.htm") == "page.epub"
+    assert imported_filename("keep.pdf") == "keep.pdf"
+
+
+def test_desktop_reads_a_converted_book(tmp_path):
+    from folith.qt import adapter
+    path = tmp_path / "book.fb2.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("book.fb2", _FB2_MINIMAL)
+    name, data = adapter.read_source_file(path)
+    assert name == "book.epub"
+    _assert_valid_epub(data)
+    broken = tmp_path / "broken.fb2"
+    broken.write_bytes(b"nope")
+    with pytest.raises(adapter.AdapterError, match="broken.fb2"):
+        adapter.read_source_file(broken)
+
+
+def test_translated_epub_of_a_converted_book_links_its_note():
+    from folith.epub import build_translation_epub
+    source = import_bytes("notes.fb2", _FB2_WITH_NOTES)
+    paragraphs = _paragraphs("notes.fb2", _FB2_WITH_NOTES)
+    state = {"filename": "notes.epub", "target_lang": "简体中文", "source_paras": paragraphs,
+             "paras": paragraphs,
+             "pairs": [{"source": text, "target": f"译文{i}", "source_refs": [i]}
+                       for i, text in enumerate(paragraphs)]}
+    _book, report = build_translation_epub(state, source)
+    assert report["footnote_ref_count"] == 1
