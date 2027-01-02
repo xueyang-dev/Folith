@@ -1,7 +1,8 @@
 """「准备」页左栏：这份文档本身。
 
-封面和任务库里的是同一本。下面写用户开始之前要先确认的事：篇幅、页数与大小，以及
-几条注意事项（哪些页没有文字层需要识别、含多少图片）。全部来自本地读取
+封面和任务库里的是同一本，但在这里整张显示，不裁边。下面一行篇幅，再下面是这本书的
+两个归属：翻译哪几章、归到哪个项目（:mod:`folith.qt.prepare_side`）。需要处理的事
+（哪些页没有文字层、文件加密）才单独写出来；其余事实在悬停提示里。全部来自本地读取
 （:mod:`folith.qt.doc_facts`），不调用模型；读不出来的项就不显示，不猜。
 """
 from __future__ import annotations
@@ -12,8 +13,10 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QW
 from . import adapter
 from . import i18n
 from . import icons
+from . import library_cover
 from . import theme as theme_module
 from .delivery_header import Book, CoverPanel
+from .prepare_side import ProjectTag, ScopeEntry
 
 
 def _human_size(size: int) -> str:
@@ -63,8 +66,30 @@ def describe(facts: dict, *, source_lang: str = "") -> tuple[str, list[tuple[str
     return " · ".join(meta), notes
 
 
+class FullCover(CoverPanel):
+    """整张封面：宽度固定，高度跟着原书封面走，书名和作者不会被裁掉。"""
+
+    WIDTH = 168
+    #: 太扁或太长的图不再跟着变形：按这个范围留高度，图整张放进去。
+    ASPECTS = (1.0, 1.75)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        # 封面图是在绘制途中换上的，尺寸要等这一次画完再改。
+        self.cover.artChanged.connect(self._fit, Qt.ConnectionType.QueuedConnection)
+
+    def _fit(self) -> None:
+        low, high = self.ASPECTS
+        aspect = min(high, max(low, self.cover.art_aspect() or library_cover.ASPECT))
+        height = round(self.WIDTH * aspect)
+        if height == self.cover.height():
+            return
+        self.cover.resize(self.WIDTH, height)
+        self.setFixedSize(self.WIDTH + 2 * self.PAD, height + 2 * self.PAD)
+
+
 class DocumentOverview(QWidget):
-    """左栏：和任务库同一本的封面，下面是篇幅、文件信息和要注意的地方。"""
+    """左栏：整张封面、一行篇幅、要注意的地方，然后是翻译范围和项目。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -72,9 +97,10 @@ class DocumentOverview(QWidget):
         self._filename = ""
         self._source_lang = ""
         self._size: dict = {}
-        self._facts_line = ""
+        self._facts_known: dict = {}
+        self._details: list[str] = []
 
-        self.cover = CoverPanel(self)
+        self.cover = FullCover(self)
         self.setFixedWidth(self.cover.width())
         #: 任务库的封面飞过来时的落点（``window._overview_document``）。
         self.paper = self.cover.cover
@@ -112,6 +138,13 @@ class DocumentOverview(QWidget):
         text.addLayout(self.notes)
         self.notes.setContentsMargins(0, 0, 0, 0)
         self.notes.setSpacing(theme_module.SPACE["xs"])
+        #: 翻译范围与项目：点击、选择都由准备面板接（它们改的是任务，不是这一栏）。
+        self.scope_entry = ScopeEntry()
+        self.project_tag = ProjectTag()
+        text.addSpacing(theme_module.SPACE["xxs"])
+        text.addWidget(self.scope_entry)
+        text.addSpacing(theme_module.SPACE["xs"])
+        text.addWidget(self.project_tag)
         column.addStretch(1)
 
         from . import doc_facts
@@ -138,14 +171,20 @@ class DocumentOverview(QWidget):
         self._sync_meta()
 
     def _sync_meta(self) -> None:
-        parts = []
+        """一行篇幅；文件大小、原文语言和一切正常的事实在悬停提示里。"""
+        facts = self._facts_known
+        parts = [str(facts["format"])] if facts.get("format") else []
+        if facts.get("pages"):
+            parts.append(i18n.tr('{count} 页', count=int(facts["pages"])))
         if self._size.get("segments"):
             parts.append(i18n.tr('{count} 段', count=format(int(self._size["segments"]), ",")))
         if self._size.get("chars"):
             parts.append(i18n.tr('{count} 字符', count=format(int(self._size["chars"]), ",")))
-        self.meta_label.setText("\n".join(line for line in (" · ".join(parts), self._facts_line)
-                                          if line))
-        self.meta_label.setVisible(bool(self.meta_label.text()))
+        # 每一项内部不断行：折行只发生在「·」处。
+        self.meta_label.setText(" · ".join(part.replace(" ", "\u00a0") for part in parts))
+        self.meta_label.setVisible(bool(parts))
+        self.meta_label.setToolTip("\n".join(self._details))
+        self.meta_label.setAccessibleDescription(" · ".join(self._details))
 
     def _ready(self, job_id: str) -> None:
         if job_id and job_id == self._job_id:
@@ -157,9 +196,11 @@ class DocumentOverview(QWidget):
         source = adapter.source_path(self._job_id)
         facts = self._facts.request(self._job_id, source, self._filename, priority=10)
         self.loading.setVisible(facts is None and self._facts.pending(self._job_id))
-        self._facts_line, notes = describe(facts or {}, source_lang=self._source_lang)
+        self._facts_known = dict(facts or {})
+        line, notes = describe(self._facts_known, source_lang=self._source_lang)
+        self._details = [text for text in (line, *(text for tone, text in notes if tone == "ok")) if text]
         self._sync_meta()
-        self._set_notes(notes)
+        self._set_notes([note for note in notes if note[0] == "warn"])
 
     def note_texts(self) -> list[str]:
         texts = []
@@ -178,14 +219,12 @@ class DocumentOverview(QWidget):
                 widget.hide()  # before detaching (see segment_assist._clear)
                 widget.setParent(None)
                 widget.deleteLater()
-        for tone, text in notes:
+        for _tone, text in notes:
             row = QWidget()
             layout = QHBoxLayout(row)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(theme_module.SPACE["xs"] + 2)
-            # 颜色只用来提示"需要注意"：一切正常的事实用中性色。
-            mark = icons.IconLabel("alert" if tone == "warn" else "check", 14,
-                                   "warning" if tone == "warn" else "text-muted")
+            mark = icons.IconLabel("alert", 14, "warning")
             label = QLabel(text)
             label.setObjectName("overviewNote")
             label.setWordWrap(True)

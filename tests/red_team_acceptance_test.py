@@ -33,7 +33,10 @@ def _make_docx(texts):
 
 def _numbered(user_prompt):
     segs = [(int(m.group(1)), m.group(2).strip())
-            for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
+            for m in re.finditer(r'^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n([^\n]+)', user_prompt, re.M)]
+    if not segs:
+        segs = [(int(m.group(1)), m.group(2).strip())
+                for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
     segs.sort(key=lambda x: x[0])
     return segs
 
@@ -67,6 +70,9 @@ def _compliant_translation_llm(glossary):
                 for tok, _kind in core.extract_preserved_tokens(src).items():
                     if tok not in " ".join(parts):
                         parts.append(tok)
+                for num in re.findall(r"(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*(?![A-Za-z0-9_]|\.[A-Za-z0-9_])", src):
+                    if num not in " ".join(parts):
+                        parts.append(num)
                 if not parts:
                     parts.append("译文")
                 tgt = "。".join(parts) + "。"
@@ -914,6 +920,15 @@ def test_external_evidence_attack_and_prompt_scan():
         # 不进入任何 prompt
         if path.replace("\\", "/") == "folith/interop/sdlxliff.py" and \
                 "http://sdl.com/FileTypes/SdlXliff/1.0" in line:
+            continue
+        # EPUB namespaces and link-scheme guards are document syntax, not
+        # citation URLs placed in a model prompt.
+        if path == "folith/epub.py" and any(token in line for token in (
+                'epub_ns = "http://www.idpf.org/2007/ops"',
+                'not href.startswith(("http://", "https://", "mailto:", "tel:", "data:"))')):
+            continue
+        if path == "folith/text_import.py" and \
+                'raw.startswith(("#", "http://", "https://", "mailto:", "data:"))' in line:
             continue
         # 界面静态多语言资源不包含任何模型 prompt
         if "folith/resources/locales/" in path:

@@ -209,21 +209,25 @@ class EngineConfig:
 
     def connection_problem(self) -> str:
         """Empty string when the configuration is usable, else the reason."""
+        return self.connection_issue()[2]
+
+    def connection_issue(self) -> tuple[str, str, str]:
+        """Role, field and reason for the first launch blocker, before localization."""
         if not str(self.provider or "").strip():
-            return "尚未选择模型提供商"
+            return "translation", "provider", "尚未选择模型提供商"
         if not str(self.model or "").strip():
-            return "尚未填写模型名称"
+            return "translation", "model", "尚未填写模型名称"
         if self.provider != "Local Gateway" and not str(self.api_key or "").strip():
-            return "尚未填写 API Key"
+            return "translation", "api_key", "尚未填写 API Key"
         if self.reviewer_mode == "separate" and self.connection_roles.get("reviewer"):
             if self.reviewer_provider != "Local Gateway" and not self.reviewer_api_key:
-                return "审校模型缺少 API 密钥"
+                return "reviewer", "api_key", "审校模型缺少 API 密钥"
             try:
                 core.resolve_openai_base_url(self.reviewer_provider, self.reviewer_base_url)
             except ValueError as exc:
-                return str(exc)
+                return "reviewer", "base_url", str(exc)
         try:
             self.translator_base_url()
         except ValueError as exc:
-            return str(exc)
-        return ""
+            return "translation", "base_url", str(exc)
+        return "", "", ""

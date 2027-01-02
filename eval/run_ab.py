@@ -238,37 +238,45 @@ def _metrics_for_states(states: Dict[str, Dict[str, Any]],
 
 
 def _finalize(out_dir: Path, states: Dict[str, Dict[str, Any]],
-              segments: List[str] | None,
               glossary_entries: List[Dict[str, Any]],
               meta: Dict[str, Any], seed: int) -> Dict[str, Any]:
     """共享收尾：指标 -> 增量 -> 盲评包 -> JSON/CSV/MD。"""
     runs = _metrics_for_states(states, glossary_entries)
     delta_pairs = ["A_to_B", "A_to_C", "B_to_D", "A_to_D"]
     deltas = aggregate.compute_deltas(runs, delta_pairs)
-    packet_rows, key_rows = [], []
-    packet_path = None
-    if segments and "A" in states and "B" in states:
+    packet_rows, rows2 = [], []
+    packet_path = packet2_path = None
+    # DOCX paragraphs may split into multiple CAT units. The packet indexes
+    # pairs, so both arms must agree on the actual source at every index.
+    sources_a = [p["source"] for p in states.get("A", {}).get("pairs", [])]
+    sources_b = [p["source"] for p in states.get("B", {}).get("pairs", [])]
+    status = "not_generated"
+    if sources_a and sources_a == sources_b:
+        status = "pending"
         packet_rows, key_rows = blind_review.sample_packet(
-            states["A"], states["B"], segments, glossary_entries, seed=seed)
+            states["A"], states["B"], sources_a, glossary_entries, seed=seed)
         packet_path, _key_path = blind_review.write_packet(
             packet_rows, key_rows, out_dir / "blind_review")
         print(f"盲评抽样包：{packet_path}（{len(packet_rows)} 段；"
               f"key 文件 local-only）")
         # 盲评包 v2：排除相同对，A/B 位置平衡
         rows2, keys2 = blind_review.sample_packet_v2(
-            states["A"], states["B"], segments, glossary_entries, seed=seed)
+            states["A"], states["B"], sources_a, glossary_entries, seed=seed)
         packet2_path, key2_path = blind_review.write_packet(
             rows2, keys2, out_dir / "blind_review", prefix="blind_review_v2")
         informative2 = sum(1 for r in rows2 if r.get("identical") == "0")
         print(f"盲评包 v2：{packet2_path}（{len(rows2)} 段，"
               f"有效差异 {informative2}，key local-only：{key2_path}）")
+    elif "A" in states and "B" in states:
+        status = "unaligned"
+        print("未生成盲评包：A/B 实际分段为空或原文不一致，无法按段号配对。")
     report = aggregate.build_report(
         meta={**meta, "created_at":
               datetime.now(timezone.utc).isoformat(timespec="seconds")},
         runs=runs,
         deltas=deltas,
         human_review={
-            "status": "pending",
+            "status": status,
             "packet": str(packet_path) if packet_path else None,
             "packet_v2": str(packet2_path) if packet2_path else None,
             "segments": len(rows2) if rows2 else len(packet_rows),
@@ -338,8 +346,6 @@ def main(argv=None) -> int:
         states, metas = load_existing_runs(out_dir)
         if not states:
             raise RuntimeError(f"{out_dir / 'runs'} 中没有可用的运行结果")
-        segments = load_corpus_segments(out_dir) \
-            if (out_dir / "corpus.jsonl").is_file() else None
         corpus_meta = {}
         cm_path = out_dir / "corpus_meta.json"
         if cm_path.is_file():
@@ -355,7 +361,7 @@ def main(argv=None) -> int:
             "mock": args.mock,
             "recomputed": True,
         }
-        _finalize(out_dir, states, segments, glossary_entries, meta,
+        _finalize(out_dir, states, glossary_entries, meta,
                   seed=cfg.get("seed", 42))
         return 0
 
@@ -420,7 +426,7 @@ def main(argv=None) -> int:
         "run": cfg["run"],
         "mock": args.mock,
     }
-    _finalize(out_dir, states, segments, glossary_entries, meta,
+    _finalize(out_dir, states, glossary_entries, meta,
               seed=cfg.get("seed", 42))
     return 0
 

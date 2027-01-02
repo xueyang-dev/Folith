@@ -739,6 +739,20 @@ def _freeze_glossary_state(job_id, state, entries=None, *, frozen_by='user'):
     was_final = state.get("delivery_status") == "final"
     norm = normalize_glossary(entries if entries is not None
                               else state.get("glossary") or [])
+    from folith import terminology as _terminology
+
+    # Older extraction prompts allowed sample ranges as section identifiers.
+    sections = (state.get("document_profile") or {}).get("sections") or []
+    valid = {sec.get("section_id") for sec in sections if isinstance(sec, dict)}
+    edited = human_modified_glossary_ids(state)
+    for entry in norm:
+        scope = entry.get("scope", "")
+        if (scope.startswith("section:") and scope[8:] not in valid
+                and entry.get("id") not in edited
+                and (entry.get("origin") == "auto_frozen"
+                     or entry.get("source_status") == "auto")
+                and entry.get("occurrences")):
+            entry["scope"] = _terminology._assign_scope(entry, sections)
     versions = state.get("glossary_versions") or []
     if versions and isinstance(versions[-1], dict) \
             and _models.entries_equal(versions[-1].get("entries") or [], norm):
@@ -1148,6 +1162,8 @@ def entity_consistency_queue(state):
         state.get("entity_registry") or []).consistency_findings(
             state.get("pairs") or [], state.get("concept_decisions"),
             known_forms=consistency.collect_known_forms(state),
+            known_source_forms=consistency.collect_known_source_forms({
+                "glossary": state.get("glossary"), "document_profile": state.get("document_profile")}),
             document_profile=state.get("document_profile"))
 
 
@@ -1161,8 +1177,9 @@ def preview_entity_repair(state, source_form, target, *, usage=None):
     if record is None:
         raise ValueError("找不到该实体")
     known_forms = consistency.collect_known_forms(state)
-    return consistency.preview(record, state.get("pairs") or [], target,
-                               known_forms=known_forms)
+    return consistency.preview(
+        record, state.get("pairs") or [], target, known_forms=known_forms,
+        known_source_forms=consistency.collect_known_source_forms(state), usage=usage)
 
 
 @_serialized_job_mutation
@@ -1653,6 +1670,7 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
         for item in terminology.check_glossary_compliance(
                 str(pair.get('source') or ''), target, entries, segment_id=index,
                 section_profile={'section_id': section} if section else None,
+                document_profile=profile,
                 entries=entries, matcher=matcher,
                 target_lang=state_target_lang(state),
                 concept_decisions=state.get("concept_decisions"),

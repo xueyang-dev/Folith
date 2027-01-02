@@ -321,7 +321,7 @@ def test_batch_review_suggestion_uses_the_saved_epub_href(tmp_path, monkeypatch)
             }, ensure_ascii=False)
         return json.dumps({"findings": [], "evidence_requests": []})
 
-    result = core._execute_batch_review(
+    result = core._formal_review.execute_batch_review(
         snapshot, reviewer, {"provider": "p", "api_key": "k", "model": "m"},
         "epub-batch-review", True)
 

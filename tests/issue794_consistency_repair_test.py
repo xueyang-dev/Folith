@@ -409,3 +409,14 @@ def test_manual_terminology_replacement_rewrites_every_hit_in_a_segment(outputs)
     preview = core.preview_terminology_replacement(
         core.load_job_state(job_id), "term-lizzy", "莉齐")
     assert [row["after"] for row in preview["changes"]] == ["丽萃笑了，丽萃跑开了。"]
+
+
+def test_entity_suggestion_passes_document_source_forms_to_live_scan(monkeypatch):
+    from folith import consistency, consistency_repair
+
+    forms = {"North Station": ["北站"]}
+    seen = []
+    monkeypatch.setattr(consistency, "findings",
+                        lambda *args, **kwargs: seen.append(kwargs["known_source_forms"]) or [])
+    consistency_repair._entity_suggestion({"source_form": "North"}, {}, {}, [], forms)
+    assert seen == [forms]

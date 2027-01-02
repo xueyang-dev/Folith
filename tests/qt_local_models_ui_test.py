@@ -1,4 +1,4 @@
-"""Qt UI tests for #489: Settings LocalModelsPanel, one-click role binding, and 0-cost display."""
+"""Qt UI tests for #489: Settings LocalModelsPanel, role assignment menus, and 0-cost display."""
 from __future__ import annotations
 
 import json
@@ -14,7 +14,7 @@ os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
 from PySide6.QtCore import QEventLoop, QPoint, QRect, QSettings, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QDesktopServices  # noqa: E402
+from PySide6.QtGui import QAction, QDesktopServices  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QLabel, QPushButton, QStyle, QStyleOptionComboBox,
 )
@@ -95,13 +95,15 @@ def mock_ollama_server():
         llm_transport.close_all_clients()
 
 
-def test_background_detection_one_click_roles_and_offline_doc_link(
+def test_background_detection_role_menus_and_offline_doc_link(
         app, isolated_env, mock_ollama_server, monkeypatch):
     dead_port = _unused_port()
     runner = TaskRunner()
     dlg = dialogs.EngineDialog(adapter.EngineConfig(), runner)
     try:
         panel = dlg.connection_library.local_models_panel
+        assert panel.ports.isHidden()
+        panel.port_toggle.click()
         panel.set_ports(ollama_port=mock_ollama_server, lm_studio_port=dead_port)
 
         loop = QEventLoop()
@@ -128,17 +130,23 @@ def test_background_detection_one_click_roles_and_offline_doc_link(
         doc_btn.click()
         assert opened_urls == [local_models.LOCAL_SERVICES["lm_studio"]["doc_url"]]
 
-        # One-click assign translation, reviewer, and auxiliary roles.
+        assert not panel.ports.isHidden() and panel.ollama_port() == mock_ollama_server
+        panel.port_toggle.click()
+        assert panel.ports.isHidden()
+        buttons = [b for b in panel.findChildren(QPushButton) if b.text() == "分配用途"]
+        assert len(buttons) == len(finished_payload["ollama"].models)
+        assert all(len(b.menu().actions()) == 3 for b in buttons)
+        # Assign translation, reviewer, and auxiliary roles.
         for role, model_id in (
             ("translation", "qwen3:8b"),
             ("reviewer", "mystery-model:latest"),
             ("auxiliary", "qwen3:8b"),
         ):
-            btn = next(
-                b for b in panel.findChildren(QPushButton, f"localAssign_ollama_{role}")
+            action = next(
+                b for b in panel.findChildren(QAction, f"localAssign_ollama_{role}")
                 if b.property("localModelId") == model_id
             )
-            btn.click()
+            action.trigger()
             app.processEvents()
 
         lib = dlg.connection_library
@@ -151,7 +159,8 @@ def test_background_detection_one_click_roles_and_offline_doc_link(
         assert lib.role_models["translation"] == "qwen3:8b"
         assert lib.role_models["reviewer"] == "mystery-model:latest"
         assert lib.role_models["auxiliary"] == "qwen3:8b"
-        assert "本地 · 0 费用" in panel.feedback_label.text()
+        assert "（本地）" in panel.feedback_label.text()
+        assert any(label.text() == "翻译 · 辅助" for label in panel.findChildren(QLabel))
 
         # Reloaded EngineConfig preserves all three roles and needs no API key.
         reloaded = adapter.EngineConfig.load()
@@ -162,18 +171,19 @@ def test_background_detection_one_click_roles_and_offline_doc_link(
         dlg.close()
 
 
-def test_setup_panel_displays_local_zero_cost_when_local_model_active(app, isolated_env):
+def test_setup_panel_labels_only_translation_as_local(app, isolated_env):
     panel = TaskSetupPanel()
     panel.set_choices(adapter.setup_choices())
     try:
         panel._size_job = "job-local"
         panel._source_size_ready("job-local", {"segments": 24, "chars": 4800, "approximate": False})
-        assert "本地（0 费用）" not in panel.mode_summary.text()
+        assert "翻译使用本地连接" not in panel.mode_summary.text()
 
         panel.set_local_cost(True)
-        assert "本地（0 费用）" in panel.mode_summary.text()
+        assert "翻译使用本地连接" in panel.mode_summary.text()
         standard_estimate = panel.mode_selector.button("标准").estimate()
-        assert "本地（0 费用）" in standard_estimate
+        assert "翻译使用本地连接" in standard_estimate
+        assert "0 费用" not in standard_estimate + panel.mode_summary.text()
     finally:
         panel.close()
 

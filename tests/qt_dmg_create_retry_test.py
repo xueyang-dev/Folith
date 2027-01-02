@@ -83,7 +83,7 @@ raise SystemExit(2)
 """
 
 
-def _run_build(tmp_path: Path, mode: str):
+def _run_build(tmp_path: Path, mode: str, minimum="15.0"):
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     shutil.copy2(SCRIPT, repo / "scripts" / "build_qt_dmg.sh")
@@ -93,7 +93,7 @@ def _run_build(tmp_path: Path, mode: str):
     info.parent.mkdir(parents=True)
     info.write_text(json.dumps({
         "app_version": "1.2.3", "build_id": "test-build",
-        "minimum_system_version": "15.0", "python_version": "3.11",
+        "minimum_system_version": minimum, "python_version": "3.11",
         "pyside6_version": "6.11.2", "qt_version": "6.11.2",
         "pyinstaller_version": "6.0",
     }), encoding="utf-8")
@@ -186,3 +186,19 @@ def test_dmg_readme_matches_release_install_instructions(tmp_path):
     assert "Gatekeeper" in text
     assert "macOS 15.8.2" in text
     assert "Apple 芯片" in text
+
+
+@needs_posix
+def test_dmg_readme_discloses_newer_native_minimum(tmp_path):
+    result, *_ = _run_build(tmp_path, "ok", minimum="27.0.0")
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "hdiutil-state.readme").read_text(encoding="utf-8")
+    assert "macOS 27.0.0" in text
+    assert "macOS 15.8.2" not in text
+
+
+@needs_posix
+def test_dmg_empty_minimum_uses_support_floor(tmp_path):
+    result, *_ = _run_build(tmp_path, "ok", minimum="")
+    assert result.returncode == 0, result.stderr
+    assert "macOS 15.8.2" in (tmp_path / "hdiutil-state.readme").read_text(encoding="utf-8")

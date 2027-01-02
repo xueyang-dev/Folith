@@ -116,11 +116,12 @@ def main():
             requests = []
 
             def offline_provider(*args, **kwargs):
+                from folith.batch_alignment import numbered_prompt
                 system, user = args[3:5]
                 requests.append(user)
                 if '专业翻译人员' in system:
                     units = re.findall(r'^\s*\d+\.\s+(.+?)\s*$',
-                                       user.rsplit('待翻译段落', 1)[-1], re.MULTILINE)
+                                       numbered_prompt(user).rsplit('待翻译段落', 1)[-1], re.MULTILINE)
                     return json.dumps([f'这是第 {i+1} 段中文译文。' for i in range(len(units))])
                 return '[]'
 

@@ -625,8 +625,9 @@ def test_manual_save_during_an_engine_run_is_rejected_and_keeps_the_draft(
     url, _log = slow_gateway
     data_dir, _log_dir = isolated
     job_id = "e3editwhile1"
+    # Enough batches that several are still outstanding after the first commit.
     _create_job(job_id, text="".join(
-        f"Sentence {index} about the supervisor.\n" for index in range(24)))
+        f"Sentence {index} about the supervisor.\n" for index in range(160)))
     supervisor_module.set_launch_command(None)
     outcome = supervisor_module.start_engine(
         job_id, mode="start", connection=_connection(url))

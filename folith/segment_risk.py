@@ -97,9 +97,11 @@ SIGNAL_LABELS: Dict[str, str] = {
     "difficulty": "文本难度偏高",
 }
 
-#: Findings in these states are no longer a live risk.
+#: Findings in these categories are no longer a live risk.
+#: ``stale`` is handled separately in ``_is_active``: only a finding superseded
+#: by a newer review event stops counting as live risk.
 _INACTIVE_STATUSES = frozenset({
-    "resolved", "dismissed", "stale", "superseded", "ignored", "closed",
+    "resolved", "dismissed", "superseded", "ignored", "closed",
 })
 _PROTECTED_REVIEW_STATUSES = frozenset({"human_accepted", "approved"})
 _CAP = 1.0
@@ -220,7 +222,10 @@ class SegmentRiskReport:
 def _is_active(finding: Mapping[str, Any]) -> bool:
     if finding.get("resolved") or finding.get("dismissed"):
         return False
-    return str(finding.get("status") or "").strip().lower() not in _INACTIVE_STATUSES
+    status = str(finding.get("status") or "").strip().lower()
+    if status == "stale":
+        return not bool(finding.get("superseded_by_review_event_id"))
+    return status not in _INACTIVE_STATUSES
 
 
 def _is_term_finding(finding: Mapping[str, Any]) -> bool:

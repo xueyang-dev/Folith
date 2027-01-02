@@ -456,14 +456,14 @@ def test_qt_delivery_selector_panel_and_dialogs_roundtrip_bilingual_epub(qapp, t
     dialog = dialogs.EngineDialog(adapter.EngineConfig(), None, None)
     try:
         assert dialog.deliver_bilingual_epub_box.isChecked() is False
-        assert "实验" in dialog.deliver_bilingual_epub_box.toolTip()
+        assert "实验" not in dialog.deliver_bilingual_epub_box.toolTip()
         dialog.deliver_bilingual_epub_box.setChecked(True)
         collected = dialog._collect()
         assert collected.deliver_bilingual_epub is True
     finally:
         dialog.deleteLater()
 
-    # 2. TaskSetupPanel / DeliverySelector chip & experimental marker.
+    # 2. TaskSetupPanel / DeliverySelector chip, without an experimental marker.
     source_path = tmp_path / "novel.docx"
     source_path.write_bytes(docx_source())
     config = adapter.EngineConfig(target_lang="简体中文", deliver_bilingual_epub=True)
@@ -480,9 +480,9 @@ def test_qt_delivery_selector_panel_and_dialogs_roundtrip_bilingual_epub(qapp, t
         chip = selector.buttons["deliver_bilingual_epub"]
         assert chip.isEnabled() and not chip.isHidden()
         assert chip.isChecked() is False
-        assert "实验" in chip.text()
-        assert "实验" in chip.accessibleName()
-        assert "实验" in chip.toolTip()
+        assert "实验" not in chip.text()
+        assert "实验" not in chip.accessibleName()
+        assert "实验" not in chip.toolTip()
 
         chip.click()
         payload = panel.payload()

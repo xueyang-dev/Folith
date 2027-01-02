@@ -1579,6 +1579,7 @@ def _assign_targets_by_identity(state: Dict[str, Any], source_bytes: bytes,
 
     covered: Dict[int, List[str]] = {}
     covered_by_ordinal: Dict[int, Dict[int, str]] = {}
+    marked: Dict[int, List[bool]] = {}  # segments a working draft shows as source text
     covered_ordinals: Dict[int, set] = {}
     for group in groups:
         owners = {unit_of_ordinal.get(ref) for ref in group["refs"]}
@@ -1597,6 +1598,7 @@ def _assign_targets_by_identity(state: Dict[str, Any], source_bytes: bytes,
         if len(group_refs) == 1:
             covered_by_ordinal.setdefault(owner, {})[group_refs[0]] = group_text
         covered_ordinals.setdefault(owner, set()).update(group_refs)
+        marked.setdefault(owner, []).extend(group.get("untranslated") or [False] * len(group["targets"]))
 
     for u in units:
         anchor = u.source_anchor
@@ -1634,6 +1636,10 @@ def _assign_targets_by_identity(state: Dict[str, Any], source_bytes: bytes,
                     continue
                 u.target = _reattach_plain_target_markers(
                     u, target, inferred_placements if inferred_placements is not None else [])
+                if any(marked[body_index]):
+                    untranslated.append({
+                        "instance_id": u.instance_id,
+                        "reason": "no_target" if all(marked[body_index]) else "partly_no_target"})
                 continue
             reason = "no_target"
         u.target = u.source

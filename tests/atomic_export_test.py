@@ -89,6 +89,9 @@ def _make_translated_csv_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jo
     core.save_job_state(job_id, state)
 
     def fake_llm(_p, _k, _m, _sp, up, **_kw):
+        from folith.batch_alignment import numbered_prompt
+
+        up = numbered_prompt(up)
         marker = "【待翻译段落（按序号返回等长数组）】\n"
         idx = up.rfind(marker)
         srcs = [

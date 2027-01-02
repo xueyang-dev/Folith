@@ -78,6 +78,40 @@ def test_settings_rows_put_the_name_left_of_the_control(app):
         dialog.close()
 
 
+def test_workspace_previews_select_and_restore_the_saved_mode(app, tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtTest import QTest
+
+    from folith.qt import preferences
+
+    store = QSettings(str(tmp_path / "prefs.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(preferences, "settings", lambda: store)
+    store.setValue(preferences.WORKSPACE_KEY, "studio")
+    dialog = _dialog(app)
+    try:
+        dialog.show_page("general")
+        app.processEvents()
+        picker = dialog.workspace_picker
+        cat, studio = picker.workbench, picker.studio
+        assert cat.text() == "传统 CAT" and studio.text() == "译社"
+        assert cat.geometry().right() < studio.x()
+        assert abs(cat.width() - studio.width()) <= 1
+        for card in (cat, studio):
+            assert card.isVisible() and not card.preview.isNull()
+            assert card.height() >= card.heightForWidth(card.width())
+            assert card.accessibleName() and card.accessibleDescription()
+        assert studio.isChecked() and not cat.isChecked()
+        QTest.mouseClick(cat, Qt.MouseButton.LeftButton, pos=QPoint(24, 24))
+        assert cat.isChecked() and not studio.isChecked()
+        assert store.value(preferences.WORKSPACE_KEY) == "workbench"
+        cat.setFocus()
+        QTest.keyClick(cat, Qt.Key.Key_Right)
+        assert studio.isChecked() and not cat.isChecked()
+        assert store.value(preferences.WORKSPACE_KEY) == "studio"
+    finally:
+        dialog.close()
+
+
 def test_every_checkbox_uses_the_painted_checkmark_widget(app):
     dialog = _dialog(app)
     try:
@@ -151,6 +185,33 @@ def test_connection_forwarding_markers_round_trip_through_the_dialog(app):
         assert library.may_forward.isChecked() is True
         library.may_forward.setChecked(False)
         assert dialog._collect().reviewer_may_forward is False
+    finally:
+        dialog.close()
+
+
+def test_language_badges_preserve_labels_and_values(app):
+    from folith.qt import i18n
+    from folith.qt.language_picker import language_code
+
+    assert language_code("English") == language_code("en") == "EN"
+    assert language_code("简体中文") == language_code("繁体中文") == "ZH"
+    assert language_code("中文 + English") == language_code("custom") == ""
+    assert all(len(language_code(name)) == 2 for name in adapter.TARGET_LANGUAGES)
+    dialog = _dialog(app)
+    try:
+        ui = dialog.language_box
+        for code, label in i18n.available_languages():
+            index = ui.findData(code)
+            assert not ui.itemIcon(index).isNull()
+            assert ui.itemText(index) == label
+        assert ui.itemText(ui.findData("en")) == "English (exp.)"
+        target = dialog.target_box
+        target.setCurrentIndex(target.findText("English"))
+        assert target.currentText() == "English"
+        assert not target.itemIcon(target.findText("English")).isNull()
+        ocr = dialog.ocr_language_box
+        assert not ocr.itemIcon(ocr.findData("eng")).isNull()
+        assert ocr.itemIcon(ocr.findData("chi_sim+eng")).isNull()
     finally:
         dialog.close()
 
@@ -308,4 +369,95 @@ def test_untested_connection_has_visible_status_text(app):
                    and state.label.width() >= state.label.fontMetrics().horizontalAdvance("未测试")
                    for state in statuses)
     finally:
+        dialog.close()
+
+
+def test_scan_choices_follow_backend_mode_and_model_changes(app, monkeypatch):
+    monkeypatch.setattr(adapter.core, "_find_tesseract", lambda: "tesseract")
+    monkeypatch.setattr(adapter.core, "_ocr_backend_version", lambda *_: "5.5")
+    monkeypatch.setattr(adapter.core, "installed_ocr_languages", lambda: ["eng", "osd"])
+    dialog = _dialog(app, ocr_backend="online", ocr_language="eng")
+    try:
+        library = dialog.connection_library
+        library.local_models_panel.set_results({})
+        dialog.show_page("vision")
+        assert dialog.vision_option.isChecked()
+        assert dialog.ocr_language_row.isHidden()
+        dialog.local_option.click()
+        assert dialog._collect().ocr_backend == "tesseract"
+        assert not dialog.ocr_language_row.isHidden()
+        dialog.ocr_mode_picker.button("off").click()
+        assert dialog.ocr_language_row.isHidden()
+        dialog.ocr_mode_picker.button("force").click()
+        assert dialog._collect().ocr_language == "eng"
+        assert not dialog.ocr_language_row.isHidden()
+        dialog.vision_option.click()
+        assert dialog._collect().ocr_backend == "online"
+        assert dialog.ocr_language_row.isHidden()
+        dialog.configure_vision.click()
+        assert dialog.current_page() == "models"
+        assert library.welcome.isVisible() and library.role_group.isHidden()
+        assert not library.add_button.isVisible() and dialog.models_apply_button.isVisible()
+        library.profiles = [dict(id="a", name="A", provider="OpenAI", model="gpt-4.1",
+                                 api_key="", base_url="")]
+        library.roles["translation"] = "a"
+        library.refresh()
+        assert library.welcome.isHidden() and library.role_group.isVisible()
+        dialog.show_page("vision")
+        assert dialog.vision_detail.fullText() == "A · gpt-4.1"
+        dialog.configure_vision.click()
+        assert dialog.vision_connection_box.hasFocus()
+    finally:
+        dialog.close()
+
+
+def test_custom_api_editor_only_shows_catalog_after_adding_a_model(app):
+    dialog = _dialog(app)
+    library = dialog.connection_library
+    try:
+        library.open_editor()
+        library.kind.set_value("custom")
+        library.change_kind("custom")
+        assert dialog.base_edit.placeholderText().startswith("https://")
+        assert library.model_list.isHidden()
+        library.models.setText("example-vlm")
+        library.add_model()
+        assert not library.model_list.isHidden()
+        assert dialog.model_box.currentText() == "example-vlm"
+    finally:
+        library.editor.close()
+        dialog.close()
+
+
+def test_connection_errors_point_to_the_field_and_clear_on_edit(app):
+    dialog = _dialog(app)
+    lib = dialog.connection_library
+    try:
+        lib.open_editor()
+        lib.editor.show()
+        lib.kind.button("custom").click()
+        lib.test_and_save()
+        assert lib.id_error.isVisible()
+        assert lib.provider_id.property("invalid")
+        assert lib.editor.focusWidget() is lib.provider_id
+        lib.provider_id.setText("studio")
+        assert lib.id_error.isHidden()
+        lib.models.setText("example-vlm")
+        lib.test_and_save()
+        assert lib.address_error.isVisible()
+        assert lib.editor.focusWidget() is dialog.base_edit
+        assert "API" in dialog.base_edit.accessibleDescription()
+        assert not lib.model_error.isVisible()
+        assert dialog.model_box.currentText() == "example-vlm"
+        dialog.base_edit.setText("https://api.example.com/v1")
+        assert lib.address_error.isHidden()
+        assert not dialog.base_edit.property("invalid")
+        assert lib._editor_profile()["model"] == "example-vlm"
+        lib.profiles.append({"id": "duplicate", "provider_id": "studio"})
+        lib.test_and_save()
+        assert "已被使用" in lib.id_error.label.text()
+        lib.kind.button("catalog").click()
+        assert lib.id_error.isHidden()
+    finally:
+        lib.editor.close()
         dialog.close()

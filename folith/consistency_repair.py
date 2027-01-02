@@ -32,6 +32,7 @@ Design contracts
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from . import book_bible as _book_bible
@@ -69,6 +70,49 @@ _PROTECT_READONLY = "readonly_segment"
 _PROTECT_EXCLUDED = "excluded_segment"
 _PROTECT_CONCEPT_EXCEPTION = "concept_exception"
 _PROTECT_METALINGUISTIC = "metalinguistic_evidence"
+
+_UNTRANSLATED_EDGE_RE = re.compile(r"^[\s\d.,;:!?()\[\]{}“”‘’\"'。，；：！？（）【】《》—–-]+|"
+                                   r"[\s\d.,;:!?()\[\]{}“”‘’\"'。，；：！？（）【】《》—–-]+$")
+_LATIN_RUN_RE = re.compile(
+    r"[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.\-]*"
+    r"(?:[\s,:;&\-–/()]+[A-Za-zÀ-ÖØ-öø-ÿ0-9'’.\-]+){3,}")
+_LATIN_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ]{2,}")
+
+
+def _is_untranslated_segment(source: str, target: str) -> bool:
+    """True when *target* essentially equals *source* (untranslated line/citation)."""
+    src = _UNTRANSLATED_EDGE_RE.sub("", re.sub(r"\s+", " ", str(source or "")))
+    tgt = _UNTRANSLATED_EDGE_RE.sub("", re.sub(r"\s+", " ", str(target or "")))
+    if not src or not tgt:
+        return False
+    return (_terminology.normalize_match_text(src).casefold()
+            == _terminology.normalize_match_text(tgt).casefold())
+
+
+def _in_foreign_citation_span(text: str, start: int, end: int) -> bool:
+    """True when ``text[start:end]`` sits inside a 4+-word Latin title/citation run."""
+    if not text or not _terminology._CJK_RE.search(text):
+        return False
+    matched_text = text[start:end]
+    if not matched_text or not matched_text.isascii():
+        return False
+    for match in _LATIN_RUN_RE.finditer(text):
+        if match.start() <= start and end <= match.end():
+            if len(_LATIN_WORD_RE.findall(match.group(0))) >= 4:
+                return True
+    return False
+
+
+def _would_nest_quotes(target: str, start: int, end: int, replacement: str) -> bool:
+    """Avoid splicing a quote-containing replacement into already-quoted text."""
+    rep = str(replacement or "")
+    if not any(ch in rep for ch in ('“', '”', '"')):
+        return False
+    left = target[max(0, start - 1):start]
+    right = target[end:min(len(target), end + 1)]
+    if left in ('“', '"') and right in ('”', '"'):
+        return True
+    return consistency.has_unbalanced_quotes(rep)
 
 _PROTECT_LABELS = {
     _PROTECT_HUMAN: "人工改写或确认过的译文，批量回修不会覆盖",
@@ -244,7 +288,7 @@ def _protected_segment(state: Mapping[str, Any], index: int,
 
 def _protected_spans(text: str, known_forms: Sequence[str],
                      wrong_forms: set) -> list:
-    spans = [(m.start(), m.end()) for m in _CHINESE_PAREN_RE.finditer(text)]
+    spans = [(m.start("paren"), m.end("paren")) for m in _CHINESE_PAREN_RE.finditer(text)]
     for form in known_forms or ():
         spell = consistency.spelling(form)
         if not spell or spell.casefold() in wrong_forms:
@@ -272,13 +316,14 @@ def _replacement_text(approved: str, in_title: bool) -> str:
 
 def _rewrite_target(target: str, wrong_forms: Sequence[str],
                     approved: str, *, usage: str,
-                    known_forms: Sequence[str]) -> tuple:
+                    known_forms: Sequence[str],
+                    known_source_forms: Sequence[str] = ()) -> tuple:
     """Replace known wrong forms in *target* with *approved*.
 
     Returns ``(after, matched_forms)``.  Only matches that are anchored to the
     term (caller already verified the source phrase) and not inside protected
-    longer forms, title-marked spans of a plain sense, or parenthetical glosses
-    are rewritten.
+    longer forms, title-marked spans of a plain sense, foreign citation runs,
+    or parenthetical glosses are rewritten.
     """
     wrong = []
     seen = set()
@@ -294,13 +339,26 @@ def _rewrite_target(target: str, wrong_forms: Sequence[str],
     if not wrong:
         return target, []
     wrong.sort(key=len, reverse=True)
+    combined_known = list(known_forms or ())
+    if known_source_forms:
+        wrong_cf = {form.casefold() for form in wrong}
+        for form in known_source_forms:
+            spell = consistency.spelling(form)
+            if (spell and spell.casefold() not in wrong_cf
+                    and any(len(spell) > len(w) and w.casefold() in spell.casefold()
+                            for w in wrong)):
+                combined_known.append(spell)
     protected_spans = _protected_spans(
-        target, known_forms, {form.casefold() for form in wrong})
+        target, combined_known, {form.casefold() for form in wrong})
     spans = []
     matched = []
     for form in wrong:
         for start, end in _terminology.term_spans(form, target):
             if _inside(protected_spans, start, end):
+                continue
+            if _in_foreign_citation_span(target, start, end):
+                continue
+            if _would_nest_quotes(target, start, end, approved):
                 continue
             in_title = _title_enclosed(target, start, end)
             if usage == _terminology.USAGE_PLAIN and in_title:
@@ -415,7 +473,7 @@ def _finding_ids_for_entry(entry: Mapping[str, Any], state: Mapping[str, Any]) -
 
 
 def _glossary_suggestion(entry: Mapping[str, Any], state: Mapping[str, Any],
-                         entries: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+                         entries: Sequence[Mapping[str, Any]], known_forms, known_source_forms) -> Optional[Dict[str, Any]]:
     if str(entry.get("behavior") or "translate") != "translate":
         return None
     if str(entry.get("status") or "") not in ("locked", "provisional"):
@@ -450,7 +508,6 @@ def _glossary_suggestion(entry: Mapping[str, Any], state: Mapping[str, Any],
     pairs = state.get("pairs") or []
     profile = state.get("document_profile") or {}
     matcher = _terminology.compiled_glossary(entries)
-    known_forms = consistency.collect_known_forms(state)
     rows = []
     protected = []
     manual = []
@@ -481,8 +538,17 @@ def _glossary_suggestion(entry: Mapping[str, Any], state: Mapping[str, Any],
                               "label": _PROTECT_LABELS.get(protection, protection),
                               "before": target})
             continue
+        if consistency.has_unbalanced_quotes(approved):
+            manual.append({"index": index, "source": source, "before": target,
+                           "reason": "malformed_preferred_target"})
+            continue
+        if _is_untranslated_segment(source, target):
+            manual.append({"index": index, "source": source, "before": target,
+                           "reason": "untranslated_segment"})
+            continue
         after, matched = _rewrite_target(
-            target, wrong_forms, approved, usage=usage, known_forms=known_forms)
+            target, wrong_forms, approved, usage=usage,
+            known_forms=known_forms, known_source_forms=known_source_forms)
         if matched and after != target:
             rows.append({
                 "index": index,
@@ -494,8 +560,19 @@ def _glossary_suggestion(entry: Mapping[str, Any], state: Mapping[str, Any],
             })
             observed_used.update(matched)
         else:
+            reason_code = "missing_preferred"
+            for form in wrong_forms:
+                for s, e in _terminology.term_spans(str(form or ""), target):
+                    if _in_foreign_citation_span(target, s, e):
+                        reason_code = "inside_foreign_citation"
+                        break
+                    if _would_nest_quotes(target, s, e, approved):
+                        reason_code = "malformed_preferred_target"
+                        break
+                if reason_code != "missing_preferred":
+                    break
             manual.append({"index": index, "source": source, "before": target,
-                           "reason": "missing_preferred"})
+                           "reason": reason_code})
     if not rows and not manual:
         return None
     observed_sorted = sorted(observed_used)
@@ -531,7 +608,7 @@ def _scope_key(entry: Mapping[str, Any]) -> str:
 
 
 def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
-                       decisions: Any, known_forms: Sequence[str],
+                       decisions: Any, known_forms: Sequence[str], known_source_forms,
                        records: Sequence[Mapping[str, Any]] = ()) -> Optional[Dict[str, Any]]:
     from . import consistency as _consistency
 
@@ -554,6 +631,7 @@ def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
     # Per-record live finding: same source title/concept records stay separate.
     live = _consistency.findings(
         [dict(record)], pairs, decisions, known_forms=list(known_forms),
+        known_source_forms=known_source_forms,
         usage=(usage if ambiguous else None),
         document_profile=state.get("document_profile"))
     if not live:
@@ -565,10 +643,14 @@ def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
     if not preferred:
         return None
     preview = _consistency.preview(
-        record, pairs, preferred, known_forms=known_forms, full_scan=True)
+        record, pairs, preferred, known_forms=known_forms,
+        known_source_forms=known_source_forms,
+        full_scan=True, usage=(usage if ambiguous else None))
     profile = state.get("document_profile") or {}
     rows = []
     protected = []
+    manual = []
+    malformed_preferred = _consistency.has_unbalanced_quotes(preferred)
     for change in preview:
         index = change["index"]
         if not 0 <= index < len(pairs):
@@ -576,28 +658,58 @@ def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
         pair = pairs[index]
         section_id = _section_for(profile, index)
         exception = _decision_exception(decision, index, section_id)
+        source = str(change.get("source") or pair.get("source") or "")
         before = str(pair.get("target") or "")
+        after = str(change.get("after") or "")
         if exception and _terminology.term_matches(exception, before):
             protected.append({"index": index, "reason": _PROTECT_CONCEPT_EXCEPTION,
                               "label": _PROTECT_LABELS[_PROTECT_CONCEPT_EXCEPTION],
                               "before": before})
             continue
-        protection = _protected_segment(state, index,
-                                        str(pair.get("source") or ""), before)
+        protection = _protected_segment(state, index, source, before)
         if protection:
             protected.append({"index": index, "reason": protection,
                               "label": _PROTECT_LABELS.get(protection, protection),
                               "before": before})
             continue
+        if malformed_preferred:
+            manual.append({"index": index, "source": source, "before": before,
+                           "reason": "malformed_preferred_target"})
+            continue
+        if _is_untranslated_segment(source, before):
+            manual.append({"index": index, "source": source, "before": before,
+                           "reason": "untranslated_segment"})
+            continue
+        # 若原译文中的待替换英文片段位于 >=4 词的外文书目/引文内部，
+        # 或替换会导致引号嵌套（如“港口的持续“再分级””），转交人工而非局部硬替换。
+        change_before = str(change.get("before") or before)
+        skip_reason = ""
+        for variant in (finding.get("observed_targets") or ()):
+            v_text = str(variant or "").strip()
+            if not v_text or v_text.casefold() == _consistency.spelling(preferred).casefold():
+                continue
+            for s, e in _terminology.term_spans(v_text, change_before):
+                if _in_foreign_citation_span(change_before, s, e):
+                    skip_reason = "inside_foreign_citation"
+                    break
+                if _would_nest_quotes(change_before, s, e, preferred):
+                    skip_reason = "malformed_preferred_target"
+                    break
+            if skip_reason:
+                break
+        if skip_reason:
+            manual.append({"index": index, "source": source, "before": before,
+                           "reason": skip_reason})
+            continue
         rows.append({
             "index": index,
             "uid": str(pair.get(_candidates.SEGMENT_UID_FIELD) or ""),
-            "source": str(change.get("source") or pair.get("source") or ""),
-            "before": str(change.get("before") or before),
-            "after": str(change.get("after") or ""),
+            "source": source,
+            "before": change_before,
+            "after": after,
             "readonly": bool(change.get("readonly")),
         })
-    if not rows:
+    if not rows and not manual:
         return None
     observed = sorted({str(value) for value in finding.get("observed_targets") or []
                        if str(value or "").strip()})
@@ -623,7 +735,7 @@ def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
         "segment_indexes": [row["index"] for row in rows],
         "changes": rows,
         "protected": protected,
-        "manual": [],
+        "manual": manual,
         "finding_ids": finding_ids,
         "summary": f"按已确认译名「{preferred}」回修实体「{record.get('source_form')}」",
     }
@@ -659,6 +771,9 @@ def _retrospective_suggestions(state: Mapping[str, Any], pairs: Sequence[Any],
         if not isinstance(pair, Mapping):
             continue
         target = str(pair.get("target") or "")
+        source = str(pair.get("source") or "")
+        if _protected_segment(state, index, source, target):
+            continue
         exception = _decision_exception(
             decision, index, _section_for(state.get("document_profile") or {}, index))
         if exception and _terminology.term_matches(exception, target):
@@ -755,13 +870,13 @@ def suggestions(state: Optional[Mapping[str, Any]]) -> list:
     for entry in _book_bible.confirmed_glossary_entries(state):
         if not _glossary_authority_covered(entry, entries):
             entries.append(dict(entry))
-    entries_by_key = entries
+    known_forms = consistency.collect_known_forms(state)
+    known_source_forms = consistency.collect_known_source_forms(state)
     output = []
     for entry in entries:
-        item = _glossary_suggestion(entry, state, entries_by_key)
+        item = _glossary_suggestion(entry, state, entries, known_forms, known_source_forms)
         if item is not None:
             output.append(item)
-    known_forms = consistency.collect_known_forms(state)
     for form in _book_bible.known_target_forms(state):
         if form and form.casefold() not in {item.casefold() for item in known_forms}:
             known_forms.append(form)
@@ -770,7 +885,7 @@ def suggestions(state: Optional[Mapping[str, Any]]) -> list:
     registry_records = _combined_entities(state, registry_records)
     for record in registry_records:
         item = _entity_suggestion(record, state, decisions, known_forms,
-                                  registry_records)
+                                  known_source_forms, registry_records)
         if item is not None:
             output.append(item)
     covered = {

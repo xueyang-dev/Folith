@@ -194,7 +194,10 @@ def _run_with_forbidden_term(job_id, temp_job_env: Path):
             "维奥莱特再次询问那封丢失的信。",
             "没有人告诉紫罗兰档案馆里发生了什么。",
         ]
-        numbered = [line for line in user_prompt.splitlines() if line.strip()[:1].isdigit()]
+        import re
+        numbered = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", user_prompt)
+        if not numbered:
+            numbered = [line for line in user_prompt.splitlines() if line.strip()[:1].isdigit()]
         return json.dumps(targets[:len(numbered)], ensure_ascii=False)
 
     original = core.call_llm

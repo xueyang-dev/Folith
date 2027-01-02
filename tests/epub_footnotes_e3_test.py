@@ -386,7 +386,7 @@ def test_dropped_fn_placeholder_appends_safely_without_touching_prose_digits(mon
 def test_batch_without_noterefs_has_byte_identical_prompt():
     from folith.engine import quality_tuning as _qt
 
-    plain_segments = ["The harbour was calm in 1945.", "A small boat crossed the bay."]
+    plain_segments = ["The harbour was calm that morning.", "A small boat crossed the bay."]
     baseline_sys = _qt.build_translator_system(
         "", "", "简体中文", source_text="\n".join(plain_segments)
     )
@@ -394,14 +394,14 @@ def test_batch_without_noterefs_has_byte_identical_prompt():
 
     def fake_llm(provider, api_key, model, sys_prompt, user_prompt, **kwargs):
         captured.append((sys_prompt, user_prompt))
-        return json.dumps(["1945年港口风平浪静。", "一艘小船横渡海湾。"], ensure_ascii=False)
+        return json.dumps(["那天早上港口风平浪静。", "一艘小船横渡海湾。"], ensure_ascii=False)
 
     targets = core.translate_batch(
         plain_segments, [], [], "", "", "简体中文",
         "DeepSeek", "sk-test", "deepseek-chat",
         call_llm_fn=fake_llm,
     )
-    assert targets == ["1945年港口风平浪静。", "一艘小船横渡海湾。"]
+    assert targets == ["那天早上港口风平浪静。", "一艘小船横渡海湾。"]
     assert captured[0][0] == baseline_sys
     assert "⟦" not in captured[0][0] and "⟦" not in captured[0][1]
     assert "角标占位" not in captured[0][0]

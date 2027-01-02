@@ -28,18 +28,22 @@ def build_repair_user_prompt(
     fmt_mode: str,
 ) -> str:
     """Build repair_batch user prompt aligned with the active response format."""
+    from folith import batch_alignment as _batch_alignment
+    label = _batch_alignment.choose_item_tag_label(sources)
     numbered = "\n".join(
-        f"{i + 1}. 原文：{s}\n   译文：{t}" for i, (s, t) in enumerate(zip(sources, targets)))
-    issues = "\n".join(f"- 段落 {f['segment_index'] + 1}: [{f['severity']}] {f['reason']}"
+        f"【{label} {i + 1}】\n原文：{s}\n译文：{t}"
+        for i, (s, t) in enumerate(zip(sources, targets))
+    )
+    issues = "\n".join(f"- {label} {f['segment_index'] + 1}: [{f['severity']}] {f['reason']}"
                        for f in findings)
     output_desc = (
         "符合响应 JSON Schema 的 JSON 对象"
         if fmt_mode == "json_schema"
-        else "与段落数相同的 JSON 字符串数组"
+        else "与条目数相同的 JSON 字符串数组"
     )
     return (
-        f"{repair_ctx}以下译文未通过检查，请仅修正有问题的段落，其余段落保持原样，"
-        f"返回{output_desc}：\n\n{numbered}\n\n问题清单：\n{issues}"
+        f"{repair_ctx}以下译文未通过检查，请仅修正有问题的条目，其余条目保持原样，"
+        f"不要输出【{label} N】标签或额外序号，返回{output_desc}：\n\n{numbered}\n\n问题清单：\n{issues}"
     )
 
 
@@ -102,9 +106,27 @@ def retry_user_prompt(
         )
     else:
         shape = f"长度恰好为 {expected} 的合法 JSON 字符串数组"
+    extra_hint = {
+        "batch_misalignment": (
+            "上次返回存在跨段错位、合并或重复。请严格逐条对应原文翻译，"
+            "不要合并相邻条目、不要跳过条目、不要复制其他条目内容。"
+        ),
+        "prompt_ordinal_echo": (
+            "上次返回将提示序号写入了译文。请勿输出【条目 N】等标签或额外序号（如 1.、2.），"
+            "仅保留原文本身自带的编号和数字。"
+        ),
+        "control_tag_leak": (
+            "上次返回把控制标签写入了译文。请勿输出【条目 N】等控制标签，只输出纯译文。"
+        ),
+        "abnormal_expansion": (
+            "上次返回将纯数字或极短源段扩写成了无关正文。纯页码/编号应仅保留原数值，"
+            "极短片段请只按本段原文忠实翻译，不要复制前文或邻段。"
+        ),
+    }.get(code, "")
+    detail = f"{extra_hint}" if extra_hint else ""
     return (
         f"{base_prompt}\n\n"
-        f"【格式纠正提示】上一次返回未通过格式校验（错误类型：{code}）。"
+        f"【格式纠正提示】上一次返回未通过校验（错误类型：{code}）。{detail}"
         f"请不要输出任何解释或多余字段，严格返回{shape}。"
     )
 

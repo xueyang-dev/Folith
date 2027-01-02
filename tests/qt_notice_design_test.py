@@ -79,7 +79,7 @@ def test_long_filename_is_elided_in_the_middle_with_full_text_available(app):
     parent.show()
     app.processEvents()
     toast = notifications.Toast(parent)
-    name = "示例长篇小说·第一卷（含很长的副标题用于测试中间省略）.epub"
+    name = "示例长篇小说·第一卷（含很长的副标题用于测试中间省略，任何平台的字体都放不下这么长的文件名）.epub"
     try:
         toast.present(f"已创建 1 个新任务（{name}）")
         assert toast.label.text() != toast._message

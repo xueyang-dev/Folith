@@ -9,7 +9,7 @@ from folith import project_precedents as precedents
 from folith.engine import projects
 
 
-def _entry(target="灯塔", title="/Users/someone/books/book.txt", **extra):
+def _entry(target="灯塔", title="/srv/books/book.txt", **extra):
     return {"member_keys": ["beacon"], "preferred_target": target, "status": "confirmed",
             "source_job_id": "job-1", "source_title": title,
             "confirmed_at": "2026-12-25T00:00:00", "source_lang": "en",

@@ -63,6 +63,13 @@ def _translations(paragraphs):
 def _numbered(user_prompt):
     """Sources of the numbered request lines (translation and repair prompts)."""
     sources = []
+    tagged = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", user_prompt or "")
+    if tagged:
+        for line in tagged:
+            if "原文：" in line:
+                line = line.split("原文：", 1)[1]
+            sources.append(line.strip())
+        return sources
     for line in (user_prompt or "").splitlines():
         line = line.strip()
         if not re.match(r"^\d+\.\s", line):

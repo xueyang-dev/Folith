@@ -8,7 +8,7 @@ import unicodedata
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence
 
-from . import copy_through, script_leak
+from . import copy_through, list_markers, script_leak
 
 
 _DIGITS_RE = re.compile(r"[0-9]+")
@@ -37,7 +37,21 @@ def content_loss(formal: str, candidate: str, target_lang: Any) -> bool:
     return any(after[token] < count for token, count in before.items())
 
 
+def _without_invented_marker(source: str, formal: str, target_lang: Any) -> str:
+    """Drop one leading "3." the source never had: removing it loses no content."""
+    text = str(formal or "").lstrip()
+    for marker in list_markers.added_markers(source, formal, str(target_lang or ""))[:1]:
+        if marker and text.startswith(marker):
+            return text[len(marker):]
+    return formal
+
+
 def adoptable_repaired(source, formal, candidate, target_lang, is_incomplete, glossary_entries=()):
+    from . import batch_alignment
+    if (batch_alignment.is_abnormal_expansion(source, formal, str(target_lang or ""))
+            and not batch_alignment.is_abnormal_expansion(source, candidate, str(target_lang or ""))):
+        return True
+    formal = _without_invented_marker(source, formal, target_lang)
     return (not content_loss(formal, candidate, target_lang)
             or is_incomplete(source, formal)
             or copy_through.is_copy_through_pair(
@@ -73,14 +87,20 @@ def apply_repair_candidates(formal_targets, candidates, applied_indexes, pairs, 
             decision["status"] = "unchanged"
         elif is_incomplete(source, candidate) and not is_incomplete(source, formal):
             decision["reason"] = "incomplete_translation"
-        elif not adoptable_repaired(source, formal, candidate, target_lang,
-                                    is_incomplete, glossary_entries):
-            decision.update(status="needs_review", reason="content_loss",
-                            candidate=candidate)
-            shadow[index] = candidate
         else:
-            decision["status"] = "accepted"
-            shadow[index] = candidate
+            from . import batch_alignment
+            if (batch_alignment.control_tag_leaked(source, candidate)
+                    or (batch_alignment.is_abnormal_expansion(source, candidate, str(target_lang or ""))
+                        and not batch_alignment.is_abnormal_expansion(source, formal, str(target_lang or "")))):
+                decision["reason"] = "alignment_regression"
+            elif not adoptable_repaired(source, formal, candidate, target_lang,
+                                        is_incomplete, glossary_entries):
+                decision.update(status="needs_review", reason="content_loss",
+                                candidate=candidate)
+                shadow[index] = candidate
+            else:
+                decision["status"] = "accepted"
+                shadow[index] = candidate
         decisions.append(decision)
     return shadow, decisions
 
@@ -145,8 +165,9 @@ def evaluate_overlay(
     blind_findings: Sequence[Dict[str, Any]] = (),
     blind_failed: bool = False,
     review_identity: Optional[Dict[str, str]] = None,
+    *, groups=(), offset=0,
 ) -> Dict[str, Any]:
-    """Promote only a clean overlay; otherwise keep the formal target intact."""
+    """Check the whole request before accepting independent sentence groups."""
     severe = lambda finding: finding.get("severity") in ("blocking", "actionable")
     candidate_hash = overlay.get("candidate_hash")
     candidate_matches = candidate_hash == _content_hash(overlay.get("shadow_targets") or [])
@@ -165,15 +186,26 @@ def evaluate_overlay(
     elif not identity_matches:
         overlay["status"] = "rejected"
         overlay["rejection"] = "blind_review_identity_mismatch"
-    elif any(severe(item) for item in deterministic_findings):
-        overlay["status"] = "rejected"
-        overlay["rejection"] = "deterministic_qa"
     elif blind_failed:
         overlay["status"] = "rejected"
         overlay["rejection"] = "blind_review_failed"
-    elif any(severe(item) for item in blind_findings):
-        overlay["status"] = "rejected"
-        overlay["rejection"] = "blind_review"
+    elif any(severe(item) for item in (*deterministic_findings, *blind_findings)):
+        reason = ("deterministic_qa" if any(map(severe, deterministic_findings))
+                  else "blind_review")
+        overlay.update(status="rejected", rejection=reason)
+        # Localize only after request-wide integrity checks pass.
+        ids = {f.get("segment_id") for f in (*deterministic_findings, *blind_findings)
+               if severe(f)}
+        known = {offset + i for group in groups for i in group}
+        if ids <= known:
+            blocked = {i for group in groups if any(offset + j in ids for j in group)
+                       for i in group}
+            for d in overlay["repair_decisions"]:
+                if d["segment_index"] in blocked and d["status"] == "accepted":
+                    d.update(status="rejected", reason=reason)
+            if any(d["status"] == "accepted" for d in overlay["repair_decisions"]):
+                overlay.pop("rejection")
+                overlay.update(status="needs_review", reason=reason)
     else:
         overlay["status"] = "accepted"
     if any(item.get("status") == "needs_review"
@@ -194,3 +226,48 @@ def promoted_targets(overlay: Dict[str, Any]) -> List[str]:
     if overlay.get("status") == "needs_review" and not overlay.get("rejection") and len(formal) == len(shadow):
         return [shadow[i] if i in accepted else formal[i] for i in range(len(formal))]
     return formal
+
+
+def blind_followups(overlays, pairs, offset, existing):
+    """Surface evidence without granting a candidate a formal review receipt."""
+    def issue_key(f):
+        return (f.get("segment_id"), f.get("reason") or f.get("summary"),
+                str(f.get("source_span") or ""), str(f.get("target_span") or ""))
+
+    seen = {issue_key(f) for f in existing}
+    for overlay in overlays:
+        if overlay.get("rejection") in {
+                "candidate_hash_mismatch", "input_hash_mismatch",
+                "blind_review_identity_mismatch", "blind_review_failed"}:
+            continue
+        for finding in overlay.get("blind_findings", ()):
+            sid = finding.get("segment_id")
+            if not isinstance(sid, int) or not 0 <= sid - offset < len(pairs):
+                continue
+            key = issue_key(finding)
+            if key in seen or finding.get("severity") not in ("blocking", "actionable"):
+                continue
+            idx = sid - offset if overlay["source"] == "deterministic" else 0
+            candidate = overlay["shadow_targets"][idx]
+            target = pairs[sid - offset]["target"]
+            row = dict(finding, type="blind_followup", segment_index=sid,
+                       detector="Blind review", reviewed_target=candidate)
+            if row.get("finding_id"):
+                row["finding_id"] = "blind-" + row["finding_id"]
+            if candidate != target and isinstance(finding.get("target_span"), str) and (
+                    finding["target_span"] in candidate and finding["target_span"] not in target):
+                # The specific offending text only exists in the discarded
+                # candidate. The original evidence stays in repair_overlays.
+                continue
+            if candidate != target:
+                # A rejected rewrite cannot provide an applicable edit or
+                # block the retained draft on its own.
+                suggestion = row.pop("suggested_target", None)
+                if suggestion:
+                    row["recommendation"] = f"候选稿中的建议（需核对）：{suggestion}"
+                row["target_span"] = ""
+                row.update(severity="informational", requires_human_confirmation=False,
+                           summary="候选译文已退回，请核对当前稿",
+                           reason="候选译文已退回，请核对当前稿。" + str(finding.get("reason") or ""))
+            seen.add(key)
+            yield row

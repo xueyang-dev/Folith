@@ -28,6 +28,7 @@ The caller is responsible for recording the skip as explicit provenance; see
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 REVIEW_MODE_ALWAYS = "always"
@@ -63,6 +64,8 @@ RISK_RULES: Tuple[Tuple[str, str], ...] = (
     # batch is no longer "clean deterministic" -- not a reason to skip it.
     ("context_conflict", "translation-memory context conflict in batch"),
     ("source_quality_flag", "source-quality gate flagged a batch segment"),
+    ("relation_risk", "direction or participant roles may be reversed"),
+    ("semantic_risk", "semantic role, logic, coreference, or cross-segment risk"),
 )
 
 
@@ -156,6 +159,270 @@ def should_run_independent_review(signals: Mapping[str, Any]) -> Tuple[bool, str
     return False, "clean_deterministic"
 
 
+# These are reasons to request the existing bilingual review, not findings.
+# In particular, a fluent translation can reverse a relation without losing
+# any tokens. Do not let a heuristic rewrite it or override reviewed memory.
+# Keep the pairs narrow: routing every "not ... but" sentence more than doubled
+# the review volume of a full book and found errors no better than chance.
+_OPPOSING_RELATIONS = (
+    (re.compile(r"\b(?:out of|away from|exit from)\b", re.I), re.compile("入口|进入|通往")),
+    (re.compile(r"\b(?:into|entrance to)\b", re.I), re.compile("出口|逃离|脱离")),
+    (re.compile(r"\b(?:mentor|teacher|instructor)s?\b", re.I), re.compile("门徒|学生|学徒|弟子")),
+    (re.compile(r"\b(?:disciple|apprentice|pupil)s?\b", re.I), re.compile("导师|老师|师父")),
+)
+
+
+_HAN_RE = re.compile(r"[一-龥]")
+_LEGAL_CONTEXT_RE = re.compile(
+    r"\b(?:court|trial|judge|law|legal|lawsuit|crime|criminal|police|verdict|"
+    r"plaintiff|defendant|prosecut\w*|appeal|hearing|jury|guilty|statute|"
+    r"attorney|lawyer|offen[cs]e|litigation)\b",
+    re.I,
+)
+_OTHER_ENTITY_CUE_RE = re.compile(
+    r"\b(?:another|other|second|third|different|distinct|separate|alternative|"
+    r"further|additional|extra|rival|else|unlike|contrary)\b",
+    re.I,
+)
+_CONCESSIVE_ZH_RE = re.compile(
+    r"不利|逆境|困难|阻力|悬殊|渺茫|微乎其微|不太可能|重重",
+)
+
+# General bilingual (EN -> ZH) mismatch signals: fire when a known English
+# syntactic construction appears alongside a Chinese target pattern that often
+# indicates a role reversal, scope error, broken slot, or ungrounded split.
+# They are intentionally book-agnostic and never reference domain keywords.
+_BILINGUAL_SEMANTIC_RULES: Tuple[Tuple[str, Any], ...] = (
+    (
+        "agent_patient_role",
+        lambda s, t, _p: bool(
+            (
+                re.search(r"\bthe\s+[a-z]{4,}(?:ed|en)\s+by\s+(?:the\s+)?[a-z]", s, re.I)
+                and re.search(r"在[^，。；]{1,18}[中里]", t)
+                and not re.search(
+                    r"由[^，。；]{1,16}|被(?!.{1,4}者[的在，。；])[^，。；]{1,16}所|"
+                    r"(?<!被)受[^，。；]{1,14}(?:所|的)",
+                    t,
+                )
+            )
+            or (
+                re.search(
+                    r"\b(?:exempt(?:ed|ion)?|excused|relieved|absolved|freed|spared)"
+                    r"\s+from\s+(?:our|their|his|her|my|your)\b",
+                    s,
+                    re.I,
+                )
+                and re.search(r"(?:被?免除|免于)[^，。；]{0,6}(?:我们|他们|我|你|他|她)的?", t)
+            )
+            or (
+                re.search(
+                    r"\b(?:arrangements?|agreed|arranged|contracted|negotiated)"
+                    r"\s+with\b[^.;!?]{1,60}\bto\s+"
+                    r"(?:give|pay|provide|fund|cover|supply|contribute|reimburse)\b",
+                    s,
+                    re.I,
+                )
+                and re.search(
+                    r"(?:安排|谈妥|约定|协商|协议)[^，。；]{0,6}[，,]?\s*"
+                    r"由(?:我们|我)[^，。；]{0,8}(?:给|支付|提供|出|承担)",
+                    t,
+                )
+            )
+        ),
+    ),
+    (
+        "logic_relation",
+        lambda s, t, _p: bool(
+            (
+                re.search(r"\bon\s+the\s+grounds?\s+of\b|\bbecause\s+of\s+being\s+what\b", s, re.I)
+                and re.search(r"\b(?:terms?|calls?|labels?|describes?|names?|dubs?)\b", s, re.I)
+                and re.search(r"(?:因|由于)被[^，。；]{0,8}(?:称|叫|命名|定义)为", t)
+            )
+            or (
+                re.search(r"(?:\(|[—–-]\s*)\s*if\s+not\b", s, re.I)
+                and any(
+                    not re.search(r"即便|即使|哪怕|就算|如果算不上", seg)
+                    for seg in re.findall(
+                        r"（([^）]*(?:不是|而非|而不是|算不上)[^）]*)）"
+                        r"|\(([^)]*(?:不是|而非|而不是|算不上)[^)]*)\)"
+                        r"|——([^——]*(?:不是|而非|而不是|算不上)[^——]*)",
+                        t,
+                    )
+                    for seg in ("".join(seg),)
+                )
+            )
+            or (
+                (
+                    re.search(r"\beither\b[^.;!?]{1,60}\bor\b", s, re.I)
+                    or re.search(r",\s*[a-z]+\s+or\s+[a-z]+[.;!?]", s, re.I)
+                )
+                and re.search(r"无论[^，。；]{1,20}(?:还是|或)[^，。；]{0,10}都|既[^，。；]{1,16}又", t)
+            )
+            or (
+                re.search(r"\ball\s+the\s+(?:worse|better)\s+for\b", s, re.I)
+                and re.search(r"就(?:更|更加|愈发)(?:糟糕|差|不好|好)|变得更加", t)
+            )
+        ),
+    ),
+    (
+        "negation_scope",
+        lambda s, t, _p: bool(
+            (
+                re.search(r"\bwithout\s+(?:any\s+)?[a-z]+\s+(?:as\s+to|about|regarding)\b", s, re.I)
+                and re.search(r"(?:毫无|并无|没有)", t)
+                and re.search(r"具有|拥有|存在", t)
+            )
+            or (
+                re.search(r"\bagainst\s+(?:all|every)\b", s, re.I)
+                and not _CONCESSIVE_ZH_RE.search(t)
+            )
+        ),
+    ),
+    (
+        "missing_core_component",
+        lambda _s, t, _p: bool(
+            re.search(
+                r"(?:(?<!不)是|(?<!因)为|吸引的是|成为的是|提供的是|带来的是|"
+                r"得到的?是|需要的?是)\s*[，,、]?\s*(?:而非|而不是)",
+                t,
+            )
+        ),
+    ),
+    (
+        "coreference_attachment",
+        lambda s, t, _p: bool(
+            re.search(r"另一个|另一位|另一种|另一项|另一处", t)
+            and not _OTHER_ENTITY_CUE_RE.search(s)
+        ),
+    ),
+    (
+        "polysemy_context",
+        # Singular/plural contrast across clauses can signal a change of sense.
+        lambda s, t, _p: bool(
+            re.search(r"\b([a-z]{4,})s\b[^.!?]{0,100}[,;:][^.!?]{0,100}\b\1\b", s, re.I)
+            and re.search(r"([\u4e00-\u9fff]{2})[^。！？]{0,60}[，；：][^。！？]{0,60}\1", t)
+        ),
+    ),
+    (
+        "polysemy_context",
+        lambda s, t, _p: bool(
+            re.search(r"\b[Ii]n\s+(?:the\s+case\s+of|[A-Z][a-z]+['’]s\s+case)\b", s)
+            and not _LEGAL_CONTEXT_RE.search(s)
+            and re.search(r"(?<![答方档提文图草个])案(?=[中里子件的，。；：、\s]|$)", t)
+        ),
+    ),
+)
+
+# High-risk English syntactic / cross-segment structures that routinely induce
+# fluent mistranslations even when surface target keywords look normal.
+_STRUCTURAL_SEMANTIC_RULES: Tuple[Tuple[str, Any], ...] = (
+    (
+        "comparison_direction",
+        lambda s, _t, _p: bool(
+            re.search(
+                r"\bas\s+[a-z-]{3,}\s+as\s+(?:the\s+|a\s+|an\s+|its\s+|their\s+|"
+                r"our\s+|his\s+|her\s+)?[a-z-]+(?:\s+[a-z-]+){0,3}\s+"
+                r"(?:is|are|was|were|becomes?|seems?|remains?|feels?)\s+[a-z-]{3,}\b",
+                s,
+                re.I,
+            )
+            or re.search(
+                r"\b(?:worst|best|most|least|highest|lowest|largest|smallest|"
+                r"first|last|greater|lesser)\b[^.;!?]{0,25}\brather\s+than\b",
+                s,
+                re.I,
+            )
+        ),
+    ),
+    (
+        "negation_scope",
+        lambda s, _t, _p: bool(
+            re.search(r"\bfar\s+from\s+(?:being\s+)?[a-z]{3,}ing\b", s, re.I)
+        ),
+    ),
+    (
+        "coreference_attachment",
+        lambda s, _t, _p: bool(
+            re.search(
+                r",\s*(?:[a-z]+\s+){0,2}(?:described|known|regarded|registered|"
+                r"labelled|labeled|referred\s+to|characterized|defined|cited|"
+                r"remembered|hailed|dismissed)\s+(?:[a-z]+\s+)?(?:as|under|by)\b",
+                s,
+                re.I,
+            )
+            or re.search(
+                r"\b(?:the|a|an|this|that|its|their|our|his|her)\s+[a-z-]{3,},"
+                r"\s+[a-z-]{3,}\s+(?:or|and)\s+[a-z-]{3,},\s+(?:of|to|in|for|from|on|by)\b",
+                s,
+                re.I,
+            )
+            or re.search(r"\(\s*[a-z]{3,}ing\s+(?:them|it|these|those|him|her)\b", s, re.I)
+            or re.search(r"\b(?:in|on|at|to|from|through|by|with|into)\s+which\b", s, re.I)
+        ),
+    ),
+    (
+        "cross_segment_dependency",
+        lambda s, t, prev_source: bool(
+            (
+                len(s) >= 40
+                and re.search(
+                    r"\b(?:from|with|for|of|to|in|on|by|at|into|onto|without|"
+                    r"through|between|against|the|a|an|and|or|but|that|which|whose)\s*$",
+                    s.strip(),
+                    re.I,
+                )
+            )
+            or (
+                len(t) >= 20
+                and re.search(r"(?:而不|以便|以及|或与|与|同|于|将|把|被)$", t.strip())
+            )
+            or (
+                len(s.lstrip()) >= 20
+                and s.lstrip()[0].islower()
+                and bool(prev_source)
+                and prev_source.rstrip()[-1:] not in ".!?:;\"'”’)]"
+            )
+        ),
+    ),
+)
+
+
+def semantic_risk_reasons(
+    pair: Mapping[str, Any],
+    *,
+    previous_source: str = "",
+) -> List[str]:
+    """Return stable semantic risk category tokens for one translated pair.
+
+    These are routing reasons to run independent bilingual review, never QA
+    findings or automatic rewrites.  Reviewed TM entries keep their existing
+    bypass, and non-Chinese targets skip the bilingual EN -> ZH checks.
+    """
+    if pair.get("from_tm"):
+        return []
+    source = str(pair.get("source") or "")
+    target = str(pair.get("target") or "")
+    if not source or not _HAN_RE.search(target):
+        return []
+    prev_source = str(previous_source or "")
+    reasons: List[str] = []
+    for code, predicate in (*_BILINGUAL_SEMANTIC_RULES, *_STRUCTURAL_SEMANTIC_RULES):
+        if code not in reasons and predicate(source, target, prev_source):
+            reasons.append(code)
+    return reasons
+
+
+def _relation_risk(pair: Mapping[str, Any]) -> bool:
+    if pair.get("from_tm"):
+        return False
+    source = str(pair.get("source") or "")
+    target = str(pair.get("target") or "")
+    if not source or not _HAN_RE.search(target):
+        return False
+    return any(dst.search(target) and src.search(source)
+               for src, dst in _OPPOSING_RELATIONS)
+
+
 def batch_signals_from_context(
     *,
     findings: Sequence[Mapping[str, Any]] = (),
@@ -166,6 +433,7 @@ def batch_signals_from_context(
     protocol_failure: bool = False,
     findings_all: Sequence[Mapping[str, Any]] = (),
     segment_ids: Sequence[int] = (),
+    previous_source: str = "",
 ) -> Dict[str, Any]:
     """Derive the signal dict from the pipeline's own batch context."""
     ids = {int(value) for value in segment_ids}
@@ -188,7 +456,7 @@ def batch_signals_from_context(
             break
     all_from_tm = bool(pairs) and all(bool(p.get("from_tm")) for p in pairs)
     context_conflicts = sum(1 for p in pairs if p.get("tm_context_conflict"))
-    return batch_risk_signals(
+    signals = batch_risk_signals(
         findings=findings,
         fixable=fixable,
         repair_attempted=repair_attempted,
@@ -199,6 +467,19 @@ def batch_signals_from_context(
         source_quality_flags=len(list(blocked_local_indexes or ())),
         all_from_tm=all_from_tm,
     )
+    signals["relation_risk"] = any(_relation_risk(pair) for pair in pairs)
+    blocked = {int(i) for i in (blocked_local_indexes or ())}
+    risk_reasons: List[str] = []
+    for idx, pair in enumerate(pairs):
+        if idx in blocked:
+            continue
+        prev = str(pairs[idx - 1].get("source") or "") if idx > 0 else previous_source
+        for reason in semantic_risk_reasons(pair, previous_source=prev):
+            if reason not in risk_reasons:
+                risk_reasons.append(reason)
+    signals["semantic_risk"] = bool(risk_reasons)
+    signals["semantic_risk_reasons"] = risk_reasons
+    return signals
 
 
 def describe_signals(signals: Mapping[str, Any]) -> List[str]:

@@ -162,6 +162,7 @@ def _seed_review_paused_job(data_dir: Path, book: Path) -> str:
     config = dict(STRATEGY_PRESETS["学术增强"])
     batch_size, max_chars = batch_params(config)
     config = dict(config, batch_size=batch_size, max_batch_chars=max_chars)
+    lines = [line for line in book.read_text(encoding="utf-8").splitlines() if line.strip()]
     state.update({
         "target_lang": "English",
         "project_id": None,
@@ -169,10 +170,10 @@ def _seed_review_paused_job(data_dir: Path, book: Path) -> str:
         "enable_review": True,
         "review_mode": "always",
         "translation_core_review_required": True,
-        "paras": ["First review sentence.", "Second review sentence."],
+        "paras": lines,
         "pairs": [
-            {"source": "First review sentence.", "target": "这是第一句译文。"},
-            {"source": "Second review sentence.", "target": "这是第二句译文。"},
+            {"source": line, "target": f"这是第 {idx + 1} 句译文。"}
+            for idx, line in enumerate(lines)
         ],
         "p1_done": True,
         "p2_done": True,
@@ -486,8 +487,13 @@ def test_batch_review_cap_status_fields_and_resume_uses_existing_gate(
     output_root = tmp_path / "out"
     with _gateway(tmp_path) as (url, log_path):
         _write_provider(data_dir, url)
-        book = _write(tmp_path / "review.txt",
-                      "First review sentence.\nSecond review sentence.\n")
+        # 12 segments split into 10 + 2 across manual-review batches, so a
+        # 1-call cap reviews the first batch and stops with 2 segments still
+        # awaiting review.
+        book = _write(
+            tmp_path / "review.txt",
+            "".join(f"Review sentence number {i}.\n" for i in range(1, 13)),
+        )
         monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
         job_id = _seed_review_paused_job(data_dir, book)
         capped = _run_cli([

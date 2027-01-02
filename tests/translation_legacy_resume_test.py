@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 
 LANG = "简体中文"
 PARAS = [f"Sentence number {index} of the synthetic book." for index in range(12)]
@@ -37,7 +38,7 @@ def _run_stage(tmp_path, job_id: str, *, state_overrides=None):
     def llm(provider, api_key, model, system, user, temperature=0.1, **extra):
         if "翻译流知识抽取器" in system:
             return "[]"
-        count = max(1, sum(1 for line in user.splitlines()
+        count = max(1, sum(1 for line in numbered_prompt(user).splitlines()
                            if line.strip()[:1].isdigit() and ". " in line))
         requests.append({"system": system, "user": user, "temperature": temperature,
                          "repair": "以下译文未通过检查" in user})
@@ -126,3 +127,31 @@ def test_the_repair_batch_follows_the_task_policy():
     assert "【后文原文】" not in legacy["user"]
     assert "Previous source line." not in legacy["user"]
     assert "Next source line." in modern["user"]
+
+
+def test_a_new_task_from_a_file_uses_the_new_policy(tmp_path, monkeypatch):
+    """Through the whole pipeline: reading the source sets ``p1_done`` before
+    translation starts, and that alone must not count as an old task."""
+    systems = []
+
+    def llm(provider, api_key, model, system, user, temperature=0.1, **extra):
+        count = sum(1 for line in numbered_prompt(user).splitlines()
+                    if line.strip()[:1].isdigit() and ". " in line)
+        if "专业翻译人员" not in system:
+            return "{}"
+        systems.append(system)
+        return json.dumps(["流水线译文。"] * max(1, count), ensure_ascii=False)
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(core, "call_llm", llm)
+    data = "\n\n".join(PARAS).encode("utf-8")
+    job_id = core.file_job_id(data)
+    core.run_job_pipeline(
+        job_id, "book.txt", data, provider="DeepSeek", api_key="key", model="model",
+        target_lang=LANG, auto_term=False, enable_report=False, translation_theory="",
+        enable_review=False, enable_annotate=False, enable_understanding=False,
+        use_tm=False)
+    state = core.load_job_state(job_id)
+    assert state["p1_done"] and systems
+    assert all("回忆录" not in system for system in systems)
+    assert state.get("translation_policy") == "0.8.5"

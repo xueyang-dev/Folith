@@ -394,6 +394,8 @@ def run_rounds_in_process(*, rounds: int, out_dir: Path, report_path: Path,
     """
     if rounds < 1:
         raise ValueError("--selftest-rounds 至少是 1")
+    from PySide6.QtCore import QCoreApplication, QEvent
+
     dirs = isolated_directories(out_dir)
     report_path = Path(report_path).expanduser().resolve()
     started = time.time()
@@ -425,12 +427,15 @@ def run_rounds_in_process(*, rounds: int, out_dir: Path, report_path: Path,
             except Exception as exc:  # noqa: BLE001 - the report is the evidence
                 ok, error = False, f"{type(exc).__name__}: {exc}"
             finally:
-                sampler.sample(f"round-{number:02d}-end")
                 if window is not None:
                     try:
                         window.deleteLater()
-                    except Exception:  # noqa: BLE001
+                    except RuntimeError:  # Qt already destroyed the window.
                         pass
+                    # Flow pumps processEvents() without app.exec(), so Qt will
+                    # otherwise retain each closed window into the next round.
+                    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                sampler.sample(f"round-{number:02d}-end")
             row: dict[str, Any] = {
                 "round": number,
                 "exit_code": 0 if ok else 1,

@@ -146,7 +146,7 @@ def glossary_injection_record(injected_ids: Iterable[str],
     frozen = state.get("glossary_frozen") or {}
     synopsis = state.get("document_synopsis") or {}
     section_digest = payload.get("section_digest") or {}
-    return {
+    record = {
         "batch": batch,
         "offset": offset,
         "entry_ids": list(injected_ids or ()),
@@ -156,6 +156,11 @@ def glossary_injection_record(injected_ids: Iterable[str],
         "document_synopsis_summary": (synopsis or {}).get("summary", ""),
         "section_digest_summary": (section_digest or {}).get("summary", ""),
     }
+    if "prompt_entry_ids" in payload:
+        record["prompt_entry_ids"] = list(payload.get("prompt_entry_ids") or ())
+    if payload.get("dropped_entry_ids"):
+        record["dropped_entry_ids"] = list(payload.get("dropped_entry_ids") or ())
+    return record
 
 
 def apply_reviewer_target(pair: Dict[str, Any], target: str) -> None:

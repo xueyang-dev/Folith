@@ -4,7 +4,8 @@ The connection library stores three maps:
 
 * ``connections`` -- saved connection profiles (credentials + endpoint);
 * ``connection_roles`` -- role -> profile id (translation/reviewer/auxiliary/vision);
-* ``connection_models`` -- role -> model override on top of that profile.
+* ``connection_models`` -- role -> model override on top of that profile;
+  it does not apply to another connection named on the command line.
 
 A legacy top-level profile and top-level ``reviewer`` object remain supported.
 Both the CLI and the application start path resolve roles through
@@ -152,6 +153,15 @@ def resolve_targets(profile: Optional[Mapping[str, Any]], *,
             return _find_connection(profile, selected_id)
         return None
 
+    def role_model(role: str) -> str:
+        # The saved model belongs to the connection saved for that role.  Another
+        # connection named on the command line brings its own model.
+        name = overrides.get(role)
+        picked = _find_connection(profile, str(name)) if name else None
+        if name and _text((picked or {}).get("id")) != _text(roles.get(role)):
+            return ""
+        return _text(role_models.get(role))
+
     export: dict[str, dict] = {}
     translation_override = overrides.get("translation")
     selected = select("translation", translation_override)
@@ -160,13 +170,13 @@ def resolve_targets(profile: Optional[Mapping[str, Any]], *,
                   else "saved:connection_roles.translation")
         translation = _target_from_profile(
             selected, "translation", source=source,
-            model_override=_text(role_models.get("translation")),
+            model_override=role_model("translation"),
             top_profile=profile)
     elif (not translation_override and _text(profile.get("provider"))
           and _text(profile.get("model"))):
         translation = _target_from_profile(
             profile, "translation", source="saved:legacy_profile",
-            model_override=_text(role_models.get("translation")),
+            model_override=role_model("translation"),
             top_profile=profile)
     else:
         raise RoleResolutionError(
@@ -185,13 +195,13 @@ def resolve_targets(profile: Optional[Mapping[str, Any]], *,
                   else "saved:connection_roles.reviewer")
         reviewer = _target_from_profile(
             selected, "reviewer", source=source,
-            model_override=_text(role_models.get("reviewer")))
+            model_override=role_model("reviewer"))
     elif not reviewer_override and isinstance(profile.get("reviewer"), Mapping) \
             and _text(profile["reviewer"].get("provider")) \
             and _text(profile["reviewer"].get("model")):
         reviewer = _target_from_profile(
             profile["reviewer"], "reviewer", source="saved:legacy_reviewer",
-            model_override=_text(role_models.get("reviewer")))
+            model_override=role_model("reviewer"))
     else:
         reviewer = _fallback_target(translation, "reviewer")
     if reviewer["configured"]:
@@ -206,7 +216,7 @@ def resolve_targets(profile: Optional[Mapping[str, Any]], *,
                   else "saved:connection_roles.auxiliary")
         auxiliary = _target_from_profile(
             selected, "auxiliary", source=source,
-            model_override=_text(role_models.get("auxiliary")))
+            model_override=role_model("auxiliary"))
     else:
         auxiliary = _fallback_target(translation, "auxiliary")
     if auxiliary["configured"]:
@@ -222,12 +232,12 @@ def resolve_targets(profile: Optional[Mapping[str, Any]], *,
                   else "saved:connection_roles.vision")
         vision = _target_from_profile(
             selected, "vision", source=source,
-            model_override=_text(role_models.get("vision")))
+            model_override=role_model("vision"))
     elif not vision_override and isinstance(ocr_profile, Mapping) \
             and _text(ocr_profile.get("provider")) and _text(ocr_profile.get("model")):
         vision = _target_from_profile(
             ocr_profile, "vision", source="saved:ocr_profile",
-            model_override=_text(role_models.get("vision")))
+            model_override=role_model("vision"))
     else:
         vision = _fallback_target(translation, "vision")
     if vision["configured"]:

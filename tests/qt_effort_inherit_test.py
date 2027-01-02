@@ -88,8 +88,39 @@ def test_third_column_is_aligned_for_all_three_rows(app):
         assert len(set(xs)) == 1, xs
         # An inherited role says so once, in the connection picker; it has no model
         # of its own to pick, so that picker is not shown.
-        assert lib.selectors["reviewer"].currentText() == "和翻译一样"
+        assert lib.selectors["reviewer"].currentText() == "跟随翻译"
         assert lib.model_selectors["reviewer"].isHidden()
         assert not lib.model_selectors["translation"].isHidden()
+    finally:
+        dlg.close()
+
+
+def test_role_alerts_follow_effective_model_without_overriding_bindings(app, monkeypatch):
+    from folith import model_connections
+
+    monkeypatch.setattr(model_connections, "environment_key", lambda _provider: "")
+    config = _config()
+    config.connections[0].update(provider="OpenAI", api_key="", model="gpt-4.1",
+                                 models=["gpt-4.1", "gpt-4o"])
+    config.connection_roles.update(reviewer="oc", vision="gw")
+    dlg = dialogs.EngineDialog(config, TaskRunner())
+    try:
+        lib = dlg.connection_library
+        for role in ("translation", "vision", "auxiliary"):
+            alert = lib.role_alerts[role][1]
+            assert not alert.isHidden()
+            assert "未配置完整" in alert.accessibleName()
+        assert lib.role_alerts["reviewer"][1].isHidden()
+        lib.role_alerts["vision"][1].click()
+        assert lib.editing == "gw"
+        lib.close_editor()
+        lib.model_selectors["translation"].setCurrentText("gpt-4o")
+        assert lib.inherited_models["auxiliary"].fullText() == "gpt-4o"
+        assert not lib.role_models["auxiliary"]
+        lib.selectors["translation"].setCurrentIndex(lib.selectors["translation"].findData("oc"))
+        assert lib.inherited_models["auxiliary"].fullText() == "deepseek-v4"
+        assert lib.role_alerts["auxiliary"][1].isHidden()
+        assert not lib.role_alerts["vision"][1].isHidden()
+        assert lib.roles["reviewer"] == "oc" and lib.roles["vision"] == "gw"
     finally:
         dlg.close()

@@ -1,7 +1,7 @@
 """A-59: compact status widgets moved from views.py."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
                               QStyle, QToolButton, QWidget)
@@ -150,7 +150,7 @@ class RunStatusGroup(QFrame):
         layout.addWidget(self.percent, 0, Qt.AlignmentFlag.AlignVCenter)
         # 状态行自己会省略，整组可以缩得很窄，窄窗口下才不至于把顶栏撑宽。
         self.setMinimumWidth(80)
-        self.setMaximumWidth(256)
+        self.setMaximumWidth(self.MAX_WIDTH)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
     def set_state(self, *, tone: str, line: str, line_tone: str | None = None,
@@ -168,6 +168,26 @@ class RunStatusGroup(QFrame):
         style_module.repolish(self.line)
         self.line.setText(line)
         self.setAccessibleDescription(line)
+        self._fit()
+
+    #: 状态组最宽多少；平时只占文字那么宽。
+    MAX_WIDTH = 256
+
+    def _fit(self) -> None:
+        """宽度跟着文字走，展开时的上半截才正好包住文字；展开期间不变，免得和浮层错开。"""
+        if self.property("tethered") is True:
+            return
+        left, _top, right, _bottom = self.PADDING
+        need = left + right + self.line.fontMetrics().horizontalAdvance(self.line.text()) + 2
+        if not self.percent.isHidden() and self.percent.text():
+            need += self.layout().spacing() + self.percent.sizeHint().width()
+        self.setMaximumWidth(max(self.minimumWidth(), min(self.MAX_WIDTH, need)))
+
+    def event(self, event) -> bool:
+        if (event.type() == QEvent.Type.DynamicPropertyChange
+                and event.propertyName() == b"tethered"):
+            self._fit()
+        return super().event(event)
 
     #: 展开运行记录时「凸」字上半截相对状态组四边的内缩（留给投影）。
     TAB_INSET = 3
@@ -272,9 +292,7 @@ class CheckStatusButton(QToolButton):
         self.setCheckable(True)
         self.setIcon(icons.icon("shield-check", 16, "text-secondary"))
         self.setIconSize(QSize(16, 16))
-        self.badge = QLabel("", self)
-        self.badge.setObjectName("countBadge")
-        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.badge = components.CountBadge(parent=self, compact=True)
         self.badge.setVisible(False)
         self._tone = ""
         self._motion = motion.Motion(self)
@@ -285,6 +303,7 @@ class CheckStatusButton(QToolButton):
         if tone != self._tone:
             self._tone = tone
             self.setProperty("check", tone)
+            self.badge.set_tone("warn" if tone == "warning" else "danger")
             token = {"warning": "warning", "danger": "danger"}.get(tone, "text-secondary")
             self.setIcon(icons.icon("shield-check", 16, token))
             style_module.repolish(self)
@@ -292,7 +311,6 @@ class CheckStatusButton(QToolButton):
                 self._motion.nod("check-tone", self)
         self.badge.setText("99+" if count > 99 else str(count) if count else "")
         self.badge.setVisible(bool(count))
-        self.badge.adjustSize()
         self.badge.move(0 if self.layoutDirection() == Qt.LayoutDirection.RightToLeft
                         else self.width() - self.badge.width(), 0)
         label = i18n.tr('检查与修复')

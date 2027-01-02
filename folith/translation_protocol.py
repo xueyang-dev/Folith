@@ -29,6 +29,9 @@ class TranslationProtocolError(ValueError):
     code: str
     expected: int
     excerpt: str = ""
+    affected_indexes: tuple = ()
+    localized: bool = False
+    parsed_items: Optional[List[str]] = None
 
     def __str__(self) -> str:  # pragma: no cover - exercised through callers
         detail = f"；响应预览：{self.excerpt[:160]!r}" if self.excerpt else ""
@@ -165,6 +168,15 @@ def _array_items(value: Sequence[Any], expected: int, response: Any, *,
                  allow_empty: bool = False) -> List[str]:
     if len(value) != expected:
         raise _error("wrong_item_count", expected, response)
+    if any(isinstance(item, dict) and "index" in item for item in value):
+        indexes = []
+        for item in value:
+            index = item.get("index") if isinstance(item, dict) else None
+            if isinstance(index, bool) or not isinstance(index, int):
+                raise _error("missing_translation_index", expected, response)
+            indexes.append(index)
+        if indexes not in (list(range(expected)), list(range(1, expected + 1))):
+            raise _error("translation_indexes_not_sequential", expected, response)
     return [_item_text(item, expected, response, allow_empty=allow_empty)
             for item in value]
 
@@ -202,27 +214,74 @@ def _object_items(value: Dict[str, Any], expected: int, response: Any, *,
 
 def _numbered_items(candidate: str, expected: int, response: Any, *,
                     allow_empty: bool = False) -> Optional[List[str]]:
-    matches = [_NUMBERED_LINE.match(line) for line in candidate.splitlines()]
-    matches = [match for match in matches if match]
-    if not matches:
+    lines = candidate.splitlines()
+    matched_rows: List[tuple[int, int, str]] = []
+    for line_idx, line in enumerate(lines):
+        match = _NUMBERED_LINE.match(line)
+        if match:
+            matched_rows.append((line_idx, int(match.group(1)), match.group(2).strip()))
+    if not matched_rows:
         return None
-    indexes = [int(match.group(1)) for match in matches]
+    indexes = [row[1] for row in matched_rows]
     if indexes != list(range(1, expected + 1)):
         raise _error("wrong_numbered_items", expected, response)
-    output = [match.group(2).strip() for match in matches]
+    # Preserve continuation lines sitting between numbered items instead of
+    # silently truncating them; trailing chatter after a blank line past the
+    # last item is still ignored.
+    output: List[str] = []
+    for pos, (start_line, _num, first_text) in enumerate(matched_rows):
+        end_line = matched_rows[pos + 1][0] if pos + 1 < len(matched_rows) else len(lines)
+        parts = [first_text] if first_text else []
+        for cont in lines[start_line + 1:end_line]:
+            stripped = cont.strip()
+            if not stripped:
+                if pos + 1 == len(matched_rows):
+                    break
+                continue
+            if pos + 1 < len(matched_rows):
+                parts.append(stripped)
+        output.append("\n".join(parts).strip())
     if any(not item for item in output) and not allow_empty:
         raise _error("empty_item", expected, response)
     return output
 
 
+def _check_response_alignment(items: List[str], expected: int, response: Any, *,
+                              sources: Optional[Sequence[str]],
+                              target_lang: str,
+                              check_cross_segment: bool = True,
+                              check_ordinal_echo: bool = True) -> List[str]:
+    if sources is None or len(sources) != expected:
+        return items
+    from folith import batch_alignment as _batch_alignment
+    report = _batch_alignment.detect_batch_alignment_issues(
+        sources, items, target_lang=target_lang,
+        check_cross_segment=check_cross_segment,
+        check_ordinal_echo=check_ordinal_echo)
+    if report["ok"]:
+        return items
+    err = _error(report["error_code"], expected, response)
+    err.affected_indexes = tuple(report["affected_indexes"])
+    err.localized = bool(report["localized"])
+    err.parsed_items = list(items)
+    raise err
+
+
 def parse_translation_response(response: Any, expected: int, *,
-                               allow_empty_items: bool = False) -> List[str]:
+                               allow_empty_items: bool = False,
+                               sources: Optional[Sequence[str]] = None,
+                               target_lang: str = "",
+                               check_cross_segment: bool = True,
+                               check_ordinal_echo: bool = True) -> List[str]:
     """Parse one response into exactly ``expected`` translation strings.
 
     Accepted forms are the canonical JSON array, the explicit
     ``{"translations": [{"index": 0, "text": "..."}]}`` envelope, the
     legacy numeric-key object, numbered lines, and plain text for a single
     segment.  JSON/Markdown/explanation wrappers never become a target string.
+    When ``sources`` is supplied, deterministic batch-alignment checks reject
+    control-tag leaks, pure-number expansions, equal-length shifts/merges, and
+    repeated prompt-ordinal echoes.
     """
     if isinstance(expected, bool) or not isinstance(expected, int) or expected < 1:
         raise ValueError("expected must be a positive integer")
@@ -235,11 +294,21 @@ def parse_translation_response(response: Any, expected: int, *,
     decoded = _decode_json(candidate, expected=expected)
     if decoded is not None:
         if isinstance(decoded, list):
-            return _array_items(decoded, expected, response,
-                                allow_empty=allow_empty_items)
-        if isinstance(decoded, dict):
-            return _object_items(decoded, expected, response,
+            items = _array_items(decoded, expected, response,
                                  allow_empty=allow_empty_items)
+            return _check_response_alignment(
+                items, expected, response, sources=sources,
+                target_lang=target_lang,
+                check_cross_segment=check_cross_segment,
+                check_ordinal_echo=check_ordinal_echo)
+        if isinstance(decoded, dict):
+            items = _object_items(decoded, expected, response,
+                                  allow_empty=allow_empty_items)
+            return _check_response_alignment(
+                items, expected, response, sources=sources,
+                target_lang=target_lang,
+                check_cross_segment=check_cross_segment,
+                check_ordinal_echo=check_ordinal_echo)
         raise _error("unsupported_json_shape", expected, response)
 
     # A single numbered line could be the translation itself (e.g. a
@@ -248,7 +317,11 @@ def parse_translation_response(response: Any, expected: int, *,
                                 allow_empty=allow_empty_items)
                 if expected > 1 else None)
     if numbered is not None:
-        return numbered
+        return _check_response_alignment(
+            numbered, expected, response, sources=sources,
+            target_lang=target_lang,
+            check_cross_segment=check_cross_segment,
+            check_ordinal_echo=check_ordinal_echo)
     if expected != 1:
         raise _error("missing_structured_response", expected, response)
     if fenced:
@@ -257,15 +330,22 @@ def parse_translation_response(response: Any, expected: int, *,
         raise _error("unparseable_transport_wrapper", expected, response)
     if _EXPLANATION_PREFIX.match(candidate):
         raise _error("explanation_prefix", expected, response)
-    return [candidate]
+    return _check_response_alignment(
+        [candidate], expected, response, sources=sources,
+        target_lang=target_lang,
+        check_cross_segment=check_cross_segment,
+        check_ordinal_echo=check_ordinal_echo)
 
 
 def parse_translation_array(response: Any, expected: int, *,
-                            allow_empty_items: bool = False) -> Optional[List[str]]:
+                            allow_empty_items: bool = False,
+                            sources: Optional[Sequence[str]] = None,
+                            target_lang: str = "") -> Optional[List[str]]:
     """Compatibility wrapper returning ``None`` instead of raising."""
     try:
         return parse_translation_response(
-            response, expected, allow_empty_items=allow_empty_items)
+            response, expected, allow_empty_items=allow_empty_items,
+            sources=sources, target_lang=target_lang)
     except (TranslationProtocolError, ValueError):
         return None
 

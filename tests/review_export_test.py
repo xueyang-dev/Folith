@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from offline_provider import prompt_sources  # noqa: E402
 import core
 from folith import persistence_profiler
 from folith import review_export
@@ -59,14 +60,7 @@ class _Provider:
             return "[]"
         if "专业翻译人员" not in system_prompt:
             return "[]"
-        sources = []
-        for line in (user_prompt or "").splitlines():
-            stripped = line.strip()
-            head, sep, rest = stripped.partition(". ")
-            if sep and head.isdigit():
-                sources.append(rest)
-            elif stripped.startswith("原文："):
-                sources.append(stripped[len("原文："):])
+        sources = prompt_sources(user_prompt)
         mapping = dict(zip(SEGMENTS, TARGETS))
         return json.dumps([mapping.get(source, "译文") for source in sources],
                           ensure_ascii=False)

@@ -46,7 +46,7 @@ folith run "./book.pdf" --pages 69-163 --target "中文" --connection "译者" -
 - `may_forward` 为真表示请求可能经本机端点转发到外部；`forwards_to_cloud` 表示连接已明确标记转发到云端。
 - `egress` / `egress_note` 给出外发结论：`external`（外部地址）、`local_declared_forwarding`（已标记转发的本机网关）、`local_endpoint_unconfirmed`（本机端点但无法确认是否转发）、`unknown`。看到 `local_endpoint_unconfirmed` 或 `local_declared_forwarding` 时，**不要**向用户报告「书稿没有发到外部服务」或「不会外发」；只能说明这是本机端点、是否转发未确认/已标记转发。`online: false` 不能作为不会外发的证据，兼容字段 `online` 对可能外发的连接为真。
 - `roles` 按角色披露 `translation`（翻译）、`reviewer`（审校）、`auxiliary`（辅助）、`vision`（视觉/OCR）的 `enabled`/`condition`（启用条件）、`provider`、`model`（实际模型及连接/模型覆盖值）、`base_url`（脱敏目标）、`source`（配置来源）、`online`/`network_required` 与 `egress`；`enabled_roles`、`online_roles` 列出当前任务实际启用/可能需要联网的角色。`blocked_roles` / `privacy_blocked_roles` 列出隐私模式下受阻的必需角色；`privacy_reason` 给出说明。被阻止的必需角色会以 `privacy_blocked` 退出码 3 结束，且不发起外部请求、不创建任务。
-- 角色连接选择：`--connection` **只覆盖翻译角色**；审校/辅助/视觉 OCR 分别用 `--reviewer-connection`、`--auxiliary-connection`、`--vision-connection`（`--ocr-connection` 为别名）或桌面端已保存的角色连接/角色模型覆盖值。省略时沿用已保存的 `connection_roles` / `connection_models`；翻译、审校、辅助、视觉角色未单独选择审校/辅助/OCR 时按回退规则使用翻译连接，但未启用的条件角色（如普通文本任务的视觉/OCR、standard 的独立审校）不会误阻。
+- 角色连接选择：`--connection` **只覆盖翻译角色**；审校/辅助/视觉 OCR 分别用 `--reviewer-connection`、`--auxiliary-connection`、`--vision-connection`（`--ocr-connection` 为别名）或桌面端已保存的角色连接/角色模型覆盖值。用参数换成别的连接时，使用该连接自己的模型。省略时沿用已保存的 `connection_roles` / `connection_models`；翻译、审校、辅助、视觉角色未单独选择审校/辅助/OCR 时按回退规则使用翻译连接，但未启用的条件角色（如普通文本任务的视觉/OCR、standard 的独立审校）不会误阻。
 - `resume` 同样按当前保存的角色解析并核对隐私模式；`--connection` 等角色覆盖参数对恢复同样生效。
 - 若 `privacy_blocked` 为真或 `resolution.action` 为 `conflict`，停下并向用户说明原因和 `differences`；不要静默用新模型或新预设重译旧结果。用户选择复用旧结果时用 `--reuse-existing`，选择另建任务时用 `--new-task`。若需要把书稿发往未经授权的服务，先停下说明。确认符合用户授权后再运行。
 
@@ -129,7 +129,7 @@ folith export JOB --snapshot 2 --output "./v2" --json
 
 Folith 还提供一个默认关闭的 stdio MCP 服务（`folith mcp serve`），供 Claude Desktop、Cursor、Cherry Studio 等客户端在用户授权后读取项目和提交建议。只有用户明确要求接入时才处理；不要在用户不知情时开启，也不要替用户直接改客户端配置文件。
 
-- 开关和权限都在桌面端 **设置 › AI Agent 访问**：总开关打开即生效（不弹确认），项目勾选、「提交修改建议」、导出文件夹的改动也立即写入当前数据目录的 `mcp_access.json`。刚打开时默认一个项目都不勾、提交建议关、没有导出文件夹；没勾项目的 Agent 什么也读不到。
+- 开关和权限都在桌面端 **设置 › CLI与MCP**：总开关打开即生效（不弹确认），项目勾选、「提交修改建议」、导出文件夹的改动也立即写入当前数据目录的 `mcp_access.json`。刚打开时默认一个项目都不勾、提交建议关、没有导出文件夹；没勾项目的 Agent 什么也读不到。
 - 只授权用户明确允许的项目；系统工作区「未分类」不能授权。`submit_suggestions` 还要打开「提交修改建议」，提交的内容只进入待处理候选，不修改工作译文，锁定段、人工改过的段和基线过期段会被保护或拒绝。
 - `export_review_copy` 需要用户先选好导出文件夹（不能是数据目录本身、其中或其上级，也不能是符号链接或不可写目录）；每次导出新建唯一子文件夹，不覆盖旧文件、不冻结交付、不改任务状态，返回文件清单不含绝对路径。
 - 隐私模式开启时整页不可用、所有 MCP 调用都被拒绝；`mcp_access.json` 缺失、损坏或字段不合法时也按关闭处理。

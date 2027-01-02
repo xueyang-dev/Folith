@@ -16,6 +16,7 @@ from PySide6.QtCore import QPoint, QRect, QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QFont, QFontMetrics  # noqa: E402
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
+from folith.qt.gc_pause import gc_paused  # noqa: E402
 from folith.qt import i18n, stage as stage_model, style, workbench_footer  # noqa: E402
 from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 from folith.qt.setup_panel import TaskSetupPanel  # noqa: E402
@@ -33,8 +34,9 @@ def app():
     style.apply_theme(app, "light")
     yield app
     style.set_current_theme(before)
-    app.setStyleSheet(sheet)
-    app.setFont(font)
+    with gc_paused():
+        app.setStyleSheet(sheet)
+        app.setFont(font)
     set_layout_direction(app, Qt.LayoutDirection.LeftToRight)
     i18n.set_language("zh-CN")
 

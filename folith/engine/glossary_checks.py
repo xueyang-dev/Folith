@@ -9,6 +9,7 @@ import importlib
 import io
 import os
 import re
+import unicodedata
 from decimal import Decimal, InvalidOperation
 from defusedxml import ElementTree as ET
 from pathlib import Path
@@ -16,6 +17,7 @@ from folith import models as _models
 from folith import list_markers as _list_markers
 from folith.engine import migration_report
 from folith.engine import link_integrity as _links
+from folith.engine import written_numbers as _written_numbers
 from folith.engine._link import core as _c
 from folith.textual import is_english_language
 
@@ -875,7 +877,7 @@ def glossary_to_terms(glossary):
 def check_glossary_compliance(src, tgt, glossary, segment_id=None,
                               section_profile=None, entries=None, matcher=None,
                               target_lang="", concept_decisions=None, state=None,
-                              concept_section_id=None):
+                              concept_section_id=None, document_profile=None):
     """锁定术语的确定性合规检查（委托 folith.terminology：entry_id/segment_id 级）。
 
     `entries` / `matcher` 可选（Phase 8 §9）：批次内术语表不变时，调用方预派生一次
@@ -885,7 +887,8 @@ def check_glossary_compliance(src, tgt, glossary, segment_id=None,
     return _qa(src, tgt, glossary, segment_id=segment_id,
                section_profile=section_profile, entries=entries, matcher=matcher,
                target_lang=target_lang, concept_decisions=concept_decisions,
-               state=state, concept_section_id=concept_section_id)
+               state=state, concept_section_id=concept_section_id,
+               document_profile=document_profile)
 
 
 def extract_preserved_tokens(text):
@@ -893,12 +896,25 @@ def extract_preserved_tokens(text):
     return {m.group(0): m.lastgroup for m in _c.PRESERVE_RE.finditer(text or "")}
 
 
+# Keep accented names intact. The target offsets, not a rejoined bag of
+# letters, define what the reviewer actually sees.
+_RESIDUAL_WORD = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿĀ-ſ]{5,}")
+# Words are one fragment only when nothing but spaces and short Latin words
+# ("of", "in", "was") sits between them. Punctuation and target text split them.
+_RESIDUAL_GAP = re.compile(r"\s+(?:[A-Za-zÀ-ÖØ-öø-ÿĀ-ſ'’]{1,4}\s+)*")
+# "example.co.uk/page.html" printed without a scheme.
+_BARE_URL = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/[\w./?=&%#~+-]*", re.ASCII)
+# A translated term followed by its original in brackets: 怨恨（ressentiment）.
+_GLOSS_OPEN = re.compile(r"[\u3400-\u9fff”’』」》]\s*[（(]\s*$")
+
+
 def find_residuals(src, tgt, target_lang, document_profile=None):
     """检测目标语言中残留的源语言片段。
 
-    返回 [(片段, severity)]：连续 ≥2 个源语单词/较长汉字串 -> actionable；
-    单个全小写词（普通词，如 cafeteria）-> actionable；单个含大写的词（可能是
-    专有名词或品牌）-> informational。启发式，不替代审校。
+    返回 [(片段, severity)]，同一片段只报一次。只有中间没有中文和标点的词才算同一片段。
+    含小写普通词（如 cafeteria）、全大写词组或较长汉字串 -> actionable；
+    首字母都大写的词（多半是人名、乐队名）以及译名后括注的原文 -> informational。
+    启发式，不替代审校。
     """
     if is_no_translation_needed(src):
         return []
@@ -912,31 +928,40 @@ def find_residuals(src, tgt, target_lang, document_profile=None):
         return bool(folded) and any(
             _meta.preserved_form_present(item, folded, casefold=True)
             for item in protected)
-    tgt_clean = _c.PRESERVE_RE.sub(" ", tgt or "")
+    tgt_clean = _BARE_URL.sub("·", _c.PRESERVE_RE.sub("·", tgt or ""))
     if is_english_language(target_lang):
         source_runs = set(re.findall(r'[\u4e00-\u9fff]{2,}', src or ""))
         return [(c, "actionable" if len(c) >= 4 else "informational")
                 for c in re.findall(r'[\u4e00-\u9fff]{2,}', tgt_clean)
                 if any(c in run for run in source_runs) and not is_protected(c)]
-    src_words = set(w.lower() for w in re.findall(r'[A-Za-z]{5,}', src or ""))
-    allowed = {"mti"}  # 产品名等明确保留词白名单（审校负责语义判断）
-    words = re.findall(r'[A-Za-z]{5,}', tgt_clean)
-    hits = [w for w in words
-            if w.lower() in src_words and w.lower() not in allowed
-            and not is_protected(w)]
-    def severity(run):
-        return "actionable" if len(run) >= 2 or run[0].islower() else "informational"
+    src_words = {w.casefold() for w in _RESIDUAL_WORD.findall(src or "")}
+    result = []
+    run = []
 
-    result, run = [], []
-    for w in words:
-        if w in hits:
-            run.append(w)
-        else:
-            if run:
-                result.append((" ".join(run), severity(run)))
-                run = []
-    if run:
-        result.append((" ".join(run), severity(run)))
+    def emit():
+        if not run:
+            return
+        phrase = tgt_clean[run[0].start():run[-1].end()]
+        # A capitalized phrase is usually a kept name. Ordinary lowercase words
+        # and all-caps headings are the ones that still need translating.
+        likely_name = all(not m.group().islower() for m in run) and (
+            len(run) == 1 or not phrase.isupper())
+        glossed = (len(run) <= 3 and _GLOSS_OPEN.search(tgt_clean, 0, run[0].start())
+                   and tgt_clean[run[-1].end():].lstrip()[:1] in ("）", ")"))
+        item = (phrase, "informational" if likely_name or glossed else "actionable")
+        if item not in result:
+            result.append(item)
+        run.clear()
+
+    for match in _RESIDUAL_WORD.finditer(tgt_clean):
+        word = match.group()
+        if word.casefold() not in src_words or is_protected(word):
+            emit()
+            continue
+        if run and not _RESIDUAL_GAP.fullmatch(tgt_clean, run[-1].end(), match.start()):
+            emit()
+        run.append(match)
+    emit()
     return result
 
 
@@ -967,11 +992,138 @@ def _normalize_initialism_dots(match):
 
 def _count_sentences(text):
     """粗粒度句数统计：按终结符切分（引号/括号闭合归并到前一句）。"""
+    # German examples, era names and ordinal centuries are not sentence ends.
+    text = re.sub(
+        r"\b(?:z\.\s*(?:B|Th)|[uv]\.\s*[aä]|[vn]\.\s*Chr|d\.\s*[hi]|"
+        r"u\.\s*(?:s\.\s*w|e\.\s*a|dgl|A)|a\.\s*a\.\s*O|usw)\.", "abbr", text)
+    text = re.sub(r"\b(\d{1,2})\.(?=\s*(?:Jahrhundert|Breite-|,\s*\d{1,2}\.))", r"\1", text)
+    text = re.sub(r"(?<=°)\s*(?:[NS]\.\s*)?Br\.", " latitude", text)
+    # Page locators, dates in parentheses and initials before small-cap surnames.
+    text = re.sub(r"\b(?:[Vv]gl\.\s*)?[pS]\.(?=\s*\d)", "page", text)
+    text = re.sub(r"\b(\d{1,2})\.(?=\),)", r"\1", text)
+    text = re.sub(r"\b(?:[A-Z]{1,3}\.\s+){2,}(?=[A-ZÄÖÜ]{3,}\b)", "initials ", text)
     text = _DOTTED_INITIALISM.sub(_normalize_initialism_dots, text)
     text = _c._ABBREV_RE.sub(" ", text)
     text = _SHARED_SURNAME_INITIALS.sub(lambda match: match.group().replace(".", ""), text)
     parts = re.split(r"[.!?…。！？؟۔]+[”\"'’)\]]*", text)
     return sum(1 for p in parts if p.strip())
+
+
+_TERMINAL_PUNCT = frozenset(".!?…:;。！？；：؟۔")
+_CLOSING_WRAPPER_CHARS = "\"'”’»」』）)]】〕 "
+_OPENING_WRAPPER_CHARS = "\"'“‘«「『（([【〔 "
+_HARD_SENTENCE_END = frozenset(".!?。！？؟۔")
+_CJK_SCRIPT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+
+
+def _ends_open(text: str, terminals: frozenset[str] = _TERMINAL_PUNCT) -> bool:
+    stripped = str(text or "").rstrip().rstrip(_CLOSING_WRAPPER_CHARS)
+    return bool(stripped) and stripped[-1] not in terminals
+
+
+def _starts_lowercase(text: str) -> bool:
+    stripped = str(text or "").lstrip().lstrip(_OPENING_WRAPPER_CHARS)
+    return bool(stripped) and stripped[0].isalpha() and stripped[0].islower()
+
+
+def _join_adjacent(left: str, right: str) -> str:
+    left_s, right_s = str(left or "").rstrip(), str(right or "").lstrip()
+    if (left_s and right_s
+            and _CJK_SCRIPT_RE.match(left_s[-1])
+            and _CJK_SCRIPT_RE.match(right_s[0])):
+        return left_s + right_s
+    return f"{left_s} {right_s}".strip()
+
+
+def document_length_ratio_baseline(sources, targets, *, min_samples: int = 10) -> float | None:
+    """Median ``len(tgt) / len(src)`` across substantial translated pairs."""
+    ratios = []
+    for src, tgt in zip(sources or (), targets or ()):
+        s = str(src or "")
+        t = str(tgt or "").strip()
+        if len(s) >= 60 and t:
+            ratios.append(len(t) / len(s))
+    if len(ratios) < min_samples:
+        return None
+    ratios.sort()
+    mid = len(ratios) // 2
+    return (ratios[mid - 1] + ratios[mid]) / 2 if len(ratios) % 2 == 0 else ratios[mid]
+
+
+def _is_cjk_compression_pair(src: str, tgt: str) -> bool:
+    cjk_tgt = len(_CJK_SCRIPT_RE.findall(tgt))
+    cjk_src = len(_CJK_SCRIPT_RE.findall(src))
+    latin_src = sum(1 for ch in src if ch.isascii() and ch.isalpha())
+    return latin_src >= 20 and cjk_src == 0 and cjk_tgt >= 1
+
+
+def cross_segment_reordering_evidence(
+    sources, targets, index: int, *, doc_median_ratio: float | None = None,
+) -> dict | None:
+    """Detect when a short target reflects content moved into an open neighbor.
+
+    Only applies to non-empty targets that fail single-segment
+    ``is_incomplete_translation``.  Requires all of:
+
+    * an open syntactic boundary (neighbor ends without terminal punctuation and
+      continuation starts with a lowercase letter);
+    * an open target boundary (first half's target has not closed the sentence);
+    * combined source/target pass ``is_incomplete_translation``;
+    * the neighbor's target carries a measurable length surplus above the
+      document (or script-pair) baseline, tightened further when the neighbor
+      is much longer than the flagged segment.
+    """
+    if not sources or not targets or not (0 <= index < len(sources)) or index >= len(targets):
+        return None
+    src = str(sources[index] or "")
+    tgt = str(targets[index] or "").strip()
+    if not src.strip() or not tgt:
+        return None
+
+    candidates = []
+    if index > 0:
+        prev_src = str(sources[index - 1] or "")
+        prev_tgt = str(targets[index - 1] or "").strip()
+        if prev_src.strip() and prev_tgt and _ends_open(prev_src) and _starts_lowercase(src) and _ends_open(prev_tgt, _HARD_SENTENCE_END):
+            candidates.append(("previous", index - 1, prev_src, prev_tgt, src, tgt))
+    if index + 1 < len(sources) and index + 1 < len(targets):
+        next_src = str(sources[index + 1] or "")
+        next_tgt = str(targets[index + 1] or "").strip()
+        if next_src.strip() and next_tgt and _ends_open(src) and _starts_lowercase(next_src) and _ends_open(tgt, _HARD_SENTENCE_END):
+            candidates.append(("next", index + 1, src, tgt, next_src, next_tgt))
+
+    for direction, neighbor_idx, first_src, first_tgt, second_src, second_tgt in candidates:
+        neighbor_src = str(sources[neighbor_idx] or "")
+        neighbor_tgt = str(targets[neighbor_idx] or "").strip()
+        combined_src = _join_adjacent(first_src, second_src)
+        combined_tgt = _join_adjacent(first_tgt, second_tgt)
+        if is_incomplete_translation(combined_src, combined_tgt):
+            continue
+        neighbor_ratio = len(neighbor_tgt) / max(1, len(neighbor_src))
+        combined_ratio = len(combined_tgt) / max(1, len(combined_src))
+        large_neighbor = len(neighbor_src) > 3 * max(1, len(src))
+        if doc_median_ratio is not None:
+            min_neighbor = max(0.20, (1.25 if large_neighbor else 1.15) * doc_median_ratio)
+            min_combined = max(0.20, 0.80 * doc_median_ratio)
+        elif _is_cjk_compression_pair(combined_src, combined_tgt):
+            min_neighbor = 0.40 if large_neighbor else 0.35
+            min_combined = 0.25
+        else:
+            min_neighbor = 1.20 if large_neighbor else 1.10
+            min_combined = 0.80
+        if neighbor_ratio >= min_neighbor and combined_ratio >= min_combined:
+            return {
+                "direction": direction,
+                "neighbor_index": neighbor_idx,
+                "segment_src_len": len(src),
+                "segment_tgt_len": len(tgt),
+                "combined_src_len": len(combined_src),
+                "combined_tgt_len": len(combined_tgt),
+                "neighbor_ratio": round(neighbor_ratio, 3),
+                "combined_ratio": round(combined_ratio, 3),
+                "baseline_ratio": round(doc_median_ratio, 3) if doc_median_ratio is not None else None,
+            }
+    return None
 
 
 def is_incomplete_translation(src, tgt):
@@ -1083,6 +1235,29 @@ def _is_no_trans_cell(text: str) -> bool:
     )
 
 
+_ROMAN_NUMERAL = re.compile(r"(?=.)(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})")
+
+
+def _is_roman_numeral_row(text: str) -> bool:
+    """A row of volume numbers, as on a scanned series page ("VI. VII. VIII.").
+
+    OCR reads "VII" as "VU", so a minority of such tokens is accepted.  Names in
+    capitals use the same letters ("LI XIU"), so two tokens are only numerals
+    when both are valid, free of L, and rising.
+    """
+    tokens = [token.rstrip(".") for token in re.split(r"[\s,–-]+", text) if token]
+    if len(tokens) < 2 or not all(_ROMAN_NUMERAL.fullmatch(token.replace("U", "II"))
+                                  for token in tokens):
+        return False
+    if len(tokens) > 2:
+        return sum("U" not in token for token in tokens) * 2 > len(tokens)
+    if re.search("[LU]", "".join(tokens)):
+        return False
+    values = [sum({"I": 1, "V": 5, "X": 10}[char] for char in token)
+              - 2 * ("IV" in token or "IX" in token) for token in tokens]
+    return values[0] < values[1]
+
+
 def is_no_translation_needed(src: str) -> bool:
     """Return True if the whole source segment deterministically needs no translation.
 
@@ -1096,7 +1271,15 @@ def is_no_translation_needed(src: str) -> bool:
     s = re.sub(r'\s+', ' ', raw).strip()
     if not s:
         return False
+    # A reference number followed only by a URL carries no prose.
+    link = re.fullmatch(r"\[\d+\]\s+((?:https?://|www\.)\S+)", s, re.I)
+    if link and _is_no_trans_cell(link[1]):
+        return True
+    if re.fullmatch(r"[A-Z]{2,4}\s*[∙·]\s*[A-Z]{2,4}|[«»“”‘’]+", s):
+        return True
     if _is_no_trans_cell(s):
+        return True
+    if _is_roman_numeral_row(s):
         return True
     # Table row: pipe- or tab-delimited; suppress only when ALL cells are
     # in-scope (a row that mixes numbers with translated labels is not safe).
@@ -1283,7 +1466,7 @@ def _content_len_for_threshold(src_norm: str) -> int:
 # look like a digit glued to a word and every CJK-adjacent number would be
 # "missing".  Digits inside ASCII identifiers (``Term0``, ``v2``) are still
 # excluded, and those are preserved-token territory, not numbers.
-_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*(?![A-Za-z0-9_.])")
+_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*(?![A-Za-z0-9_]|\.[A-Za-z0-9_])")
 _UNIT_EQUIVALENTS = {
     "km": {"km", "公里", "千米", "kilometer", "kilometers", "kilometre", "kilometres"},
     "kg": {"kg", "公斤", "千克", "kilogram", "kilograms"},
@@ -1372,6 +1555,10 @@ def _strip_preserved(text):
 _AMOUNT_SCALES = {
     "thousand": Decimal(1000),
     "million": Decimal(10 ** 6),
+    "millionen": Decimal(10 ** 6),
+    "milliarde": Decimal(10 ** 9),
+    "milliarden": Decimal(10 ** 9),
+    "billionen": Decimal(10 ** 12),
     "billion": Decimal(10 ** 9),
     "trillion": Decimal(10 ** 12),
     # Finance abbreviations; they only count next to an explicit currency, so
@@ -1399,6 +1586,7 @@ _AMOUNT_SCALES = {
     "十萬": Decimal(10 ** 5),
     "萬": Decimal(10 ** 4),
     "億": Decimal(10 ** 8),
+    "만": Decimal(10 ** 4), "억": Decimal(10 ** 8),
 }
 
 #: Currency spellings seen in source/target prose, mapped to an ISO-like code.
@@ -1406,8 +1594,11 @@ _AMOUNT_SCALES = {
 #: the spelled-out US forms below) pin USD.  A symbol such as ``¥`` is
 #: deliberately read as CNY rather than guessed per context.
 _AMOUNT_CURRENCIES = {
+    "franc": "FRANC", "francs": "FRANC", "法郎": "FRANC",
+    "swiss francs": "CHF", "swiss franc": "CHF", "瑞士法郎": "CHF", "chf": "CHF",
+    "french francs": "FRF", "french franc": "FRF", "法国法郎": "FRF", "frf": "FRF",
     "us$": "USD", "$": "$", "usd": "USD", "dollar": "USD", "dollars": "USD",
-    "us dollar": "USD", "us dollars": "USD", "u.s. dollar": "USD",
+    "us-dollar": "USD", "us dollar": "USD", "us dollars": "USD", "u.s. dollar": "USD",
     "u.s. dollars": "USD", "美元": "USD", "美金": "USD",
     "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR", "欧元": "EUR",
     # Bare "pounds" is also a weight unit and bare "won" is an English verb;
@@ -1644,6 +1835,50 @@ def _amount_findings(src_amounts, tgt_amounts, segment_index):
     return findings
 
 
+# Short finance abbreviations (m, k, ...) are ambiguous without currency.
+_COUNT_SCALE = _alternation(k for k in _AMOUNT_SCALES if not k.isascii() or len(k) > 2)
+_SCALED_COUNT = re.compile(
+    rf"(?<![A-Za-z0-9_.])(?P<sign>{_AMOUNT_SIGN})?\s*(?P<number>{_AMOUNT_NUMBER})"
+    rf"\s*(?P<scale>{_COUNT_SCALE})", re.IGNORECASE)
+
+
+def _expand_counts(text, amounts, written=None):
+    """Spell out scaled counts; ``written`` collects value -> number as written."""
+    # Remove amounts first so their digits cannot satisfy a second quantity.
+    for item in reversed(amounts):
+        text = text[:item["start"]] + " " + text[item["end"]:]
+
+    def expand(match):
+        value = Decimal(match["number"].replace(",", "")) * _AMOUNT_SCALES[match["scale"].casefold()]
+        sign = "-" if match["sign"] in _AMOUNT_NEGATIVE_SIGNS else ""
+        token = sign + format(value.normalize(), "f")
+        if written is not None:
+            written[token] = match["number"]
+        return " " + token + " "
+
+    return _SCALED_COUNT.sub(expand, text)
+
+
+_CJK_IDEOGRAPH = re.compile(r"[\u3400-\u9fff]")
+_ZH_NEGATIVE = re.compile(r"[负負]|零下|冰点以下")
+
+
+def _scale_word_kept(number, tgt):
+    """``7 million`` -> ``7 millones``: same number, a scale word we do not know.
+
+    Chinese scales are all known, so a bare number there still counts as lost.
+    """
+    folded = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in tgt)
+    digits = re.escape(number).replace(r"\.", "[.,\u066b]")
+    return any(not _CJK_IDEOGRAPH.match(m[1]) for m in re.finditer(
+        rf"(?<![\d.,]){digits}\s*([^\W\d_])", folded))
+
+
+def _sign_in_words(tgt):
+    """Only a Chinese target has a known, closed set of words for a minus."""
+    return not _CJK_IDEOGRAPH.search(tgt) or bool(_ZH_NEGATIVE.search(tgt))
+
+
 def check_number_structure(src, tgt, target_lang, segment_index=0):
     """Report source numbers/amounts that no longer occur in the target.
 
@@ -1659,31 +1894,55 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     findings = []
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
+    # Normalize German decimal commas before parsing the whole amount.
+    # Three digits after a comma could also be a thousands group.
+    if re.search(r"\b(?:Millionen|Milliarden?|Billionen|Prozent|Euro|US-Dollar)\b", src_clean):
+        src_clean = re.sub(r"(?<![\d.,])(\d+),(\d{1,2})(?=\s+(?:Millionen|Milliarden?|Billionen|Prozent|Euro|US-Dollar)\b)",
+                           r"\1.\2", src_clean)
+        tgt_clean = re.sub(r"(\d+),(\d{1,2})(?=\s*[%％])", r"\1.\2", tgt_clean)
+        src_clean = re.sub(r"\bvon (\d+),(\d{1,2})(?= auf \d+(?:\.\d+)? Prozent\b)",
+                           r"von \1.\2", src_clean, flags=re.I)
+    grouped = r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)"
+    src_clean = re.sub(grouped, lambda m: "".join(m[0].split()), src_clean)
+    tgt_clean = re.sub(grouped, lambda m: "".join(m[0].split()), tgt_clean)
     src_amounts = _collect_amounts(src_clean)
     tgt_amounts = _collect_amounts(tgt_clean)
     findings.extend(_amount_findings(src_amounts, tgt_amounts, segment_index))
+    written = {}
+    src_clean = _expand_counts(src_clean, src_amounts, written)
+    tgt_clean = _expand_counts(tgt_clean, tgt_amounts)
     unit_spans = [(m.start(), m.end()) for m in _UNIT_TOKEN_RE.finditer(src_clean)]
 
     def _inside_unit(position):
         return any(start <= position < end for start, end in unit_spans)
 
-    def _inside_amount(position, amounts):
-        return any(item["start"] <= position < item["end"] for item in amounts)
+    def signed_token(match):
+        prefix = match.string[match.start()-1:match.start()]
+        token = match.group(0)
+        if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", token):
+            token = token.replace(",", "")
+        if prefix in _AMOUNT_NEGATIVE_SIGNS and (
+                match.start() < 2 or not match.string[match.start()-2].isdigit()):
+            return "-" + token
+        return token
 
-    src_numbers = [(m.group(0), m.start()) for m in _NUMBER_TOKEN_RE.finditer(src_clean)
-                   if not _inside_unit(m.start())
-                   and not _inside_amount(m.start(), src_amounts)]
+    src_numbers = [(signed_token(m), m.start()) for m in _NUMBER_TOKEN_RE.finditer(src_clean)
+                   if not _inside_unit(m.start())]
     if not src_numbers:
         return findings
     target_counts = _multiset(
-        _c._numerals.fold_digits(m.group(0), target_lang)
-        for m in _NUMBER_TOKEN_RE.finditer(tgt_clean)
-        if not _inside_amount(m.start(), tgt_amounts))
+        _c._numerals.fold_digits(signed_token(m), target_lang)
+        for m in _NUMBER_TOKEN_RE.finditer(tgt_clean))
     missing = {}
     for token, _position in src_numbers:
         folded = _c._numerals.fold_digits(token, target_lang)
         if target_counts.get(folded, 0) > 0:
             target_counts[folded] -= 1
+        elif folded.startswith("-") and target_counts.get(folded[1:], 0) > 0 \
+                and _sign_in_words(tgt):
+            target_counts[folded[1:]] -= 1
+        elif token in written and _scale_word_kept(written[token], tgt_clean):
+            continue
         else:
             missing[token] = missing.get(token, 0) + 1
     for token, count in missing.items():
@@ -1763,6 +2022,13 @@ def _extract_target_decades(tgt: str) -> list[tuple[str, str]]:
     text = str(tgt or "").translate(_FULLWIDTH_DIGITS)
     if not text:
         return []
+    # Chinese coordinated decades share a final 年代, e.g. 60、70和80年代.
+    # Expand on the comparison copy only; pairing below remains one-to-one.
+    text = re.sub(
+        r"(?<!\d)(?:\d{2})?\d0(?:\s*[、和及与至]\s*(?:\d{2})?\d0)+\s*年代",
+        lambda m: re.sub(r"0(?=\s*[、和及与至])", "0年代", m.group()), text)
+    text = re.sub(r"(?<![一二三四五六七八九十])([二三四五六七八九])([二三四五六七八九])十年代",
+                  r"\1十年代\2十年代", text)  # 八九十年代
     tokens: list[tuple[str, str]] = []
     for match in _TARGET_DECADE_RE.finditer(text):
         cjk_cent = match.group("cjk_cent")
@@ -1854,8 +2120,9 @@ def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
     """Return ``("full"|"short", digits)`` if *match* has an English decade shape.
 
     Requires a solid ``s`` suffix (no whitespace before ``s``) and a decade
-    multiple of ten: a 4-digit century year (``1700s``–``2190s``), an
-    apostrophe-prefixed 2-digit decade (``'80s``/``'00s``), or bare ``00s``.
+    multiple of ten: a 4-digit century year (``1700s``–``2190s``) or a
+    two-digit form with or without an apostrophe (``'80s``, ``70s``). The
+    target must still name the same decade for the match to count.
     """
     number = _tight_s_suffix(src, match)
     if number is None:
@@ -1864,9 +2131,7 @@ def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
         return None
     if len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21"):
         return ("full", number)
-    start = match.start(1)
-    apostrophe = start > 0 and src[start - 1] in ("'", "\u2019")
-    if len(number) == 2 and (apostrophe or number == "00"):
+    if len(number) == 2 and not _DURATION_NOUN_RE.match(src, match.end()):
         return ("short", number)
     return None
 
@@ -1934,6 +2199,15 @@ def check_unit_structure(src, tgt, target_lang, segment_index=0):
     tgt_clean = _strip_preserved(tgt)
     all_source_matches = list(_UNIT_TOKEN_RE.finditer(src_clean))
     exempt_decades = _exempt_decade_indices(src_clean, tgt_clean, all_source_matches)
+    # A tight plural at the start of a translated title (808s and Heartbreak)
+    # can lose its English plural marker. Require the same number in title marks.
+    title_numbers = re.findall(r"《\s*(\d+)(?=[与和及、])", tgt_clean)
+    for idx, match in enumerate(all_source_matches):
+        number = _tight_s_suffix(src_clean, match)
+        if (number in title_numbers
+                and re.match(r"\s+(?:and|&)\s+[A-Z]", src_clean[match.end():])):
+            title_numbers.remove(number)
+            exempt_decades.add(idx)
     source_quantities = [
         match for idx, match in enumerate(all_source_matches)
         if idx not in exempt_decades
@@ -2025,9 +2299,53 @@ def check_list_marker_structure(src, tgt, segment_index=0, target_lang=""):
         reason=f"译文新增列表标记 {shown}")]
 
 
+def _check_german_context(src, tgt, segment_index):
+    """Context may justify these choices. Ask the reviewer before changing them."""
+    findings = []
+    # Flag explicit possessive relationships, not every narrative mention of
+    # “die Schwester” after a character has already been introduced.
+    if (re.search(r"\b(?:mein|dein|sein|ihr|unser|euer|eur)(?:e[rmns]?)?\s+"
+                  r"(?:Bruder|Schwester|Geschwister)\b", src, re.I)
+            and not re.search(r"\b(?:älter|jünger|klein|groß)\w*", src, re.I)
+            and re.search(r"哥哥|姐姐|弟弟|妹妹|兄妹|姐弟", tgt)):
+        findings.append(_deterministic_finding(
+            segment_index, "informational", "accuracy",
+            "亲属长幼需结合上下文确认", "本句德文未直接说明长幼，中文译文区分了年龄顺序。",
+            "核对相邻段落及人物关系。有依据时保留，否则用姓名或中性称谓。",
+            kind="kinship_order"))
+    if (re.search(r"\bAnmerkungen\b.*\bLiteratur\b", src)
+            and "文学" in tgt and len(src) < 80):
+        findings.append(_deterministic_finding(
+            segment_index, "informational", "accuracy",
+            "请核对 Literatur 在标题中的含义", "注释与 Literatur 并列时可能指参考文献。",
+            "检查后文是否为书目，若是则用参考文献。", kind="bibliography_heading"))
+    return findings
+
+
+def _quantity_findings(src, tgt, target_lang, segment_index):
+    """Number and unit losses that remain once written-out numbers are read."""
+    def run(source, target):
+        return (check_number_structure(source, target, target_lang, segment_index)
+                + check_unit_structure(source, target, target_lang, segment_index))
+
+    src, tgt = _written_numbers.normalize_german_numbers(str(src or ""), str(tgt or ""))
+    findings = run(src, tgt)
+    if not findings or not _CJK_IDEOGRAPH.search(tgt):
+        return findings
+    expanded = _expand_counts(src, [])
+    wanted = [token.replace(",", "") for token in _NUMBER_TOKEN_RE.findall(expanded)
+              if re.fullmatch(r"\d+(?:,\d{3})*(?:\.\d+)?", token)]
+    read = _written_numbers.han_to_digits(tgt, wanted)
+    if read == tgt:
+        return findings
+    lost = {(item.get("kind"), item.get("detected_text")) for item in run(src, read)}
+    return [item for item in findings
+            if (item.get("kind"), item.get("detected_text")) in lost]
+
+
 def check_token_structure(src, tgt, target_lang, segment_index=0):
     """All #101 deterministic structure checks for one segment."""
-    return (check_number_structure(src, tgt, target_lang, segment_index)
-            + check_unit_structure(src, tgt, target_lang, segment_index)
+    return (_quantity_findings(src, tgt, target_lang, segment_index)
             + check_tag_structure(src, tgt, segment_index)
+            + _check_german_context(src, tgt, segment_index)
             + check_list_marker_structure(src, tgt, segment_index, target_lang))

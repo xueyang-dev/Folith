@@ -1,7 +1,7 @@
 """PDFs without footnotes or captions must stay byte-for-byte stable.
 
-The baseline digests were captured from the pre-change extraction and are
-compared over 200 seeded, randomly generated native-text PDFs.
+The baseline digests were refreshed after merging main's 0.9.2 PDF layout
+fixes and are compared over 200 seeded, randomly generated native-text PDFs.
 """
 from __future__ import annotations
 

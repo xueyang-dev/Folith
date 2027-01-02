@@ -47,8 +47,13 @@ def _make_docx_bytes(paragraphs):
 def _numbered_segments(user_prompt):
     matches = [
         (int(m.group(1)), m.group(2).strip())
-        for m in re.finditer(r"^\s*(\d+)\.\s+(.+?)\s*$", user_prompt, re.M)
+        for m in re.finditer(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n([^\n]+)", user_prompt, re.M)
     ]
+    if not matches:
+        matches = [
+            (int(m.group(1)), m.group(2).strip())
+            for m in re.finditer(r"^\s*(\d+)\.\s+(.+?)\s*$", user_prompt, re.M)
+        ]
     matches.sort(key=lambda item: item[0])
     return matches
 

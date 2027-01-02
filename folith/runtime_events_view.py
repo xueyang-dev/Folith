@@ -45,7 +45,7 @@ _EMOJI_RANGES = ((0x2139, 0x2139), (0x23E9, 0x23FF), (0x2600, 0x27BF), (0x2B50, 
                  (0x2B55, 0x2B55), (0x200D, 0x200D), (0xFE0E, 0xFE0F), (0x1F000, 0x1FAFF))
 _EMOJI = re.compile("[" + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in _EMOJI_RANGES) + "]")
 # A step that was skipped or degraded does not block the task: show it as a warning.
-_WARNING_WORDS = ("跳过", "降级", "部分完成", "格式异常", "未能")
+_WARNING_WORDS = ("跳过", "降级", "部分完成", "格式异常", "未能", "正在重试")
 _FAILURE_WORDS = ("失败", "出错", "错误")
 _PROGRESS_SUFFIXES = ("...", "…", "……")
 

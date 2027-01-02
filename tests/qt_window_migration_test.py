@@ -386,7 +386,10 @@ def test_terminology_preview_apply_and_undo_from_window(client, monkeypatch):
     assert seen and '旧墓碑' in seen[0] and '草之墓碑' in seen[0]
     assert adapter.load_state('wmtermreplace001')['pairs'][1]['target'] == '旧墓碑'
     assert _pump(client['app'], 5, lambda: not window.workbench.operation_active('wmtermreplace001'))
-    window.undo_terminology_replacement()
+    notice = window.toast.newest()
+    assert notice.action_button.isVisible() and notice.action_button.text() == "撤销"
+    notice.action_button.click()
+    assert notice.isHidden()
     assert _pump(client['app'], 15, lambda: adapter.load_state('wmtermreplace001')['pairs'][0]['target'] == '旧墓碑')
 
 
@@ -462,3 +465,54 @@ def test_successful_term_save_clears_only_saved_form(client):
     assert panel.preferred_edit.text() == '乙新'
     panel.search_edit.setText('Alpha')
     assert panel.preferred_edit.text() == '甲新' and panel.is_dirty()
+
+
+@pytest.mark.parametrize("role", ["translation", "reviewer", "new"])
+def test_setup_connection_repair_opens_the_blocking_field(client, monkeypatch, role):  # noqa: F811
+    from folith.qt import bootstrap, window
+    from qt_client_window_test import _make_docx
+
+    w, app = client["window"], client["app"]
+    cfg = w.config
+    if role == "new":
+        cfg.provider = cfg.model = cfg.api_key = ""
+    else:
+        if role == "reviewer":
+            cfg.base_url = "https://example.com/v1"
+            cfg.reviewer_mode = "separate"
+            cfg.reviewer_provider = cfg.provider
+            cfg.reviewer_model = "review-model"
+            cfg.reviewer_api_key = "test-key"
+            cfg.reviewer_base_url = "bad-url"
+        cfg.ensure_connections()
+        for index, profile in enumerate(cfg.connections):
+            profile["provider_id"] = f"test{index}"
+    doc = client["tmp"] / "prepare.docx"
+    doc.write_bytes(_make_docx(["First paragraph."]))
+    job = client["adapter"].import_documents([doc], cfg)[0].job_id
+    open_job_and_wait(w, job)
+    panel = w.workbench.setup_panel
+    assert not panel.start_button.isEnabled()
+    with monkeypatch.context() as patch:
+        patch.setattr(window, "_automation", lambda: False)
+        patch.setattr(bootstrap, "automation", lambda: False)
+        panel.connection_button.click()
+        app.processEvents()
+    dialog = w._settings_window
+    lib = dialog.connection_library
+    try:
+        assert dialog.current_page() == "models" and lib.editor.isVisible()
+        if role == "new":
+            assert not lib.editing and lib.editor_title.text() == "添加连接"
+            return
+        assert lib.editing == cfg.connection_roles[role]
+        assert lib.address_error.isVisible() and dialog.base_edit.hasFocus()
+        dialog.base_edit.setText("https://example.org/v1")
+        assert lib.address_error.isHidden()
+        monkeypatch.setattr(type(cfg), "save", lambda _: None)
+        assert lib.save()
+        assert not w.config.connection_problem()
+        assert panel.start_button.isEnabled() and panel.connection_note.isHidden()
+    finally:
+        lib.editor.close()
+        dialog.close()

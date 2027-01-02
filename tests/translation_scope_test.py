@@ -14,6 +14,7 @@
 import json
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 import pytest
 
 
@@ -890,7 +891,7 @@ def test_imported_docx_plan_runs_through_the_real_pipeline(tmp_path, monkeypatch
         requests.append(user)
         if "专业翻译人员" in system:
             sources = re.findall(r"^\s*\d+\.\s+(.+?)\s*$",
-                                 user.rsplit("待翻译段落", 1)[-1], re.MULTILINE)
+                                 numbered_prompt(user).rsplit("待翻译段落", 1)[-1], re.MULTILINE)
             return json.dumps([f"这是第 {i+1} 段中文译文。" for i in range(len(sources))])
         return "[]"
 

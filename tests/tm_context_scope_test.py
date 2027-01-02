@@ -47,6 +47,11 @@ def _fake_llm(_provider, _api_key, _model, system_prompt, user_prompt, **_kwargs
     if "独立的翻译审校专家" in (system_prompt or ""):
         return json.dumps({"findings": [], "evidence_requests": []},
                           ensure_ascii=False)
+    import re
+    tagged = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n([^\n]*)", user_prompt)
+    if tagged:
+        return json.dumps([f"第{ordinal}段译文。" for ordinal, _ in tagged],
+                          ensure_ascii=False)
     lines = [line.strip() for line in user_prompt.splitlines()
              if line.strip() and line[0].isdigit()]
     return json.dumps([f"第{line.split('.', 1)[0].strip()}段译文。" for line in lines],
@@ -94,8 +99,13 @@ def _run(job_id: str, paragraphs, *, use_tm: bool = True,
 
 def _numbered_sources(prompts):
     """Sources actually offered for translation (context lines excluded)."""
+    import re
     sources = []
     for prompt in prompts:
+        tagged = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", prompt)
+        if tagged:
+            sources.extend(item.strip() for item in tagged)
+            continue
         for line in prompt.splitlines():
             text = line.strip()
             if text[:1].isdigit():

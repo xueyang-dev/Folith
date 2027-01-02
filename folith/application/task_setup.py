@@ -398,11 +398,9 @@ DELIVERY_TRANSLATION_ITEMS: Tuple[Dict[str, Any], ...] = (
         "md_only": True,
     },
     {
-        "key": "deliver_bilingual_epub", "title": "双语电子书（实验）", "format": "EPUB",
-        "detail": "实验功能：每段原文在上、译文在下交替排版，保留图片与章节目录，支持阅读器调整字号；"
-                  "默认关闭，尚未经实机阅读器验收。",
+        "key": "deliver_bilingual_epub", "title": "双语电子书", "format": "EPUB",
+        "detail": "每段原文在上、译文在下交替排版，保留图片与章节目录，支持阅读器调整字号。",
         "file_units": (("EPUB", 1),),
-        "experimental": True,
     },
 )
 DELIVERY_ASSET_ITEMS: Tuple[Dict[str, Any], ...] = (

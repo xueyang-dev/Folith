@@ -3,6 +3,7 @@
 失败用例先行。运行方式（项目根目录）：python tests/concept_cards_test.py
 """
 import json
+import random
 import sys
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from folith import consistency, state_migration
+from folith import consistency, state_migration, terminology
 from folith import concept_cards as cc
 from folith.entity_registry import EntityRegistry
 
@@ -678,3 +679,232 @@ def test_contextual_split_card_does_not_increase_pending_attention_count():
     facts = task_attention.state_facts(state)
     assert facts["entities"] == []
     assert facts["attention_count"] == 0
+
+
+# ---------------- 建卡提速：字面预筛必须与全量词形匹配逐项一致 ----------------
+
+_RANDOM_POOL = [
+    # 大小写 / 专名 / 冠词剥离 / 所有格
+    ("Kafka", ["Kafka’s Project", "Franz Kafka"], "person", ["卡夫卡", "Kafka 的项目"]),
+    ("Violet", ["Violets"], "person", ["维奥莱特", "薇奥莱特"]),
+    ("the Strip", ["Strip"], "place", ["长街", "商业街"]),
+    ("Poetry", ["Poetry Quarterly"], "book", ["《诗歌》", "《诗刊》"]),
+    # 词形变化
+    ("city", [], "place", ["城市", "都会"]),
+    ("box", [], "named_object", ["箱子", "盒"]),
+    ("church", [], "place", ["教堂", "礼拜堂"]),
+    ("carry", [], "named_concept", ["携带", "搬运"]),
+    ("tokenize", [], "named_concept", ["分词", "切分"]),
+    ("algorithm", [], "named_concept", ["算法", "演算法"]),
+    ("category", [], "named_concept", ["类别", "种类"]),
+    ("cat", [], "named_object", ["猫", "猫咪"]),
+    ("Gauf brothers", ["the Gauf brothers"], "organization", ["高夫兄弟", "高夫兄弟会"]),
+    # 多词术语
+    ("Franz Kafka", [], "person", ["弗朗茨·卡夫卡", "弗兰兹·卡夫卡"]),
+    ("Board of Trade", [], "organization", ["贸易委员会", "商务局"]),
+    ("New York City", [], "place", ["纽约市", "纽约城"]),
+    ("on duty", [], "named_concept", ["值班", "值守"]),
+    ("the Office", [], "organization", ["办公室", "办事处"]),
+    ("AI", [], "named_concept", ["人工智能", "AI"]),
+    # 非拉丁文字 / 大小写折叠边界
+    ("术语", ["术语表"], "named_concept", ["术语译", "术语甲"]),
+    ("模型", [], "named_concept", ["模型甲", "模型乙"]),
+    ("大模型", [], "named_concept", ["大模型甲", "大模型乙"]),
+    ("Москва", ["москва"], "place", ["莫斯科", "莫斯科城"]),
+    ("القاهرة", ["قاهره"], "place", ["开罗", "开罗城"]),
+    ("Αθήνα", [], "place", ["雅典", "雅典城"]),
+    ("café", [], "place", ["咖啡馆", "咖啡店"]),
+    ("Straße", ["straße"], "place", ["街道", "大街"]),
+    ("İstanbul", ["istanbul"], "place", ["伊斯坦布尔", "伊斯坦堡"]),
+    ("Yıldız", ["Yildiz"], "place", ["耶尔德兹", "伊尔迪兹"]),
+    ("Topkapı Palace", ["Topkapi Palace"], "place", ["托普卡帕宫", "老皇宫"]),
+]
+
+
+def _random_concept_inputs(seed):
+    rng = random.Random(seed)
+    by_name = {item[0]: item for item in _RANDOM_POOL}
+    chosen = rng.sample(_RANDOM_POOL, 12)
+    names = {item[0] for item in chosen}
+    for required in ("Kafka", "city", "Franz Kafka", "术语", "Москва",
+                     "القاهرة", "Poetry", "Straße",
+                     "Yıldız", "Topkapı Palace"):
+        if required not in names:
+            chosen.append(by_name[required])
+    records = []
+    for index, (source, aliases, entity_type, targets) in enumerate(chosen):
+        record = {
+            "id": f"rec-{seed}-{index}", "source_form": source,
+            "aliases": list(aliases), "preferred_target": "",
+            "observed_target": "", "entity_type": entity_type,
+            "behavior": "translate", "status": "reviewed",
+            "provenance": "generated_observation",
+            "observations": [
+                {"target": targets[0], "segment_id": index * 2},
+                {"target": targets[1], "segment_id": index * 2 + 1},
+            ],
+            "occurrences": [index * 2, index * 2 + 1],
+        }
+        if rng.random() < 0.2:
+            record["segment_exceptions"] = [{
+                "segment_id": index * 2 + 1,
+                "forms": [targets[0] + "长"],
+            }]
+        records.append(record)
+    words = ["morning", "harbour", "keeper", "letter", "quiet", "river",
+             "old", "road", "light", "stone"]
+    pairs = []
+    for _ in range(90):
+        pieces = []
+        target_parts = []
+        for record in rng.sample(records, rng.choice([0, 0, 1, 1, 1, 2])):
+            form = rng.choice([record["source_form"], *record["aliases"]])
+            if any("\u4e00" <= ch <= "\u9fff" for ch in form):
+                surface = form + ("的" if rng.random() < 0.2 else "")
+            else:
+                surface = rng.choice(terminology.morphological_source_forms(form))
+                style = rng.choice(["keep", "lower", "upper", "title", "poss",
+                                    "glue", "apos"])
+                if style == "lower":
+                    surface = surface.lower()
+                elif style == "upper":
+                    surface = surface.upper()
+                elif style == "title":
+                    surface = surface.title()
+                elif style == "poss":
+                    surface = surface + rng.choice(["'s", "’s"])
+                elif style == "glue":
+                    surface = "pre" + surface + "post"
+                elif style == "apos":
+                    surface = surface + "’"
+            pieces.append(surface)
+            if rng.random() < 0.6:
+                target_parts.append(rng.choice(record["observations"])["target"])
+        context = " ".join(rng.choice(words) for _ in range(rng.randint(0, 4)))
+        pair = {
+            "source": " ".join(part for part in (context, *pieces, context) if part),
+            "target": "".join(target_parts) or rng.choice(["填充", "普通句子"]),
+        }
+        if rng.random() < 0.08:
+            pair["excluded"] = True
+        if rng.random() < 0.08:
+            pair["readonly"] = True
+        pairs.append(pair)
+    filler = ("ordinary words with no registered name repeated over and over "
+              "and over again ")
+    while len(pairs) < 180:
+        pairs.append({"source": filler * 3 + str(len(pairs)), "target": "填充"})
+    return records, pairs
+
+
+def test_randomized_build_and_occurrences_match_full_scan(monkeypatch):
+    """固定种子随机对照：字面预筛结果与逐段全量词形匹配完全一致。"""
+    from folith import consistency
+
+    for seed in (0, 1, 7, 42, 20261225):
+        records, pairs = _random_concept_inputs(seed)
+        decisions = {}
+        cc.record_concept_decision(
+            decisions, member_keys=[records[0]["source_form"]],
+            preferred_target="统一译名")
+        filtered_cards = cc.build_concept_cards(records, pairs, decisions)
+        filtered_rows = [
+            (record, {
+                (include_exceptions, usage): consistency.current_occurrences(
+                    record, pairs, include_exceptions=include_exceptions,
+                    usage=usage)
+                for include_exceptions in (True, False)
+                for usage in (None, "plain", "work_title")
+            })
+            for record in records
+        ]
+        with monkeypatch.context() as patch:
+            patch.setattr(consistency, "_literal_source_hit",
+                          lambda _specs, _text: True)
+            full_cards = cc.build_concept_cards(records, pairs, decisions)
+            assert filtered_cards == full_cards, seed
+            assert len(filtered_cards) >= 1, seed
+            for record, filtered in filtered_rows:
+                for include_exceptions in (True, False):
+                    for usage in (None, "plain", "work_title"):
+                        full_rows = consistency.current_occurrences(
+                            record, pairs, include_exceptions=include_exceptions,
+                            usage=usage)
+                        assert filtered[(include_exceptions, usage)] == full_rows, (
+                            seed, record["id"], include_exceptions, usage)
+
+
+def test_occurrence_scan_skips_impossible_segments_before_morphology(monkeypatch):
+    from folith import consistency
+
+    record = {
+        "id": "rec-kafka", "source_form": "Kafka", "aliases": [],
+        "preferred_target": "卡夫卡", "observed_target": "",
+        "entity_type": "person", "behavior": "translate",
+        "status": "reviewed", "provenance": "generated_observation",
+        "observations": [{"target": "卡夫卡", "segment_id": 0},
+                         {"target": "卡夫卡", "segment_id": 1}],
+        "occurrences": [0, 1],
+    }
+    pairs = [
+        {"source": "Kafka wrote Metamorphosis.", "target": "卡夫卡写了变形记。"},
+        {"source": "A quiet morning in the harbour.", "target": "港口安静的早晨。"},
+    ]
+    while len(pairs) < 120:
+        pairs.append({"source": f"ordinary filler sentence {len(pairs)}",
+                      "target": "填充"})
+    calls = []
+    original = consistency.terminology.term_spans
+
+    def counting(term, text, *args, **kwargs):
+        calls.append((term, text))
+        return original(term, text, *args, **kwargs)
+
+    monkeypatch.setattr(consistency.terminology, "term_spans", counting)
+    rows = consistency.current_occurrences(record, pairs)
+    assert [row["index"] for row in rows] == [0]
+    assert calls == [("Kafka", "Kafka wrote Metamorphosis.")]
+
+
+@pytest.mark.parametrize("term,text", [
+    ("istanbul", "Back in İstanbul."),
+    ("Istanbul", "Back in ıstanbul."),
+    ("ice", "Thin ıce."),
+])
+def test_prefilter_keeps_dotted_and_dotless_i(term, text):
+    from folith import consistency, terminology
+
+    assert terminology.term_matches(term, text)
+    specs = consistency._literal_source_specs((term,))
+    assert consistency._literal_source_hit(specs, text)
+
+
+@pytest.mark.parametrize("term", ["Yıldız", "Topkapı Palace", "Işık", "İzmir"])
+def test_prefilter_folds_term_and_text_alike(term):
+    plain = term.replace("ı", "i").replace("İ", "I")
+    specs = consistency._literal_source_specs((term,))
+    for written in (term, term.upper(), plain, plain.lower()):
+        text = f"Then {written} came home."
+        if terminology.term_matches(term, text):
+            assert consistency._literal_source_hit(specs, text), text
+    assert terminology.term_matches(term, f"Then {term} came home.")
+
+
+def test_prefilter_covers_every_case_insensitive_letter_pair():
+    cased = [chr(i) for i in range(sys.maxunicode + 1)
+             if chr(i).isalpha()
+             and (chr(i).lower() != chr(i) or chr(i).upper() != chr(i))]
+    groups = {}
+    for ch in cased:
+        for key in {ch.casefold(), ch.lower(), ch.upper().lower()}:
+            groups.setdefault(key, set()).add(ch)
+    for extra in ("iIİı", "sSſ", "kK\\u212a"):
+        groups[extra] = set(extra)
+    missed = []
+    pairs = {(a, b) for group in groups.values() for a in group for b in group}
+    for a, b in pairs:
+        term, text = f"xq{a}zv", f"go xq{b}zv now"
+        if terminology.term_matches(term, text) and not consistency._literal_source_hit(
+                consistency._literal_source_specs((term,)), text):
+            missed.append((term, text))
+    assert not missed, missed[:10]

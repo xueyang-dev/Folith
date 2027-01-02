@@ -66,7 +66,7 @@ def test_opencode_go_provider_route():
     # keep-alive 连接池，客户端池就没有意义。释放池时才关闭底层绕过代理的连接。
     assert not calls[0]["http_client"].is_closed
     assert calls[1]["model"] == "deepseek-v4-flash"
-    assert calls[1]["extra_headers"]["User-Agent"] == "Folith/0.9.1"
+    assert calls[1]["extra_headers"]["User-Agent"] == "Folith/0.9.2.1"
     assert calls[1]["extra_headers"]["x-opencode-session"]
     assert calls[1]["extra_headers"] == calls[2]["extra_headers"]
     core.reset_llm_clients()
@@ -602,9 +602,15 @@ def _make_docx(texts):
 
 
 def _numbered_sources(user_prompt):
-    """从翻译/修复 prompt 中提取编号段落（按序号排序）。"""
+    """从翻译/修复 prompt 中提取条目段落（按序号排序）。"""
+    labelled = re.findall(r'^【段落 (\d+)，标识勿译】\n(.+)$', user_prompt, re.M)
+    if labelled:
+        return [(int(index), source.strip()) for index, source in labelled]
     segs = [(int(m.group(1)), m.group(2).strip())
-            for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
+            for m in re.finditer(r'^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n([^\n]+)', user_prompt, re.M)]
+    if not segs:
+        segs = [(int(m.group(1)), m.group(2).strip())
+                for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
     segs.sort(key=lambda x: x[0])
     return segs
 

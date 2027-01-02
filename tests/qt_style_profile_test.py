@@ -189,18 +189,22 @@ def test_style_is_a_collapsed_row_without_manual_sliders(qapp):
     qapp.processEvents()
     try:
         section = panel.style_section
-        assert section.isVisible() and not section.is_expanded()
+        assert section.button.isVisible() and not section.is_expanded()
+        assert not section.isVisible()
         # 没手动选风格时，风格来自智能画像的分析建议。
-        assert section.summary_label.text() == "智能画像分析建议"
-        # 它和「文档识别」同在「输入与上下文」卡片里，排在核心设置之后。
-        assert section.parent() is panel.doc_section.parent()
+        assert section.summary() == "智能画像建议"
+        # 入口在「翻译模式」标题那一行，和术语库挨着；同一时间只展开一个。
+        assert panel.mode_heading.chips() == [section.button, panel.glossary_section.button]
+        panel.glossary_section.button.setChecked(True)
+        assert panel.glossary_section.isVisible()
         assert all(slider.isHidden() for slider in panel.style_sliders.values())
         section.button.setChecked(True)
+        assert section.isVisible() and not panel.glossary_section.is_expanded()
         # 示例跟着目标语言走（简体中文有示例）。
         panel.target_box.setEditText("简体中文")
         panel._pick_style_card("literary")
         qapp.processEvents()
-        assert section.summary_label.text() == panel.style_box.currentText()
+        assert section.summary() == panel.style_box.currentText()
         assert all(slider.isHidden() for slider in panel.style_sliders.values())
         # 选中风格仍按它的默认强度写进任务配置。
         selection = panel.style_selection()

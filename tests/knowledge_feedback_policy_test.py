@@ -32,7 +32,9 @@ KNOWLEDGE_MARKER = "翻译流知识抽取器"
 
 def _translations(user_prompt: str) -> str:
     tail = user_prompt.split(TRANSLATION_MARKER, 1)[-1]
-    sources = re.findall(r"(?m)^\d+\.\s+(.*)$", tail)
+    sources = re.findall(r"(?m)^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)", tail)
+    if not sources:
+        sources = re.findall(r"(?m)^\d+\.\s+(.*)$", tail)
     # Carry the observed target and each source's number: the extractor's
     # claim-checking needs the target, and the deterministic number check
     # (added for #101) correctly flags drafts that drop the source number.

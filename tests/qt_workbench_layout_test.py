@@ -17,6 +17,7 @@ from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
+from folith.qt.gc_pause import gc_paused  # noqa: E402
 from folith.qt import adapter, i18n, review_layout, style, theme, views, workbench_grid  # noqa: E402
 from folith.qt.layout_direction import set_layout_direction  # noqa: E402
 
@@ -31,8 +32,9 @@ def app():
     style.apply_theme(app, "light")
     yield app
     style.set_current_theme(before)
-    app.setStyleSheet(sheet)
-    app.setFont(font)
+    with gc_paused():
+        app.setStyleSheet(sheet)
+        app.setFont(font)
     set_layout_direction(app, Qt.LayoutDirection.LeftToRight)
     i18n.set_language("zh-CN")
 

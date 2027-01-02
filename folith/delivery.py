@@ -286,7 +286,9 @@ def is_untranslated_target_blocker(state: Dict[str, Any], blocker: Any) -> bool:
     code = str(blocker.get("code") or blocker.get("invariant_code") or "")
     category = str(blocker.get("category") or "")
     summary = str(blocker.get("summary") or blocker.get("reason") or "")
-    if code != "empty_target" and not (
+    # A source fragment held back by the quality gate has no translation by
+    # design; with an empty target it is one more untranslated unit (#1229).
+    if code != "empty_target" and blocker.get("type") != "source_quality_gate" and not (
             category == "completeness" and summary == "译文为空"):
         return False
     index = _segment_index(blocker)
@@ -706,6 +708,10 @@ def finding_context(state: Dict[str, Any], finding: Dict[str, Any], *,
         "source_residue": is_source_residue_finding(finding),
         "proper_noun_candidate": is_source_residue_finding(finding)
         and likely_proper_noun(detected),
+        "bibliography_candidate": (
+            str(finding.get("category") or "") in _copy_through.COPY_THROUGH_CATEGORIES
+            and _copy_through.looks_like_bibliography_entry(str(pair.get("source") or ""))
+        ),
         "evidence_refs": _values(finding.get("evidence_refs")),
         "evidence_ids": evidence_ids,
         "review_evidence": review_evidence,

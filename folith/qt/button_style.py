@@ -51,6 +51,20 @@ def mix(first: QColor, second: QColor, amount: float) -> QColor:
                            first.blueF() * keep + second.blueF() * amount)
 
 
+def _solid_readable(colour: QColor, ink: QColor) -> QColor:
+    """保证实心按钮底色与文字满足 WCAG AA 对比度（>= 4.5）。"""
+    if contrast(colour, ink) >= _MIN_CONTRAST:
+        return QColor(colour)
+    black = QColor(Qt.GlobalColor.black)
+    amount = 0.02
+    while amount <= 0.5:
+        candidate = mix(colour, black, amount)
+        if contrast(candidate, ink) >= _MIN_CONTRAST:
+            return candidate
+        amount += 0.02
+    return QColor(colour)
+
+
 def _lifted(fill: QColor, ink: QColor, amount: float) -> QColor:
     """把 ``fill`` 提亮；提到白字读不清之前就停。"""
     white = QColor(Qt.GlobalColor.white)
@@ -63,13 +77,21 @@ def _lifted(fill: QColor, ink: QColor, amount: float) -> QColor:
 
 
 def primary_stops(t: dict) -> dict[str, tuple[str, str]]:
-    """主按钮三种状态的（上, 下）颜色。"""
-    fill, ink = theme_module.qcolor(t["accent-fill"]), theme_module.qcolor(t["text-on-accent"])
+    """主按钮三种纯色状态（保留二元组接口供对比度测试复用）。"""
+    fill = _solid_readable(theme_module.qcolor(t["accent-fill"]),
+                           theme_module.qcolor(t["text-on-accent"]))
+    ink = theme_module.qcolor(t["text-on-accent"])
     black = QColor(Qt.GlobalColor.black)
+    hover_candidate = theme_module.qcolor(t["accent-hover"])
+    if contrast(hover_candidate, ink) >= _MIN_CONTRAST and hover_candidate.name() != fill.name():
+        hover = hover_candidate
+    else:
+        hover = mix(fill, black, 0.09)
+    pressed = mix(fill, black, 0.18)
     return {
-        "rest": (_lifted(fill, ink, .08).name(), mix(fill, black, .08).name()),
-        "hover": (_lifted(fill, ink, .13).name(), fill.name()),
-        "pressed": (mix(fill, black, .20).name(),) * 2,
+        "rest": (fill.name(), fill.name()),
+        "hover": (hover.name(), hover.name()),
+        "pressed": (pressed.name(), pressed.name()),
     }
 
 
@@ -79,23 +101,32 @@ def primary_stops(t: dict) -> dict[str, tuple[str, str]]:
 def rules(t: dict, *, control_box) -> str:
     r, f, sp = theme_module.RADIUS, theme_module.FONT_SIZES, theme_module.SPACE
     stops = primary_stops(t)
+    btn_radius = r["md"] - 2  # 8px: restrained, proportional to 32-36px buttons
+    small_radius = r["sm"]    # 6px: matches 26px compact buttons
+    danger_pressed = mix(theme_module.qcolor(t["danger-soft"]),
+                         theme_module.qcolor(t["danger"]), 0.18).name()
 
     def fill(state: str) -> str:
-        top, bottom = stops[state]
-        return f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {top}, stop:1 {bottom})"
+        return stops[state][0]
 
     return f"""
 QPushButton {{
     background: {t['control-fill']};
     color: {t['library-ink']};
     border: 1px solid {t['control-rim']};
-    border-radius: {r['md']}px;
-    padding: {sp['xs']}px {sp['md'] + 2}px;
+    border-radius: {btn_radius}px;
+    padding: {sp['xs']}px {sp['lg']}px;
     min-height: {control_box('md', pad_y=sp['xs'])}px;
     font-weight: 500;
 }}
-QPushButton:hover {{ background: {t['control-fill-hover']}; }}
-QPushButton:pressed {{ background: {t['control-fill-active']}; }}
+QPushButton:hover {{
+    background: {t['control-fill-hover']};
+    border-color: {t['border-strong']};
+}}
+QPushButton:pressed {{
+    background: {t['control-fill-active']};
+    border-color: {t['border-strong']};
+}}
 QPushButton:focus {{ border-color: {t['accent']}; }}
 /* 禁用态**没有填充**：可以点的按钮才有一块"面"，不可点的只剩灰字与一道极淡的轮廓。
    次按钮本身就是浅灰底，停用再用灰底就只剩文字深浅能分辨（F7，2026-11-04 审查）。 */
@@ -105,44 +136,59 @@ QPushButton:disabled {{
 }}
 QPushButton[kind="primary"] {{
     background: {fill('rest')}; color: {t['text-on-accent']};
-    border: 1px solid {stops['rest'][1]}; font-weight: 600;
+    border: 1px solid {fill('rest')}; font-weight: 600;
 }}
-QPushButton[kind="primary"]:hover {{ background: {fill('hover')}; border-color: {stops['rest'][1]}; }}
-QPushButton[kind="primary"]:pressed {{ background: {fill('pressed')}; border-color: {stops['pressed'][1]}; }}
+QPushButton[kind="primary"]:hover {{
+    background: {fill('hover')}; border-color: {fill('hover')};
+}}
+QPushButton[kind="primary"]:pressed {{
+    background: {fill('pressed')}; border-color: {fill('pressed')};
+}}
 QPushButton[kind="primary"]:focus {{ border-color: {t['accent']}; }}
 QPushButton[kind="primary"]:disabled {{
     background: transparent; color: {t['disabled-ink']}; border-color: {t['border-faint']};
 }}
 QPushButton[kind="quiet"] {{
     background: transparent; border-color: transparent; color: {t['library-ink-2']};
-    padding: {sp['xs']}px {sp['sm'] + 2}px;
+    padding: {sp['xs']}px {sp['md']}px; font-weight: 500;
 }}
-QPushButton[kind="quiet"]:hover {{ background: {t['library-hover']}; color: {t['library-ink']}; }}
-QPushButton[kind="quiet"]:pressed {{ background: {t['control-fill-active']}; }}
-QPushButton[kind="quiet"]:checked {{ background: {t['library-field']}; color: {t['library-ink']}; }}
+QPushButton[kind="quiet"]:hover {{
+    background: {t['library-hover']}; border-color: transparent; color: {t['library-ink']};
+}}
+QPushButton[kind="quiet"]:pressed {{
+    background: {t['control-fill-active']}; border-color: transparent; color: {t['library-ink']};
+}}
+QPushButton[kind="quiet"]:checked {{
+    background: {t['library-field']}; border-color: transparent; color: {t['library-ink']};
+}}
 QPushButton[kind="quiet"]:focus {{ border-color: {t['accent']}; }}
 QPushButton[kind="quiet"]:disabled {{
     background: transparent; border-color: transparent; color: {t['disabled-ink']};
 }}
 QPushButton[kind="plain"] {{
-    background: transparent; border-color: transparent; color: {t['accent']}; font-weight: 600;
+    background: transparent; border-color: transparent; color: {t['accent']};
+    padding: {sp['xs']}px {sp['sm']}px; font-weight: 500;
 }}
 QPushButton[kind="plain"]:hover {{ background: {t['bg-hover']}; border-color: transparent; color: {t['accent-hover']}; }}
-QPushButton[kind="plain"]:pressed {{ background: {t['bg-selected']}; }}
+QPushButton[kind="plain"]:pressed {{ background: {t['bg-selected']}; border-color: transparent; }}
 QPushButton[kind="plain"]:focus {{ border-color: {t['accent']}; }}
 QPushButton[kind="plain"]:checked {{ color: {t['text-muted']}; }}
 QPushButton[kind="plain"]:disabled {{ background: transparent; border-color: transparent; color: {t['disabled-ink']}; }}
 QToolButton[kind="plain"] {{
-  background: transparent; border: 1px solid transparent; border-radius: 6px;
-  color: {t['accent']}; font-weight: 600; padding: 0 8px;
+  background: transparent; border: 1px solid transparent; border-radius: {small_radius}px;
+  color: {t['accent']}; font-weight: 500; padding: 0 {sp['sm']}px;
 }}
 QToolButton[kind="plain"]:hover {{ background: {t['bg-hover']}; color: {t['accent-hover']}; }}
 QToolButton[kind="plain"]:pressed, QToolButton[kind="plain"]:open {{ background: {t['bg-selected']}; }}
 QToolButton[kind="plain"]:disabled {{ color: {t['disabled-ink']}; }}
 QToolButton[kind="plain"]::menu-indicator {{ image: none; width: 0; }}
-QPushButton[kind="danger"] {{ color: {t['library-danger']}; }}
+QPushButton[kind="danger"] {{
+    background: {t['danger-soft']}; color: {t['library-danger']};
+    border: 1px solid {t['danger-soft']}; font-weight: 500;
+}}
 QPushButton[kind="danger"]:hover {{ background: {t['danger-soft']}; border-color: {t['danger']}; }}
-QPushButton[kind="danger"]:pressed {{ background: {t['danger-soft']}; }}
+QPushButton[kind="danger"]:pressed {{ background: {danger_pressed}; border-color: {t['danger']}; }}
+QPushButton[kind="danger"]:focus {{ border-color: {t['danger']}; }}
 QPushButton[kind="danger"]:disabled {{
     background: transparent; color: {t['disabled-ink']}; border-color: {t['border-faint']};
 }}
@@ -151,16 +197,17 @@ QPushButton[busy="true"]:disabled {{
     background: {t['control-fill']}; color: {t['library-ink-2']}; border-color: {t['control-rim']};
 }}
 QPushButton[kind="primary"][busy="true"]:disabled {{
-    background: {fill('rest')}; color: {t['text-on-accent']}; border-color: {stops['rest'][1]};
+    background: {fill('rest')}; color: {t['text-on-accent']}; border-color: {fill('rest')};
 }}
 QPushButton[small="true"] {{
+    border-radius: {small_radius}px;
     padding: {sp['xxs']}px {sp['sm'] + 2}px;
     min-height: {control_box('sm', pad_y=sp['xxs'])}px;
     font-size: {f['label']}px;
 }}
 QPushButton[small="true"]::menu-indicator {{ image: none; width: 0px; }}
 QPushButton[large="true"] {{
-    padding: {sp['xs']}px {sp['lg']}px;
+    padding: {sp['xs']}px {sp['lg'] + 2}px;
     min-height: {control_box('lg', pad_y=sp['xs'])}px;
 }}
 /* 分体按钮：左边做事，右边的箭头打开菜单；两半拼成一个形状（split_button.SplitButton）。 */
@@ -170,10 +217,10 @@ QPushButton[split="menu"] {{
     padding-left: {sp['sm']}px; padding-right: {sp['sm']}px;
 }}
 QPushButton[split="main"][mirrored="true"] {{
-    border-radius: {r['md']}px; border-top-left-radius: 0; border-bottom-left-radius: 0;
+    border-radius: {btn_radius}px; border-top-left-radius: 0; border-bottom-left-radius: 0;
 }}
 QPushButton[split="menu"][mirrored="true"] {{
-    border-radius: {r['md']}px; border-top-right-radius: 0; border-bottom-right-radius: 0;
+    border-radius: {btn_radius}px; border-top-right-radius: 0; border-bottom-right-radius: 0;
 }}
 QPushButton[split="menu"]::menu-indicator {{ image: none; width: 0px; }}
 """
@@ -223,10 +270,12 @@ class FocusRing(QWidget):
 
         t = theme_module.tokens(style_module.current_theme())
         primary = self.parent().property("kind") == "primary" and self.parent().isEnabled()
+        small = self.parent().property("small") == "true"
+        base_radius = theme_module.RADIUS["sm"] if small else theme_module.RADIUS["md"] - 2
         # 实心按钮上强调色看不见，换成按钮文字的颜色，再往里收一点。
         inset = self.WIDTH / 2 + (2.0 if primary else 0.0)
         rect = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
-        radius = max(2.0, min(theme_module.RADIUS["md"], self.height() / 2) - inset)
+        radius = max(2.0, min(base_radius, self.height() / 2) - inset)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(QPen(theme_module.qcolor(t["text-on-accent" if primary else "accent"]),

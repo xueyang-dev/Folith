@@ -246,3 +246,61 @@ def test_reveal_signal_carries_the_job_id(qapp, job):
     bench.revealLogRequested.connect(seen.append)
     bench.activity_panel.log_button.click()
     assert seen == [job]
+
+
+def test_wrapped_text_keeps_its_own_column(qapp):
+    """换行后的说明从说明那一列开始，不退回标记下面。"""
+    from PySide6.QtWidgets import QStyleOptionViewItem
+
+    from folith.qt.activity_panel import ActivityPanel
+
+    panel = ActivityPanel()
+    panel.resize(360, 240)
+    panel.set_rows([{"status": "warning", "timestamp": "02:15:30",
+                     "label": "第 9 页：服务商超时，正在重试 2/2（连接：示例中转站 · demo-model）" * 2},
+                    {"status": "completed", "timestamp": "02:15:31", "label": "任务已完成"}])
+    panel.show()
+    qapp.processEvents()
+    delegate, index = panel.list.itemDelegate(), panel.list.model().index(0, 0)
+    tall = panel.list.visualItemRect(panel.list.item(0)).height()
+    assert tall > panel.list.visualItemRect(panel.list.item(1)).height()
+    # 标记、时间那两列在第二行起必须是空的。
+    option = QStyleOptionViewItem()
+    delegate.initStyleOption(option, index)
+    start, _room = delegate._columns(option.fontMetrics, panel.list.viewport().width())
+    image = panel.list.viewport().grab().toImage()
+    ratio = image.devicePixelRatio()
+    rect = panel.list.visualItemRect(panel.list.item(0))
+    top = rect.y() + delegate.PAD + option.fontMetrics.height() + 6
+    blank = {image.pixel(int(x * ratio), int(y * ratio))
+             for x in range(0, start - 4) for y in range(top, rect.bottom())}
+    assert len(blank) == 1
+    panel.close()
+
+
+def test_retry_is_not_shown_as_done_and_operation_codes_stay_in_the_tooltip(qapp):
+    from folith import runtime_events_view
+    from folith.qt.activity_panel import ActivityPanel
+
+    assert runtime_events_view.message_status(
+        "progress", "第 9 页：服务商超时，正在重试 2/2") == "warning"
+    row = {"role_event": True, "role": "translator", "status": "running",
+           "role_status": "running", "operation": "translation", "timestamp": "02:15:28"}
+    panel = ActivityPanel()
+    panel.set_rows([row, dict(row)])
+    assert len(panel.texts()) == 1 and "translation" not in panel.texts()[0]
+    assert "translation" in panel.list.item(0).toolTip()
+
+
+def test_status_group_is_as_wide_as_its_text_and_holds_still_while_open(qapp):
+    from folith.qt.status_widgets import RunStatusGroup
+
+    group = RunStatusGroup()
+    group.set_state(tone="running", line="翻译进行中")
+    short = group.maximumWidth()
+    assert short < group.MAX_WIDTH
+    group.setProperty("tethered", True)
+    group.set_state(tone="running", line="翻译进行中，正在等待服务商返回结果")
+    assert group.maximumWidth() == short
+    group.setProperty("tethered", False)
+    assert group.maximumWidth() > short

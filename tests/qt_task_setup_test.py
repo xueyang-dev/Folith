@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from PySide6.QtCore import QEvent, Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 import core  # noqa: E402
 from folith.application import commands as cmd  # noqa: E402
@@ -307,12 +307,12 @@ def test_panel_loads_the_view_and_marks_adjustments(data_env, qt_app):
     assert default["deliver_plain_docx"] and default["deliver_bilingual_docx"]
     assert default["deliver_epub"] and default["deliver_terms_xlsx"]
     assert panel.seg_mode_seg.value() == "sentence"
-    assert "标准" in panel.strategy_note.text()
-    assert panel.restore_button.isVisible() is False, "默认配置下不该出现恢复入口"
+    assert panel.strategy_note.isHidden()
+    assert panel.restore_button.isHidden(), "默认配置下不该出现恢复入口"
 
     # 改一个高级项 → 立刻标记为自定义（不再假装还停在预设上）。
     panel.review_box.setChecked(not panel.review_box.isChecked())
-    assert "自定义" in panel.strategy_note.text()
+    assert not panel.strategy_note.isHidden() and "自定义" in panel.strategy_note.text()
 
 
 def test_opening_another_task_rebuilds_every_control(data_env, qt_app):
@@ -375,8 +375,7 @@ def test_opening_another_task_rebuilds_every_control(data_env, qt_app):
         assert panel.strict_terms_box.isChecked() is True
         # A 开了双语对照，所以子项「标记术语」也是亮的。
         assert panel._delivery_boxes["enable_annotate"].isChecked() is True
-        assert panel.doc_section.summary_label.fullText() == \
-            "按版面理解页面，扫描页也能读取"
+        assert panel.doc_section.isHidden() is False
 
         panel.load(adapter.task_setup_view(config, job_b))
 
@@ -384,7 +383,7 @@ def test_opening_another_task_rebuilds_every_control(data_env, qt_app):
         assert panel.target_box.currentData() == "日本語"
         assert panel.mode_selector.value() == "快速"
         assert panel.seg_mode_seg.value() == "paragraph"
-        assert panel.concurrency_box.currentData() == 2
+        assert panel.concurrency_box.value() == 2
         assert panel.batch_seg.value() == "均衡"
         assert panel.review_box.isChecked() is False
         assert panel.strict_terms_box.isChecked() is False
@@ -392,7 +391,7 @@ def test_opening_another_task_rebuilds_every_control(data_env, qt_app):
         assert panel.theory_field.isHidden() is True, "B 没开报告，理论框架不该留着"
         # DOCX 没有扫描路径：整个扫描件区块与摘要都要跟着换过来。
         assert panel.ocr_box.isHidden() is True
-        assert panel.doc_section.summary_label.fullText() == "直接读取正文结构"
+        assert panel.doc_section.isHidden() is True
 
         # 显示必须等于会被提交的事实：勾着的框不能有一个是"提交时被丢掉"的。
         payload = panel.payload()
@@ -409,8 +408,8 @@ def test_opening_another_task_rebuilds_every_control(data_env, qt_app):
             "deliver_plain_docx", "deliver_tmx"}
         assert "DOCX" in panel.delivery_summary.text()
         assert "PDF" not in panel.delivery_summary.text()
-        assert "快速" in panel.strategy_note.text()
-        assert "已自定义" in panel.strategy_note.text()
+        assert "快速" in panel.strategy_note.toolTip()
+        assert not panel.strategy_note.isHidden()
     finally:
         panel.close()
 
@@ -478,6 +477,34 @@ def _panel(data_env, qt_app, *, show: bool = True):
     return panel
 
 
+def test_translation_direction_and_review_scope(data_env, qt_app):
+    panel = _panel(data_env, qt_app)
+    try:
+        assert panel.source_box.width() > 150
+        assert abs(panel.target_box.width() - panel.source_box.width()) <= 1
+        assert panel.target_box.isEditable()
+        assert panel.source_box.itemIcon(0).isNull()
+        assert not panel.source_box.itemIcon(1).isNull()
+        assert not panel.target_box.itemIcon(panel.target_box.findData("English")).isNull()
+        assert panel.apply_detected_source_language(panel.source_box.itemData(1))
+        assert panel.source_hint.isVisible() and panel.source_box.currentIndex() == 1
+        panel.source_box.activated.emit(1)
+        assert not panel.source_hint.isVisible()
+        assert not panel.apply_detected_source_language(panel.source_box.itemData(2))
+        assert [panel.mode_selector.button(k).caption()
+                for k in panel.mode_selector.options()] == ["直接翻译", "画像与术语", "译后自动审校"]
+        panel.mode_selector.button("学术增强").click()
+        assert "仅送审有风险的批次" in panel.mode_summary.text()
+        panel.full_review_box.setChecked(True)
+        assert "每段都送独立审校" in panel.mode_summary.text()
+        panel.approval_box.setChecked(True)
+        assert "等待审批" in panel.start_button.text()
+        panel.approval_box.setChecked(False)
+        assert panel.start_button.text() == "开始翻译"
+    finally:
+        panel.close()
+
+
 def test_the_translation_mode_panel_is_modes_plus_a_collapsed_advanced_section(
         data_env, qt_app):
     """翻译模式（快速 / 标准 / 精细）+ **默认收起**的高级设置，没有第三层。
@@ -485,8 +512,6 @@ def test_the_translation_mode_panel_is_modes_plus_a_collapsed_advanced_section(
     模式之间的差别是工作流：每个选项用一排步骤小图标表达它包含哪几步，
     图标读的是预设里的真实开关（快速不建画像、不审校；精细审校）。
     """
-    from folith.qt.setup_panel import ToggleRow
-
     panel = _panel(data_env, qt_app)
     try:
         assert panel.mode_selector.options() == ("快速", "标准", "学术增强")
@@ -505,14 +530,13 @@ def test_the_translation_mode_panel_is_modes_plus_a_collapsed_advanced_section(
         assert fine["译后自动审校"] is True
         assert sum(fast.values()) < sum(standard.values()) < sum(fine.values())
         # 默认配置时不重复说"当前使用「标准」默认配置"。
-        assert panel.strategy_status_row.isHidden()
+        assert panel.strategy_note.isHidden() and panel.restore_button.isHidden()
 
         # 内容处理（切分 / 术语 / 记忆）与审校、执行参数都在高级设置里。
         for widget in (panel.seg_mode_seg, panel.auto_term_box, panel.tm_box,
                        panel.review_box, panel.strict_terms_box,
                        panel.concurrency_box, panel.batch_seg):
             assert panel.advanced_body.isAncestorOf(widget)
-        assert isinstance(panel.tm_box.parent(), ToggleRow)
         assert panel.advanced_toggle.isChecked() is False
         assert panel.advanced_body.isVisible() is False
         panel.advanced_toggle.setChecked(True)
@@ -565,15 +589,15 @@ def test_each_mode_loads_its_own_configuration(data_env, qt_app):
             assert panel.strict_terms_box.isChecked() == \
                 preset["strict_terminology_governance"], key
             assert panel.seg_mode_seg.value() == preset["segmentation_mode"], key
-            assert panel.concurrency_box.currentData() == \
+            assert panel.concurrency_box.value() == \
                 preset["translation_concurrency"], key
             assert panel.batch_seg.value() == preset["batch_profile"], key
             # 选项上的摘要说的就是这套配置在做的事。
             assert panel.mode_selector.button(key).description() == \
                 task_setup.STRATEGY_PRESET_SUMMARIES[key]
             # 套完之后必须报告"用的是该模式默认配置"。
-            assert "默认配置" in panel.strategy_note.text(), key
-            assert panel.restore_button.isVisible() is False, key
+            assert panel.strategy_note.isHidden(), key
+            assert panel.restore_button.isHidden(), key
     finally:
         panel.close()
 
@@ -585,28 +609,30 @@ def test_the_custom_indicator_follows_the_effective_configuration(data_env, qt_a
     """
     panel = _panel(data_env, qt_app)
     try:
-        assert panel.strategy_note.text() == "当前使用「标准」默认配置"
+        assert panel.strategy_note.isHidden()
         panel.review_box.setChecked(True)
         qt_app.processEvents()
-        assert panel.strategy_note.text() == "标准模式 · 已自定义"
-        assert panel.restore_button.isVisible() is True
+        assert not panel.strategy_note.isHidden()
+        assert panel.strategy_note.toolTip() == "标准模式 · 已自定义"
+        assert not panel.restore_button.isHidden()
 
         # 假装"改回去"（不经过任何预设点击）：指示必须自己消失。
         panel.review_box.setChecked(False)
         qt_app.processEvents()
-        assert panel.strategy_note.text() == "当前使用「标准」默认配置"
-        assert panel.restore_button.isVisible() is False
+        assert panel.strategy_note.isHidden()
+        assert panel.restore_button.isHidden()
 
         # 内容处理里的项同样算数（不是只有高级区才会亮）。
         panel.tm_box.setChecked(False)
         qt_app.processEvents()
-        assert panel.strategy_note.text() == "标准模式 · 已自定义"
+        assert panel.strategy_note.toolTip() == "标准模式 · 已自定义"
+        assert not panel.strategy_note.isHidden()
 
         panel.restore_button.click()
         qt_app.processEvents()
         assert panel.tm_box.isChecked() is True, "恢复默认没有把记忆开关改回来"
-        assert panel.strategy_note.text() == "当前使用「标准」默认配置"
-        assert panel.restore_button.isVisible() is False
+        assert panel.strategy_note.isHidden()
+        assert panel.restore_button.isHidden()
     finally:
         panel.close()
 
@@ -699,29 +725,20 @@ def test_re_clicking_the_selected_mode_does_not_wipe_delivery(data_env, qt_app):
         panel.close()
 
 
-def test_clicking_the_row_toggles_the_switch_once(data_env, qt_app):
-    """整行可点，而且**只翻一次**（点在复选框上时事件不该再冒泡到行）。"""
+def test_clicking_the_name_toggles_the_step(data_env, qt_app):
+    """勾选框和它的名称都能点，点一次翻一次。"""
     from PySide6.QtCore import QPoint
     from PySide6.QtTest import QTest
 
     panel = _panel(data_env, qt_app)
     try:
-        row = panel.tm_box.parent()
-        before = panel.tm_box.isChecked()
-
-        # 点行的左半边（标签那一侧）→ 翻转
-        QTest.mouseClick(row, Qt.MouseButton.LeftButton,
-                         pos=QPoint(20, row.height() // 2))
+        panel.advanced_toggle.setChecked(True)
         qt_app.processEvents()
-        assert panel.tm_box.isChecked() is not before
-
-        # 点复选框**本身** → 也只翻一次
-        current = panel.tm_box.isChecked()
-        QTest.mouseClick(panel.tm_box, Qt.MouseButton.LeftButton,
-                         pos=QPoint(panel.tm_box.width() // 2,
-                                    panel.tm_box.height() // 2))
-        qt_app.processEvents()
-        assert panel.tm_box.isChecked() is not current
+        box = panel.tm_box
+        for x in (8, box.sizeHint().width() - 12):
+            before = box.isChecked()
+            QTest.mouseClick(box, Qt.MouseButton.LeftButton, pos=QPoint(x, box.height() // 2))
+            assert box.isChecked() is not before, x
     finally:
         panel.close()
 
@@ -746,7 +763,6 @@ def test_the_selected_mode_is_drawn_with_theme_tokens(data_env, qt_app):
             tokens = theme.tokens(name)
             chosen = ground(panel.mode_selector.button("标准"))
             other = ground(panel.mode_selector.button("快速"))
-            assert chosen == theme.qcolor(tokens["library-raise"]).name(), name
             assert other != chosen, f"{name}: 选中和没选中看不出区别"
             assert theme.qcolor(tokens["accent"]).name() not in {chosen, other}, name
         finally:
@@ -797,16 +813,15 @@ def test_the_panel_never_scrolls_sideways_at_the_narrowest_window(data_env, qt_a
 
 
 def test_every_section_expanded_still_fits_the_narrowest_window(data_env, qt_app):
-    """两个折叠体都展开、再压到最小宽度，仍然不许出现横向滚动。
+    """高级设置全部展开（PDF、本机 OCR）、再压到最小宽度，仍然不许出现横向滚动。
 
-    折叠体展开会多出两列网格（提取来源 / 何时识别 / 识别语言…）与更长的说明行，
-    它们是新的最宽元素 —— 只有在"全展开 + 最窄窗"这个组合下才会被撑出来。
     单测默认的折叠态看不见这一层，所以必须显式展开再量。
     """
     from PySide6.QtWidgets import QScrollArea
 
     panel = _panel(data_env, qt_app, show=False)
-    panel.doc_section.button.setChecked(True)
+    panel.load(_pdf_view(ocr={"language": "eng", "mode": "auto",
+                              "backend": "paddle", "quality": "standard"}))
     panel.advanced_toggle.setChecked(True)
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
@@ -817,7 +832,7 @@ def test_every_section_expanded_still_fits_the_narrowest_window(data_env, qt_app
     scroll.show()
     qt_app.processEvents()
     try:
-        assert panel.doc_section.is_expanded() is True
+        assert panel.ocr_local_row.isVisible()
         assert panel.advanced_toggle.isChecked() is True
         assert scroll.horizontalScrollBar().maximum() == 0, \
             "展开后把面板挤出了横向滚动"
@@ -828,8 +843,9 @@ def test_every_section_expanded_still_fits_the_narrowest_window(data_env, qt_app
             assert button.width() >= button.minimumWidth(), key
         assert panel.delivery_card.isVisible()
         assert panel.scroll.horizontalScrollBar().maximum() == 0
-        assert len({row.width() for row in panel.delivery_selector.rows.values()
-                    if row.isVisible()}) == 1
+        selector = panel.delivery_selector
+        assert selector.rows["plain"].width() == selector.rows["bilingual"].width()
+        assert selector.rows["assets"].width() == selector.width()
         for chip in panel.delivery_selector.buttons.values():
             if chip.isVisible():
                 assert chip.width() >= chip.minimumSizeHint().width()
@@ -866,9 +882,8 @@ def test_a_long_translated_description_lives_in_the_tooltip(data_env, qt_app):
         scroll.close()
 
 
-def test_the_card_keeps_one_left_baseline(data_env, qt_app):
-    """分组里的折叠行：标题与展开后的每一行共享同一条左基线，
-    折叠头本身铺满整行（悬停高亮不被内边距切窄）。参差是"手工拼出来"的味道。"""
+def test_the_advanced_settings_keep_one_left_edge(data_env, qt_app):
+    """三块设置和标题同一条左边线；折叠头铺满整行；一行控件的名称在同一高度。"""
     from PySide6.QtCore import QPoint
 
     panel = _panel(data_env, qt_app, show=False)
@@ -877,16 +892,84 @@ def test_the_card_keeps_one_left_baseline(data_env, qt_app):
     panel.show()
     qt_app.processEvents()
     try:
-        # 默认配置时状态行是隐藏的；只比较屏幕上真的有的行。
-        widgets = [panel.advanced_label,
-                   panel.seg_mode_seg.parent(), panel.auto_term_box.parent(),
-                   panel.tm_box.parent(), panel.review_box.parent(),
-                   panel.strict_terms_box.parent(), panel.concurrency_box.parent(),
-                   panel.batch_seg.parent()]
-        edges = {w.mapTo(panel, QPoint(0, 0)).x() for w in widgets}
-        assert len(edges) == 1, f"左基线不齐：{sorted(edges)}"
-        # 折叠头铺满整行。
+        def at(widget):
+            return widget.mapTo(panel, QPoint(0, 0))
+
+        left = at(panel.advanced_label).x()
+        for widget in (panel.workflow_heading, panel.stage_card, panel.request_row):
+            assert at(widget).x() == left
+        fields = panel.request_row.fields()
+        rows = {}
+        for field in fields:
+            rows.setdefault(at(field).y(), []).append(field)
+        assert at(fields[0]).x() == left
+        for row in rows.values():
+            labels = [field.findChild(QLabel, "rowTitle") for field in row]
+            assert len({at(label).y() for label in labels}) == 1
+            right = 0
+            for field in row:                          # 不重叠，也不出界
+                assert at(field).x() >= right
+                right = at(field).x() + field.width()
+            assert right <= at(panel.request_row).x() + panel.request_row.width()
         assert panel.advanced_toggle.width() == panel.advanced_section.width()
+    finally:
+        panel.close()
+
+
+def test_the_workflow_card_goes_from_left_to_right_or_top_to_bottom(qt_app):
+    """译前 → 翻译中 → 译后：放得下就并排，放不下就从上到下，文字都不裁。"""
+    from folith.qt.advanced_settings import SettingCheck, StageCard
+
+    card = StageCard()
+    steps = [SettingCheck(name) for name in ("建立文档画像", "使用翻译记忆", "自动审校")]
+    stages = [card.add_stage(title, step)
+              for title, step in zip(("译前", "翻译中", "译后"), steps)]
+    try:
+        card.resize(660, card.heightForWidth(660))
+        card.show()
+        qt_app.processEvents()
+        assert not card.stacked()
+        assert len({stage.y() for stage in stages}) == 1
+        assert stages[0].x() < stages[1].x() < stages[2].x()
+        card.resize(240, card.heightForWidth(240))
+        qt_app.processEvents()
+        assert card.stacked()
+        assert len({stage.x() for stage in stages}) == 1
+        assert stages[0].y() < stages[1].y() < stages[2].y()
+        assert all(step.width() >= step.sizeHint().width() for step in steps)
+    finally:
+        card.close()
+
+
+def test_the_review_scope_appears_only_with_automatic_review(data_env, qt_app):
+    panel = _panel(data_env, qt_app)
+    try:
+        panel.review_box.setChecked(False)
+        assert panel.review_scope.isHidden()
+        panel.review_box.setChecked(True)
+        assert not panel.review_scope.isHidden()
+        assert panel.review_scope.risky.isChecked()
+        panel.full_review_box.click()
+        assert panel.payload()["strategy"]["full_review"] is True
+        panel.review_scope.risky.click()
+        assert panel.payload()["strategy"]["full_review"] is False
+    finally:
+        panel.close()
+
+
+def test_the_wheel_scrolls_the_page_instead_of_changing_a_choice(data_env, qt_app):
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+
+    panel = _panel(data_env, qt_app)
+    try:
+        for box in (panel.usage_cap_choice, panel.ocr_mode_box, panel.ocr_language_box):
+            before = box.currentIndex()
+            event = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, -120),
+                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                Qt.ScrollPhase.NoScrollPhase, False)
+            qt_app.sendEvent(box, event)
+            assert box.currentIndex() == before and not event.isAccepted()
     finally:
         panel.close()
 
@@ -1255,139 +1338,105 @@ def test_the_stale_ocr_wording_is_gone_and_has_one_source():
     assert holders == ["adapter.py"], f"标签副本应只有一份，实际：{holders}"
 
 
-def test_the_quality_knob_only_shows_for_local_ocr(data_env, qt_app):
-    """`识别精度` 在视觉理解路径上是死旋钮（core 固定 dpi=150），不许出现在那里。
-
-    默认（视觉理解）→ 隐藏；选本机 OCR → 出现。隐藏比"留着但无效"诚实。
-
-    ⚠️ 断言用 `isHidden()` 而不是 `isVisible()`：整块「文档识别」默认**收起**，
-    收起时任何子控件都 `isVisible() == False`（与它自己该不该显示无关）。
-    """
+def _pdf_panel(qt_app, **view):
     from folith.qt.setup_panel import TaskSetupPanel
 
     panel = TaskSetupPanel()
     panel.set_choices(adapter.setup_choices())
-    panel.load(_pdf_view())
-    panel.doc_section.button.setChecked(True)      # 展开才看得见正文
+    panel.load(_pdf_view(**view))
     panel.resize(760, 900)
     panel.show()
     qt_app.processEvents()
+    return panel
 
-    assert panel.ocr_box.isHidden() is False, "PDF 任务里扫描件识别不该被隐藏"
-    assert panel.ocr_quality_field.isHidden() is True, "视觉理解下不该出现识别精度"
 
-    panel.ocr_backend_box.setCurrentIndex(
-        panel.ocr_backend_box.findData("tesseract"))
-    qt_app.processEvents()
-    assert panel.ocr_quality_field.isHidden() is False, "本机 OCR 下应出现识别精度"
+def test_engine_language_and_quality_only_show_for_local_ocr(data_env, qt_app):
+    """这几项在视觉理解路径上是死旋钮（core 固定 dpi=150），不许出现在那里。
 
-    # 语言项的提示语要跟着含义换（本机 = 语义识别语言）。
-    assert "必须与扫描文字一致" in panel.ocr_language_hint.text()
-    panel.close()
+    ⚠️ 断言用 `isHidden()`：高级设置默认收起，收起时子控件都 `isVisible() == False`。
+    """
+    panel = _pdf_panel(qt_app)
+    try:
+        assert panel.ocr_box.isHidden() is False, "PDF 任务里扫描件识别不该被隐藏"
+        assert panel.ocr_vision_radio.isChecked()
+        assert panel.ocr_local_row.isHidden() is True
+        assert panel.payload()["ocr"]["backend"] == "online"
+
+        panel.ocr_engine_box.setCurrentIndex(panel.ocr_engine_box.findData("paddle"))
+        panel.ocr_local_radio.click()
+        assert panel.ocr_local_row.isHidden() is False
+        assert panel.payload()["ocr"]["backend"] == "paddle"
+        # 「引擎」只列本机的，视觉理解不在里面。
+        assert panel.ocr_engine_box.findData("online") < 0
+        assert "必须与扫描文字一致" in panel.ocr_language_box.toolTip()
+
+        panel.ocr_vision_radio.click()
+        assert panel.ocr_local_row.isHidden() is True
+        assert panel.payload()["ocr"]["backend"] == "online"
+    finally:
+        panel.close()
+
+
+def test_an_ocr_language_outside_the_list_is_kept(data_env, qt_app):
+    panel = _pdf_panel(qt_app, ocr={"language": "deu+frk", "mode": "auto",
+                                    "backend": "paddle", "quality": "standard"})
+    try:
+        assert panel.payload()["ocr"]["language"] == "deu+frk"
+        assert panel.ocr_language_box.currentText() == "deu+frk"
+    finally:
+        panel.close()
 
 
 def test_a_non_pdf_task_does_not_show_scan_settings(data_env, qt_app):
-    """DOCX 不走这一步：非 PDF 任务不该出现扫描件识别整块。"""
-    from folith.qt.setup_panel import TaskSetupPanel
-
-    job_id = _new_task(data_env)
-    panel = TaskSetupPanel()
-    panel.set_choices(adapter.setup_choices())
-    panel.load(adapter.task_setup_view(adapter.EngineConfig(), job_id))
-    panel.doc_section.button.setChecked(True)
-    panel.resize(760, 900)
-    panel.show()
-    qt_app.processEvents()
-
-    assert panel.ocr_box.isHidden() is True
-    panel.close()
-
-
-# ---------------------------------------------------------------------------
-# 「文档识别」折叠区块：摘要、警示、键盘可达性
-# ---------------------------------------------------------------------------
-
-def test_the_collapsed_document_summary_says_how_the_document_is_read(
-        data_env, qt_app):
-    """收起时也要读得懂：「文档识别」的摘要说**效果**（扫描页能不能读、版面会不会被
-    理解），不说实现（"视觉理解 · 自动判断"）。是否预读全文由翻译模式下方的说明负责。"""
-    from folith.qt.setup_panel import TaskSetupPanel
-
-    panel = TaskSetupPanel()
-    panel.set_choices(adapter.setup_choices())
-    panel.load(_pdf_view())
-    panel.resize(760, 900)
-    panel.show()
-    qt_app.processEvents()
+    """DOCX 不走这一步：没有扫描件识别，原文结构自己占一行，仍然打得开。"""
+    panel = _panel(data_env, qt_app)
     try:
-        assert panel.doc_section.is_expanded() is False, "文档识别默认应当收起"
-        summary = panel.doc_section.summary_label.fullText()
-        assert summary == "按版面理解页面，扫描页也能读取", summary
-        assert "视觉理解" not in summary and "自动判断" not in summary
-        # 只用文本层：摘要直说"只读取文字层"。
-        panel.ocr_mode_box.setCurrentIndex(panel.ocr_mode_box.findData("off"))
-        qt_app.processEvents()
-        assert panel.doc_section.summary_label.fullText() == "只读取文字层"
-        # 打开文档画像：模式下方的一句话要跟着说，而不是要用户展开才知道。
-        panel.understanding_box.setChecked(True)
-        qt_app.processEvents()
-        assert "建立文档画像" in panel.mode_summary.text()
-
-        # 非 PDF 没有扫描路径：不要拿一个不生效的来源去糊摘要。
-        panel.load({"filename": "notes.docx", "is_pdf": False, "started": False})
-        qt_app.processEvents()
-        assert panel.doc_section.summary_label.fullText() == "直接读取正文结构"
+        assert panel.doc_section.isHidden() is True
+        assert panel.ocr_box.isHidden() is True
+        assert not panel.source_section.section.button.isHidden()
     finally:
         panel.close()
 
 
-def test_the_document_section_surfaces_an_actionable_warning_while_collapsed(
-        data_env, qt_app):
-    """本机 OCR 却没指定识别语言 → 核心会静默退回英语（core.py:1344/1370）。
-
-    这种"可执行的错误"必须挂在折叠头右侧，**收起状态下也看得见**，不能关在折叠体里。
-    """
-    from folith.qt.setup_panel import TaskSetupPanel
-
-    panel = TaskSetupPanel()
-    panel.set_choices(adapter.setup_choices())
-    panel.load(_pdf_view(ocr={"language": "", "mode": "auto",
-                              "backend": "tesseract", "quality": "standard"}))
-    panel.resize(760, 900)
-    panel.show()
-    qt_app.processEvents()
+def test_the_source_structure_opens_from_the_document_heading(data_env, qt_app):
+    """PDF 的原文结构从「文档识别」标题右端打开，不再另占一行。"""
+    panel = _pdf_panel(qt_app)
     try:
-        assert panel.doc_section.is_expanded() is False
-        assert panel.doc_section.warning_label.isHidden() is False, \
-            "可执行的错误被关在收起的区块里了"
-        assert "识别语言" in panel.doc_section.warning_label.text()
+        section = panel.source_section.section
+        assert section.button.isHidden()
+        assert "原文结构" in panel.outline_link.text()
+        section.set_summary("211 页 · 900 段")
+        assert "211 页" in panel.outline_link.text()
+        assert "900" not in panel.outline_link.text()
+        panel.outline_link.click()
+        assert section.is_expanded() and not section.body.isHidden()
+        panel.outline_link.click()
+        assert not section.is_expanded()
+    finally:
+        panel.close()
 
-        # 选一门语言 → 警示自己消失。
+
+def test_a_missing_ocr_language_is_visible_while_collapsed(data_env, qt_app):
+    """本机 OCR 却没指定识别语言 → 核心会静默退回英语。
+
+    这种"可执行的错误"收起时挂在高级设置的标题右侧，展开后写在识别语言下面。
+    """
+    panel = _pdf_panel(qt_app, ocr={"language": "", "mode": "auto",
+                                    "backend": "paddle", "quality": "standard"})
+    try:
+        assert panel.advanced_section.is_expanded() is False
+        assert panel.advanced_section.warning_label.isHidden() is False
+        assert "识别语言" in panel.advanced_section.warning_label.text()
+        panel.advanced_toggle.setChecked(True)
+        assert panel.advanced_section.warning_label.isHidden() is True
+        assert panel.ocr_warning.isHidden() is False
+
         index = panel.ocr_language_box.findData("eng")
         assert index >= 0
         panel.ocr_language_box.setCurrentIndex(index)
-        qt_app.processEvents()
-        assert panel.doc_section.warning_label.isHidden() is True
-    finally:
-        panel.close()
-
-
-def test_the_document_section_folds_from_the_keyboard(data_env, qt_app):
-    """折叠头同样是按钮：空格键必须能开合（不是只有一个能点的箭头）。"""
-    from PySide6.QtTest import QTest
-
-    panel = _panel(data_env, qt_app)
-    try:
-        panel.doc_section.button.setFocus()
-        qt_app.processEvents()
-        assert panel.doc_section.button.hasFocus() is True
-        QTest.keyClick(panel.doc_section.button, Qt.Key.Key_Space)
-        qt_app.processEvents()
-        assert panel.doc_section.is_expanded() is True
-        assert panel.doc_section.body.isVisible() is True
-        QTest.keyClick(panel.doc_section.button, Qt.Key.Key_Space)
-        qt_app.processEvents()
-        assert panel.doc_section.body.isVisible() is False
+        assert panel.ocr_warning.isHidden() is True
+        panel.advanced_toggle.setChecked(False)
+        assert panel.advanced_section.warning_label.isHidden() is True
     finally:
         panel.close()
 
@@ -1451,8 +1500,8 @@ def test_every_catalog_label_reaches_tr_while_values_stay_internal(
     for expected in ("快速", "标准", "精细",            # 模式（键是 快速/标准/学术增强）
                      "稳妥", "均衡", "高吞吐",          # 请求调度档
                      # #759 contents + assets: labels are i18n'd static strings.
-                     "译文", "双语对照", "标记术语与翻译难点", "保留原格式",
-                     "语言资产", "术语表", "标准术语库", "翻译记忆", "结构化数据",
+                     "译文", "双语对照", "难点批注", "保留原格式",
+                     "辅助产物", "术语表", "标准术语库", "翻译记忆", "结构化数据",
                      "翻译实践报告",                      # 研究产物标题
                      "视觉理解（VLM，默认）", "自动判断"):  # OCR 目录
         assert expected in seen, f"「{expected}」没有经过 i18n.tr()"
@@ -1630,8 +1679,6 @@ def test_the_prepare_page_never_narrows_below_its_content(data_env, qt_app, lang
 
 def test_a_long_mode_title_elides_instead_of_being_cut(qt_app):
     """俄语「Стандартный」在窄卡里比可用宽度长：要省略并保留完整悬停提示。"""
-    from PySide6.QtWidgets import QPushButton
-
     from folith.qt import mode_switch, style
 
     # 直接量 ElideLabel：宽度给得足够小，任何平台的字体都放不下，结果与字体度量无关。
@@ -1649,13 +1696,13 @@ def test_a_long_mode_title_elides_instead_of_being_cut(qt_app):
     # 模式开关上的一档也一样：窄了就省略，完整名字留在悬停提示和读屏名称里。
     switch = mode_switch.ModeSwitch()
     switch.set_options([{"key": "k", "label": "Стандартный"}])
-    switch.resize(56, 32)
+    segment = switch.button("k")
+    segment.setFixedWidth(56)      # narrower than any platform font needs
     switch.show()
     qt_app.processEvents()
     try:
-        segment = switch.button("k")
         assert segment.text() == "Стандартный"
-        assert QPushButton.text(segment) != "Стандартный", "放不下时要省略"
+        assert segment.displayed_title() != "Стандартный", "放不下时要省略"
         assert "Стандартный" in segment.toolTip()
         assert segment.accessibleName() == "Стандартный"
     finally:

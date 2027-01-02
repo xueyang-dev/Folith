@@ -83,7 +83,7 @@ _DOT_ORDINAL_MAX_DIGITS = 2
 #: German language identifiers: ``de``/``de-*``/``de_*``/``ger*``/``German*``.
 #: Only German gets the ordinal-period guard; other languages keep their main
 #: behaviour byte for byte.
-_GERMAN_LANGUAGE_TOKENS = frozenset({"de", "deu", "ger", "deutsch", "german"})
+_GERMAN_LANGUAGE_TOKENS = frozenset({"德语", "德文", "de", "deu", "ger", "deutsch", "german"})
 #: German determiners/contracted prepositions that reliably introduce an
 #: ordinal noun phrase (``die 3. Etage``, ``im 3. Stock``, ``das 21. Jahrhundert``).
 #: A number after a verb (``dauerte 2. Kinder``) is not in this set, so the
@@ -101,6 +101,29 @@ _GERMAN_MONTHS = frozenset({
     "august", "september", "oktober", "november", "dezember",
 })
 _OPENING_PAIRS = {"‘": "’", "“": "”", "«": "»", "「": "」", "『": "』"}
+_PERSONAL_INITIALS_RE = re.compile(r"^[A-Z]\.[A-Z]$")
+_SENTENCE_STARTER_WORDS = frozenset({
+    "It", "The", "This", "That", "These", "Those", "He", "She", "They", "We",
+    "You", "However", "Therefore", "Thus", "But", "And", "Yet", "In", "On",
+    "At", "For", "To", "Of", "With", "By", "From", "As", "A", "An",
+})
+_PAREN_MAX_DISTANCE = 260
+
+
+def _find_close_paren(text: str, start: int,
+                      max_distance: int = _PAREN_MAX_DISTANCE) -> int:
+    """Return the index of the balanced ``)`` matching ``text[start - 1] == '('``."""
+    limit = min(len(text), start + max_distance)
+    depth = 1
+    for pos in range(start, limit):
+        ch = text[pos]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return pos
+    return -1
 
 
 def _find_close_quote(text: str, start: int, open_char: str, close_char: str,
@@ -403,9 +426,12 @@ def _dot_is_ordinal(text: str, index: int, language: Any = "") -> bool:
         return False
     if index + 1 >= len(text) or not text[index + 1].isspace():
         return False
+    next_word = _word_after(text, index)
+    # German bibliography entries also occur in books tagged as English.
+    if next_word == "Jahrhundert":
+        return True
     if not _dot_ordinal_language(language):
         return False
-    next_word = _word_after(text, index)
     if not next_word:
         return False
     if next_word.casefold() in _GERMAN_MONTHS:
@@ -416,6 +442,9 @@ def _dot_is_ordinal(text: str, index: int, language: Any = "") -> bool:
         # previous sentence; ``3. Etage`` is an ordinal heading.
         return True
     return before in _GERMAN_ORDINAL_PREV
+
+
+_MONTH_ABBR = r"(?:Jan|Feb|Mär|Mrz|Apr|Jun|Jul|Aug|Sept?|Okt|Nov|Dez)"
 
 
 def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
@@ -429,6 +458,14 @@ def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
     after = text[next_index] if next_index < len(text) else ""
     if before.isdigit() and after.isdigit():
         return False
+    if _dot_ordinal_language(language):
+        if before.isdigit() and re.match(rf"\s+{_MONTH_ABBR}\.\s+\d{{4}}\b", text[index+1:]):
+            return False
+        if re.search(rf"\b\d{{1,2}}\.\s+{_MONTH_ABBR}$", text[max(0, index-12):index]) and re.match(
+                r"\s+\d{4}\b", text[index+1:]):
+            return False
+        if re.search(r"\b(?:z\.\s*B|u\.\s*[aä]|[vn]\.\s*Chr)$", text[max(0, index-10):index]):
+            return False
     # Dotted domains, e-mail addresses, and paths are never boundaries at an
     # inline dot.  A final period after a URL is still allowed below.
     line_start = max(text.rfind(" ", 0, index), text.rfind("\n", 0, index)) + 1
@@ -437,9 +474,17 @@ def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
             and after and not after.isspace():
         return False
     word = _token_before(text, index).casefold().rstrip(".")
-    # ``Vgl.`` is a German citation abbreviation; keep the special case scoped
+    # German citation and honorific abbreviations stay scoped
     # to German so other languages keep main's exact behaviour.
-    if word == "vgl" and _dot_ordinal_language(language):
+    if word in {"vgl", "hr"} and _dot_ordinal_language(language):
+        return False
+    if (word == "engl" and _dot_ordinal_language(language)
+            and re.match(r"\s+Meilen?\b", text[index + 1:])):
+        return False
+    if _dot_ordinal_language(language) and (
+        (word == "organ" and re.match(r"\s+Welt\b", text[index + 1:]))
+        or (word == "nat" and re.match(r"\s+[IVXL]+,\s*\d", text[index + 1:]))
+    ):
         return False
     if word in _ABBREVIATIONS:
         if word in _NON_TERMINAL_ABBREVIATIONS:
@@ -463,6 +508,19 @@ def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
     # 都先于它判断，因此不会改变任何既有行为。
     if word in _NON_TERMINAL_ARTICLES:
         return False
+    # A following initial belongs to this same token, even when the
+    # prefix is itself a dotted abbreviation (G.E. in G.E.S.).
+    if after and after.isalpha() and text[index + 2:index + 3] == ".":
+        return False
+    # Keep personal initials paired with their surname (e.g. "S.M. Miller",
+    # "J.S. Mill") while keeping country/time abbreviations (u.s., u.k., a.m.)
+    # and sentence-starting words untouched.
+    raw_token = _token_before(text, index).rstrip(".")
+    if (word not in _ABBREVIATIONS
+            and _PERSONAL_INITIALS_RE.fullmatch(raw_token)):
+        next_word = _word_after(text, index)
+        if next_word and next_word[:1].isupper() and next_word not in _SENTENCE_STARTER_WORDS:
+            return False
     # Initials such as U.S.A. are covered even when the complete dotted token
     # is longer than the small abbreviation list.
     if re.search(r"(?:[a-z]\.){2,}[a-z]?\s*$",
@@ -634,6 +692,11 @@ def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
     preserved = _preserved_list_or_table_parts(raw, text)
     if preserved is not None or _looks_like_heading(text):
         return preserved or [text]
+    # Keep short author–year references together, including initials and editors.
+    if (_dot_ordinal_language(language) and len(text) <= 500
+            and re.match(r"(?:[\w’-]+,\s*[A-ZÄÖÜ]\.|.{1,120}?\be\.\s*V\.)", text)
+            and re.search(r"\(\d{4}[a-z]?\)\.\s+\S", text)):
+        return [text]
     # A standalone URL/e-mail is an atomic unit even if it contains dots.
     if _URL_EMAIL_RE.fullmatch(text):
         return [text]
@@ -642,9 +705,14 @@ def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
     start = 0
     index = 0
     active_quote_close = -1
+    active_paren_close = -1
 
     while index < len(text):
         char = text[index]
+        if char == "(" and index >= active_paren_close:
+            close_pos = _find_close_paren(text, index + 1)
+            if close_pos != -1:
+                active_paren_close = close_pos
         if char in _OPENING_PAIRS and index >= active_quote_close:
             matching_close = _OPENING_PAIRS[char]
             close_pos = _find_close_quote(text, index + 1, char, matching_close)
@@ -659,6 +727,11 @@ def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
             char == "." and _dot_is_boundary(text, index, language))
         if boundary:
             end = _boundary_end(text, index)
+            # Do not split inside a balanced short parenthetical citation
+            # (e.g. "(see Author (1992) Title. City: Press, p.13.)").
+            if active_paren_close != -1 and end <= active_paren_close:
+                index = end
+                continue
             # If we are inside an active quotation that closes LATER than this boundary,
             # do not split inside the quotation!
             if active_quote_close != -1 and end <= active_quote_close:
@@ -677,6 +750,8 @@ def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
             start = end
             index = end
             active_quote_close = -1
+            if index > active_paren_close:
+                active_paren_close = -1
             continue
         index += 1
     tail = text[start:].strip()

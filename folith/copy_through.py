@@ -95,6 +95,37 @@ _COMMON_VERBS = frozenset({
 #: Sentence-ending punctuation: a copied sentence is not a proper-name phrase.
 _SENTENCE_END = ".?!。！？;；:："
 
+#: Optional leading note/list index followed by 2..4 dotted uppercase initials
+#: (e.g. ``14 J.S.``, ``6 R.M.``, ``T.H.``). Single-letter tokens (``A.``) are
+#: excluded because they are too ambiguous (answer keys, section labels).
+_AUTHOR_INITIALS_RE = re.compile(
+    r"^\s*(?:\d{1,4}[.)]?\s+)?((?:[A-ZÀ-ÖØ-Þ]\.(?:-\s*|\s*)){1,3}[A-ZÀ-ÖØ-Þ]\.)\s*$")
+#: Dotted uppercase initialisms that are common times, eras, places, or Latin
+#: abbreviations rather than author given-name initials.
+_NON_AUTHOR_INITIALISMS = frozenset({
+    "AM", "PM", "AD", "BC", "CE", "US", "UK", "UN", "EU", "DC", "LA", "NY",
+    "ID", "TV", "PC", "OK", "EG", "IE",
+})
+#: Capitalized surname start (optionally preceded by a nobiliary particle) used
+#: to confirm a split author-initial segment against the immediately following one.
+_SURNAME_START_RE = re.compile(
+    r"^\s*(?:(?:de|del|der|van|von|la|le|da|di|du)\s+){0,2}"
+    r"([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’-]{1,})")
+#: Structured bibliographic entry: optional note index, author initial(s)/name,
+#: parenthesized publication year (or ``n.d.``), and a capitalized title start.
+_BIBLIOGRAPHY_ENTRY_RE = re.compile(
+    r"^\s*(?:\d{1,4}[.)]?\s+)?"
+    r"(?:(?:[A-ZÀ-ÖØ-Þ]\.\s*){1,3}|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’-]+,\s*(?:[A-ZÀ-ÖØ-Þ]\.\s*){1,3})"
+    r"[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’-]+"
+    r"(?:\s+(?:and|&|und|et)\s+(?:[A-ZÀ-ÖØ-Þ]\.\s*){0,3}[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’-]+)*"
+    r",?\s*\(\[?\d{4}\]?[a-z]?(?:\s+\d{4}[a-z]?)?\)|"
+    r"^\s*(?:\d{1,4}[.)]?\s+)?"
+    r"(?:[A-ZÀ-ÖØ-Þ]\.\s*){1,3}[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’-]+"
+    r"(?:\s+(?:and|&|und|et)\s+(?:[A-ZÀ-ÖØ-Þ]\.\s*){0,3}[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’-]+)*"
+    r",?\s*\(n\.d\.\)"
+)
+_BIB_TITLE_START_RE = re.compile(r"^\s*[,.:;]?\s*[A-ZÀ-ÖØ-Þ]")
+
 #: A single call/identifier with no prose around it: ``print(x)``,
 #: ``getValue()``, ``obj.method()``.  A prose sentence containing parentheses
 #: does not match because it has words outside the call.
@@ -240,8 +271,49 @@ def _state_glossary_entries(state: Mapping[str, Any]) -> Any:
     return entries if isinstance(entries, (list, tuple)) else ()
 
 
+def author_initials_context(source: str, next_source: str | None = None) -> str | None:
+    """Return the matched following surname when ``source`` is split author initials.
+
+    Requires 2..4 dotted uppercase initials (excluding time/era/place codes like
+    ``A.M.`` / ``U.S.``) AND explicit surname context in the next segment so an
+    isolated ambiguous token still goes to human review.
+    """
+    match = _AUTHOR_INITIALS_RE.match(str(source or ""))
+    if not match:
+        return None
+    letters = "".join(ch for ch in match.group(1) if ch.isalpha()).upper()
+    if len(letters) < 2 or letters in _NON_AUTHOR_INITIALISMS:
+        return None
+    if next_source is None:
+        return None
+    surname = _SURNAME_START_RE.match(str(next_source or ""))
+    if not surname or surname.group(1).casefold() in _COMMON_FUNCTION_WORDS:
+        return None
+    return surname.group(1)
+
+
+def looks_like_bibliography_entry(text: str) -> bool:
+    """True when ``text`` matches a structured author-(year)-title reference line.
+
+    Used only to surface a clearer confirmation basis — never to exempt an
+    unconfirmed verbatim entry from the copy-through delivery gate.
+    """
+    raw = _normalized(text)
+    if not raw:
+        return False
+    match = _BIBLIOGRAPHY_ENTRY_RE.match(raw)
+    if not match:
+        return False
+    tail = raw[match.end():]
+    if not _BIB_TITLE_START_RE.match(tail):
+        return False
+    # Require at least one substantial title/publication token after the year.
+    return bool(re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ]{3,}", tail))
+
+
 def is_copy_through_pair(pair: Mapping[str, Any], target_lang: str, *,
-                         glossary_entries: Optional[Any] = None) -> bool:
+                         glossary_entries: Optional[Any] = None,
+                         next_source: str | None = None) -> bool:
     """True when a pair is verbatim source with no target-language letters."""
     source = _normalized(pair.get("source"))
     target = _normalized(pair.get("target"))
@@ -254,6 +326,8 @@ def is_copy_through_pair(pair: Mapping[str, Any], target_lang: str, *,
     # reaches the script check below.  A glossary term is an explicit marker
     # too, mainly for all-caps phrases that the name heuristic rejects.
     if _looks_like_proper_noun(source) or _looks_like_code(source):
+        return False
+    if author_initials_context(source, next_source) is not None:
         return False
     if _glossary_covers(glossary_entries, source):
         return False
@@ -307,8 +381,11 @@ def is_unresolved_copy_through(state: Mapping[str, Any],
     pair = pairs[index]
     if not isinstance(pair, Mapping):
         return False
+    next_pair = pairs[index + 1] if index + 1 < len(pairs) else None
+    next_source = str(next_pair.get("source") or "") if isinstance(next_pair, Mapping) else ""
     if not is_copy_through_pair(
             pair, str(state.get("target_lang") or ""),
-            glossary_entries=_state_glossary_entries(state)):
+            glossary_entries=_state_glossary_entries(state),
+            next_source=next_source):
         return False
     return not _preserve_covered(state, _normalized(pair.get("target")))

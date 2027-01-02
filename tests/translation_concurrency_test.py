@@ -3,6 +3,7 @@ import time
 from pathlib import Path
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 
 
 def test_translate_stage_concurrent_execution(tmp_path: Path, monkeypatch):
@@ -20,7 +21,7 @@ def test_translate_stage_concurrent_execution(tmp_path: Path, monkeypatch):
         time.sleep(0.02)
         # Find which items were sent in user_prompt
         # Numbered format: "1. Paragraph number X..."
-        lines = [line.strip() for line in user_prompt.splitlines() if line.strip() and line[0].isdigit()]
+        lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines() if line.strip() and line[0].isdigit()]
         results = []
         for line in lines:
             parts = line.split(". ", 1)
@@ -61,7 +62,7 @@ def test_translate_stage_serial_execution(tmp_path: Path, monkeypatch):
     core.save_job_state(job_id, state)
 
     def mock_llm(provider, api_key, model, system_prompt, user_prompt, **kwargs):
-        lines = [line.strip() for line in user_prompt.splitlines() if line.strip() and line[0].isdigit()]
+        lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines() if line.strip() and line[0].isdigit()]
         results = [f"译：{line.split('. ', 1)[1]}" for line in lines]
         return json.dumps(results)
 
@@ -94,7 +95,7 @@ def test_paragraph_segmentation_mode_preserves_full_paragraphs(tmp_path: Path, m
     )
 
     def mock_llm(provider, api_key, model, system_prompt, user_prompt, **kwargs):
-        lines = [line.strip() for line in user_prompt.splitlines() if line.strip() and line[0].isdigit()]
+        lines = [line.strip() for line in numbered_prompt(user_prompt).splitlines() if line.strip() and line[0].isdigit()]
         results = [f"译: {line.split('. ', 1)[1]}" for line in lines]
         return json.dumps(results)
 

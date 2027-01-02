@@ -190,6 +190,10 @@ class ReviewResult:
     review_skipped: bool = False
     review_skip_reason: str = ""
     review_skip_trace: Optional[Dict[str, Any]] = None
+    #: Split sub-batch outcomes when a non-fatal schema/validation failure on a
+    #: multi-segment batch triggered bounded isolation retry.
+    split_outcomes: List[Dict[str, Any]] = field(default_factory=list)
+    parent_failed_trace: Optional[Dict[str, Any]] = None
     # Timings
     queue_wait_s: float = 0.0
     api_latency_s: float = 0.0

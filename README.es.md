@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://folith.de"><strong>Sitio web oficial (folith.de)</strong></a> · <a href="https://github.com/xueyang-dev/Folith/releases/latest"><strong>Descargar Folith</strong></a> · <a href="#-inicio-rápido">Inicio rápido</a> · <a href="https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8">Ver demo</a>
+  <a href="https://folith.de"><strong>Sitio web oficial (folith.de)</strong></a> · <a href="https://github.com/xueyang-dev/Folith/releases/latest"><strong>Descargar Folith</strong></a> · <a href="#-inicio-rápido">Inicio rápido</a> · <a href="https://github.com/user-attachments/assets/4861f16e-bd8b-4e9f-8b5f-c5fdb9340c5a">Ver demo</a>
 </p>
 
 <p align="center">
@@ -36,9 +36,9 @@ Traducir un pasaje es fácil. Lo difícil es usar las mismas palabras en el cap�
 
 ## 🎬 Folith en un minuto
 
-https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8
+https://github.com/user-attachments/assets/4861f16e-bd8b-4e9f-8b5f-c5fdb9340c5a
 
-Un libro, desde la importación, pasando por la preparación, la traducción y la revisión humana, hasta la entrega, en un minuto. Las imágenes de la interfaz se capturaron fuera de pantalla desde el cliente de Folith con un libro de ejemplo sintético de dominio público (*Los hermanos Karamázov*) y no contienen archivos reales de usuarios; las tomas marcadas como «Illustration» son explicaciones animadas. El vídeo se grabó antes del rediseño de 0.9.0: el proceso es el mismo, pero las pantallas actuales son distintas.
+Un libro, desde la importación hasta la entrega, pasando por la traducción, el cambio de un término y la corrección de la coherencia, en un minuto. Es una grabación real de la pantalla del cliente de Folith (en inglés) mientras traduce del francés al inglés los primeros capítulos de *La vuelta al mundo en ochenta días*, obra de dominio público; se han cortado las esperas y no aparecen archivos reales de usuarios. La escena de la oficina es el [Estudio editorial Folio](#estudio-editorial-folio-vista-opcional), una vista opcional.
 
 ---
 
@@ -52,7 +52,7 @@ Las tareas se muestran como portadas, con su estado y su número de segmentos. L
 </p>
 
 ### Proyectos: base terminológica y memoria de traducción
-La base terminológica y la memoria de traducción se guardan por proyecto. Los términos confirmados se usan automáticamente en las tareas nuevas; los pares de oraciones que superan la revisión entran en la memoria del proyecto y no se mezclan con proyectos ajenos. Cada proyecto puede tener además su propia guía de estilo. Se admite importar y exportar XLSX / TBX / TMX.
+La base terminológica y la memoria de traducción se guardan por proyecto. Los términos confirmados se usan automáticamente en las tareas nuevas; los pares de oraciones que superan la revisión entran en la memoria del proyecto y no se mezclan con proyectos ajenos. Cada proyecto puede tener además su propia guía de estilo. «Juicios de traducción» guarda las traducciones de conceptos que has confirmado, con sus motivos, para reutilizarlas en el siguiente libro del proyecto. Se admite importar y exportar XLSX / TBX / TMX.
 
 <p align="center">
   <img src="docs/assets/qt-02-projects.es.png" alt="Base terminológica de proyecto de Folith" width="1000">
@@ -66,14 +66,14 @@ Las conexiones se añaden en Ajustes → Modelo; ahí también eliges cuál se u
 </p>
 
 ### Preparar una tarea
-Tras importar, la página de preparación permite elegir los idiomas de origen y destino y el modo de traducción, y muestra las llamadas, los tokens y el tiempo que se prevén para ese modo. Aquí también se eligen los formatos de entrega, el proyecto y el estilo de traducción. En los ajustes avanzados, un control deslizante fija el tamaño del lote entre 1200 y 8000 caracteres.
+Tras importar, la página de preparación permite elegir los idiomas de origen y destino y el modo de traducción; la tarjeta de cada modo muestra las llamadas y el tiempo previstos. Aquí también se eligen los capítulos que se traducen, el proyecto, el estilo de traducción, la base terminológica y los archivos de entrega. Las opciones que se cambian poco están en los ajustes avanzados: flujo de traducción, segmentación, tamaño del lote (entre 1200 y 8000 caracteres), solicitudes simultáneas, límite de uso y reconocimiento de páginas escaneadas.
 
 <p align="center">
   <img src="docs/assets/qt-06-prepare.es.png" alt="Página de preparación de Folith" width="1000">
 </p>
 
 ### Banco de traducción
-Original y traducción lado a lado, segmento a segmento; la barra de pasos superior muestra Preparar → Traducción → Revisión → Entrega. El panel derecho ofrece acciones para el segmento actual: revisar, comentar, retraducir, retraducir según tus indicaciones, hacer una pregunta, añadir a la base terminológica, anotar. En las tareas de PDF puedes abrir la página original: al seleccionar un segmento, se localiza y resalta en ella. En fuentes DOCX, EPUB, TXT y Markdown la misma entrada muestra el contexto original (ruta de títulos, capítulo o número de línea y párrafos vecinos) con el bloque coincidente resaltado.
+Original y traducción lado a lado, segmento a segmento; el texto original se puede seleccionar y copiar directamente. La barra de pasos superior muestra Preparar → Traducción → Revisión → Entrega. El panel derecho ofrece acciones para el segmento actual: revisar, comentar, retraducir, retraducir según tus indicaciones, hacer una pregunta, añadir a la base terminológica, anotar. En las tareas de PDF puedes abrir la página original: al seleccionar un segmento, se localiza y resalta en ella. En fuentes DOCX, EPUB, TXT y Markdown la misma entrada muestra el contexto original (ruta de títulos, capítulo o número de línea y párrafos vecinos) con el bloque coincidente resaltado.
 
 <p align="center">
   <img src="docs/assets/qt-03-workbench.es.png" alt="Banco de traducción de Folith" width="1000">
@@ -87,7 +87,7 @@ Muestra el avance de un libro por funciones: archivo, términos, traductor, revi
 </p>
 
 ### Puerta de entrega
-Mientras queden segmentos sin revisar o problemas bloqueantes, la entrega se detiene y se explica el motivo. Aun así puedes exportar una copia de trabajo de la traducción actual.
+Mientras queden segmentos sin traducir o sin revisar, o problemas bloqueantes, la entrega se detiene y se enumera cada motivo con un enlace a los segmentos afectados. Aun así puedes exportar una copia de trabajo de la traducción actual.
 
 <p align="center">
   <img src="docs/assets/qt-04-delivery-gate.es.png" alt="Puerta de entrega de Folith" width="1000">
@@ -148,7 +148,7 @@ El paquete `foliothread` existe en PyPI (el módulo del código se llama `folith
 
 1. **Añade una conexión de modelo**: abre Ajustes → Modelo, pulsa Añadir conexión, elige un proveedor, introduce la clave de API y el nombre del modelo y pulsa Probar y guardar; la conexión solo se guarda si la prueba tiene éxito.
 2. **Importa un documento**: en la biblioteca de tareas pulsa Importar o arrastra un archivo PDF / DOCX / EPUB / TXT / Markdown.
-3. **Elige un modo**: en la página de preparación, Rápido, Estándar o Exhaustivo. Debajo del modo elegido aparecen las llamadas, los tokens de entrada y el tiempo estimados para este documento.
+3. **Elige un modo**: en la página de preparación, Rápido, Estándar o Exhaustivo. Cada tarjeta muestra las llamadas y el tiempo aproximados para este documento.
 4. **Traduce y revisa**: pulsa Iniciar traducción. Al terminar, comprueba el texto segmento a segmento en el banco y después atiende los problemas de la página de revisión.
 5. **Crea la entrega**: cuando los problemas estén resueltos y se supere la puerta, pulsa Crear entrega en la página de entrega y obtendrás la traducción, la copia bilingüe, el glosario y el manifiesto. La memoria de traducción y otros formatos se marcan en la página de preparación. Una versión creada ya no cambia; los cambios posteriores se guardan como la versión siguiente.
 
@@ -205,12 +205,13 @@ Novedades de 0.9.1: `batch plan` / `run` / `resume` traducen una carpeta de libr
 - **🧠 Contexto de todo el libro**: antes de traducir se hace un perfil del documento (con muestreo adaptativo para textos largos) y una extracción de términos, de modo que pronombres, abreviaturas y términos concuerden entre páginas.
 - **📖 Biblia del libro**: personas, lugares, términos y conceptos de todo el libro en una sola lista, donde aceptas candidatos y cambias traducciones; las entradas bloqueadas automáticamente se marcan aparte. Las relaciones y las formas de tratamiento se incluyen en la indicación de traducción. Se abre desde el panel de términos del banco.
 - **🧭 Informe de coherencia y corrección en todo el libro**: encuentra traducciones distintas de un mismo nombre o término; nada cambia hasta que lo previsualizas y lo confirmas.
+- **🗂️ Memoria de decisiones**: un concepto puede conservar varias traducciones, cada una ligada a su contexto y con el motivo anotado; al empezar el siguiente libro del proyecto, tú marcas cuáles reutilizar. Las correcciones que repites se convierten en propuestas de reglas de estilo y solo se añaden al proyecto cuando las confirmas.
 - **💎 Recursos lingüísticos por proyecto y concordancia**: los términos bloqueados se inyectan en cada solicitud con concordancia morfológica controlada y verificación estricta en la salida; la memoria de traducción y la búsqueda de concordancia bilingüe se mantienen aisladas por proyecto; la guía de estilo del proyecto se incluye en las indicaciones de traducción y revisión y tiene sus propias comprobaciones; la propagación de textos fuente idénticos permite previsualizar y aplicar cambios en un clic.
 - **🔍 Revisión independiente, explicación con IA y comprobaciones entre segmentos**: la revisión la hace un modelo aparte, no el traductor evaluándose a sí mismo; los lotes se agrupan por oraciones, así que una oración nunca se parte. La tabla muestra marcadores de QA por fila y el panel de revisión ofrece explicación con IA de solo lectura bajo demanda (con entidades relacionadas e historial de decisiones, sin editar el texto). Los problemas se clasifican por categoría y gravedad, y solo los bloqueantes detienen la entrega.
 - **🛡️ Traducciones protegidas**: las retraducciones y sugerencias de revisión se muestran como candidatos junto al texto actual y las diferencias, y solo lo sustituyen si las aceptas; el reemplazo por lotes omite por defecto las traducciones editadas o confirmadas a mano; los segmentos bloqueados permanecen en solo lectura y pueden desbloquearse explícitamente si hace falta. Las decisiones de revisión (problema confirmado, corrección confirmada, conservar la traducción actual) se registran por separado de la edición del texto.
 - **🧾 Auditable y reanudable**: las ediciones manuales se registran fielmente y se revisan de nuevo antes de aceptarse; una decisión de revisión entra en la memoria de traducción del proyecto solo después de guardarse; el estado de la tarea se guarda continuamente, y una tarea interrumpida se reanuda desde el último lote completado.
 - **📍 Posición en el original**: en las tareas de PDF el banco de trabajo muestra la página original y resalta el segmento seleccionado, así que los escaneados se pueden cotejar línea a línea; en DOCX, EPUB, TXT y Markdown lo resalta dentro de su contexto en la fuente (sin el formato original).
-- **📦 Entrega trazable**: DOCX solo con traducción, DOCX bilingüe, EPUB (más EPUB bilingüe experimental, desactivado por defecto), PDF, glosario, TMX, TBX, JSONL y un manifiesto `delivery_manifest.json`; una versión creada no se puede modificar.
+- **📦 Entrega trazable**: DOCX solo con traducción, DOCX bilingüe, EPUB (más EPUB bilingüe, desactivado por defecto), PDF, glosario, TMX, TBX, JSONL y un manifiesto `delivery_manifest.json`; una versión creada no se puede modificar.
 - **🔐 Modo de privacidad sin salida a red**: permite restringir la red únicamente a puntos locales de bucle invertido (`127.0.0.1` / `::1` / `localhost`) y bloquear todas las llamadas a modelos remotos y las comprobaciones de actualización en línea.
 - **🎓 Modo académico** (desactivado por defecto): exporta el proceso de traducción, la comparación de casos y la reflexión como informe de prácticas, para contextos como la evaluación de másteres de traducción (MTI).
 
@@ -223,7 +224,7 @@ Aquí «agéntico» significa concretamente: un rol de revisor independiente, re
 | | Compatible |
 | :--- | :--- |
 | **Importación** | PDF (incluidos escaneados) / DOCX / EPUB (sin DRM) / TXT / Markdown; hasta 512 MB por archivo, divide los documentos más grandes antes de importarlos |
-| **Archivos de entrega** | DOCX solo con la traducción, DOCX bilingüe, EPUB fluido (más EPUB bilingüe experimental `bilingual.epub`, desactivado por defecto), PDF (el PDF que conserva la maquetación solo se aplica a fuentes PDF), DOCX en formato original (solo fuentes DOCX, desactivado por defecto), glosario, TMX, TBX, JSONL, el manifiesto `delivery_manifest.json` |
+| **Archivos de entrega** | DOCX solo con la traducción, DOCX bilingüe, EPUB fluido (más EPUB bilingüe `bilingual.epub`, desactivado por defecto), PDF (el PDF que conserva la maquetación solo se aplica a fuentes PDF), DOCX en formato original (solo fuentes DOCX, desactivado por defecto), glosario, TMX, TBX, JSONL, el manifiesto `delivery_manifest.json` |
 | **Recursos lingüísticos** | Glosario y memoria de traducción: importación y exportación XLSX, CSV, TBX (V2), TMX (1.4); JSONL (no lee ni escribe `.ttb` / `.sdltb`) |
 | **Idioma de origen** | Detección automática o uno de 21: English, 简体中文, 繁體中文, 日本語, 한국어, Deutsch, Français, Español, Italiano, Português, Русский, Nederlands, Polski, Українська, Tiếng Việt, Türkçe, العربية, فارسی, עברית, اردو, ئۇيغۇرچە |
 | **Idioma de destino** | 21: 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Русский, Português, Italiano, Nederlands, Polski, Українська, Tiếng Việt, Türkçe, العربية, فارسی, עברית, اردو, ئۇيغۇرچە |
@@ -265,8 +266,8 @@ Folith es gratuito y de código abierto. Las llamadas a modelos que se hacen al 
 - La interoperabilidad con archivos bilingües (ida y vuelta segura de XLIFF 1.2 y manejo restringido de XLIFF 2.0 / SDLXLIFF / MQXLIFF sobre muestras sintéticas y conjuntos públicos) no ha pasado pruebas de lectura en los clientes de escritorio Trados Studio o memoQ ni pruebas con traductores reales (aplazado a antes de 1.0); no se leen ni escriben archivos `.ttb` / `.sdltb`. Véase la [declaración de límites de soporte](docs/v0.9.0-acceptance/support-boundary.md) (en chino).
 - El paquete de macOS solo es compatible con Apple silicon y macOS 15.8.2 o posterior; no está firmado ni notarizado.
 - El paquete de Windows no está firmado; no se ha verificado la compatibilidad con Windows 10 x64, Windows en ARM64 ni máquinas virtuales limpias.
-- Algunos elementos de aceptación manual de los paquetes finales (paneles de archivos del sistema, método de entrada chino, suspensión / reactivación, aprobación del primer arranque, un servicio de modelo real, etc.) pueden completarse después de la publicación; lo verificado y lo pendiente de cada versión figura en las [notas de la versión](docs/release-notes-0.9.0.md) (en chino) correspondientes.
-- No se admiten EPUB con DRM; el EPUB bilingüe (`bilingual.epub`) es experimental y está desactivado por defecto.
+- Algunos elementos de aceptación manual de los paquetes finales (paneles de archivos del sistema, método de entrada chino, suspensión / reactivación, aprobación del primer arranque, un servicio de modelo real, etc.) pueden completarse después de la publicación; lo verificado y lo pendiente de cada versión figura en las [notas de la versión](docs/release-notes-0.9.2.1.md) (en chino) correspondientes.
+- No se admiten EPUB con DRM; el EPUB bilingüe (`bilingual.epub`) está desactivado por defecto; márcalo en la página de preparación cuando lo necesites.
 - Las imágenes dentro de tablas y cuadros de texto no se conservan en el DOCX traducido; el DOCX bilingüe no contiene imágenes.
 - Por defecto se generan archivos nuevos y no se reescribe la maquetación del DOCX original. Con fuente DOCX puede activarse «Traducción en formato original» en las opciones de entrega (`original_format.docx`): escribe la traducción en el archivo original conservando estilos, tablas, notas al pie, encabezados y pies de página. Desactivado por defecto; aún sin aceptación manual nativa en macOS / Windows.
 - Los idiomas de interfaz distintos del chino simplificado son experimentales; algunos textos de estado del estudio editorial y de la biblia del libro siguen apareciendo en chino.
@@ -275,6 +276,9 @@ Folith es gratuito y de código abierto. Las llamadas a modelos que se hacen al 
 - Si cambias la traducción de un nombre después de traducir, todos los segmentos cuyo original contiene esa entrada pasan a ser obligatorios y bloquean la entrega hasta que los confirmes uno a uno en la página de revisión.
 - El panel derecho del estudio editorial puede mostrar rutas locales completas, con el nombre de tu cuenta del ordenador; compruébalo antes de compartir capturas.
 - Las páginas escaneadas las reconoce el modelo de visión y pueden contener errores; compáralas con la página original.
+- La revisión automática no sustituye la corrección humana y puede pasar por alto una palabra mal interpretada; lee la traducción completa antes de publicarla.
+- Los nombres que no recogió el paso de terminología no se comprueban; añade los importantes al glosario antes de empezar.
+- El EPUB exportado puede perder los enlaces entre el texto y las notas, además de cursivas y negritas; las mejoras están previstas para 0.9.3.
 
 ---
 
@@ -296,7 +300,7 @@ La interfaz está en chino simplificado por defecto. English, Español, Русс
 
 **¿Cómo actualizo, desinstalo o borro mis datos?** Folith puede comprobar en segundo plano al iniciar si hay una nueva versión en GitHub Releases y mostrar un aviso en la barra lateral (se puede desactivar en Ajustes y se omite en modo de privacidad), o puedes pulsar Buscar actualizaciones manualmente. Desde 0.9.0.1, la aplicación de macOS y la versión instalada de Windows se descargan, verifican, instalan y vuelven a abrirse solas con un clic. Las versiones 0.9.0 y anteriores, y el ZIP portátil de Windows, necesitan el paquete nuevo desde [folith.de](https://folith.de) o la [página de Releases](https://github.com/xueyang-dev/Folith/releases/latest). En macOS, arrástralo a Aplicaciones para sustituir la versión anterior; en Windows, ejecuta el nuevo instalador. Las tareas y los ajustes se conservan.
 
-Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (su ubicación está en la sección de privacidad). En 0.8.9 y versiones anteriores, al guardar se podía sobrescribir una memoria de traducción que no se pudiera leer en ese momento, por lo que recomendamos pasar a 0.9.0; después no es recomendable volver a una versión anterior. Antes de desinstalar o borrar nada, exporta las traducciones y los TMX / TBX que quieras conservar.
+Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (su ubicación está en la sección de privacidad). En 0.8.9 y versiones anteriores, al guardar se podía sobrescribir una memoria de traducción que no se pudiera leer en ese momento, por lo que recomendamos pasar a la última versión; después no es recomendable volver a una versión anterior. Antes de desinstalar o borrar nada, exporta las traducciones y los TMX / TBX que quieras conservar.
 
 - macOS: arrastrar `Folith.app` a la Papelera elimina solo la aplicación; las tareas y los ajustes se conservan. Para borrar todo, cierra la aplicación y elimina `~/Library/Application Support/Folith`, `~/Library/Logs/Folith` y `~/Library/Preferences/com.folith.QtDesktop.plist`.
 - Windows: desinstalar la versión instalada desde Configuración → Aplicaciones, o borrar la carpeta de la versión portátil, elimina solo la aplicación. Para borrar todo, cierra la aplicación y elimina `%LOCALAPPDATA%\Folith`.
@@ -311,11 +315,14 @@ Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (
 
 ## 🗺️ Hoja de ruta
 
-**Disponible hoy**: un cliente de escritorio nativo en Qt (instalador / portátil para Windows x64, macOS en Apple silicon); importación de PDF (incluidos escaneados) / DOCX / EPUB / TXT / Markdown con retraducción incremental al actualizar la fuente; tabla virtualizada para documentos largos; el modelo de visión como lector principal de páginas escaneadas; términos, memoria de traducción y concordancia bilingüe por proyecto; modo de privacidad sin salida a red y conexión directa con Ollama / LM Studio locales; varias conexiones de modelo con razonamiento por rol; revisión entre segmentos, marcadores de QA por fila y explicación con IA de solo lectura; propagación de textos fuente idénticos; candidatos que protegen las traducciones humanas; navegación por el contexto original; puerta de entrega y versiones de entrega inmutables; el estudio editorial Folio; la biblia del libro, el informe de coherencia y la guía de estilo del proyecto; la línea de comandos; avisos de actualización al iniciar. Los cambios de cada versión están en el [registro de cambios](CHANGELOG.md).
+**Disponible hoy**: un cliente de escritorio nativo en Qt (instalador / portátil para Windows x64, macOS en Apple silicon); importación de PDF (incluidos escaneados) / DOCX / EPUB / TXT / Markdown con retraducción incremental al actualizar la fuente; tabla virtualizada para documentos largos; el modelo de visión como lector principal de páginas escaneadas; términos, memoria de traducción y concordancia bilingüe por proyecto; modo de privacidad sin salida a red y conexión directa con Ollama / LM Studio locales; varias conexiones de modelo con razonamiento por rol; revisión entre segmentos, marcadores de QA por fila y explicación con IA de solo lectura; propagación de textos fuente idénticos; candidatos que protegen las traducciones humanas; navegación por el contexto original; puerta de entrega y versiones de entrega inmutables; el estudio editorial Folio; la biblia del libro, el informe de coherencia y la guía de estilo del proyecto; la memoria de decisiones y las propuestas de reglas de estilo; la línea de comandos y el acceso por MCP; actualizaciones desde la aplicación. Los cambios de cada versión están en el [registro de cambios](CHANGELOG.md).
 
 **Próximos pasos**:
 
 - [x] Línea de comandos incluida en los paquetes de escritorio y acceso por MCP para agentes de IA (0.9.1)
+- [x] Memoria de decisiones: traducciones de términos según el contexto y reglas de estilo que se conservan para el siguiente libro del proyecto (0.9.2)
+- [ ] Aprender el estilo de un traductor a partir de sus traducciones anteriores y usarlo en libros nuevos (previsto para 0.9.3)
+- [ ] Conservar enlaces de notas, cursivas y negritas en EPUB, e importar más formatos de libro electrónico (previsto para 0.9.3)
 - [ ] Firma de código y notarización
 - [ ] Aceptación en más versiones de Windows y en una VM limpia
 - [ ] Verificación de lectura en Trados Studio / memoQ y pruebas con traductores reales para interoperabilidad CAT bilingüe (antes de 1.0)
@@ -330,7 +337,7 @@ Antes de actualizar, cierra Folith y haz una copia de toda la carpeta de datos (
 (La mayoría de los documentos del repositorio están en chino.)
 
 - [Sitio web oficial (folith.de)](https://folith.de) · [Guía rápida en línea](https://folith.de/guide/) · [Privacidad](https://folith.de/privacy/)
-- [Notas de la última versión (v0.9.0.1)](docs/release-notes-0.9.0.1.md)
+- [Notas de la última versión (v0.9.2.1)](docs/release-notes-0.9.2.1.md)
 - [Declaración de límites de soporte para archivos bilingües](docs/v0.9.0-acceptance/support-boundary.md)
 - [Plan de publicación](docs/release-plan.md)
 - [Proyectos y memoria a largo plazo](docs/project-memory.md)

@@ -1,5 +1,9 @@
 # Optimisation plan — from measured bottleneck to minimal change
 
+> **Future work after 0.9.2.** The [Rust acceleration plan](rust-native-plan.md)
+> covers large translation memories and glossary QA. It includes a measured
+> baseline and criteria for deciding whether to ship a compiled extension.
+
 Each item states the **evidence** that motivated it, the **change**, the
 **risk**, and how it is **verified**. The order is by measured impact, not by
 how easy the change was.

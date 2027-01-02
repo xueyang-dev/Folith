@@ -53,6 +53,9 @@ ALL_FORMATS = ("csv", "tsv", "json", "po", "rpy", "yaml", "xlsx")
 
 
 def _parse_batch_sources(user_prompt: str) -> List[str]:
+    from folith.batch_alignment import numbered_prompt
+
+    user_prompt = numbered_prompt(user_prompt)
     marker = "【待翻译段落（按序号返回等长数组）】\n"
     idx = user_prompt.rfind(marker)
     assert idx != -1, f"Missing batch marker in prompt: {user_prompt[:200]!r}"
@@ -456,6 +459,8 @@ log_file = Path(log_path)
 batch_n = 0
 
 def parse_srcs(up):
+    from folith.batch_alignment import numbered_prompt
+    up = numbered_prompt(up)
     m_pos = up.rfind("【待翻译段落（按序号返回等长数组）】\n")
     out = []
     for ln in up[m_pos:].splitlines()[1:]:

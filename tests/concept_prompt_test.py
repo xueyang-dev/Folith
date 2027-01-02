@@ -140,7 +140,8 @@ def test_the_request_points_at_lines_by_their_own_words(sources, ids):
     prompt = _requests(sources, _decisions(), ids=ids)
     assert not re.search(r"第 [\d、]+ 段倾向", prompt)
     body = prompt.split("待翻译", 1)[1]
-    lines = [text for text in body.splitlines() if re.match(r"\d+\. ", text)]
+    lines = re.findall(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)",
+                       body, re.MULTILINE)
     rules = re.findall(r"只含「([^」]+)」这类线索的段落倾向用「([^」]+)」", prompt)
     assert rules
     for cues, _target in rules:
@@ -167,9 +168,8 @@ def test_concept_exceptions_name_the_line_by_its_own_words(sources, ids, excepte
         return
     assert not re.search(r"第 \d+ 段|segment:", rule)
     quoted = re.search(r"原文(?:为|开头为)「(.+?)」", rule).group(1)
-    lines = [re.sub(r"^\d+\. ", "", text)
-             for text in prompt.split("待翻译", 1)[1].splitlines()
-             if re.match(r"\d+\. ", text)]
+    lines = re.findall(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*\d+】\n([^\n]*)",
+                       prompt.split("待翻译", 1)[1], re.MULTILINE)
     assert [text for text in lines if text.startswith(quoted)] == [sources[ids.index(excepted)].strip()]
 
 

@@ -24,6 +24,11 @@ import time
 from pathlib import Path
 
 
+def _numbered_prompt(text: str) -> str:
+    """条目标签还原成行首编号；自带一份，旧版本基线也要能跑。"""
+    return re.sub(r"^【(?:条目|待译条目|待译项|ITEM-TAG)\s*(\d+)】\n", r"\1. ", text, flags=re.M)
+
+
 def _matches(term: str, text: str) -> bool:
     """词边界 + 大小写不敏感的术语匹配（runner 内嵌实现，避免依赖 folith）。"""
     term = (term or "").strip()
@@ -39,7 +44,7 @@ def _matches(term: str, text: str) -> bool:
 
 def _numbered(user_prompt: str):
     segs = [(int(m.group(1)), m.group(2).strip())
-            for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', user_prompt, re.M)]
+            for m in re.finditer(r'^\s*(\d+)\.\s+(.+?)\s*$', _numbered_prompt(user_prompt), re.M)]
     segs.sort(key=lambda x: x[0])
     return segs
 
@@ -49,6 +54,11 @@ def make_mock_llm(glossary_entries):
 
     仅用于 eval/self_test.py 的离线自测，不用于真实评测。
     """
+    # Distinguish similar-length sources with the same locked terms, including
+    # across retries. Use letters so the mock introduces no numeric claims.
+    labels = {}
+    alphabet = str.maketrans("0123456789", "ABCDEFGHIJ")
+
     def llm(provider, api_key, model, system_prompt, user_prompt, temperature=0.1):
         if "术语管理专家" in system_prompt:
             return '[]'
@@ -57,7 +67,8 @@ def make_mock_llm(glossary_entries):
         if "专业翻译人员" in system_prompt:
             out = []
             for _, src in _numbered(user_prompt):
-                parts = []
+                label = labels.setdefault(src, str(len(labels)).translate(alphabet))
+                parts = ["示例译文" + label]
                 for e in glossary_entries:
                     source = str(e.get("source") or "").strip()
                     behavior = str(e.get("behavior") or "translate").lower()
@@ -74,8 +85,6 @@ def make_mock_llm(glossary_entries):
                 for tok, _kind in _core.extract_preserved_tokens(src).items():
                     if tok not in " ".join(parts):
                         parts.append(tok)
-                if not parts:
-                    parts.append("译文")
                 tgt = "。".join(parts) + "。"
                 need = max(int(0.2 * len(src)) + 1 - len(tgt), 0)
                 tgt += "内容填充内容填充" * (need // 6 + 1)

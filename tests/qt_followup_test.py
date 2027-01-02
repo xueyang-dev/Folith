@@ -254,6 +254,10 @@ def test_check_icon_counts_the_open_items_and_opens_the_drawer(qapp, job):
     bench.resize(1400, 800)
     bench.show()
     qapp.processEvents()
+    # The studio panorama hides the inspector. Start with the translation desk open.
+    bench.show_page("translate")
+    qapp.processEvents()
+    assert bench.inspector_scroll.isVisibleTo(bench)
     sizes = bench.translation_split.sizes()
     bench.check_button.click()
     assert bench.followup_drawer_open()

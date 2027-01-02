@@ -60,6 +60,8 @@ def legacy_term_matches(term: str, text: str,
                 outer.extend(terminology._raw_cjk_spans(other, text))
         return any(not terminology._cjk_span_covered(span, outer)
                    for span in spans)
+    term = terminology.normalize_match_text(term)
+    text = terminology.normalize_match_text(text)
     forms = sorted(dict.fromkeys(terminology.morphological_source_forms(term)),
                    key=lambda form: (-len(form), form))
     term_key = term.casefold()
@@ -84,7 +86,8 @@ def legacy_term_matches(term: str, text: str,
         return False
     body = branches[0] if len(branches) == 1 else "(?:" + "|".join(branches) + ")"
     pattern = terminology.re.compile(body, terminology.re.IGNORECASE)
-    exact = {str(value).strip().casefold() for value in known_terms or ()
+    exact = {terminology.normalize_match_text(str(value).strip()).casefold()
+             for value in known_terms or ()
              if str(value or "").strip()}
     for match in pattern.finditer(text):
         matched_key = match.group(0).casefold()

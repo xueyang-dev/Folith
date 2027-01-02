@@ -274,7 +274,7 @@ def test_orphan_marker_unreferenced_footnote_and_ambiguous_same_page_targets():
             "reading_order": 0,
             "source_anchor": {"source_spans": [{"page_id": "p1", "block_id": "p1-b0", "bbox": [0.1, 0.1, 0.8, 0.14]}]},
             "marks": [{"text": "5", "text_offset": 27, "char_start": 27, "bbox": [400, 100, 405, 108], "page_number": 1, "block_id": "p1-b0"}],
-            "provenance": {"provider": "native_pdf"},
+                "provenance": {"provider": "native_pdf"},
         },
         {
             "block_id": "p1-b1", "type": "footnote", "text": "3. Footnote with no visible citation.",
@@ -498,7 +498,10 @@ def _legacy_native_pdf_document_without_links(filename: str, data: bytes, paragr
                 "font_flags": raw["font_flags"],
                 "font_style": raw["font_style"],
             },
-            "provenance": {"provider": "native_pdf"},
+            "provenance": {
+                "provider": "native_pdf",
+                **({"role_reason": raw["role_reason"]} if raw.get("role_reason") else {}),
+            },
         })
     provider = document_understanding.NativeDocumentProvider(layouts)
     semantic_nodes = {}
@@ -732,4 +735,3 @@ def test_references_sort_numerically_beyond_ten_in_build_and_mixed_pdf():
         "mixed-12.pdf", data, [1], _TwelveNoteProvider(), workers=1,
     )
     assert [r["ref_id"] for r in mixed_doc["references"]] == [f"fnref-p2-{i}" for i in range(12)]
-

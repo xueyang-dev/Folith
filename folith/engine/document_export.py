@@ -384,16 +384,82 @@ def paragraphs_to_word(paragraphs, source_lang=None):
     return out
 
 
+def _write_text_with_marks(paragraph, text, edits, *, style_spans=None, palette=None):
+    """Write ``text`` plus optional annotation spans and superscript marks."""
+    from docx.shared import RGBColor
+    from folith import docx_marks as _marks
+
+    segments = _marks.render_segments_with_marks(text, edits, style_spans)
+    if not segments:
+        paragraph.add_run("")
+        return
+    active_palette = palette or _c.ANNOTATION_COLORS
+    for chunk, atype, is_sup in segments:
+        run = paragraph.add_run(chunk)
+        _apply_run_fonts(run)
+        if is_sup:
+            run.font.superscript = True
+        if atype is not None:
+            run.font.color.rgb = RGBColor.from_string(
+                str(active_palette.get(atype, _c.ANNOTATION_COLORS[atype])).lstrip("#"))
+            if atype in ("rare", "domain"):
+                run.bold = True
+            elif atype == "hard":
+                run.underline = True
+
+
+def _pair_mark_edits(pair, segment_index, state, blocks_by_id, glossary, *, is_source=False):
+    from folith import docx_marks as _marks
+
+    marks, spans = _marks.pair_marks_and_spans(pair, segment_index, state)
+    if not marks:
+        return [], {"source_marks": 0, "inserted": 0, "deduplicated": 0}
+    source = str(pair.get("source") or "")
+    target = source if is_source else str(pair.get("target") or "")
+    return _marks.plan_mark_edits(
+        source, target, marks,
+        is_source_column=is_source,
+        source_spans=spans,
+        blocks_by_id=blocks_by_id,
+        glossary=glossary,
+    )
+
+
+def _export_glossary(state):
+    if not isinstance(state, dict):
+        return None
+    frozen = state.get("glossary_frozen")
+    if isinstance(frozen, dict) and isinstance(frozen.get("entries"), list):
+        return frozen["entries"]
+    return state.get("glossary") or None
+
+
 def translations_to_word(pairs, target_lang=None, *, state=None):
-    """纯译文 DOCX。传入 ``state`` 时把代码块/引文按原文插回段落之间（#875）。"""
+    """纯译文 DOCX。传入 ``state`` 时把代码块/引文按原文插回段落之间（#875），并恢复 PDF 角标。"""
+    from folith import docx_marks as _marks
+
     if state is not None:
         pairs = _verbatim.delivery_pairs(state) or list(pairs or [])
+    blocks_by_id = _marks.document_blocks_by_id(state)
+    glossary = _export_glossary(state)
     doc = Document()
     _apply_doc_fonts(doc)
     doc.add_heading(_labels(target_lang)["translation"], 0)
+    seg_index = 0
     for pair in pairs or []:
-        _apply_paragraph_direction(
-            doc.add_paragraph(str(pair.get("target") or "")), target_lang)
+        is_verbatim = bool((pair or {}).get("verbatim"))
+        text = str((pair or {}).get("target") or "")
+        paragraph = doc.add_paragraph()
+        if is_verbatim:
+            paragraph.add_run(text)
+        else:
+            edits, _ = _pair_mark_edits(pair, seg_index, state, blocks_by_id, glossary)
+            if edits:
+                _write_text_with_marks(paragraph, text, edits)
+            else:
+                paragraph.add_run(text)
+            seg_index += 1
+        _apply_paragraph_direction(paragraph, target_lang)
     out = io.BytesIO()
     doc.save(out)
     out.seek(0)
@@ -538,6 +604,11 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
     except Exception as exc:
         raise RuntimeError(f"译文 DOCX 无法读取源文件：{exc}") from exc
 
+    from folith import docx_marks as _marks
+
+    blocks_by_id = _marks.document_blocks_by_id(state)
+    glossary = _export_glossary(state)
+    mark_totals = {"source_marks": 0, "inserted": 0, "deduplicated": 0}
     doc = Document()
     _apply_doc_fonts(doc)
     doc.add_heading(_labels(state.get("target_lang"))["translation"], 0)
@@ -557,10 +628,55 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
                 if index in emitted:
                     continue
                 emitted.add(index)
-                target = _join_targets(groups[index]["targets"])
-                paragraph = (doc.add_heading(target, level=1)
-                             if target and node["role"] == "heading"
-                             else doc.add_paragraph(target))
+                group = groups[index]
+                targets = group["targets"]
+                target = _join_targets(targets)
+                pair_indices = group.get("pair_indices") or []
+                group_chunks = []
+                has_marks = False
+                for pos, raw_target in enumerate(targets):
+                    seg_text = str(raw_target or "").strip()
+                    if not seg_text:
+                        continue
+                    p_idx = pair_indices[pos] if pos < len(pair_indices) else None
+                    pair = pairs[p_idx] if (p_idx is not None and 0 <= p_idx < len(pairs)) else None
+                    if pair is not None:
+                        edits, st = _pair_mark_edits(pair, p_idx, state, blocks_by_id, glossary)
+                        for key in mark_totals:
+                            mark_totals[key] += st[key]
+                        if edits:
+                            has_marks = True
+                            # Map edits computed on raw_target to stripped seg_text bounds.
+                            lead = len(str(raw_target or "")) - len(str(raw_target or "").lstrip())
+                            clipped = [
+                                (max(0, min(s - lead, len(seg_text))),
+                                 max(0, min(e - lead, len(seg_text))),
+                                 label)
+                                for s, e, label in edits
+                            ]
+                            group_chunks.append((seg_text, clipped))
+                            continue
+                    group_chunks.append((seg_text, []))
+                if not has_marks:
+                    paragraph = (doc.add_heading(target, level=1)
+                                 if target and node["role"] == "heading"
+                                 else doc.add_paragraph(target))
+                else:
+                    paragraph = (doc.add_heading("", level=1)
+                                 if target and node["role"] == "heading"
+                                 else doc.add_paragraph())
+                    # Replicate _join_targets separators while keeping each segment's marks pinned.
+                    prev_text = ""
+                    for seg_text, seg_edits in group_chunks:
+                        if prev_text:
+                            joiner = _join_targets([prev_text, seg_text])
+                            prefix_len = len(prev_text)
+                            sep = joiner[prefix_len:len(joiner) - len(seg_text)]
+                            if sep:
+                                sep_run = paragraph.add_run(sep)
+                                _apply_run_fonts(sep_run)
+                        _write_text_with_marks(paragraph, seg_text, seg_edits)
+                        prev_text = seg_text
                 _apply_paragraph_direction(paragraph, state.get("target_lang"))
         elif node["kind"] == "verbatim":
             # #875: literal source block, line breaks preserved by Run.text.
@@ -617,26 +733,42 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
     if skipped_pictures:
         report["skipped_image_reasons"] = {
             **source_reasons, "unsupported_format": skipped_pictures}
+    if mark_totals["source_marks"]:
+        report["marks"] = mark_totals
     out = io.BytesIO()
     doc.save(out)
     out.seek(0)
     return out, report
 
 
-def translations_to_pdf(pairs, target_lang=None):
+def translations_to_pdf(pairs, target_lang=None, *, state=None):
     """Render a paginated, Unicode-aware translation PDF with PyMuPDF Story."""
     # Full-width paragraphs, not one-row tables: MuPDF does not split a table
     # row across pages, so a paragraph taller than the page used to be cut off
     # (about 37% of a six-page paragraph was lost). ``width: 100%`` keeps the
     # start-edge alignment that the table cell previously provided.
-    paragraphs = "".join(
-        f'<pre class="verbatim">'
-        f'{html_escape(str(pair.get("target") or pair.get("source") or ""))}</pre>'
-        if (pair or {}).get("verbatim") else
-        f'<p class="entry" dir="{text_direction(pair.get("target"), target_lang)}" '
-        'style="text-align: start">'
-        f'{html_escape(str(pair.get("target") or "")).replace(chr(10), "<br/>")}</p>'
-        for pair in pairs or [])
+    from folith import docx_marks as marks
+
+    blocks = marks.document_blocks_by_id(state)
+    glossary = _export_glossary(state)
+    rows = []
+    index = 0
+    for pair in pairs or []:
+        pair = pair if isinstance(pair, dict) else {}
+        text = str(pair.get("target") or "")
+        if pair.get("verbatim"):
+            rows.append(f'<pre class="verbatim">{html_escape(text or pair.get("source") or "")}</pre>')
+            continue
+        edits, _ = _pair_mark_edits(pair, index, state, blocks, glossary)
+        index += 1
+        rendered = html_escape(text)
+        if edits:
+            rendered = "".join(
+                f"<sup>{html_escape(chunk)}</sup>" if raised else html_escape(chunk)
+                for chunk, _, raised in marks.render_segments_with_marks(text, edits))
+        rows.append(f'<p class="entry" dir="{text_direction(text, target_lang)}" '
+                    f'style="text-align: start">{rendered}</p>')
+    paragraphs = "".join(rows)
     html = f'<article><h1>{_labels(target_lang)["translation"]}</h1>{paragraphs}</article>'
     css = (
         "@page { size: A4; } "
@@ -771,8 +903,12 @@ def _find_span(text, needle):
     return _expand_span_end(text, start, end, last_is_latin)
 
 
-def _colored_cell(cell, text, spans, colors=None):
-    """把一个单元格按 spans（(start,end,type) 已排序不重叠）拆成带色 run。"""
+def _colored_cell(cell, text, spans, colors=None, edits=None):
+    """把一个单元格按 spans（(start,end,type) 已排序不重叠）拆成带色 run，并可嵌入上标角标。"""
+    if edits:
+        _write_text_with_marks(
+            cell.paragraphs[0], text, edits, style_spans=spans, palette=colors)
+        return
     from docx.shared import RGBColor
     palette = colors or _c.ANNOTATION_COLORS
     cursor = 0
@@ -798,16 +934,21 @@ def _colored_cell(cell, text, spans, colors=None):
         cell.paragraphs[0].add_run("")
 
 
-def pairs_to_word(pairs, annotations=None, colors=None, *, source_lang=None, target_lang=None):
+def pairs_to_word(pairs, annotations=None, colors=None, *, source_lang=None, target_lang=None, state=None):
     """双语对照表 -> Word 表格。
 
     annotations: {seg: [{"type": "rare|domain|hard", "src_span": [s,e]|None,
                          "tgt_span": [s,e]|None, "note": str}]}
     colors: {"rare"|"domain"|"hard": "RRGGBB"}，可自定义三类标注颜色。
+    state: 可选任务状态，用于在 pair 未内嵌 ``marks`` 时回退读取 ``segment_source_marks``。
     """
+    from folith import docx_marks as _marks
+
     palette = dict(_c.ANNOTATION_COLORS)
     if colors:
         palette.update({k: str(v).lstrip("#") for k, v in colors.items()})
+    blocks_by_id = _marks.document_blocks_by_id(state)
+    glossary = _export_glossary(state)
     doc = Document()
     _apply_doc_fonts(doc)
     table = doc.add_table(rows=1, cols=2)
@@ -817,17 +958,28 @@ def pairs_to_word(pairs, annotations=None, colors=None, *, source_lang=None, tar
     table.rows[0].cells[1].text = words["target"]
     annot = _c._clean_annotations(
         _verbatim.shift_annotations(annotations, pairs), pairs) if annotations else {}
+    seg_index = 0
     for i, pair in enumerate(pairs):
         row = table.add_row().cells
         seg_annot = annot.get(i) or []
+        src_text = str(pair.get('source') or '')
+        tgt_text = str(pair.get('target') or '')
         src_spans = _c._compose_spans(
             [(it["src_span"][0], it["src_span"][1], it["type"])
-             for it in seg_annot if it.get("src_span")], len(pair['source']))
+             for it in seg_annot if it.get("src_span")], len(src_text))
         tgt_spans = _c._compose_spans(
             [(it["tgt_span"][0], it["tgt_span"][1], it["type"])
-             for it in seg_annot if it.get("tgt_span")], len(pair['target']))
-        _colored_cell(row[0], pair['source'], src_spans, palette)
-        _colored_cell(row[1], pair['target'], tgt_spans, palette)
+             for it in seg_annot if it.get("tgt_span")], len(tgt_text))
+        if (pair or {}).get("verbatim"):
+            src_edits = tgt_edits = []
+        else:
+            src_edits, _ = _pair_mark_edits(
+                pair, seg_index, state, blocks_by_id, glossary, is_source=True)
+            tgt_edits, _ = _pair_mark_edits(
+                pair, seg_index, state, blocks_by_id, glossary, is_source=False)
+            seg_index += 1
+        _colored_cell(row[0], src_text, src_spans, palette, edits=src_edits)
+        _colored_cell(row[1], tgt_text, tgt_spans, palette, edits=tgt_edits)
         for paragraph in row[0].paragraphs:
             _apply_paragraph_direction(paragraph, source_lang)
         for paragraph in row[1].paragraphs:
@@ -967,7 +1119,7 @@ def append_epub_delivery_assets(
     job_id: str = "",
     renderer_notes: list | None = None,
 ) -> None:
-    """Append requested plain and/or experimental bilingual EPUB outputs to a delivery bundle."""
+    """Append requested plain and/or bilingual EPUB outputs to a delivery bundle."""
     import json
     from folith import delivery_notes as _delivery_notes
     from folith.epub import (

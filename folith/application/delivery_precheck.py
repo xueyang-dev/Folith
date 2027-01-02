@@ -213,6 +213,11 @@ def delivery_precheck(job_id: str, state: Mapping[str, Any], *,
             "ready": bool(review.get("ready")),
             "status": review.get("status"),
         },
+        "pending_review_segments": len(
+            set(review.get("missing_segment_ids") or ())
+            | set(review.get("stale_segment_ids") or ())
+            | set(review.get("failed_segment_ids") or ())
+        ) if review.get("required") else 0,
         "issue_specs": issue_specs,
     }
     # ``show``/``status`` historically expose the short delivery-fact issue

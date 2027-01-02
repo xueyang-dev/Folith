@@ -194,15 +194,15 @@ def test_the_footer_appears_only_where_there_is_something_to_save(app):
 
 
 def test_same_as_translation_is_only_wording(app):
-    """「和翻译一样」是显示文字；存下来的仍是空值，代表没有单独选过。"""
+    """「跟随翻译」是显示文字；存下来的仍是空值，代表没有单独选过。"""
     dialog = _settings(app, "models", provider="OpenAI", model="m", api_key="k")
     try:
         box = dialog.connection_library.selectors["reviewer"]
-        assert box.currentText() == "和翻译一样"
+        assert box.currentText() == "跟随翻译"
         assert box.currentData() == ""
         collected = dialog._collect()
         assert collected.reviewer_mode == "same"
-        assert "和翻译一样" not in repr(collected)
+        assert "跟随翻译" not in repr(collected)
     finally:
         dialog.close()
 
@@ -408,27 +408,52 @@ def test_every_colour_on_these_pages_is_a_theme_token():
         assert "library-raise" in theme.tokens(theme_name)
 
 
-@pytest.mark.parametrize("key", [Qt.Key.Key_Space, Qt.Key.Key_Return])
-def test_usage_cap_keyboard_reveals_editor_above_footer(app, key):
+def test_usage_cap_keyboard_reveals_editor_above_footer(app):
     panel = _panel(app, size=(980, 720))
     try:
-        trigger = panel.usage_cap_button
+        panel.advanced_toggle.setChecked(True)
+        _settle(app)
+        trigger = panel.usage_cap_choice
         trigger.setFocus(Qt.FocusReason.TabFocusReason)
-        QTest.keyClick(trigger, key)
+        QTest.keyClick(trigger, Qt.Key.Key_Down)
+        popup = app.activePopupWidget()
+        if popup is not None:                  # macOS opens the list first
+            QTest.keyClick(trigger.view(), Qt.Key.Key_Down)
+            QTest.keyClick(trigger.view(), Qt.Key.Key_Return)
+        assert trigger.value() == "fixed"
         _settle(app)
         editor = panel.usage_cap_panel
         assert editor.calls_edit.hasFocus()
         viewport = panel.scroll.viewport()
-        for control in (trigger, editor.calls_edit, editor.tokens_edit, editor.done_button):
+        for control in (trigger, editor.calls_edit, editor.tokens_edit):
             bounds = QRect(control.mapTo(viewport, QPoint()), control.size())
             assert viewport.rect().contains(bounds), (control, bounds)
         editor.calls_edit.setText("0")
-        editor.done_button.click()
+        assert panel.block_invalid_usage_cap()
         _settle(app)
         assert editor.note_label.isVisible() and editor.calls_edit.hasFocus()
         editor.calls_edit.setText("50")
-        editor.done_button.click()
         _settle(app)
-        assert not editor.isVisible() and trigger.hasFocus()
+        assert not panel.block_invalid_usage_cap()
+        assert editor.caps == {"max_calls": 50, "max_tokens": None}
     finally:
         panel.close()
+
+
+def test_two_connections_and_inherited_roles_fit_in_russian(app):
+    previous = i18n.language()
+    i18n.set_language("ru")
+    profiles = [dict(id=key, name=key, provider="OpenAI", model="gpt-4.1", api_key="")
+                for key in ("primary", "backup")]
+    dialog = _settings(app, "models", connections=profiles,
+                       connection_roles={"translation": "primary", "reviewer": "backup"})
+    try:
+        dialog.resize(720, 480)
+        _settle(app)
+        lib = dialog.connection_library
+        assert lib.search.isVisible()
+        assert lib.inherited_models["auxiliary"].fullText() == "gpt-4.1"
+        assert dialog.pages["models"].horizontalScrollBar().maximum() == 0
+    finally:
+        dialog.close()
+        i18n.set_language(previous)

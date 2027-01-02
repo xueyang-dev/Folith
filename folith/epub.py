@@ -1832,7 +1832,7 @@ def _translation_groups(state: dict, paragraphs: list[str]):
     if not pairs or any(SOURCE_REFS not in pair for pair in pairs):
         raise EpubExportError("EPUB 缺少图文来源关联；此任务的段落结构已变更或来源映射不完整，请重新导入建立关联。")
     groups = []
-    for pair in pairs:
+    for pair_index, pair in enumerate(pairs):
         refs = tuple(pair[SOURCE_REFS])
         if not refs or any(type(ref) is not int or not 0 <= ref < len(paragraphs) for ref in refs):
             raise EpubExportError("EPUB 段落来源关联无效，请重新导入源文件。")
@@ -1840,11 +1840,15 @@ def _translation_groups(state: dict, paragraphs: list[str]):
             groups[-1]["targets"].append(pair.get("target") or "")
             groups[-1]["sources"].append(pair.get("source") or "")
             groups[-1]["pairs"].append(pair)
+            groups[-1]["pair_indices"].append(pair_index)
+            groups[-1]["untranslated"].append(bool(pair.get("untranslated")))
         else:
             groups.append({"refs": refs, "targets": [pair.get("target") or ""],
                            "sources": [pair.get("source") or ""],
                            "source": pair.get("source") or "",
-                           "pairs": [pair]})
+                           "pairs": [pair],
+                           "pair_indices": [pair_index],
+                           "untranslated": [bool(pair.get("untranslated"))]})
     groups_by_ref = {}
     for index, group in enumerate(groups):
         for ref in group["refs"]:
@@ -2532,7 +2536,8 @@ def _build_epub(
         warnings.append(f"{caption_count} 条 PDF 图注保留原文；图片内部文字保持原样。")
     elif media and not filename.lower().endswith(".epub"):
         warnings.append("图片内部文字保持原样。")
-    missing = sum(bool(str(pair.get("source") or "").strip()) and not str(pair.get("target") or "").strip() for pair in pairs)
+    missing = sum(bool(str(pair.get("source") or "").strip()) and (
+        bool(pair.get("untranslated")) or not str(pair.get("target") or "").strip()) for pair in pairs)
     if missing:
         warnings.append(f"{missing} 个翻译单元尚无译文。")
     unmapped_links = list(stats.get("unmapped_links") or []) + unmapped_target_links
@@ -2553,8 +2558,6 @@ def _build_epub(
     if inline_link_inferred:
         warnings.append(
             f"有 {inline_link_inferred} 处正文链接的位置是推定的，已放在段末「↗」，请核对（详见导出报告的 inline_links_inferred）。")
-    if bilingual:
-        warnings.append("双语对照 EPUB 为实验性导出（原文段在上、译文段在下交替排版），尚未经实机阅读器验收。")
     body_image_count = sum(node["kind"] == "image" for node in nodes)
     heading_node_count = sum(node["kind"] == "text" and node["role"] == "heading"
                              for node in nodes)

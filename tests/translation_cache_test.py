@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 import core
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from folith import translation_cache as _tc
 
 
@@ -158,7 +159,7 @@ def _requested_sources(user_prompt: str):
     marker = "【待翻译段落（按序号返回等长数组）】"
     if marker not in user_prompt:
         return []
-    tail = user_prompt.split(marker, 1)[1]
+    tail = numbered_prompt(user_prompt).split(marker, 1)[1]
     return [line.strip() for line in tail.splitlines()
             if line.strip() and line.strip()[0].isdigit() and ". " in line]
 

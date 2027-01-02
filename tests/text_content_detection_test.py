@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import core  # noqa: E402
+from folith.batch_alignment import numbered_prompt  # noqa: E402
 from offline_provider import OfflineProvider  # noqa: E402
 
 # 覆盖需求点名的脚本，外加几个同样"非拉丁"但更少见的脚本：
@@ -107,7 +108,8 @@ _SUBMITTED_LINE = re.compile(r"^\s*\d+\.\s*(.+?)\s*$", re.MULTILINE)
 
 def _submitted_segments(user_prompt: str) -> list[str]:
     """取出真正提交给模型的待译段落（与 OfflineProvider 的解析口径一致）。"""
-    position = (user_prompt or "").rfind(_SUBMITTED_MARKER)
+    user_prompt = numbered_prompt(user_prompt)
+    position = user_prompt.rfind(_SUBMITTED_MARKER)
     if position < 0:
         return []
     return _SUBMITTED_LINE.findall(user_prompt[position:])

@@ -49,7 +49,8 @@ def test_grouped_batch_renders_paragraph_headers_and_keeps_numbering():
     packet["current_paragraphs"] = [0, 0, 1]
     grouped, _ = _context.render_context_packet_with_stats(packet)
     assert "【第" not in plain
-    assert grouped.endswith("【第 1 段】\n1. One.\n2. Two.\n【第 2 段】\n3. Three.")
+    assert grouped.endswith(
+        "【第 1 段】\n【条目 1】\nOne.\n【条目 2】\nTwo.\n【第 2 段】\n【条目 3】\nThree.")
     # 单句重试时标签与句数对不上，退回原格式。
     single = dict(packet, current_batch=["One."])
     assert "【第" not in _context.render_context_packet_with_stats(single)[0]

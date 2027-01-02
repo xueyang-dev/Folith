@@ -34,9 +34,10 @@ from . import style as style_module
 from . import theme as theme_module
 from . import transitions
 from .style_guide_panel import StyleGuidePanel
+from .precedents_panel import PrecedentsPanel
 
 TABS = (("overview", "概览"), ("terms", "术语库"), ("tm", "翻译记忆"),
-        ("style", "风格指南"))
+        ("precedents", "翻译判断"), ("style", "风格指南"))
 UNSORTED_TABS = (("terms", "各任务的术语"), ("tm", "共享翻译记忆"))
 #: 术语库里「待确认」的来源筛选。
 BASIS_FILTERS = (("all", "全部来源"), ("task", "任务术语表"), ("reviewed", "已审校译文"),
@@ -257,6 +258,7 @@ class ProjectsView(QWidget):
         self._overview: dict = {}
         self._detail: dict = {}
         self._selected = ""                 # 项目 id；"unsorted" = 未分类
+        self._pending_project = ""          # 从任务准备页跳转时等概览到达后要停靠的项目
         self._tab = "overview"
         self._basis = "all"
         self._fill_token = 0
@@ -334,15 +336,27 @@ class ProjectsView(QWidget):
         self._overview = data or {}
         total = int(self._overview.get("pending_total") or 0)
         self.pendingChanged.emit(total)
-        if not self._selected or not self._exists(self._selected):
-            active = [p for p in self._overview.get("projects") or [] if not p.get("archived")]
-            if active:
-                self._selected = max(active, key=lambda p: (p.get("pending", 0), p["name"]))["project_id"]
-            elif self._overview.get("unsorted"):
-                self._selected = "unsorted"
-            else:
-                self._selected = ""
-            self._tab = "terms" if self._selected == "unsorted" else "overview"
+        pending = self._pending_project
+        loaded = bool(self._overview.get("projects") or self._overview.get("unsorted"))
+        if pending:
+            exists = (pending == "unsorted" and bool(self._overview.get("unsorted"))) or any(
+                p.get("project_id") == pending for p in self._overview.get("projects") or [])
+            if exists:
+                self._selected = pending
+                self._tab = "terms"
+                self._pending_project = ""
+            elif loaded:
+                self._pending_project = ""
+        if not (self._pending_project and not loaded):
+            if not self._selected or not self._exists(self._selected):
+                active = [p for p in self._overview.get("projects") or [] if not p.get("archived")]
+                if active:
+                    self._selected = max(active, key=lambda p: (p.get("pending", 0), p["name"]))["project_id"]
+                elif self._overview.get("unsorted"):
+                    self._selected = "unsorted"
+                else:
+                    self._selected = ""
+                self._tab = "terms" if self._selected == "unsorted" else "overview"
         self._fill_nav()
         self._detail_cache.clear()          # 列表刷新 = 有东西变了（确认、移动……）：重新读
         self._request_detail(use_cache=False)
@@ -413,9 +427,39 @@ class ProjectsView(QWidget):
         self._archived_open = not self._archived_open
         self._fill_nav()
 
+    def has_unsaved_changes(self) -> bool:
+        """当前项目里是否有未保存的翻译判断编辑或风格指南改动。"""
+        return (self.page_precedents.has_unsaved_changes()
+                or self.page_style.has_unsaved_changes())
+
+    def _confirm_leave_project(self) -> bool:
+        if not self.has_unsaved_changes():
+            return True
+        if bootstrap.automation():
+            return True
+        return prompts.ConfirmDialog.ask(
+            self, i18n.tr('有尚未保存的修改'),
+            i18n.tr('切换项目会丢弃还没保存的修改。确定放弃吗？'),
+            yes=i18n.tr('放弃修改'), no=i18n.tr('继续编辑'), tone="danger")
+
+    def _restore_project_row(self) -> None:
+        row = next((item for item in self._nav_group.buttons()
+                    if item.key == self._selected), None)
+        if row is not None:
+            row.setChecked(True)
+        else:
+            self._fill_nav()
+
     def select(self, key: str) -> None:
         if key == self._selected:
             return
+        self._pending_project = ""
+        if not self._confirm_leave_project():
+            self._restore_project_row()
+            return
+        if self.has_unsaved_changes():
+            self.page_precedents.discard_unsaved_changes()
+            self.page_style.discard_unsaved_changes()
         self._selected = key
         self._tab = "terms" if key == "unsorted" else "overview"
         self._basis, self._show_singles, self._term_status = "all", False, "all"
@@ -428,6 +472,27 @@ class ProjectsView(QWidget):
         elif self._nav_group.checkedButton() is not None:
             self._fill_nav()
         self._request_detail()
+
+    def open_project_terms(self, key: str) -> None:
+        """Select a project and land on its terms tab (used from the prep page)."""
+        key = str(key or "").strip()
+        if not key:
+            return
+        if not self._exists(key):
+            # The projects overview may still be loading; remember the target
+            # and request its detail immediately, then apply_overview keeps it.
+            self._pending_project = key
+            self._selected = key
+            self._tab = "terms"
+            self._request_detail()
+            return
+        if key != self._selected:
+            self.select(key)
+            if key != self._selected:       # 有未保存的修改，用户选了留下
+                return
+        self._tab = "terms"
+        self.tab_bar.set_value("terms")
+        self._show_tab()
 
     def selected_key(self) -> str:
         return self._selected
@@ -479,9 +544,16 @@ class ProjectsView(QWidget):
         self.page_style.saveRequested.connect(self._save_style_guide)
         self.page_style.importRequested.connect(self._import_style_guide)
         self.page_style.exportRequested.connect(self._export_style_guide)
+        self.page_precedents = PrecedentsPanel()
+        self.page_precedents.openJobRequested.connect(
+            lambda job_id: self.openJobRequested.emit(job_id, -1))
+        self.page_precedents.reloadRequested.connect(self.reloadRequested.emit)
+        self.page_style.sourceRequested.connect(self.openJobRequested.emit)
+        self.page_style.rulesChanged.connect(self._style_rules_changed)
+        self.page_style.messageRequested.connect(self._note)
         self.page_unsorted_terms = self._build_unsorted_terms()
         for page in (self.page_overview, self.page_terms, self.page_tm,
-                     self.page_style, self.page_unsorted_terms):
+                     self.page_precedents, self.page_style, self.page_unsorted_terms):
             self.pages.addWidget(page)
         box.addWidget(self.pages, 1)
         self.status = _text("", "meta", wrap=True)
@@ -530,6 +602,7 @@ class ProjectsView(QWidget):
             "terms": int((detail.get("term_counts") or {}).get("all") or 0) if not unsorted
             else int(detail.get("term_total") or 0),
             "tm": len(detail.get("tm") or []),
+            "precedents": len(detail.get("precedents") or []),
         }
         options = []
         for key, label in (UNSORTED_TABS if unsorted else TABS):
@@ -542,6 +615,7 @@ class ProjectsView(QWidget):
         unsorted = self._selected == "unsorted"
         target = {"overview": self.page_overview, "tm": self.page_tm,
                   "terms": self.page_unsorted_terms if unsorted else self.page_terms,
+                  "precedents": self.page_precedents,
                   "style": self.page_style}[self._tab]
         transitions.switch(self.pages, target)
 
@@ -577,6 +651,7 @@ class ProjectsView(QWidget):
             self.export_button.setText(i18n.tr('导出…'))
             self._fill_unsorted_terms()
             self._fill_tm()
+            self.page_style.clear_project()
         else:
             project = self._detail.get("project") or {}
             self.title.setText(str(project.get("name") or ""))
@@ -589,7 +664,8 @@ class ProjectsView(QWidget):
             self._fill_overview()
             self._fill_terms()
             self._fill_tm()
-            self.page_style.load(self._detail.get("style_guide") or {})
+            self.page_precedents.load(self._detail)
+            self.page_style.apply_project(self._selected, self._detail)
         self._show_tab()
 
     # ================= 风格指南 =================
@@ -599,8 +675,13 @@ class ProjectsView(QWidget):
         except (OSError, ValueError) as exc:
             self._note(i18n.tr('保存风格指南失败：{v0}', v0=str(exc)))
             return
+        self.page_style.set_style_guide(guide)
         self._note(i18n.tr('项目风格指南已保存。'))
         self.reloadRequested.emit()
+
+    def _style_rules_changed(self) -> None:
+        self.reloadRequested.emit()
+        self._request_detail(use_cache=False)
 
     def _import_style_guide(self, kind: str) -> None:
         title = (i18n.tr('选择 Markdown 风格指南')

@@ -178,6 +178,86 @@ def _project_cleaned_spans(source_blocks, blocks, paragraph, segments):
     return result
 
 
+def _project_source_spans(source_spans, blocks, paragraph, segments, separators=None):
+    """Map raw block source spans onto segment slices of an untouched paragraph.
+
+    Native PDF DocumentIR stores marks on raw layout blocks (``p15-b2``) while
+    the paragraph block itself is synthetic (``paragraph-42``).  Aligning the
+    referenced raw block texts against ``paragraph`` gives every segment exact
+    ``(char_start, char_end)`` bounds in its owning raw block, including across
+    page/block merges and hyphen repairs.
+    """
+    raw_entries = []
+    source_parts = []
+    cursor = 0
+    for span in source_spans:
+        anchor = blocks.get(span.get('block_id')) or {}
+        anchor_text = anchor.get('text') or ''
+        if not anchor_text:
+            raw_entries.append((span, None, None))
+            continue
+        if source_parts:
+            cursor += 1  # single-space separator between joined raw blocks
+        source_parts.append(anchor_text)
+        raw_entries.append((span, cursor, cursor + len(anchor_text)))
+        cursor += len(anchor_text)
+
+    if not source_parts:
+        return [[dict(span) for span in source_spans] for _ in segments]
+
+    # Compute each segment's [start, end) inside ``paragraph``.
+    seg_bounds = []
+    if (isinstance(separators, list) and len(separators) == len(segments) - 1
+            and all(isinstance(sep, str) for sep in separators)
+            and ''.join(s + (separators[i] if i < len(separators) else '')
+                        for i, s in enumerate(segments)) == paragraph):
+        pos = 0
+        for i, seg in enumerate(segments):
+            seg_bounds.append((pos, pos + len(seg)))
+            pos += len(seg) + (len(separators[i]) if i < len(separators) else 0)
+    else:
+        pos = 0
+        for seg in segments:
+            offset = paragraph.find(seg, pos)
+            if offset >= 0:
+                seg_bounds.append((offset, offset + len(seg)))
+                pos = offset + len(seg)
+            else:
+                seg_bounds.append(None)
+
+    joined = ' '.join(source_parts)
+    if joined == paragraph:
+        matches = [(0, 0, len(paragraph))]
+    else:
+        matches = SequenceMatcher(
+            None, joined, paragraph, autojunk=False).get_matching_blocks()
+
+    result = []
+    for seg_bound in seg_bounds:
+        if seg_bound is None:
+            result.append([dict(span) for span in source_spans])
+            continue
+        bounds = _aligned_slice(matches, seg_bound[0], seg_bound[1])
+        if not bounds:
+            result.append([dict(span) for span in source_spans]
+                          if len(source_spans) == 1 else [])
+            continue
+        found = []
+        for span, block_start, block_end in raw_entries:
+            if block_start is None:
+                found.append(dict(span))
+                continue
+            lo, hi = max(bounds[0], block_start), min(bounds[1], block_end)
+            if lo >= hi:
+                continue
+            item = dict(span)
+            item['char_start'] = lo - block_start
+            item['char_end'] = hi - block_start
+            found.append(item)
+        result.append(found)
+    return result
+
+
 def segment_spans(document, paragraphs, segments, metadata, *, output_input_indices=None):
     """Project original block spans through cleanup lineage and sentence splits."""
     ids = document.get('translation_block_ids') or []
@@ -202,6 +282,13 @@ def segment_spans(document, paragraphs, segments, metadata, *, output_input_indi
 
         # Exact-text fast path for untouched paragraphs.
         source_spans = (block.get('source_anchor') or {}).get('source_spans') or []
+        owns_self = any(span.get('block_id') == block['block_id'] for span in source_spans)
+        if not owns_self and any(span.get('block_id') in blocks for span in source_spans):
+            result[start:end] = _project_source_spans(
+                source_spans, blocks, paragraph, segments[start:end],
+                separators=row.get('separators'))
+            continue
+
         cursor = 0
         for si in range(start, end):
             result[si] = [dict(span) for span in source_spans]

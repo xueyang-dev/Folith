@@ -51,6 +51,7 @@ _SHIELD = [
 #:   ("cut", <以上任一种描边指令>)               在实心形状上"镂空"（用于实心图标里的对勾/三角）
 ICONS: dict[str, list[tuple]] = {
     "plus": [("line", 12, 5, 12, 19), ("line", 5, 12, 19, 12)],
+    "minus": [("line", 5, 12, 19, 12)],
     "search": [("circle", 11, 11, 6.5), ("line", 15.6, 15.6, 20, 20)],
     "folder": [("poly", [(3, 7.5), (9.5, 7.5), (11.5, 10.5), (21, 10.5),
                          (21, 19.5), (3, 19.5)], True)],
@@ -185,6 +186,10 @@ ICONS: dict[str, list[tuple]] = {
     "graduation": [("poly", [(2, 9.5), (12, 4.5), (22, 9.5), (12, 14.5)], True),
                    ("poly", [(6.5, 12), (6.5, 16.2), (12, 19), (17.5, 16.2), (17.5, 12)], False),
                    ("line", 22, 9.5, 22, 15)],
+    "terminal": [("rect", 2.5, 4, 19, 16, 3),
+                 ("poly", [(7, 9), (10, 12), (7, 15)], False), ("line", 13, 15, 17, 15)],
+    "network": [("circle", 12, 5, 2.5), ("circle", 5, 18, 2.5), ("circle", 19, 18, 2.5),
+                ("line", 12, 7.5, 12, 11), ("poly", [(5, 15.5), (5, 11), (19, 11), (19, 15.5)], False)],
     "code": [("poly", [(8, 7), (3, 12), (8, 17)], False),
              ("poly", [(16, 7), (21, 12), (16, 17)], False),
              ("line", 13.5, 5, 10.5, 19)],
@@ -463,6 +468,16 @@ class ThemedIconEngine(QIconEngine):
         return "folith-themed"
 
 
+def engine_icon(engine: QIconEngine) -> QIcon:
+    """用 Python 图标引擎建 QIcon，返回的包装对象不再"持有"这个引擎。
+
+    ``QIcon(engine)`` 会让引擎成为这个 Python 对象的子对象；它若落在引用环里被垃圾回收，
+    PySide 先释放引擎、再析构 QIcon，引擎就被释放两次（Windows 上报 0xC0000374）。
+    复制一份只留 C++ 侧的引用计数，没有这个问题。
+    """
+    return QIcon(QIcon(engine))
+
+
 def icon(name: str, size: int = 16, color: str | QColor = "text-secondary", *,
          duotone: bool = False, stroke: float | None = None,
          color_on: str | QColor | None = None,
@@ -471,8 +486,8 @@ def icon(name: str, size: int = 16, color: str | QColor = "text-secondary", *,
 
     ``size`` 只是兼容旧调用；引擎按实际绘制尺寸出图，不受它限制。
     """
-    return QIcon(ThemedIconEngine(name, color, duotone=duotone, stroke=stroke,
-                                  color_on=color_on, duotone_on=duotone_on))
+    return engine_icon(ThemedIconEngine(name, color, duotone=duotone, stroke=stroke,
+                                        color_on=color_on, duotone_on=duotone_on))
 
 
 def pixmap(name: str, size: int = 16, color: str | QColor = "text-secondary",

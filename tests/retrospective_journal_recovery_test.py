@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from offline_provider import prompt_sources  # noqa: E402
 import core
 from folith import models
 from folith import persistence_profiler
@@ -75,11 +76,7 @@ def _fake_llm(_provider, _api_key, _model, system_prompt, user_prompt, **_kwargs
         return json.dumps({"findings": [], "evidence_requests": []},
                           ensure_ascii=False)
     translated = []
-    for line in user_prompt.splitlines():
-        stripped = line.strip()
-        if not stripped or not stripped[0].isdigit():
-            continue
-        _, _, source = stripped.partition(". ")
+    for source in prompt_sources(user_prompt):
         position = SOURCES.index(source.strip()) if source.strip() in SOURCES else -1
         translated.append(TARGETS[position] if position >= 0 else "译文。")
     return json.dumps(translated, ensure_ascii=False)

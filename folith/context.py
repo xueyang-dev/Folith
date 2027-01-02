@@ -1405,7 +1405,7 @@ TRANSLATION_NOTES_MAX_CHARS = 400
 
 CURRENT_BATCH_TITLE = "【待翻译段落（按序号返回等长数组）】"
 GROUPED_BATCH_NOTE = ("同一【第 N 段】内的句子属于原文同一个自然段：请通读整段、按段连贯地翻译，"
-                      "但仍按序号逐句返回等长数组，每个序号只放该句的译文。")
+                      "但仍按【条目】顺序逐句返回等长数组，每个结果只放对应条目的译文，勿把【条目】标签写入译文。")
 
 
 _NAME_RETENTION_NOTE_PATTERNS = (
@@ -1578,9 +1578,21 @@ def _section_digest_notes(digest: Mapping[str, Any]) -> List[str]:
     return filter_unit_translation_notes(digest.get("translation_notes"))
 
 
-def _render_grouped_batch(current: Sequence[str], paragraphs: Sequence[Any]) -> str:
-    """按自然段分组显示待译句子；序号连续，返回格式不变。"""
+def prompt_item(index, source, *, label=None):
+    """Separate the prompt control identifier from source text on every item."""
+    from . import batch_alignment as _batch_alignment
+    tag = label or _batch_alignment.ITEM_TAG_LABEL
+    return _batch_alignment.format_prompt_item(index, source, label=tag)
+
+
+def _render_grouped_batch(current: Sequence[str], paragraphs: Sequence[Any], *,
+                          label=None) -> str:
+    """按自然段分组显示待译句子；控制标签与原文分离，返回格式不变。"""
+    from . import batch_alignment as _batch_alignment
+    tag = label or _batch_alignment.choose_item_tag_label(current)
     lines = [CURRENT_BATCH_TITLE, GROUPED_BATCH_NOTE]
+    if tag != _batch_alignment.ITEM_TAG_LABEL:
+        lines.append(f"（控制标签【{tag} N】仅用于对齐，勿写入译文。）")
     previous = object()
     group = 0
     for index, (source, paragraph) in enumerate(zip(current, paragraphs)):
@@ -1588,7 +1600,7 @@ def _render_grouped_batch(current: Sequence[str], paragraphs: Sequence[Any]) -> 
             group += 1
             lines.append(f"【第 {group} 段】")
             previous = paragraph
-        lines.append(f"{index + 1}. {source}")
+        lines.append(prompt_item(index, source, label=tag))
     return "\n".join(lines)
 
 
@@ -1652,6 +1664,34 @@ def _render_entity_hints(hints: Sequence[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+_GLOSSARY_LINE_ID_RE = re.compile(r"（ID:[^）]*）$")
+
+
+def _clip_glossary_lines(value: Any, limit: int) -> str:
+    """按整行截断术语块，避免把锁定译名或 ``（ID: ...）`` 从中间切断。"""
+    text = str(value or "").strip()
+    if not text or len(text) <= limit:
+        return text
+    kept: List[str] = []
+    used = 0
+    for line in text.splitlines():
+        cost = len(line) + (1 if kept else 0)
+        if used + cost > limit:
+            # 只差编号放不下时，保住译名本身，去掉行尾编号。
+            bare = _GLOSSARY_LINE_ID_RE.sub("", line)
+            if bare != line and used + len(bare) + (1 if kept else 0) <= limit:
+                kept.append(bare)
+            break
+        kept.append(line)
+        used += cost
+    # 末尾若是孤立小节标题（没有紧随其后的条目），一并移除。
+    while kept and kept[-1].startswith("【") and kept[-1].endswith("："):
+        kept.pop()
+    if kept:
+        return "\n".join(kept)
+    return _clean(text, limit)
+
+
 def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """Render a packet and return prompt text plus bounded-context diagnostics."""
     profile = _compact_profile(packet.get("document_profile") or {})
@@ -1700,8 +1740,8 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
             max_chars=OPEN_THREADS_MAX_CHARS)),
         # -- per-batch (dynamic) --------------------------------------------
         # Locked terminology is authoritative, so it leads the dynamic block.
-        (GLOSSARY_TITLE, _clean(packet.get("locked_glossary"),
-                                GLOSSARY_CHARS_LIMIT)),
+        (GLOSSARY_TITLE, _clip_glossary_lines(packet.get("locked_glossary"),
+                                              GLOSSARY_CHARS_LIMIT)),
         ("【专名/实体连续性提示（仅作建议；人工实体选择优先）】",
          _render_entity_hints(packet.get("entity_hints") or [])),
         ("【前文原文上下文】", "\n".join(
@@ -1918,11 +1958,16 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
             truncated = True
     current = packet.get("current_batch") or []
     paragraphs = packet.get("current_paragraphs")
+    from . import batch_alignment as _batch_alignment
+    item_label = _batch_alignment.choose_item_tag_label(current)
     if paragraphs and len(paragraphs) == len(current) and len(current) > 1:
-        current_section = _render_grouped_batch(current, paragraphs)
+        current_section = _render_grouped_batch(current, paragraphs, label=item_label)
     else:
-        current_section = CURRENT_BATCH_TITLE + "\n" + "\n".join(
-            f"{index + 1}. {source}" for index, source in enumerate(current))
+        header = CURRENT_BATCH_TITLE
+        if item_label != _batch_alignment.ITEM_TAG_LABEL:
+            header += f"\n（控制标签【{item_label} N】仅用于对齐，勿写入译文。）"
+        current_section = header + "\n" + "\n".join(
+            prompt_item(index, source, label=item_label) for index, source in enumerate(current))
     rendered = "\n\n".join([prefix_text, current_section]) if prefix_text \
         else current_section
     # Coarse prompt-cost buckets.  Character counts, not tokens: the caller

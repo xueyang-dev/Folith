@@ -202,6 +202,7 @@ class PdfPanel(QWidget):
         self.image.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
+        self.scroll.viewport().setAutoFillBackground(False)
         self.scroll.setWidget(self.image)
 
         # 先建外层、把子布局挂上去，再往里放控件。反过来（先填后挂）时，PySide 会给

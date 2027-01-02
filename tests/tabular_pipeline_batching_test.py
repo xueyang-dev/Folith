@@ -21,6 +21,9 @@ def _save_wb(wb) -> bytes:
 
 
 def _parse_batch_sources(user_prompt: str) -> list[str]:
+    from folith.batch_alignment import numbered_prompt
+
+    user_prompt = numbered_prompt(user_prompt)
     marker = "【待翻译段落（按序号返回等长数组）】\n"
     idx = user_prompt.rfind(marker)
     assert idx != -1, f"Missing batch marker in prompt:\n{user_prompt[:400]}"

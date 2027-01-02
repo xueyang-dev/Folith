@@ -40,6 +40,13 @@ _NUMBER = re.compile(r"^\s*(\d{1,3})(?:[\.\)）\、．:：](?!\d))\s*")
 #: A Western list such as ``1 item`` / ``3 People``: the number plus a letter
 #: word, never a CJK measure word (``3 个``) or a month (``12 月``).
 _NUMBER_SPACE = re.compile(r"^\s*(\d{1,3})\s+(?=[A-Za-z])")
+#: A leading note/list number immediately followed by an author initial
+#: (e.g. ``3 C. Castoriadis`` or ``14 J.S. Mill``): if a target drops the note
+#: number, the exposed initial belongs to the source name, not a new list marker.
+_NUMBER_THEN_INITIAL = re.compile(
+    r"^\s*(?:[\[\(（【]?\s*\d{1,3}\s*[\]\)）】]?(?:[\.\)）\、．:：](?!\d))?\s+)"
+    r"([A-Za-z])(?:[）．]\s*|[\.\)]\s*)"
+)
 #: ``[1]`` / ``(1)`` / ``（1）`` / ``【1】`` and the same with letters / roman.
 _BRACKET = re.compile(
     r"^\s*[\[\(（【]\s*(\d{1,3}|[ivxlcdmIVXLCDM]{1,6}|[A-Za-z]|[一二三四五六七八九十百零〇]+)\s*[\]\)）】]\s*")
@@ -126,6 +133,13 @@ def _line_markers(line: str, target_lang: str = "",
     if match:
         markers.append((_identity_numeric(match.group(1)),
                         match.group(0).strip()))
+        if source:
+            init_match = _NUMBER_THEN_INITIAL.match(line)
+            if init_match:
+                initial = init_match.group(1).casefold()
+                markers.append((("letter", initial), init_match.group(1) + "."))
+                if initial in _ROMAN:
+                    markers.append((("roman", initial), init_match.group(1) + "."))
         return markers
     # ``1 item`` is a Western list, but ``3 个`` / ``12 月`` / ``1 人`` are
     # ordinary Chinese body numbers.  A source-side English list must still be
@@ -136,6 +150,13 @@ def _line_markers(line: str, target_lang: str = "",
         if match:
             markers.append((_identity_numeric(match.group(1)),
                             match.group(0).strip()))
+            if source:
+                init_match = _NUMBER_THEN_INITIAL.match(line)
+                if init_match:
+                    initial = init_match.group(1).casefold()
+                    markers.append((("letter", initial), init_match.group(1) + "."))
+                    if initial in _ROMAN:
+                        markers.append((("roman", initial), init_match.group(1) + "."))
             return markers
     match = _ROMAN_MARKER.match(line)
     if match:

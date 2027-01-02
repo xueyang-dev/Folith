@@ -821,3 +821,56 @@ def test_sixty_file_manifest_builds_and_renders_quickly(app, workspace):
         [name for name, _size, _digest in assets])
     assert sum(group.count for group in model.groups) + \
         model.technical.count == 60
+
+
+def test_delivery_checklist_separates_untranslated_review_and_blockers(workspace):
+    """UI-07: 未译、待审、交付阻断分行展示，且每项紧邻对应处理入口。"""
+    events = []
+    workspace.openReviewRequested.connect(lambda: events.append("review"))
+    workspace.fixBlockingRequested.connect(lambda: events.append("fix"))
+    workspace.set_checklist(
+        active=True,
+        missing_text="第 7–12 段尚未翻译",
+        pending_review=6,
+        blocking_count=2,
+    )
+    workspace.set_gate(
+        frozen=False, diverged=False, status="处理中断", tone="attention",
+        detail="第 7–12 段尚未翻译", deliver_label="审校完成后生成交付",
+        can_deliver=False, show_fix=True, fix_label="处理 2 个交付阻断项",
+        show_risk=True, note_enabled=False, show_gate=True,
+    )
+    assert not workspace.checklist.isHidden()
+    assert not workspace.checklist.missing_row.isHidden()
+    assert not workspace.checklist.review_row.isHidden()
+    assert not workspace.checklist.blocking_row.isHidden()
+    assert workspace.checklist.missing_row.label.text() == "第 7–12 段尚未翻译"
+    assert workspace.checklist.review_row.label.text() == "待审校 6 段"
+    assert workspace.checklist.blocking_row.label.text() == "交付阻断 2 项"
+    workspace.open_review_button.click()
+    workspace.inspect_blocking_button.click()
+    assert events == ["review", "fix"]
+
+    # 全部清零后收起清单并突出交付按钮。
+    workspace.set_checklist(active=True, missing_text="", pending_review=0, blocking_count=0)
+    workspace.set_gate(
+        frozen=False, diverged=False, status="可以交付", tone="active",
+        detail="", deliver_label="生成交付 v1",
+        can_deliver=True, show_fix=False, fix_label="",
+        show_risk=False, note_enabled=True, show_gate=True,
+    )
+    assert workspace.checklist.isHidden()
+    assert workspace.deliver_button.isEnabled()
+    assert not workspace.deliver_button.isHidden()
+
+
+def test_checklist_never_hides_failures_or_issues_that_mention_review():
+    from folith.qt import delivery_panel
+
+    def others(*issues, pending=3):
+        return delivery_panel.checklist_other_issues({"issues": list(issues)}, {}, 0, pending)
+
+    assert others("审校未完成（未审校 3 段）") == []
+    assert others("审校未完成（未审校 1 段、审校失败 2 段）") == ["审校未完成（未审校 1 段、审校失败 2 段）"]
+    assert others("第 4 段：审校发现数字不一致") == ["第 4 段：审校发现数字不一致"]
+    assert others("审校未完成（未审校 3 段）", pending=0) == ["审校未完成（未审校 3 段）"]

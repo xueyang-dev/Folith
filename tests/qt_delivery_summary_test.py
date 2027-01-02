@@ -148,8 +148,7 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
         panel = workbench.setup_panel
         assert workbench.setup_page.isVisible()
         assert not workbench.translation_split.isVisible()
-        for section in (panel.source_section.section, panel.doc_section,
-                        panel.advanced_section):
+        for section in (panel.source_section.section, panel.advanced_section):
             assert not section.button.isChecked()
         # #836: delivery is promoted out of a disclosure dropdown and stays expanded.
         assert not hasattr(panel, "delivery_section")
@@ -160,8 +159,9 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
         while not panel.source_size() and time.monotonic() < deadline:
             qapp.processEvents()
             time.sleep(0.01)
-        assert panel.mode_summary.text()
-        assert panel.estimate_label.text()
+        # 没改过的模式：步骤和成本只在卡片上，下面不重复。
+        assert not panel.mode_summary.isVisible()
+        assert not panel.estimate_label.isVisible()
         # CX-94: the count lives only in the bottom fixed bar.
         assert "个文件" not in panel.overview.meta_label.text()
         assert panel.delivery_footer_label.text() == "将生成 4 个文件"
@@ -227,19 +227,18 @@ def test_setup_deliverables_say_why_a_format_is_unavailable(qapp, source):
     assert "tabular" not in panel.delivery_summary_row.detail.text().lower()
     # Formats without a backend capability have no chip; the row title says why.
     for cell_key in (("bilingual", "PDF"),
-                     ("annotate", "PDF"), ("annotate", "EPUB"),
                      ("original", "EPUB")):
         content, fmt = cell_key
         assert cell_key not in _CELL_KEYS, cell_key
         title = selector.rows[content].title_label
         assert f"{fmt}：" in title.toolTip(), cell_key
         assert f"{fmt}：" in title.accessibleDescription(), cell_key
-    # Source-dependent formats this source cannot produce stay as disabled chips
-    # that say why.
+    # Original format is offered only for the matching source; the others stay disabled
+    # and still say why.
     for key, wanted in (("deliver_original_pdf", source == "pdf"),
                         ("deliver_original_docx", source == "docx")):
         box = selector.buttons[key]
-        assert not box.isHidden(), key
+        assert box.isHidden() != wanted, key
         assert box.isEnabled() == wanted, key
         assert ("仅" in box.toolTip()) != wanted, key
         assert ("仅" in box.accessibleDescription()) != wanted, key

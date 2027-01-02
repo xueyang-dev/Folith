@@ -30,8 +30,8 @@ from folith.application.settings import SettingsSources  # noqa: E402
 from folith.qt import adapter  # noqa: E402
 from folith.storage import job_repository  # noqa: E402
 
-TITLE = "开工前先审批全书设定集"
-HINT = "只对这个任务生效。抽完术语后先停下，等你批准全书设定集再开始翻译。"
+TITLE = "审批全书设定集"
+HINT = "抽完术语后先停下，等你批准全书设定集再开始翻译。"
 
 
 @pytest.fixture()
@@ -326,14 +326,13 @@ def test_switch_off_keeps_pipeline_on_existing_path(data_env, monkeypatch):
 def test_setup_panel_has_default_off_approval_switch_and_round_trips(
         data_env, qt_app):
     from folith.qt import i18n
-    from folith.qt.setup_panel import SwitchRow, TaskSetupPanel
+    from folith.qt.setup_panel import TaskSetupPanel
 
     job_id = _new_task(data_env)
     panel = TaskSetupPanel()
     panel.set_choices(adapter.setup_choices())
     panel.load(adapter.task_setup_view(adapter.EngineConfig(), job_id))
     try:
-        assert isinstance(panel.approval_row, SwitchRow)
         assert panel.approval_box.isChecked() is False
         assert panel.approval_box.accessibleName() == i18n.tr(TITLE)
         assert panel.payload()["book_bible_approval_enabled"] is False
@@ -468,7 +467,7 @@ def test_switch_on_without_extracted_terms_never_wedges_the_task(
 
 
 @pytest.mark.parametrize("code", ["zh-CN", "en", "es", "ru", "ar", "fr", "de"])
-def test_approval_hint_is_never_clipped(data_env, qt_app, _restore_i18n, code):
+def test_approval_option_is_never_clipped(data_env, qt_app, _restore_i18n, code):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
 
@@ -489,13 +488,18 @@ def test_approval_hint_is_never_clipped(data_env, qt_app, _restore_i18n, code):
         panel.load(adapter.task_setup_view(adapter.EngineConfig(), job_id))
         panel.resize(1440, 900)
         panel.show()
+        panel.advanced_toggle.setChecked(True)
         panel.approval_box.setChecked(True)
-        hint = panel.approval_row.hint_label
+        box = panel.approval_box
+        # The explanation is on hover and in the screen-reader text.
+        assert box.toolTip()
+        assert box.accessibleDescription() == box.toolTip()
         for width in (1440, 720, 1440):
             panel.resize(width, 900)
             # The scroll area settles wrapped heights in a later pass.
             QTest.qWait(100)
-            assert hint.height() >= hint.heightForWidth(hint.width()), width
+            assert box.isVisible(), width
+            assert box.width() >= box.sizeHint().width(), width
     finally:
         panel.close()
         set_layout_direction(qt_app, direction)

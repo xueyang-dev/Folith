@@ -80,10 +80,11 @@ def test_rows_and_formats_are_the_redesigned_ones(qapp):
         shown = {content: [chip.text() for chip in row.findChildren(FormatChip)]
                  for content, row in panel.delivery_selector.rows.items()}
         assert shown["plain"] == ["DOCX", "PDF", "EPUB"]
-        assert shown["bilingual"] == ["DOCX", "EPUB 实验"]
-        assert shown["annotate"] == ["DOCX"]
+        assert shown["bilingual"] == ["DOCX", "EPUB"]
+        # Glossary, difficult-passage notes and exchange files share one line.
+        assert shown["annotate"] == ["术语表", "难点批注", "TBX", "TMX", "JSONL"]
         assert shown["original"] == ["DOCX", "PDF", "MD"]
-        assert shown["assets"] == ["术语表", "TBX", "TMX", "JSONL"]
+        assert shown["assets"] == shown["annotate"]
     finally:
         panel.deleteLater()
 
@@ -102,26 +103,28 @@ def test_a_format_nobody_can_produce_has_no_chip_and_the_row_says_why(qapp):
         assert "双语 PDF 暂无导出能力" in row.title_label.toolTip()
         assert "双语 PDF 暂无导出能力" in row.title_label.accessibleDescription()
 
-        # #760: bilingual EPUB works but is experimental — said in text, off by default.
+        # #760: bilingual EPUB is a normal output, off by default.
         bilingual_epub = selector.buttons["deliver_bilingual_epub"]
         assert bilingual_epub.isEnabled() and not bilingual_epub.isChecked()
-        assert "实验" in bilingual_epub.text()
-        assert "实验" in bilingual_epub.accessibleName()
+        assert bilingual_epub.text() == "EPUB"
+        assert "实验" not in bilingual_epub.accessibleName()
     finally:
         panel.deleteLater()
 
 
-def test_formats_this_source_cannot_give_stay_visible_and_say_why(qapp):
+def test_original_format_only_offers_what_this_source_can_give(qapp):
     panel = _panel(qapp, filename="scan.pdf", is_pdf=True, is_docx=False)
     try:
         selector = panel.delivery_selector
         chip = selector.buttons["deliver_original_docx"]
-        assert not chip.isHidden()
+        assert chip.isHidden()
         assert not chip.isEnabled() and not chip.isChecked()
         assert "仅 DOCX 任务可用" in chip.toolTip()
         assert "仅 DOCX 任务可用" in chip.accessibleDescription()
         # Original-format PDF is available for a PDF source.
         assert selector.buttons["deliver_original_pdf"].isEnabled()
+        assert not selector.buttons["deliver_original_pdf"].isHidden()
+        assert not selector.rows["original"].isHidden()
     finally:
         panel.deleteLater()
 
@@ -327,8 +330,8 @@ def test_only_the_bottom_bar_shows_the_file_count(qapp):
 
 
 @pytest.mark.parametrize("lang", ["zh-CN", "de", "ar"])
-def test_chips_line_up_at_the_trailing_edge_and_never_overlap(qapp, lang):
-    """#836/#945: every row ends on the same edge; neighbours keep a gap."""
+def test_chips_never_overlap_and_the_two_cards_share_a_line(qapp, lang):
+    """#836/#945: neighbours keep a gap; the last line of chips ends on the card edge."""
     from PySide6.QtCore import QPoint, QRect, Qt
 
     from folith.application import task_setup
@@ -346,7 +349,6 @@ def test_chips_line_up_at_the_trailing_edge_and_never_overlap(qapp, lang):
         for _ in range(4):
             qapp.processEvents()
         sel = panel.delivery_selector
-        ends = set()
         for content, row in sel.rows.items():
             if not row.isVisible():
                 continue
@@ -355,10 +357,24 @@ def test_chips_line_up_at_the_trailing_edge_and_never_overlap(qapp, lang):
                             for chip in visible_chips), key=lambda r: r.left())
             for left, right in zip(rects, rects[1:]):
                 assert right.left() - left.right() > 1, (lang, content)
+            for index, rect in enumerate(rects):
+                assert sel.rect().contains(rect), (lang, content)
+                for other in rects[index + 1:]:
+                    assert not rect.adjusted(-1, -1, 1, 1).intersects(other), (lang, content)
             for chip in visible_chips:
                 assert chip.width() >= chip.sizeHint().width(), (lang, content, chip.text())
-            ends.add(rects[0].left() if lang == "ar" else rects[-1].right())
-        assert len(ends) == 1, (lang, ends)
+        plain, bilingual = sel.rows["plain"], sel.rows["bilingual"]
+        assert plain.y() == bilingual.y() and plain.height() == bilingual.height(), lang
+        assert plain.width() == bilingual.width(), lang
+        extras = sel.rows["assets"]
+        assets = [chip.geometry() for chip in extras.chips()]
+        left, right = assets[0].left(), extras.width() - 1 - assets[0].right()
+        if assets[0].top() < extras.title_label.geometry().bottom():   # beside the title
+            edge = (min(rect.left() for rect in assets) if lang == "ar"
+                    else extras.width() - 1 - max(rect.right() for rect in assets))
+        else:   # wide fonts wrap the chips below the title, starting on the reading side
+            edge = right if lang == "ar" else left
+        assert edge == 0, (lang, edge)
     finally:
         panel.close()
         panel.deleteLater()
@@ -411,9 +427,55 @@ def test_delivery_is_always_expanded_and_prioritized_above_secondary_settings(qa
         assert y_of(panel.source_box) < y_of(panel.mode_selector)
         assert y_of(panel.mode_selector) < y_of(panel.delivery_card)
         assert y_of(panel.delivery_card) < y_of(panel.options_group)
-        assert y_of(panel.options_group) < y_of(panel.source_section)
-        assert y_of(panel.source_section) < y_of(panel.doc_section)
-        assert y_of(panel.doc_section) < y_of(panel.advanced_section)
+        assert panel.options_group.isAncestorOf(panel.advanced_section)
+        # How the source is read is a rare choice: inside the advanced settings.
+        assert panel.advanced_body.isAncestorOf(panel.source_section)
+        assert panel.advanced_body.isAncestorOf(panel.doc_section)
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
+@pytest.mark.parametrize("filename,is_pdf,is_docx,delivery", [
+    ("book.docx", False, True, {
+        "deliver_plain_docx": True, "deliver_bilingual_docx": True,
+        "enable_annotate": True, "deliver_original_docx": True,
+        "deliver_terms_xlsx": True,
+    }),
+    ("scan.pdf", True, False, {
+        "deliver_plain_docx": True, "deliver_original_pdf": True,
+        "deliver_original_docx": True,  # unavailable on PDF -> excluded in both
+        "deliver_tbx": True, "deliver_jsonl": True,
+    }),
+    ("novel.epub", False, False, {
+        "deliver_epub": True, "deliver_bilingual_epub": True,
+        "deliver_tmx": True,
+    }),
+])
+def test_setup_preview_count_matches_planned_delivery_manifest(
+        qapp, filename, is_pdf, is_docx, delivery):
+    """UI-08: 相同任务配置下，译前预告文件数量与交付清单计划文件数严格一致，且缩略图分组正确。"""
+    from folith.application.delivery_plan import planned_outputs
+
+    panel = _panel(qapp, filename=filename, is_pdf=is_pdf, is_docx=is_docx, delivery=delivery)
+    try:
+        selector = panel.delivery_selector
+        # 主要成品与辅助产物分组存在，且每行挂载缩略图预览。
+        assert selector.primary_group.isAncestorOf(selector.rows["plain"])
+        assert selector.primary_group.isAncestorOf(selector.rows["bilingual"])
+        assert selector.primary_group.isAncestorOf(selector.rows["original"])
+        assert selector.supporting_group.isAncestorOf(selector.rows["annotate"])
+        assert selector.supporting_group.isAncestorOf(selector.rows["assets"])
+        assert set(selector.previews) >= {"plain", "bilingual", "original"}
+
+        cfg = selector.config()
+        planned = planned_outputs({
+            "filename": filename,
+            "delivery_config": cfg,
+            "enable_annotate": cfg.get("enable_annotate", False),
+        })
+        assert selector.file_count() == len(planned)
+        assert f"将生成 {len(planned)} 个文件" in selector.file_summary()
     finally:
         panel.close()
         panel.deleteLater()

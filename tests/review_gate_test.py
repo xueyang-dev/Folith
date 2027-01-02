@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from offline_provider import prompt_sources  # noqa: E402
 import core  # noqa: E402
 from folith import review_gate as _gate  # noqa: E402
 from folith import translation_evidence as _evidence  # noqa: E402
@@ -104,7 +105,7 @@ class ScriptedProvider:
             return self.review_payload
         if role == "auxiliary":
             return "[]"
-        sources = self._sources(user_prompt)
+        sources = prompt_sources(user_prompt)
         if role == "translation":
             self.translation_batches += 1
             return json.dumps(
@@ -114,17 +115,12 @@ class ScriptedProvider:
                 [self.targets.get(s, "") for s in sources], ensure_ascii=False)
         return json.dumps([], ensure_ascii=False)
 
-    @staticmethod
-    def _sources(user_prompt: str) -> List[str]:
-        out: List[str] = []
-        for line in (user_prompt or "").splitlines():
-            stripped = line.strip()
-            head, sep, rest = stripped.partition(". ")
-            if sep and head.isdigit():
-                out.append(rest)
-            elif stripped.startswith("原文："):
-                out.append(stripped[len("原文："):])
-        return out
+
+def test_prompt_sources_preserves_real_list_numbers():
+    assert prompt_sources("1. First\n2. Second") == ["First", "Second"]
+    assert prompt_sources("【待译条目 1】\n3. First\n【待译条目 2】\nSecond") == [
+        "3. First", "Second"]
+    assert prompt_sources("【条目 1】\n原文：First\n译文：译文") == ["First"]
 
 
 def _run(tmp_path: Path, *, provider: ScriptedProvider, review_mode: str,
@@ -375,6 +371,9 @@ def test_readiness_reports_skipped_segments_separately(tmp_path):
     assert readiness["coverage_status"] == "skipped"
     assert readiness["skipped_reason_counts"] == {
         "clean_deterministic": len(SEGMENTS)}
+
+    state["review_mode"] = _gate.REVIEW_MODE_ALWAYS
+    assert not _evidence.translation_review_readiness(state)["ready"]
 
 
 def test_readiness_in_always_mode_still_requires_every_segment(tmp_path):

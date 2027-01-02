@@ -29,6 +29,8 @@ def _docx(texts):
 
 @pytest.fixture()
 def bench(tmp_path, monkeypatch):
+    # This fixture exercises the CAT grid, even if the local preference opens Studio.
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
     app = QApplication.instance() or QApplication([])
     data_dir = tmp_path / "data"
     data_dir.mkdir()

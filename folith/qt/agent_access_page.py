@@ -1,4 +1,4 @@
-"""Settings page for AI Agent access (MCP): switch, projects, permissions, setup, calls.
+"""Settings for terminal commands (CLI) and AI agent access (MCP).
 
 The page writes through :mod:`folith.mcp.access` (the same ``mcp_access.json`` the
 server checks on every call) and reads history through :func:`folith.mcp.call_log.read_calls`.
@@ -15,7 +15,7 @@ from typing import Any, Callable, Mapping, Optional
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 from folith.desktop.agent_access import (
@@ -23,7 +23,7 @@ from folith.desktop.agent_access import (
     program_invocation,
 )
 
-from . import bootstrap, components, i18n, icons, style as style_module
+from . import bootstrap, components, i18n, icons, platform_ui, style as style_module
 from . import theme as theme_module
 from .flow_layout import FlowRow
 
@@ -135,8 +135,67 @@ class _ProjectChoice(QWidget):
         self._toggled(self.project_id, bool(checked))
 
 
+class _AccessSection(QWidget):
+    """One independent integration, with its controls beside the heading."""
+
+    def __init__(self, icon: str, name: str, protocol: str, description: str):
+        super().__init__()
+        space = theme_module.SPACE
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(0, 0, 0, 0)
+        self.body.setSpacing(space["md"])
+        self.heading = QHBoxLayout()
+        self.body.addLayout(self.heading)
+        self.heading.setSpacing(space["sm"])
+        self.heading.addWidget(components.IconBadge(icon, size=34, icon_size=20))
+        title = components.RowLabel(f"{name} ({protocol})")
+        title.setWordWrap(True)
+        style_module.set_text_role(title, "card-title")
+        self.heading.addWidget(title, 1)
+        summary = components.RowLabel(description)
+        summary.setObjectName("rowValue")
+        summary.setWordWrap(True)
+        self.body.addWidget(summary)
+
+
+class _CommandExample(QFrame):
+    """Copy a usage example without running it or installing the CLI."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("cliCommand")
+        self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        row = QHBoxLayout(self)
+        space = theme_module.SPACE
+        row.setContentsMargins(space["md"], space["xs"], space["xs"], space["xs"])
+        row.setSpacing(space["sm"])
+        prompt = QLabel("$")
+        prompt.setObjectName("prompt")
+        row.addWidget(prompt)
+        self.command = QLabel("folith --help")
+        self.command.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row.addWidget(self.command, 1)
+        self.copy_button = QToolButton()
+        self.copy_button.setAccessibleName(i18n.tr('复制命令'))
+        self.copy_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_button.setFixedSize(32, 32)
+        self.copy_button.clicked.connect(self._copy)
+        self._restore()
+        row.addWidget(self.copy_button)
+
+    def _copy(self) -> None:
+        QApplication.clipboard().setText(self.command.text())
+        self.copy_button.setIcon(icons.icon("check", 16, "text-on-accent"))
+        self.copy_button.setToolTip(i18n.tr('已复制'))
+        QTimer.singleShot(1500, self, self._restore)
+
+    def _restore(self) -> None:
+        self.copy_button.setIcon(icons.icon("copy", 16, "text-on-accent"))
+        self.copy_button.setToolTip(i18n.tr('复制命令'))
+
+
 class AgentAccessPage(QWidget):
-    """Settings page: AI Agent (MCP) access switch, scope, setup and recent calls."""
+    """Settings page for the CLI and AI agent access via MCP."""
 
     openGeneralRequested = Signal()
 
@@ -168,6 +227,15 @@ class AgentAccessPage(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(theme_module.SPACE["xl"])
 
+        cli = _AccessSection("terminal", i18n.tr('终端命令'), "CLI",
+                          i18n.tr('在终端或脚本中用 folith 批量翻译，无需开启 AI Agent 访问。'))
+        column.addWidget(cli)
+        self.command_example = _CommandExample()
+        cli.body.addWidget(self.command_example)
+        self.terminal_command_panel = platform_ui.terminal_command_panel()
+        if self.terminal_command_panel is not None:
+            cli.body.addWidget(self.terminal_command_panel)
+
         self.privacy_banner = style_module.NoticeStrip("", tone="warn", parent=self)
         self.privacy_banner.set_text(i18n.tr('隐私模式开着，AI Agent 不能访问 Folith。'))
         self.privacy_action = self.privacy_banner.action_button()
@@ -177,34 +245,37 @@ class AgentAccessPage(QWidget):
         self.privacy_banner.setVisible(False)
         column.addWidget(self.privacy_banner)
 
-        self.master_group = components.FormGroup()
+        self.master_group = _AccessSection(
+            "network", i18n.tr('AI Agent 访问'), "MCP",
+            i18n.tr('允许 Claude Desktop、Cursor 等客户端读取你勾选的项目。'))
+        column.addWidget(self.master_group)
         self.master_switch = components.Switch()
         self.master_switch.setObjectName("agentAccessMasterSwitch")
         self.master_switch.setAccessibleName(i18n.tr('允许 AI Agent 访问 Folith'))
         self.master_switch.toggled.connect(self._master_toggled)
-        self.master_row = components.FormRow(
-            i18n.tr('允许 AI Agent 访问 Folith'), self.master_switch,
-            hint=i18n.tr('Claude Desktop、Cursor 这类软件可以查你勾选的项目'))
-        self.master_group.add_row(self.master_row, line=False)
+        self.master_group.heading.addWidget(self.master_switch)
+        disclosure = style_module.Surface(elevation="flat", fill="bg-surface-sunken")
+        self.master_group.body.addWidget(disclosure)
+        note = QHBoxLayout(disclosure)
+        pad = theme_module.SPACE["md"]
+        note.setContentsMargins(pad, pad, pad, pad)
+        note.setSpacing(theme_module.SPACE["sm"])
+        note.addWidget(icons.IconLabel("shield", 18, "text-secondary"), 0, Qt.AlignmentFlag.AlignTop)
         self.master_note = QLabel(i18n.tr(
-            '勾选的项目里，原文和译文会交给这个 AI Agent，它可能发到自己的服务器。'
-            '密钥、日志和没勾选的项目读不到。'))
+            '客户端可能把原文和译文发送到自己的服务器。密钥、日志和未勾选的项目不会共享。'))
         self.master_note.setObjectName("rowHint")
         self.master_note.setWordWrap(True)
-        self.master_group.add_row(self.master_note, line=False)
-        column.addWidget(self.master_group)
+        note.addWidget(self.master_note, 1)
 
         self.content = QWidget()
         content_layout = QVBoxLayout(self.content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(theme_module.SPACE["xl"])
-        column.addWidget(self.content)
+        self.master_group.body.addWidget(self.content)
 
         # -- projects -------------------------------------------------------
         self.projects_group = components.FormGroup()
-        self.projects_group.header_label = None
-        self.projects_count = QLabel("")
-        self.projects_count.setObjectName("rowHint")
+        self.projects_count = style_module.Chip("", "brand")
         self.projects_count.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.projects_group.add_header(i18n.tr('可以读取的项目'), self.projects_count)
         self.project_search = QLineEdit()
@@ -298,7 +369,6 @@ class AgentAccessPage(QWidget):
 
         # -- recent calls ---------------------------------------------------
         self.recent_group = components.FormGroup()
-        self.recent_group.header_label = None
         self.view_all_button = QPushButton(i18n.tr('查看全部'))
         style_module.set_button(self.view_all_button, "plain", small=True)
         self.view_all_button.clicked.connect(self._toggle_all_recent)
@@ -356,6 +426,8 @@ class AgentAccessPage(QWidget):
         from folith import privacy_mode  # noqa: PLC0415
         from folith.mcp import access  # noqa: PLC0415
 
+        if self.terminal_command_panel is not None:
+            self.terminal_command_panel.refresh()
         data_dir = self._base_dir()
         try:
             config = access.load_access(data_dir)
@@ -440,6 +512,7 @@ class AgentAccessPage(QWidget):
         self.change_export_button.clicked.connect(self.choose_export_dir)
         self.change_export_button.setVisible(False)
         self.choose_export_button = QPushButton(i18n.tr('选择文件夹'))
+        self.choose_export_button.setIcon(icons.icon("folder", 14, "text-secondary"))
         self.choose_export_button.setAccessibleName(i18n.tr('选择导出文件夹'))
         style_module.set_button(self.choose_export_button, "secondary", small=True)
         self.choose_export_button.clicked.connect(self.choose_export_dir)
