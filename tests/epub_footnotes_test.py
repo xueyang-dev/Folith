@@ -435,3 +435,43 @@ def test_prose_text_verbatim_preserved_across_zh_ja_en_ar():
         p_el = next(e for e in root.iter(f"{XHTML}p") if e.get("id") == f"unit-{idx}")
         assert _strip_appended_noterefs(p_el) == expected_text
 
+
+
+def _rendered(text, *hrefs, label="¹"):
+    from folith.epub_footnotes import render_paragraph_with_footnotes
+    return render_paragraph_with_footnotes(
+        text, backlinks=[], markup_fn=lambda value: value,
+        noterefs=[{"label": label, "anchor_id": f"ref-{i}", "href": href, "in_sup": True}
+                  for i, href in enumerate(hrefs, 1)])
+
+
+def test_one_note_cited_twice_in_a_paragraph_is_linked_at_both_marks():
+    for label in ("¹", "1", "[1]"):
+        html = _rendered(f"第一点{label}，第二点{label}。", "#n1", "#n1", label=label)
+        assert "noteref-appended" not in html
+        assert html.index('id="ref-1"') < html.index("第二点") < html.index('id="ref-2"')
+        assert html.endswith("。")
+
+
+def test_equal_marks_of_different_notes_or_a_wrong_count_are_not_guessed():
+    assert _rendered("甲*，乙*。", "#n1", "#n2", label="*").count("noteref-appended") == 2
+    assert _rendered("甲¹，乙¹，丙¹。", "#n1", "#n1").count("noteref-appended") == 2
+
+
+def test_note_marks_survive_a_cleanup_that_merges_or_edits_paragraphs():
+    from folith.epub_emphasis import segment_noteref_map
+    first, second = "The  harbour was calm1 that", "morning, and the boat\u00ad left2 early."
+    ref = lambda text, label: [{"label": label, "start": text.index(label),
+                                "end": text.index(label) + 1, "ref_key": label}]
+    notes = {"inline_noterefs": {"0": ref(first, "1"), "1": ref(second, "2")}}
+    merged = "The harbour was calm1 that morning, and the boat left2 early."
+    found = segment_noteref_map({
+        "extraction_report": notes, "source_paras": [first, second],
+        "source_paragraphs": [merged], "paras": [merged],
+        "source_cleanup": {"output_input_indices": [[0, 1]]}})
+    assert [merged[item["start"]:item["end"]] for item in found[0]] == ["1", "2"]
+    cleaned = first.replace("  ", " ")
+    found = segment_noteref_map({
+        "extraction_report": notes, "source_paras": [first], "source_paragraphs": [cleaned],
+        "paras": [cleaned], "source_cleanup": {"output_input_indices": [[0]]}})
+    assert cleaned[found[0][0]["start"]] == "1"

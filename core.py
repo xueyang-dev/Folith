@@ -7181,8 +7181,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         for local_idx, pair in enumerate(batch_pairs):
                             if (offset + local_idx in failed_seg_set
                                     and not pair.get("from_tm")
-                                    and pair.get("target_provenance")
-                                    != "source_review_required"):
+                                    and pair.get("target_provenance") not in (
+                                        "source_review_required", "imported_existing",
+                                        "tabular_locked")):
                                 pair["review_status"] = "review_failed"
 
                 else:
@@ -11668,7 +11669,8 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             if config["deliver_epub"] or config["deliver_bilingual_epub"]:
                 from folith.engine.document_export import append_epub_delivery_assets
                 append_epub_delivery_assets(
-                    bundle, skipped_assets, config, reader_state, source, job_id=job_id)
+                    bundle, skipped_assets, config, reader_state, source, job_id=job_id,
+                    renderer_notes=renderer_notes)
             if config["deliver_markdown"]:
                 _markdown_export.append_delivery_assets(bundle, skipped_assets, config, state, source, renderer_notes)
             if config["deliver_original_tabular"]:

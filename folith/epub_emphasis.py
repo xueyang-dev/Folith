@@ -247,6 +247,27 @@ def _project_spans_via_difflib(
     return _drop_crossing_spans(projected)
 
 
+def _project_noterefs_via_difflib(
+    old_text: str, new_text: str, refs: Sequence[dict],
+) -> list[dict]:
+    """Carry note marks over a small text cleanup, only where their context also survived.
+
+    A mark is often a single digit, so a match counts only with the characters before it.
+    """
+    if not old_text or not new_text or not refs:
+        return []
+    blocks = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False).get_matching_blocks()
+    projected = []
+    for nr in refs:
+        start, end = nr["start"], nr["end"]
+        for blk in blocks:
+            if blk.a <= max(0, start - 3) and end <= blk.a + blk.size:
+                shift = blk.b - blk.a
+                projected.append({**nr, "start": start + shift, "end": end + shift})
+                break
+    return projected
+
+
 def _merge_adjacent_same_tag_spans(text: str, spans: Sequence[dict]) -> list[dict]:
     """Merge consecutive spans of the same tag separated only by whitespace (e.g. merged italic lines)."""
     valid = _drop_crossing_spans(spans)
@@ -515,8 +536,12 @@ def segment_noteref_map(state: dict) -> dict[int, list[dict]]:
         cleaned_text = str(cleaned_paras[cleaned_idx])
         if len(refs) == 1:
             raw_idx = refs[0]
-            if raw_idx in refs_by_raw and 0 <= raw_idx < len(raw_paras) and str(raw_paras[raw_idx]) == cleaned_text:
-                refs_by_cleaned[cleaned_idx] = list(refs_by_raw[raw_idx])
+            if raw_idx in refs_by_raw and 0 <= raw_idx < len(raw_paras):
+                raw_text = str(raw_paras[raw_idx])
+                kept = (list(refs_by_raw[raw_idx]) if raw_text == cleaned_text else
+                        _project_noterefs_via_difflib(raw_text, cleaned_text, refs_by_raw[raw_idx]))
+                if kept:
+                    refs_by_cleaned[cleaned_idx] = kept
             continue
         if not any(r in refs_by_raw for r in refs):
             continue
@@ -534,6 +559,15 @@ def segment_noteref_map(state: dict) -> dict[int, list[dict]]:
                     if 0 <= ns < ne <= len(cleaned_text):
                         projected.append({**nr, "start": ns, "end": ne})
                 cursor = pos + len(raw_text)
+                continue
+            # The cleanup that merged the paragraphs also changed this one a little.
+            moved = _project_noterefs_via_difflib(
+                raw_text, cleaned_text[cursor:], refs_by_raw.get(raw_idx) or ())
+            moved = [{**nr, "start": cursor + nr["start"], "end": cursor + nr["end"]}
+                     for nr in moved]
+            projected.extend(moved)
+            if moved:
+                cursor = max(nr["end"] for nr in moved)
         if projected:
             projected.sort(key=lambda item: item["start"])
             refs_by_cleaned[cleaned_idx] = projected

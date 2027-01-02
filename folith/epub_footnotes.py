@@ -9,6 +9,7 @@ fields keep working unchanged.
 """
 from __future__ import annotations
 
+from collections import Counter
 import posixpath
 import re
 from html import escape
@@ -334,6 +335,7 @@ def _find_noteref_span(
     *,
     at_end: bool = False,
     occupied: list[tuple[int, int]],
+    expected: int = 1,
 ) -> tuple[int, int] | None:
     """Find a high-confidence, unique occurrence of *label* in *text*.
 
@@ -348,8 +350,10 @@ def _find_noteref_span(
        - immediately after sentence-ending punctuation (optionally with closing
          quotes, e.g. ``儿子。1``, ``name.1``),
        AND not adjacent to another digit (or ASCII letter for letter labels).
-    3. If more than one candidate position matches in the paragraph, refuse to
-       guess and return ``None`` so the caller appends cleanly at paragraph end.
+    3. ``expected`` is how many marks for this same note are still to be placed.
+       Take the first position only when exactly that many positions match; any
+       other count means guessing, so return ``None`` and the caller appends the
+       link cleanly at paragraph end.
     """
     _ = at_end  # Ambiguous multi-hit paragraphs must never guess by at_end.
     if not label:
@@ -392,7 +396,7 @@ def _find_noteref_span(
             s, e = m.span()
             if not _overlaps(s, e, occupied):
                 matches.append((s, e))
-    return matches[0] if len(matches) == 1 else None
+    return matches[0] if len(matches) == expected else None
 
 
 def _find_backlink_span(
@@ -445,7 +449,14 @@ def render_paragraph_with_footnotes(
     prepends: list[str] = []
     appends: list[str] = []
 
+    def same_note(nr: dict) -> tuple[str, str]:
+        return str(nr.get("label") or "*").strip() or "*", str(nr["href"])
+
+    # One note cited twice in a paragraph has two equal marks: fill them in order.
+    waiting = Counter(same_note(nr) for nr in noterefs)
     for nr in noterefs:
+        expected = waiting[same_note(nr)]
+        waiting[same_note(nr)] -= 1
         label = str(nr.get("label") or "*").strip() or "*"
         anchor_id = escape(str(nr["anchor_id"]), quote=True)
         href = escape(str(nr["href"]), quote=True)
@@ -454,7 +465,7 @@ def render_paragraph_with_footnotes(
             inner = f"<sup>{inner_label}</sup>"
         else:
             inner = inner_label
-        span = _find_noteref_span(shown, label, occupied=occupied)
+        span = _find_noteref_span(shown, label, occupied=occupied, expected=expected)
         if span is not None:
             tag = (
                 f'<a id="{anchor_id}" class="noteref" epub:type="noteref" '

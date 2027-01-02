@@ -651,7 +651,10 @@ def apply_candidate_in_state(
     # the mutation, and ``setdefault`` keeps the earliest one: undo returns to
     # the text before the first edit of this segment.
     from folith import epub_emphasis_keep as _emp_keep
+    first_edit = "_translation_edit_restore" not in pair
     _emp_keep.capture_translation_edit_restore(pair)
+    if first_edit:      # undo puts the glossary evidence back together with the text
+        pair["_translation_edit_restore"]["glossary_evidence"] = pair.get("glossary_evidence")
     _emp_keep.apply_candidate_emphasis(pair, candidate_target, record)
     if pair.get("glossary_evidence"):
         from folith import terminology

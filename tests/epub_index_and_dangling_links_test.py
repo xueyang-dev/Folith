@@ -284,3 +284,17 @@ def test_legacy_task_reexport_succeeds_cleanly_with_zero_dangling_hrefs():
     assert _find_dangling_hrefs(files) == []
     assert report["dangling_links_removed_count"] == 0
     assert report["chapter_count"] == 2
+
+
+def test_delivery_bundle_passes_its_note_list_to_the_epub_export(monkeypatch):
+    import core
+    from folith.engine import document_export
+
+    seen = {}
+    monkeypatch.setattr(document_export, "append_epub_delivery_assets",
+                        lambda *_args, **kwargs: seen.update(kwargs))
+    state = core.new_job_state("book.epub")
+    state.update(paras=["Text."], pairs=[{"source": "Text.", "target": "正文。"}],
+                 p1_done=True, p2_done=True, delivery_config={"deliver_epub": True})
+    core._delivery_asset_bundle("epub-notes", state, "简体中文", "", "")
+    assert isinstance(seen.get("renderer_notes"), list)
