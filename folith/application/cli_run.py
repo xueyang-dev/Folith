@@ -42,7 +42,9 @@ _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "pause
 _CFG_FIELDS = ("target_lang", "style_rules", "auto_term", "enable_review",
                "strict_terminology_governance",
                "enable_understanding", "use_tm", "translation_concurrency", "batch_size",
-               "max_batch_chars", "segmentation_mode", "knowledge_feedback")
+               "max_batch_chars", "segmentation_mode", "knowledge_feedback",
+               "ocr_mode", "ocr_backend", "ocr_language")
+_VALID_OCR_MODES = ("auto", "force", "off")
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 _ASSETS = (("deliver_plain_docx", "translation.docx"), ("deliver_bilingual_docx", "bilingual.docx"),
            ("deliver_pdf", "translation.pdf"), ("deliver_original_pdf", "original_layout.pdf"),
@@ -613,6 +615,9 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
             "estimated_tokens": figures.get("estimated_tokens"),
             "conflict_fields": list(conflict),
             "resolution": dict(resolution) if resolution is not None else None,
+            "ocr_mode": str(contract.ocr_mode or ""),
+            "ocr_engine": str(contract.ocr_backend or ""),
+            "ocr_language": str(contract.ocr_language or ""),
             "effective_config": {n: getattr(contract, n) for n in _CFG_FIELDS}}
     scope = page_scope or page_range
     if scope:
@@ -908,6 +913,127 @@ def _conflict_error(resolution: Mapping[str, Any], resolved: Path) -> CliCommand
                  details=details, extra=extra)
 
 
+def _ocr_choices() -> str:
+    from folith import ocr_backends as _ocr_backends  # noqa: PLC0415
+
+    return " / ".join(_ocr_backends.SUPPORTED_BACKENDS)
+
+
+def _ocr_explicit_settings(ocr_mode: Optional[str], ocr_engine: Optional[str],
+                            source_value: Optional[str], resolved: Optional[Any] = None
+                            ) -> Dict[str, Any]:
+    """Validate OCR choices and build the explicit settings entries.
+
+    Raises CliCommandError for an invalid mode or an unknown engine name.
+    Availability is checked separately once the connection contract exists.
+    A declared source language also becomes the default OCR language so an
+    English scan is not silently read as Simplified Chinese plus English.
+    """
+    extra: Dict[str, Any] = {}
+    recovery = (schema_command("run", resolved) if resolved is not None
+                else "folith schema run --json")
+    if ocr_mode is not None:
+        mode = str(ocr_mode).strip().lower()
+        if mode not in _VALID_OCR_MODES:
+            raise _fail(
+                "invalid_arguments",
+                f"--ocr-mode 取值无效：{ocr_mode}（可选 {' / '.join(_VALID_OCR_MODES)}）。",
+                hint="auto 自动判断是否需要 OCR；force 强制 OCR；off 禁用 OCR 仅用文本层。",
+                next_command=recovery, exit_code=2)
+        extra["ocr_mode"] = mode
+    if ocr_engine is not None:
+        from folith import ocr_backends as _ocr_backends  # noqa: PLC0415
+        from folith.ocr_backends import OCRUnavailable  # noqa: PLC0415
+
+        engine_raw = str(ocr_engine).strip()
+        choices = _ocr_choices()
+        try:
+            normalized = _ocr_backends.normalize_backend(engine_raw)
+        except OCRUnavailable as exc:
+            raise _fail(
+                "invalid_arguments",
+                f"--ocr-engine 取值无效：{engine_raw}（可选 {choices}）。",
+                hint="auto 自动选择；tesseract / paddle 本机 OCR；online 调用视觉模型（需配置视觉连接）。",
+                next_command=recovery, exit_code=2) from exc
+        extra["ocr_backend"] = normalized
+    code = _source_ocr_language(source_value)
+    if code:
+        extra["ocr_language"] = code
+    return extra
+
+
+def _source_ocr_language(source_value: Optional[str]) -> str:
+    """The OCR language a declared source language defaults to."""
+    if not source_value:
+        return ""
+    from folith import source_languages  # noqa: PLC0415
+
+    return str(source_languages.ocr_code(source_value) or "")
+
+
+def _ocr_engine_unavailable_reason(engine: str, contract: JobConfig, core: Any) -> str:
+    language = str(contract.ocr_language or "eng")
+    if engine == "tesseract":
+        if not core._find_tesseract():
+            return "未找到本机 Tesseract 可执行文件"
+        return ""
+    if engine == "paddle":
+        try:
+            status = core.ocr_engine_status("paddle", language)
+        except Exception as exc:  # noqa: BLE001 - report the real reason, not a trace
+            return f"{type(exc).__name__}: {exc}"
+        if not status.get("ok"):
+            return str(status.get("message") or status.get("state") or "PaddleOCR 不可用")
+        return ""
+    if engine == "online":
+        try:
+            ocr_profile = core.load_ocr_online_config()
+        except Exception:  # noqa: BLE001 - malformed profile counts as absent
+            ocr_profile = None
+        if ocr_profile:
+            status = core.ocr_engine_status("online")
+            if not status.get("ok"):
+                return str(status.get("message") or "线上 OCR 未配置")
+            return ""
+        problem = contract.connection_problem()
+        if not problem:
+            return ""
+        status = core.ocr_engine_status("online")
+        if status.get("ok"):
+            return ""
+        return str(status.get("message") or problem or "线上 OCR 未配置")
+    if engine == "auto":
+        if core._find_tesseract():
+            return ""
+        try:
+            status = core.ocr_engine_status("paddle", language)
+        except Exception as exc:  # noqa: BLE001
+            return f"未找到 Tesseract，且 PaddleOCR 不可用（{type(exc).__name__}: {exc}）"
+        if status.get("ok"):
+            return ""
+        return ("未找到 Tesseract，且 PaddleOCR 不可用"
+                f"（{status.get('message') or status.get('state') or '未安装'}）")
+    return "未知的 OCR 引擎"
+
+
+def _validate_ocr_engine_available(engine: Optional[str], contract: JobConfig,
+                                   resolved: Optional[Path] = None) -> None:
+    """Refuse an explicitly chosen engine that cannot run on this machine."""
+    if not engine:
+        return
+    core = _core()
+    reason = _ocr_engine_unavailable_reason(str(engine), contract, core)
+    if not reason:
+        return
+    choices = _ocr_choices()
+    raise _fail(
+        "invalid_arguments",
+        f"OCR 引擎不可用：{engine}（{reason}）；可选值：{choices}。",
+        hint="先运行 folith doctor --json 查看本机 OCR 资源，或改用可用的引擎（"
+             f"{choices}）。",
+        next_command=doctor_command(resolved), exit_code=2)
+
+
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, source_lang: Optional[str] = None,
@@ -919,9 +1045,12 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             reuse_existing: bool = False, new_task: bool = False,
             max_calls: Any = None, max_tokens: Any = None, max_usd: Any = None,
             on_started: Optional[Callable[[str, bool], None]] = None,
-            on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
+            on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+            ocr_mode: Optional[str] = None,
+            ocr_engine: Optional[str] = None) -> Dict[str, Any]:
     max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
     resolved, core = pin_data_dir(data_dir), _core()
+    _ocr_explicit_settings(ocr_mode, ocr_engine, None, resolved)
     if reuse_existing and new_task:
         raise _fail("invalid_arguments", "--reuse-existing 与 --new-task 不能同时使用。",
                     hint="只选一个：复用已有结果不调用模型，或另建任务按请求配置运行。",
@@ -942,14 +1071,17 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     effective_source = source_value or source_languages.detect_from_bytes(
         path.name, data)
     style_rules, style_id = _style_rules(style, target, effective_source)
+    ocr_extra = _ocr_explicit_settings(ocr_mode, ocr_engine, source_value, resolved)
     explicit = {**_preset_values(preset), "target_lang": target,
                 "style_rules": style_rules,
-                **role_resolution.contract_explicit_values(targets)}
+                **role_resolution.contract_explicit_values(targets),
+                **ocr_extra}
     if source_value:
         explicit["source_lang"] = source_value
     sources = SettingsSources(explicit=explicit,
                               provider_profile=dict(conn["values"]))
     contract = _contract(sources)
+    _validate_ocr_engine_available(ocr_extra.get("ocr_backend"), contract, resolved)
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
                     hint="在桌面端补全连接后重试。",
@@ -963,7 +1095,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         core=core, data=data, data_dir=resolved, project_id=proj,
         target_lang=target, contract=contract, preset=preset, style_id=style_id,
         role_report=role_report, reuse_existing=bool(reuse_existing),
-        new_task=bool(new_task), is_complete=lambda jid: _complete(jid, resolved))
+        new_task=bool(new_task), is_complete=lambda jid: _complete(jid, resolved),
+        explicit_ocr=ocr_extra)
     job_id = str(decision["target_job_id"])
     resolution = dict(decision["resolution"])
     conflict = list(resolution.get("conflict_fields") or [])

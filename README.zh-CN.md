@@ -119,6 +119,8 @@ folith doctor --json                            # data folder, connections, priv
 
 0.9.1 新增：`batch plan` / `run` / `resume` 把一个文件夹里的书逐本翻译；`--max-calls`、`--max-tokens` 给任务设用量上限（桌面端也可设置），到上限停下，已译内容保留。
 
+0.9.3 新增：`folith run --ocr-mode auto|force|off --ocr-engine auto|tesseract|paddle|online` 可指定扫描件 OCR 模式与引擎（写入任务配置和预演计划）；`--source` 指定原文语言时 OCR 语言默认跟随该语言。
+
 **AI Agent 通过 MCP 接入（0.9.1 新增）。** `folith mcp serve` 让本机的 MCP 客户端读取你授权的项目、提交待你处理的修改建议、导出审阅稿。**默认关闭**，需在「设置 › CLI与MCP」里**按项目开启**。Agent 读到的内容可能被它发到自己的服务器。见[接入说明](docs/agent-access.md)；目前只用本机脚本验证过，尚未在 Claude Desktop、Cursor、Cherry Studio 里验收。
 
 - 退出码：`0` 完成 · `3` 需要人工决定，或被隐私模式拦截 · `4` 被中断或等待超时（任务保留，可用 `folith resume` 继续）· `5` 尚不能导出。

@@ -1146,6 +1146,9 @@
         "enable_understanding": true,
         "knowledge_feedback": true,
         "max_batch_chars": 2400,
+        "ocr_backend": "online",
+        "ocr_language": "",
+        "ocr_mode": "auto",
         "segmentation_mode": "sentence",
         "strict_terminology_governance": false,
         "style_rules": "忠实原文语义与体裁语气，表达自然流畅；遵循术语表与专名一致译法；保留数字、引用标注与 URL；标点遵循目标语言规范。",
@@ -1165,6 +1168,9 @@
       "forwards_to_cloud": false,
       "may_forward": false,
       "model": "gpt-5",
+      "ocr_engine": "online",
+      "ocr_language": "",
+      "ocr_mode": "auto",
       "online": true,
       "online_roles": [
         "translation",
@@ -3334,30 +3340,30 @@
                   },
                   "type": "array"
                 },
-                "validation_status": {
-                  "type": "string"
-                },
                 "untranslated": {
-                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "segments": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  },
                   "required": [
                     "count",
                     "segments",
                     "summary"
                   ],
-                  "properties": {
-                    "count": {
-                      "type": "integer"
-                    },
-                    "summary": {
-                      "type": "string"
-                    },
-                    "segments": {
-                      "type": "array",
-                      "items": {
-                        "type": "integer"
-                      }
-                    }
-                  }
+                  "type": "object"
+                },
+                "validation_status": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -4270,30 +4276,30 @@
                   },
                   "type": "array"
                 },
-                "validation_status": {
-                  "type": "string"
-                },
                 "untranslated": {
-                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "segments": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  },
                   "required": [
                     "count",
                     "segments",
                     "summary"
                   ],
-                  "properties": {
-                    "count": {
-                      "type": "integer"
-                    },
-                    "summary": {
-                      "type": "string"
-                    },
-                    "segments": {
-                      "type": "array",
-                      "items": {
-                        "type": "integer"
-                      }
-                    }
-                  }
+                  "type": "object"
+                },
+                "validation_status": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -4701,6 +4707,18 @@
             "type": "boolean"
           },
           {
+            "description": "OCR 模式：auto 自动判断是否需要 OCR；force 强制 OCR；off 禁用 OCR 仅用文本层（可选 auto / force / off）",
+            "name": "--ocr-mode",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "OCR 引擎：auto 自动选择；tesseract / paddle 本机引擎；online 调用视觉模型（需配置 vision 连接）（可选 auto / tesseract / paddle / online）",
+            "name": "--ocr-engine",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",
             "name": "--max-calls",
             "required": false,
@@ -4911,6 +4929,18 @@
                   "type": "boolean"
                 },
                 "model": {
+                  "type": "string"
+                },
+                "ocr_engine": {
+                  "description": "OCR 引擎：auto / tesseract / paddle / online",
+                  "type": "string"
+                },
+                "ocr_language": {
+                  "description": "OCR 识别语言代码（如 eng / chi_sim；由 --source 推导）",
+                  "type": "string"
+                },
+                "ocr_mode": {
+                  "description": "OCR 模式：auto / force / off",
                   "type": "string"
                 },
                 "omitted_page_ranges": {
@@ -5829,6 +5859,18 @@
                   "type": "boolean"
                 },
                 "model": {
+                  "type": "string"
+                },
+                "ocr_engine": {
+                  "description": "OCR 引擎：auto / tesseract / paddle / online",
+                  "type": "string"
+                },
+                "ocr_language": {
+                  "description": "OCR 识别语言代码（如 eng / chi_sim；由 --source 推导）",
+                  "type": "string"
+                },
+                "ocr_mode": {
+                  "description": "OCR 模式：auto / force / off",
                   "type": "string"
                 },
                 "omitted_page_ranges": {
@@ -6765,30 +6807,30 @@
                 "null"
               ]
             },
-            "validation_status": {
-              "type": "string"
-            },
             "untranslated": {
-              "type": "object",
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "segments": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "summary": {
+                  "type": "string"
+                }
+              },
               "required": [
                 "count",
                 "segments",
                 "summary"
               ],
-              "properties": {
-                "count": {
-                  "type": "integer"
-                },
-                "summary": {
-                  "type": "string"
-                },
-                "segments": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer"
-                  }
-                }
-              }
+              "type": "object"
+            },
+            "validation_status": {
+              "type": "string"
             }
           },
           "required": [
@@ -9080,30 +9122,30 @@
                   },
                   "type": "array"
                 },
-                "validation_status": {
-                  "type": "string"
-                },
                 "untranslated": {
-                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "segments": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  },
                   "required": [
                     "count",
                     "segments",
                     "summary"
                   ],
-                  "properties": {
-                    "count": {
-                      "type": "integer"
-                    },
-                    "summary": {
-                      "type": "string"
-                    },
-                    "segments": {
-                      "type": "array",
-                      "items": {
-                        "type": "integer"
-                      }
-                    }
-                  }
+                  "type": "object"
+                },
+                "validation_status": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -12921,6 +12963,18 @@
                 "model": {
                   "type": "string"
                 },
+                "ocr_engine": {
+                  "description": "OCR 引擎：auto / tesseract / paddle / online",
+                  "type": "string"
+                },
+                "ocr_language": {
+                  "description": "OCR 识别语言代码（如 eng / chi_sim；由 --source 推导）",
+                  "type": "string"
+                },
+                "ocr_mode": {
+                  "description": "OCR 模式：auto / force / off",
+                  "type": "string"
+                },
                 "omitted_page_ranges": {
                   "items": {
                     "type": "string"
@@ -14493,30 +14547,30 @@
                   },
                   "type": "array"
                 },
-                "validation_status": {
-                  "type": "string"
-                },
                 "untranslated": {
-                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "segments": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  },
                   "required": [
                     "count",
                     "segments",
                     "summary"
                   ],
-                  "properties": {
-                    "count": {
-                      "type": "integer"
-                    },
-                    "summary": {
-                      "type": "string"
-                    },
-                    "segments": {
-                      "type": "array",
-                      "items": {
-                        "type": "integer"
-                      }
-                    }
-                  }
+                  "type": "object"
+                },
+                "validation_status": {
+                  "type": "string"
                 }
               },
               "required": [

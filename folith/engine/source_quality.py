@@ -24,7 +24,7 @@ from pathlib import Path
 from folith.engine._link import core as _c
 
 
-def _text_layer_decision(quality, ocr_mode):
+def _text_layer_decision(quality, ocr_mode, filename=""):
     """Return ``(use_text_layer, trigger, warning)`` for one document.
 
     ``force`` and ``off`` are hard user contracts and are checked first, so the
@@ -47,9 +47,17 @@ def _text_layer_decision(quality, ocr_mode):
     if status == "accepted":
         return True, "text_layer_accepted", ""
     if status == "uncertain":
+        command = "folith run <原文件> --ocr-mode force"
+        if str(filename or "").strip():
+            try:
+                from folith.command_line import format_cli  # noqa: PLC0415
+
+                command = format_cli("run", filename, "--ocr-mode", "force")
+            except Exception:  # noqa: BLE001 - advice must never break extraction
+                pass
         return True, "text_layer_uncertain", (
             "PDF 含有文本层，但其提取质量不确定；已按「自动」使用文本层。"
-            "如结果异常，请在任务设置中改用「强制 OCR」。")
+            f"如结果异常，请用 {command} 重新运行，或在桌面端任务设置中改用「强制 OCR」。")
     if status == "absent":
         return False, "no_text_layer", ""
     return False, "text_layer_quality_rejected", ""

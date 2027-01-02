@@ -150,6 +150,9 @@ def _file_contract(ctx: Mapping[str, Any], path: Path, data: bytes) -> Dict[str,
     }
     if source_value:
         explicit["source_lang"] = source_value
+    ocr_language = cli_run._source_ocr_language(source_value)
+    if ocr_language:
+        explicit["ocr_language"] = ocr_language
     sources = SettingsSources(
         explicit=explicit, provider_profile=dict(ctx["conn"]["values"]))
     contract = cli_run._contract(sources)

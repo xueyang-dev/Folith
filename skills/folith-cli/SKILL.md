@@ -37,6 +37,13 @@ PDF 可用 `--pages` 只导入指定页码范围（含首尾，例如 69-163）�
 folith run "./book.pdf" --pages 69-163 --target "中文" --connection "译者" --dry-run --json
 ```
 
+扫描件可用 `--ocr-mode auto|force|off` 选择 OCR 时机（`auto` 自动判断，`force` 强制 OCR，`off` 只用文本层），用 `--ocr-engine auto|tesseract|paddle|online` 选择引擎（`online` 走视觉模型）。两者会写入任务配置并显示在预演计划的 `plan.ocr_mode` / `plan.ocr_engine`（文本输出也会显示 OCR 模式、引擎与语言）。`--source` 指定原文语言时，OCR 语言默认跟随该语言（例如 `--source English` 默认 `eng`）。无效值或本机不可用的引擎会以 `invalid_arguments` 说明可选值与原因；续跑沿用任务保存的 OCR 设置，重跑时不同的 OCR 选项按配置冲突处理（可用 `--reuse-existing` 或 `--new-task`）。
+
+```sh
+folith run "./scan.pdf" --source English --ocr-mode force --ocr-engine tesseract --target "中文" --connection "译者" --dry-run --json
+folith run "./scan.pdf" --source English --ocr-mode force --ocr-engine tesseract --target "中文" --connection "译者" --json
+```
+
 检查 `plan` 中的目标语言、连接、外发判断、复用判定和配置差异：
 
 - `resolution` 区分四种结果：`new`（新翻译）、`continue`（继续未完成任务）、`reuse`（复用已有结果）、`conflict`（配置冲突，需显式选择）。它列出 `existing_task`（历史任务的实际模型、预设、风格等）、`requested`、`differences`（历史与请求的逐项有效差异）、`will_call_model`（本次是否调用模型）、`source_job_id` / `preserved_job_id`。文本输出也会说明实际来源、差异以及本次是否调用模型。

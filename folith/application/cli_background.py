@@ -34,6 +34,7 @@ from folith.application.cli_run import (
     _core,
     _fail,
     _job_result,
+    _ocr_explicit_settings,
     _preset_values,
     _read_source,
     _record_page_range,
@@ -42,6 +43,7 @@ from folith.application.cli_run import (
     _select_pdf_pages,
     _source_language,
     _style_rules,
+    _validate_ocr_engine_available,
     import_document,
     parse_usage_caps,
 )
@@ -380,6 +382,8 @@ def detached_run_job(
     max_tokens: Any = None,
     max_usd: Any = None,
     on_started: Optional[Callable[[str, bool], None]] = None,
+    ocr_mode: Optional[str] = None,
+    ocr_engine: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create/open the task, start a detached worker and return its status."""
     if dry_run:
@@ -394,9 +398,10 @@ def detached_run_job(
             source_lang=source_lang, style=style, dry_run=True, pages=pages,
             reuse_existing=reuse_existing, new_task=new_task,
             max_calls=max_calls, max_tokens=max_tokens, max_usd=max_usd,
-            on_started=on_started)
+            on_started=on_started, ocr_mode=ocr_mode, ocr_engine=ocr_engine)
     max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
     resolved, core = pin_data_dir(data_dir), _core()
+    _ocr_explicit_settings(ocr_mode, ocr_engine, None, resolved)
     if reuse_existing and new_task:
         raise _fail("invalid_arguments", "--reuse-existing 与 --new-task 不能同时使用。",
                     hint="只选一个：复用已有结果不调用模型，或另建任务按请求配置运行。",
@@ -416,14 +421,17 @@ def detached_run_job(
 
     effective_source = source_value or source_languages.detect_from_bytes(path.name, data)
     style_rules, style_id = _style_rules(style, target, effective_source)
+    ocr_extra = _ocr_explicit_settings(ocr_mode, ocr_engine, source_value, resolved)
     explicit = {**_preset_values(preset), "target_lang": target,
                 "style_rules": style_rules,
-                **role_resolution.contract_explicit_values(targets)}
+                **role_resolution.contract_explicit_values(targets),
+                **ocr_extra}
     if source_value:
         explicit["source_lang"] = source_value
     sources = SettingsSources(explicit=explicit,
                               provider_profile=dict(conn["values"]))
     contract = _contract(sources)
+    _validate_ocr_engine_available(ocr_extra.get("ocr_backend"), contract, resolved)
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
                     hint="在桌面端补全连接后重试。",
@@ -435,7 +443,8 @@ def detached_run_job(
         core=core, data=data, data_dir=resolved, project_id=proj,
         target_lang=target, contract=contract, preset=preset, style_id=style_id,
         role_report=role_report, reuse_existing=bool(reuse_existing),
-        new_task=bool(new_task), is_complete=lambda jid: _complete(jid, resolved))
+        new_task=bool(new_task), is_complete=lambda jid: _complete(jid, resolved),
+        explicit_ocr=ocr_extra)
     job_id = str(decision["target_job_id"])
     resolution = dict(decision["resolution"])
     summary = decision["target_summary"]

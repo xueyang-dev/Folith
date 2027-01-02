@@ -2203,7 +2203,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                                 "text_layer_partial_sampling"],
                 }
             use_text_layer, ocr_trigger, mode_warning = _text_layer_decision(
-                text_layer_report, resolved_ocr_mode)
+                text_layer_report, resolved_ocr_mode, filename)
             if mode_warning:
                 warnings.append(mode_warning)
             layout_stage = profiler.start_stage(
