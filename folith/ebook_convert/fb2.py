@@ -191,6 +191,9 @@ def _render_section(
     """Render one top-level <section> to an XHTML body fragment."""
     stats: dict[str, Any] = {"paragraphs": 0, "images": 0, "dropped": {}, "title": ""}
     parts: list[str] = []
+    # Track how many times each footnote ID has been back-referenced within
+    # this chapter so that subsequent references get unique id= values.
+    note_back_counts: dict[str, int] = {}
 
     title_el = section.find(_tag("title"))
     if title_el is not None:
@@ -204,7 +207,8 @@ def _render_section(
         if local == "title":
             continue  # already handled
         html_fragment, child_stats = _render_element(
-            child, href_to_path, notes_map, _tag, depth=0
+            child, href_to_path, notes_map, _tag, depth=0,
+            note_back_counts=note_back_counts,
         )
         parts.append(html_fragment)
         stats["paragraphs"] += child_stats.get("paragraphs", 0)
@@ -233,14 +237,18 @@ def _render_section_body(
 
 
 def _render_element(
-    el, href_to_path: dict, notes_map: dict, _tag, *, depth: int
+    el, href_to_path: dict, notes_map: dict, _tag, *, depth: int,
+    note_back_counts: dict | None = None,
 ) -> tuple[str, dict]:
     """Convert a single FB2 block element to XHTML."""
     stats: dict[str, Any] = {"paragraphs": 0, "images": 0, "dropped": {}}
     local = _local_tag(el)
 
     if local == "p":
-        inline = _inline_text(el, href_to_path, _tag, notes_map=notes_map)
+        inline = _inline_text(
+            el, href_to_path, _tag, notes_map=notes_map,
+            note_back_counts=note_back_counts,
+        )
         stats["paragraphs"] += 1
         return f"<p>{inline}</p>", stats
 
@@ -262,7 +270,8 @@ def _render_element(
         parts = []
         for child in el:
             fragment, child_stats = _render_element(
-                child, href_to_path, notes_map, _tag, depth=depth + 1
+                child, href_to_path, notes_map, _tag, depth=depth + 1,
+                note_back_counts=note_back_counts,
             )
             parts.append(fragment)
             _merge_stats(stats, child_stats)
@@ -286,7 +295,8 @@ def _render_element(
                 parts.append("<p>" + "".join(lines) + "</p>")
                 continue
             fragment, child_stats = _render_element(
-                child, href_to_path, notes_map, _tag, depth=depth + 1
+                child, href_to_path, notes_map, _tag, depth=depth + 1,
+                note_back_counts=note_back_counts,
             )
             parts.append(fragment)
             _merge_stats(stats, child_stats)
@@ -304,7 +314,8 @@ def _render_element(
             if child is inner_title:
                 continue
             fragment, child_stats = _render_element(
-                child, href_to_path, notes_map, _tag, depth=depth + 1
+                child, href_to_path, notes_map, _tag, depth=depth + 1,
+                note_back_counts=note_back_counts,
             )
             parts.append(fragment)
             _merge_stats(stats, child_stats)
@@ -335,7 +346,10 @@ def _render_element(
         return f"<pre><code>{text}</code></pre>", stats
 
     # Fallback: treat unknown block elements as paragraphs
-    text = _inline_text(el, href_to_path, _tag, notes_map=notes_map)
+    text = _inline_text(
+        el, href_to_path, _tag, notes_map=notes_map,
+        note_back_counts=note_back_counts,
+    )
     if text.strip():
         stats["paragraphs"] += 1
         return f"<p>{text}</p>", stats
@@ -365,7 +379,9 @@ def _render_table(el, href_to_path: dict, _tag) -> tuple[str, dict]:
 
 
 def _inline_text(
-    el, href_to_path: dict, _tag, *, notes_map: dict | None = None
+    el, href_to_path: dict, _tag, *,
+    notes_map: dict | None = None,
+    note_back_counts: dict | None = None,
 ) -> str:
     """Flatten an element's mixed content to XHTML inline markup."""
     parts: list[str] = []
@@ -374,11 +390,17 @@ def _inline_text(
     for child in el:
         local = _local_tag(child)
         if local == "emphasis":
-            parts.append(f"<em>{_inline_text(child, href_to_path, _tag, notes_map=notes_map)}</em>")
+            parts.append(
+                f"<em>{_inline_text(child, href_to_path, _tag, notes_map=notes_map, note_back_counts=note_back_counts)}</em>"
+            )
         elif local == "strong":
-            parts.append(f"<strong>{_inline_text(child, href_to_path, _tag, notes_map=notes_map)}</strong>")
+            parts.append(
+                f"<strong>{_inline_text(child, href_to_path, _tag, notes_map=notes_map, note_back_counts=note_back_counts)}</strong>"
+            )
         elif local == "strikethrough":
-            parts.append(f"<s>{_inline_text(child, href_to_path, _tag, notes_map=notes_map)}</s>")
+            parts.append(
+                f"<s>{_inline_text(child, href_to_path, _tag, notes_map=notes_map, note_back_counts=note_back_counts)}</s>"
+            )
         elif local == "sub":
             parts.append(f"<sub>{escape(_all_text(child))}</sub>")
         elif local == "sup":
@@ -388,19 +410,40 @@ def _inline_text(
         elif local == "a":
             href = child.get(f"{{{_XLINK}}}href") or child.get("href") or ""
             note_type = child.get("type") or ""
-            link_text = _inline_text(child, href_to_path, _tag, notes_map=notes_map)
+            link_text = _inline_text(
+                child, href_to_path, _tag, notes_map=notes_map,
+                note_back_counts=note_back_counts,
+            )
             # Footnote link: render inline note if available
             if note_type in ("note",) and notes_map is not None:
                 note_id = href.lstrip("#")
                 note_html = notes_map.get(note_id) or notes_map.get(f"#{note_id}") or ""
                 if note_html:
-                    parts.append(
-                        f'<sup><a id="back-{escape(note_id, quote=True)}"'
-                        f' href="#{escape(note_id, quote=True)}">'
-                        f"{link_text}</a></sup>"
-                        f'<span id="{escape(note_id, quote=True)}" class="note">'
-                        f"{note_html}</span>"
-                    )
+                    # Count how many times this note has been back-referenced to
+                    # guarantee unique id= attributes across the whole chapter.
+                    if note_back_counts is not None:
+                        ref_n = note_back_counts.get(note_id, 0) + 1
+                        note_back_counts[note_id] = ref_n
+                    else:
+                        ref_n = 1
+                    escaped_id = escape(note_id, quote=True)
+                    if ref_n == 1:
+                        # First cite: emit the back-link anchor and inline note.
+                        parts.append(
+                            f'<sup><a id="back-{escaped_id}"'
+                            f' href="#{escaped_id}">'
+                            f"{link_text}</a></sup>"
+                            f'<span id="{escaped_id}" class="note">'
+                            f"{note_html}</span>"
+                        )
+                    else:
+                        # Subsequent cites: link to the already-emitted note;
+                        # use a counter suffix so the back-link id stays unique.
+                        parts.append(
+                            f'<sup><a id="back-{escaped_id}-{ref_n}"'
+                            f' href="#{escaped_id}">'
+                            f"{link_text}</a></sup>"
+                        )
                 else:
                     parts.append(f"<sup>{link_text}</sup>")
             elif href.startswith("#"):
@@ -416,7 +459,10 @@ def _inline_text(
                 alt = escape(child.get("alt") or "")
                 parts.append(f'<img src="../{img_path}" alt="{alt}"/>')
         else:
-            parts.append(_inline_text(child, href_to_path, _tag, notes_map=notes_map))
+            parts.append(
+                _inline_text(child, href_to_path, _tag, notes_map=notes_map,
+                             note_back_counts=note_back_counts)
+            )
         if child.tail:
             parts.append(escape(child.tail))
     return "".join(parts)

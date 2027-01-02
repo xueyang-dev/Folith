@@ -649,3 +649,80 @@ def test_extract_text_source_fb2_zip():
     assert len(paragraphs) >= 1
     assert "conversion_record" in facts
     assert facts["conversion_record"]["format"] == "fb2.zip"
+
+
+# ---------------------------------------------------------------------------
+# Regression: duplicate XHTML IDs when the same footnote is cited twice
+# ---------------------------------------------------------------------------
+
+_FB2_DUAL_NOTE_REF = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"
+             xmlns:l="http://www.w3.org/1999/xlink">
+  <description>
+    <title-info>
+      <book-title>Dual Note Test</book-title>
+      <lang>en</lang>
+    </title-info>
+  </description>
+  <body>
+    <section>
+      <p>First cite<a l:href="#n1" type="note">[1]</a>.</p>
+      <p>Second cite<a l:href="#n1" type="note">[1]</a>.</p>
+    </section>
+  </body>
+  <body name="notes">
+    <section id="n1">
+      <title><p>1</p></title>
+      <p>Shared footnote text.</p>
+    </section>
+  </body>
+</FictionBook>
+""".encode()
+
+
+def test_fb2_footnote_referenced_twice_no_duplicate_ids():
+    """Same footnote cited twice must not produce duplicate XHTML IDs."""
+    import re as _re
+    epub, _record = convert_to_epub("dual.fb2", _FB2_DUAL_NOTE_REF)
+    _assert_valid_epub(epub)
+    with zipfile.ZipFile(io.BytesIO(epub)) as zf:
+        all_ids: list[str] = []
+        for name in zf.namelist():
+            if name.endswith(".xhtml"):
+                text = zf.read(name).decode()
+                all_ids.extend(_re.findall(r'\bid="([^"]+)"', text))
+    duplicates = [x for x in all_ids if all_ids.count(x) > 1]
+    assert not duplicates, (
+        f"Duplicate XHTML IDs found: {list(set(duplicates))!r}. "
+        "Each id= attribute must be unique within a document."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Regression: text directly in <body> before first element is silently dropped
+# ---------------------------------------------------------------------------
+
+_HTML_BODY_DIRECT_TEXT = b"""\
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Direct text</title></head>
+<body>Lead-in prose before any element.
+<p>Then a paragraph.</p>
+</body>
+</html>
+"""
+
+
+def test_html_body_direct_text_preserved():
+    """Text directly in <body> (before first child) must not be silently dropped."""
+    epub, _record = convert_to_epub("body_text.html", _HTML_BODY_DIRECT_TEXT)
+    _assert_valid_epub(epub)
+    with zipfile.ZipFile(io.BytesIO(epub)) as zf:
+        all_text = ""
+        for name in zf.namelist():
+            if name.endswith(".xhtml"):
+                all_text += zf.read(name).decode()
+    assert "Lead-in prose" in all_text, (
+        "Text directly in <body> before first child element was silently dropped."
+    )

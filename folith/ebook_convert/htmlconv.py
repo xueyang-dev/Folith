@@ -146,14 +146,22 @@ def _render_body(
     stats: dict[str, Any],
 ) -> str:
     parts: list[str] = []
+    # Text that sits directly inside <body> before the first child element
+    if el.text and el.text.strip():
+        stats["paragraphs"] += 1
+        parts.append(f"<p>{escape(el.text)}</p>")
     for child in el:
         tag = _tag_name(child)
         if tag in _DROP_TAGS:
             dropped[tag] = dropped.get(tag, 0) + 1
-            continue
-        fragment = _render_element(child, images, dropped, stats, depth=0)
-        if fragment:
-            parts.append(fragment)
+        else:
+            fragment = _render_element(child, images, dropped, stats, depth=0)
+            if fragment:
+                parts.append(fragment)
+        # Text that sits between sibling elements (tail of the preceding element)
+        if child.tail and child.tail.strip():
+            stats["paragraphs"] += 1
+            parts.append(f"<p>{escape(child.tail)}</p>")
     return "\n".join(parts)
 
 
