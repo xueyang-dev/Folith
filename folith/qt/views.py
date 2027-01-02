@@ -2155,6 +2155,7 @@ class WorkbenchView(QWidget):
             term['target'] = str(entry.get('preferred') or entry.get('target') or '')
             term['forbidden'] = list(entry.get('forbidden') or [])
             term['source_aliases'] = list(entry.get('source_aliases') or [])
+        from . import term_highlight
         focus = self._term_focus_for(term)
         self._term_focus = term_highlight.occurrences(
             self._rows, focus, lambda row: row.draft_text if row.has_draft else row.target)
