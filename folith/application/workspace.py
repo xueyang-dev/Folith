@@ -3249,6 +3249,7 @@ def project_detail(project_id: str, *, basis: str = "all",
         "style_rules": [dict(rule) for rule in (project.get("style_rules") or [])
                         if isinstance(rule, dict)],
         "style_guide": project.get("style_guide") or {},
+        "style_guide_disabled": list(project.get("style_guide_disabled") or []),
         "precedents": precedent_entries,
         "precedent_job_exists": precedent_job_exists,
         "conflict_count": len(conflicts),
