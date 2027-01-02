@@ -1,5 +1,6 @@
 """Review current entity spellings and preview narrowly scoped human repairs."""
 import re
+from difflib import SequenceMatcher
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from functools import lru_cache
@@ -1554,6 +1555,55 @@ def _name_renderings(candidate, pairs):
     return rows, renderings
 
 
+#: Characters that transliterated foreign names are written with.  Two renderings of
+#: one name differ in these; ordinary words next to a name differ in others.
+_TRANSLITERATION_CHARS = frozenset(
+    "阿埃艾爱安昂奥澳巴芭白百柏班邦包鲍保贝倍本比彼毕宾滨波伯博布达大戴丹当道德登邓迪蒂狄丁"
+    "杜都顿多朵厄恩尔耳法范凡方菲斐费芬丰冯夫弗福佛富盖甘冈高戈哥格葛根贡古瓜圭郭哈海汉翰豪赫"
+    "黑亨洪侯胡华怀惠霍基吉季加贾嘉简姜杰金津京久喀卡凯坎康考柯科可克肯孔库夸奎昆拉腊莱赖兰朗"
+    "劳勒雷蕾黎李里理丽莉利立连廉良列烈林琳灵留隆龙卢鲁露伦罗洛吕马玛迈麦曼芒毛梅美门蒙孟弥米"
+    "密蜜敏明摩莫默姆穆拿娜纳乃南瑙内嫩尼妮涅宁纽农努诺女欧帕派潘庞佩彭皮匹平珀普漆齐奇契恰钱"
+    "乔切钦琴青丘琼让热仁日荣茹儒瑞若萨塞赛森沙莎珊山尚香绍舍申圣胜施什石史士舒朔丝斯思松苏"
+    "素索塔泰坦汤唐陶特藤提田铁汀廷通图托陀瓦万旺威韦维魏温文翁沃乌武伍西希锡席夏显肖谢辛欣兴"
+    "休修许雪逊雅亚延扬杨耶叶伊依易因英尤于约月泽扎詹珍芝治朱茱卓兹子宗祖佐措")
+
+
+def _same_transliteration(left, right):
+    """Whether two Chinese renderings read as spellings of one foreign name.
+
+    Precision first: a wrong pair would offer to replace ordinary words.
+    """
+    if len(left) != len(right) or len(left) < 3:
+        return False
+    different = [(a, b) for a, b in zip(left, right) if a != b]
+    shared = len(left) - len(different)
+    if not different:
+        return False
+    if shared >= 2 and len(different) * 5 <= len(left) * 2:
+        return all(a in _TRANSLITERATION_CHARS and b in _TRANSLITERATION_CHARS
+                   for a, b in different)
+    if left[0] != right[0] or any(
+            char not in _TRANSLITERATION_CHARS and char != "·" for char in left + right):
+        return False
+    common = SequenceMatcher(None, left, right, autojunk=False).get_matching_blocks()
+    return sum(block.size for block in common) * 2 >= len(left)
+
+
+def _same_name_rendering(left, right, source_forms):
+    """Whether two renderings are close enough to be one name written two ways."""
+    if not (_HAN_RUN_RE.search(left) or _HAN_RUN_RE.search(right)):
+        return True         # spaced scripts were already clustered by spelling
+    if _same_transliteration(left, right):
+        return True
+    # A classical name kept as it is beside its honorific form (孔子 / 孔夫子).
+    for name, other in ((left, right), (right, left)):
+        if (name in source_forms and _HAN_RUN_RE.fullmatch(name)
+                and len(other) == len(name) + 1
+                and other[0] == name[0] and other.endswith("夫子")):
+            return True
+    return False
+
+
 def unregistered_name_conflicts(state):
     """Repeated unregistered names whose target rendering varies in one book.
 
@@ -1574,22 +1624,31 @@ def unregistered_name_conflicts(state):
             key = spelling(form).casefold().rstrip("的")
             if key:
                 normalized[idx] = key
-        distinct = sorted(set(normalized.values()))
-        if len(distinct) < 2:
-            continue
         counts = Counter(normalized.values())
         first_seen = {}
         for row in rows:
             key = normalized.get(row["index"])
             if key and key not in first_seen:
                 first_seen[key] = row["index"]
+        source_forms = {candidate["source"], *candidate["aliases"]}
+        mates = {
+            key: {other for other in counts
+                  if other != key and _same_name_rendering(key, other, source_forms)}
+            for key in counts}
+        linked = [key for key in counts if mates[key]]
+        if not linked:
+            continue
         preferred_key = min(
-            distinct, key=lambda key: (-counts[key], first_seen.get(key, 0), key))
-        preferred = next(
-            (renderings[idx] for idx in sorted(renderings)
-             if normalized.get(idx) == preferred_key), preferred_key)
+            linked, key=lambda key: (-counts[key], first_seen.get(key, 0), key))
+        kept = {preferred_key, *mates[preferred_key]}
+        # Anything else found near the name is not a rendering of it: never offer to change it.
+        renderings = {idx: form for idx, form in renderings.items()
+                      if normalized.get(idx) in kept}
+        rows = [row if row["index"] in renderings else {**row, "variants": []} for row in rows]
+        preferred = next(renderings[idx] for idx in sorted(renderings)
+                         if normalized[idx] == preferred_key)
         observed = sorted(
-            {form for idx, form in renderings.items() if normalized.get(idx) != preferred_key},
+            {form for idx, form in renderings.items() if normalized[idx] != preferred_key},
             key=lambda value: (value.casefold(), value))
         segments = [row["index"] for row in rows]
         conflicts.append({

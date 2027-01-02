@@ -147,6 +147,18 @@ FALSE_POSITIVES = [
         ("先生曰學而時習之。", "老师说学习并且按时温习。"),
         ("先生曰溫故而知新。", "老师又说温故而知新。"),
     ], 0),
+    ("ru_ordinary_words_near_a_capital", [
+        ("Зина взяла чашку.", "季娜拿起一杯茶。"),
+        ("Тогда Зина ушла.", "季娜带走了一张纸。"),
+        ("Все ждали, и Зина пришла.", "大家等着，季娜买来一切。"),
+    ], 0),
+    ("en_suffix_and_neighbouring_words", [
+        ("He flew with Ilan.", "他和伊兰已经起飞。"),
+        ("Then Ilan spoke.", "然后伊兰当众发言。"),
+        ("They met Ilan again.", "他们又遇见伊兰打球。"),
+        ("The Californians left.", "加利福尼亚人走了。"),
+        ("The Californians stayed.", "加利福尼亚原住民留下。"),
+    ], 0),
     ("zh_en_ordinary_noun", [
         ("老师说他要来了。", "The teacher said he was coming."),
         ("老师问道这是什么。", "The teacher asked what this was."),
