@@ -353,6 +353,43 @@ def test_longer_translation_that_arrives_grows_the_open_row(bench):
     assert view.segment_list.rowHeight(0) > before
 
 
+def test_multiline_first_translation_opens_at_the_top(bench):
+    from folith.qt import adapter
+
+    view, app = bench
+    view.resize(900, 520)
+    view.segment_list.setColumnWidth(2, 260)
+    state = dict(view._state, pairs=[
+        {**pair, "target": ""} for pair in view._state["pairs"]])
+    rows = adapter.segment_rows(view.job_id, state)
+    view.apply(view.job_id, state, rows, {}, [])
+    view.select_segment(0)
+    _pump(app)
+    edit = view.target_edit
+    assert edit.toPlainText() == ""
+
+    russian = ("Это длинный русский перевод первой строки, "
+               "который занимает несколько строк в редакторе. ") * 12
+    _apply_targets(view, {0: russian})
+    _pump(app)
+    assert edit.toPlainText() == russian
+    bar = edit.verticalScrollBar()
+    assert bar.maximum() > 0, "fixture must overflow the editor"
+    assert bar.value() == 0, "the first line must stay visible when the translation arrives"
+
+    # Switching to another long paragraph also opens at its top, not at the old scroll.
+    other = "Другая длинная строка перевода. " * 30
+    state = dict(view._state, pairs=[
+        {**pair, "target": other if index == 1 else pair["target"]}
+        for index, pair in enumerate(view._state["pairs"])])
+    view.apply(view.job_id, state, adapter.segment_rows(view.job_id, state), {}, [])
+    view.select_segment(1)
+    _pump(app)
+    assert view.target_edit.toPlainText() == other
+    assert view.target_edit.verticalScrollBar().maximum() > 0
+    assert view.target_edit.verticalScrollBar().value() == 0
+
+
 def test_ctrl_return_in_the_editor_saves_and_moves_on(bench):
     from PySide6.QtTest import QTest
 

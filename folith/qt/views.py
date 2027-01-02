@@ -4287,6 +4287,9 @@ class WorkbenchView(QWidget):
             self._loading = False
         self._dirty = False
         self._loaded_text = target or ""
+        # A newly shown paragraph opens at its first line, never inherited or
+        # cursor-induced scroll from the previous text.
+        self.target_edit.verticalScrollBar().setValue(0)
 
     def _text_changed(self) -> None:
         if self._loading:
@@ -4491,6 +4494,7 @@ class WorkbenchView(QWidget):
             limit = max(0, self.target_edit.document().characterCount() - 1)
             cursor.setPosition(min(keep, limit))
         self.target_edit.setTextCursor(cursor)
+        self.target_edit.verticalScrollBar().setValue(0)
 
     def _sync_inline_footer(self) -> bool:
         """改过（或有草稿/正在保存）才出现保存条；没改时编辑框下面什么都没有。"""
