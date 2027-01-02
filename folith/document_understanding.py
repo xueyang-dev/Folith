@@ -211,7 +211,12 @@ class VLMDocumentProvider:
             transport._usage_ledger = self._usage_ledger
 
     def _read(self, transport, page, system_prompt=None):
+        """Read one image.  A reply that lost content is an error the fallbacks can retry.
+
+        What could be kept of it stays in ``_last_partial``, for when they all fail.
+        """
         self._last_recovery = {}
+        self._last_partial = None
         def decoder(raw):
             blocks, dropped, recovery = decode_semantics_with_recovery(
                 raw, page_number=page.page_index + 1)
@@ -228,12 +233,19 @@ class VLMDocumentProvider:
             user_prompt='Read all content on this page.', decoder=decoder,
             page_index=page.page_index, page_number=page.page_index + 1)
         recovery = self._last_recovery
-        if not error and recovery and isinstance(getattr(transport, '_last_request', None), dict):
-            transport._last_request['recovery'] = dict(recovery)
-            if recovery.get('partial'):
-                transport._last_request['partial'] = True
-                transport._last_request['semantic_partial'] = True
-        return blocks, error
+        if error or not recovery:
+            return blocks, error
+        request = transport._last_request
+        request['recovery'] = dict(recovery)
+        if not recovery.get('partial'):
+            return blocks, error
+        request.update(partial=True, semantic_partial=True)
+        code = ('truncated' if request.get('recovered_from_truncation')
+                else 'missing_table_cells' if recovery.get('reason') == 'partial_validation'
+                and recovery.get('unread_tables') else str(recovery['reason']))
+        self._last_partial = (blocks, dict(request))
+        request['error_code'] = code
+        return [], code
 
     def _thinking_fallback(self, page, first):
         """Final failure with thinking switched off: read the page once more with it on.
@@ -313,6 +325,8 @@ class VLMDocumentProvider:
                          message='整页读不完，分上下两半再读')
         system = self.system_prompt + PLAIN_PROMPT_SUFFIX
 
+        lost = []
+
         def read_band(top, bottom, depth):
             """A band that still runs away is cut in two again, down to an eighth of the page."""
             buffer = io.BytesIO()
@@ -322,7 +336,11 @@ class VLMDocumentProvider:
             if not error:
                 return blocks, None
             if depth >= TILE_DEPTH or not any(code in str(error) for code in TILE_ERROR_CODES):
-                return [], error
+                if self._last_partial is None or len(lost) >= 2:
+                    return [], error        # smaller bands are not helping: stop paying for them
+                kept, request = self._last_partial      # the rest of the page still reads
+                lost.append(request['recovery'])
+                return kept, None
             return halves(top, bottom, depth)
 
         def halves(top, bottom, depth):
@@ -342,9 +360,14 @@ class VLMDocumentProvider:
             if block is None:
                 continue
             key = (block.type, block.text.strip())
-            if key not in seen:             # a line on the overlap is read twice
+            if block.unread_reason or key not in seen:             # a line on the overlap is read twice
                 seen.add(key)
                 merged.append(block)
+        if lost:
+            fallback._last_request.update(partial=True, semantic_partial=True, recovery=lost[0])
+        else:       # an earlier, larger band may have been partial; its halves replaced it
+            for name in ('partial', 'semantic_partial'):
+                fallback._last_request.pop(name, None)
         return merged, None, fallback
 
     def _adopt(self, fallback, first, key, extra=None):
@@ -362,6 +385,7 @@ class VLMDocumentProvider:
     def understand_page(self, page):
         self._dropped_empty_blocks = 0
         blocks, error = self._read(self.transport, page)
+        partials = [self._last_partial]
         dropped = self._dropped_empty_blocks
         diagnostics = dict(self.transport._last_request)
         diagnostics['prompt_version'] = PROMPT_VERSION
@@ -373,6 +397,7 @@ class VLMDocumentProvider:
             retried = self._thinking_fallback(page, diagnostics)
             if retried is not None:
                 blocks, error, fallback = retried
+                partials.append(self._last_partial)
                 diagnostics = self._adopt(fallback, diagnostics, 'thinking_fallback',
                                           {'from': str(self._init_args[0].reasoning_mode)})
             truncated = str(diagnostics.get('error_code') or '') == 'truncated'
@@ -380,6 +405,7 @@ class VLMDocumentProvider:
             retried = self._plain_fallback(page, diagnostics)
             if retried is not None:
                 blocks, error, fallback = retried
+                partials.append(self._last_partial)
                 diagnostics = self._adopt(fallback, diagnostics, 'plain_fallback')
         # A length cut-off is not retried with the same full page: the tiled
         # fallback reads smaller bands, which is what breaks a runaway table.
@@ -388,6 +414,14 @@ class VLMDocumentProvider:
             if retried is not None:
                 blocks, error, fallback = retried
                 diagnostics = self._adopt(fallback, diagnostics, 'tiled_fallback')
+        partials = [item for item in partials if item]
+        if error and partials:
+            # Nothing read the whole page: keep the reading that holds the most text.
+            blocks, request = max(partials, key=lambda item: sum(
+                len(block.text) for block in item[0] if block is not None))
+            diagnostics = {**request, 'prompt_version': PROMPT_VERSION,
+                           'latency_s': diagnostics.get('latency_s'), 'fallback_error': str(error)}
+            error = None
         if error:
             raise DocumentUnderstandingError(f'Visual understanding failed for {page.page_id}: {error}',
                                                {**diagnostics, 'page_id':page.page_id, 'provider':'vlm',

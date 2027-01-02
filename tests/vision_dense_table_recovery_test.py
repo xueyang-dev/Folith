@@ -87,7 +87,7 @@ def test_broken_json_after_table_cells_keeps_body_and_reports_unread_table(tmp_p
            '{"t":"table","c":[{"r":0,"c":0,"s":"A"},{"r":0,"c":1,"s":"B"},'
            '{"r":1,"c":0,"s":"1"')
     paragraphs, report, requests = extract(tmp_path, raw)
-    assert len(requests) == 1
+    assert len(requests) == 2     # one plain-text retry, then the partial page
     assert paragraphs == ["Opening body text."]
     assert report["status"] == "partial"
     diag = report["page_diagnostics"][0]
@@ -122,14 +122,14 @@ def test_stray_token_between_blocks_keeps_the_valid_blocks(tmp_path):
     paragraphs, report, requests = extract(tmp_path, raw)
     assert len(requests) == 1
     assert paragraphs == ["First valid block.", "Second valid block."]
-    assert report["status"] == "partial"
+    assert report["status"] == "complete"     # nothing on the page is missing
 
 
 def test_truncated_table_cell_keeps_body_and_marks_table_unread(tmp_path):
     raw = ('{"b":[{"t":"paragraph","s":"Body above the table."},'
            '{"t":"table","c":[{"r":0,"c":0,"s":"Head')
     paragraphs, report, requests = extract(tmp_path, raw, finish="length")
-    assert len(requests) == 1
+    assert len(requests) <= 8      # bounded, although every band fails
     assert paragraphs == ["Body above the table."]
     assert report["status"] == "partial"
     diag = report["page_diagnostics"][0]
@@ -152,6 +152,25 @@ def test_runaway_repetition_uses_smaller_bands_not_a_full_page_repeat(tmp_path):
     assert len(client.requests) == 3
     assert paragraphs == ["Upper half body.", "Lower half body."]
     assert report["page_diagnostics"][0].get("tiled_fallback")
+
+
+def test_text_after_a_cut_off_is_read_from_smaller_bands(tmp_path):
+    cut = '{"b":[{"t":"paragraph","s":"Upper text."},{"t":"table","c":[{"r":0,"c":0,"s":"A"'
+    client = Client([reply(cut, "length"),
+                     reply('{"b":[{"t":"paragraph","s":"Upper text."}]}'),
+                     reply('{"b":[{"t":"paragraph","s":"Text below the table."}]}')])
+    paragraphs, _warnings, report = core.extract_document_paragraphs_with_report(
+        "dense.pdf", scanned_pdf(1),
+        understanding_provider=VLMDocumentProvider(config(), client=client),
+        spatial_engine=lambda envelope: SpatialTextIndex(envelope.page_id),
+        checkpoint_dir=tmp_path)
+    assert paragraphs == ["Upper text.", "Text below the table."]
+    assert report["status"] == "complete"
+
+
+def test_a_complete_reply_with_repeated_or_empty_blocks_is_not_a_runaway():
+    figures = json.dumps({"b": [{"t": "figure"}] * 8 + [{"t": "paragraph", "s": "." * 300}]})
+    assert len(decode_semantics(figures)) == 9
 
 
 def test_valid_page_with_table_stays_complete(tmp_path):
@@ -192,7 +211,7 @@ def test_invented_page_number_line_is_removed_without_touching_real_text(tmp_pat
     paragraphs, report, requests = extract(tmp_path, raw)
     assert len(requests) == 1
     assert paragraphs == ["Real body sentence."]
-    assert report["status"] == "partial"
+    assert report["status"] == "complete"
     assert report["page_diagnostics"][0]["recovery"]["page_number_lines_removed"] == 1
 
 

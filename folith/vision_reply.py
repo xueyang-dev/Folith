@@ -109,9 +109,6 @@ def _decode_mapping(value: Any) -> Tuple[list, int, Dict[str, Any]]:
     blocks = [item for kind, item, _ in entries if kind == "block"]
     if not blocks:
         raise ValueError("empty_semantic_block")
-    if (any(_is_runaway_text(block.text) for block in blocks if block.type != "table")
-            or _blocks_are_runaway(blocks)):
-        raise ValueError("runaway_repetition")
     return blocks, sum(1 for kind, _, _ in entries if kind == "empty"), {}
 
 
@@ -170,11 +167,12 @@ def _is_runaway_text(text: str) -> bool:
 
 
 def _blocks_are_runaway(blocks: list) -> bool:
+    """A damaged reply that mostly repeats itself (never asked of a complete reply)."""
     keys = [(block.type, block.text) for block in blocks
-            if isinstance(block, SemanticBlock) and not block.unread_reason]
-    if len(keys) < 6:
+            if isinstance(block, SemanticBlock) and block.type not in {"table", "figure"}]
+    if len(keys) < 12:
         return False
-    return len(set(keys)) <= max(2, len(keys) // 2)
+    return len(set(keys)) <= len(keys) // 3
 
 
 def _salvage_blocks(text: str) -> Tuple[Optional[list], int, Dict[str, Any]]:
@@ -183,7 +181,8 @@ def _salvage_blocks(text: str) -> Tuple[Optional[list], int, Dict[str, Any]]:
     if not match:
         return None, 0, {}
     entries = []
-    stray = malformed = incomplete = 0
+    stray = malformed = incomplete = lost_strings = 0
+    closed = False
     pos = match.end()
     while pos < len(text):
         char = text[pos]
@@ -191,6 +190,7 @@ def _salvage_blocks(text: str) -> Tuple[Optional[list], int, Dict[str, Any]]:
             pos += 1
             continue
         if char == "]":
+            closed = True
             break
         if char == "{":
             end = _match_object_end(text, pos)
@@ -219,8 +219,10 @@ def _salvage_blocks(text: str) -> Tuple[Optional[list], int, Dict[str, Any]]:
             continue
         if char == '"':
             end = _find_string_end(text, pos)
-            pos = end if end is not None else len(text)
             stray += 1
+            # A bare word is noise; a bare sentence is page text without its block.
+            lost_strings += int(end is None or " " in text[pos:end].strip('" '))
+            pos = end if end is not None else len(text)
             continue
         stray += 1
         next_object = text.find("{", pos)
@@ -255,7 +257,8 @@ def _salvage_blocks(text: str) -> Tuple[Optional[list], int, Dict[str, Any]]:
         return None, 0, {}
     recovery = {
         "recovered": True,
-        "partial": True,
+        # Every block was complete and only a stray token broke the JSON: nothing is missing.
+        "partial": not closed or bool(unread or invalid or malformed or incomplete or lost_strings),
         "reason": "invalid_semantic_json",
         "unread_tables": unread,
         "invalid_blocks": invalid,
@@ -292,8 +295,8 @@ def decode_semantic_reply(raw: Any, *, page_number: Optional[int] = None
     Strict schema validation still applies to every complete block.  When the
     outer JSON is broken or truncated, complete blocks before the damage are
     kept; a damaged table becomes an unread ``table`` placeholder in reading
-    order.  ``recovery`` is empty for a clean reply and records ``partial`` for
-    anything recovered or removed.
+    order.  ``recovery`` is empty for a clean reply; ``partial`` is true only when
+    page content is missing, not for a stray token or an invented page-number line.
     """
     text = str(raw or "").strip()
     if text.startswith("```"):
@@ -317,7 +320,7 @@ def decode_semantic_reply(raw: Any, *, page_number: Optional[int] = None
     blocks, removed = _strip_invented_page_numbers(blocks)
     if removed:
         recovery = dict(recovery or {})
-        recovery.update({"recovered": True, "partial": True,
+        recovery.update({"recovered": True,
                          "page_number_lines_removed": removed,
                          "reason": recovery.get("reason") or "page_number_line"})
         if not blocks:
@@ -341,6 +344,9 @@ def recovery_report_notes(page_diagnostics: Any) -> Dict[str, Any]:
         partial = bool(diag.get("partial") or diag.get("semantic_partial")
                        or diag.get("semantic_result") == "partial"
                        or (isinstance(unread, list) and unread))
+        recovery = diag.get("recovery") if isinstance(diag.get("recovery"), dict) else {}
+        if recovery.get("page_number_lines_removed") and page is not None:
+            blocked["warnings"].append(f"第 {page} 页已忽略模型多写的页码行。")
         if not partial:
             continue
         blocked["partial"] = True
@@ -359,11 +365,7 @@ def recovery_report_notes(page_diagnostics: Any) -> Dict[str, Any]:
                 blocked["warnings"].append(
                     f"第 {row_page} 页第 {position} 个块的表格未能读取；"
                     "该页其余正文已保留，表格内容未进入翻译。")
-        recovery = diag.get("recovery") if isinstance(diag.get("recovery"), dict) else {}
-        removed = recovery.get("page_number_lines_removed") or 0
-        if removed and page is not None:
-            blocked["warnings"].append(f"第 {page} 页已忽略模型多写的页码行。")
-        if not rows and not removed:
+        if not rows:
             partial_pages.append(page)
     if unread_rows:
         count = len(unread_rows)
