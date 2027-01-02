@@ -278,7 +278,7 @@ def _extract_deliverable_text(asset_name: str, payload: bytes) -> str:
                     parts.append("".join(root.itertext()))
         return "\n".join(parts)
     if asset_name.endswith(".pdf"):
-        import fitz
+        import pymupdf as fitz
 
         with fitz.open(stream=payload, filetype="pdf") as pdf:
             return "\n".join(page.get_text() for page in pdf)

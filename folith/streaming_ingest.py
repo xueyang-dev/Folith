@@ -17,7 +17,7 @@ import threading
 from collections import deque
 from typing import Any, Callable, Dict, List, Optional
 
-import fitz
+import pymupdf as fitz
 
 from folith.document_understanding import PageFailed, VisualDocumentAssembler, iter_page_understanding
 

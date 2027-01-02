@@ -3930,7 +3930,7 @@ def profile_sample_bytes(filename: str, data: bytes,
     if not str(filename or "").lower().endswith(".pdf") or not data:
         return data
     try:
-        import fitz
+        import pymupdf as fitz
 
         with fitz.open(stream=data, filetype="pdf") as document:
             total = document.page_count
@@ -5851,7 +5851,7 @@ def source_size(job_id: str) -> dict:
     pages = 0
     try:
         if pdf:
-            import fitz
+            import pymupdf as fitz
 
             # The full ingestion path rebuilds layout and footnote geometry.
             # Even on a worker, its native calls can hold the GIL and stall Qt.

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, unquote_to_bytes, urlsplit
 
-import fitz
+import pymupdf as fitz
 from defusedxml import ElementTree as SafeElementTree
 from docx import Document
 from docx.oxml.ns import qn

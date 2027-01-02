@@ -18,7 +18,7 @@ from folith.lazy_imports import LazyModule
 from folith.textual import is_unspaced_cjk_character
 
 # #659: PyMuPDF is only needed when a PDF is actually parsed.
-fitz = LazyModule("fitz")
+fitz = LazyModule("pymupdf")
 
 
 SENTENCE_TERMINAL = set('.!?"”’…:;。！？؟۔)')

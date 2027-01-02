@@ -160,7 +160,7 @@ def _pdf_paragraphs(data: bytes) -> tuple[list[str], list[int], list[str]]:
 
 
 def _pdf_outline(data: bytes) -> dict:
-    import fitz
+    import pymupdf as fitz
 
     outline = {**empty_outline("a.pdf"), "nodes": [], "paragraphs": [],
                "textless_pages": []}

@@ -293,7 +293,7 @@ def _paragraph_blocks(source_id: str, text: str, kind: str,
 
 def _pdf_blocks(source_id: str, path: Path) -> List[Dict[str, Any]]:
     try:
-        import fitz
+        import pymupdf as fitz
     except Exception as exc:  # pragma: no cover - dependency is optional at runtime
         raise RuntimeError(f"PDF extraction unavailable: {exc}") from exc
     out: List[Dict[str, Any]] = []

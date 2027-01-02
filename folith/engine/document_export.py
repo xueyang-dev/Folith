@@ -16,7 +16,7 @@ from folith.engine._link import core as _c
 
 
 # #659: PDF/Excel/DOCX libraries load only when an export actually runs.
-fitz = LazyModule("fitz")
+fitz = LazyModule("pymupdf")
 pd = LazyModule("pandas")
 Document = LazyAttribute("docx", "Document")
 

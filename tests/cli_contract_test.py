@@ -26,6 +26,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -1118,3 +1119,12 @@ def test_human_and_error_output_are_key_free(tmp_path):
     assert err_result.returncode == 2
     assert "job_not_found" in err_result.stderr
     assert err_result.stdout == ""
+
+
+def test_product_never_imports_the_fitz_alias():
+    """``import fitz`` prints a deprecation line on stdout and breaks ``--json`` output."""
+    root = Path(__file__).resolve().parents[1]
+    pattern = re.compile(r"^\s*(?:import fitz\b|from fitz\b)|LazyModule\(['\"]fitz", re.MULTILINE)
+    sources = [root / "core.py", *(root / "folith").rglob("*.py")]
+    assert [str(path.relative_to(root)) for path in sources
+            if pattern.search(path.read_text(encoding="utf-8"))] == []

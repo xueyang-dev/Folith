@@ -211,7 +211,7 @@ def _image_pixel_digest(data: bytes | None) -> str | None:
     except Exception:
         pass
     try:
-        import fitz
+        import pymupdf as fitz
 
         pixmap = None
         try:
@@ -1228,7 +1228,7 @@ def _inspect_pdf_delivery_fidelity(
     exported_bytes: bytes,
 ) -> Dict[str, Any]:
     """Read-only page-level translation delivery verification for PDF -> PDF."""
-    import fitz
+    import pymupdf as fitz
 
     try:
         with fitz.open(stream=source_bytes, filetype="pdf") as src_doc:
