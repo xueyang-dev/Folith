@@ -22,6 +22,7 @@ from folith import page_events
 from folith.engine import ocr_config as _ocr_config
 from folith.engine.redaction import redact_error_text
 from folith.ocr_online import OnlineOCRBackend, default_vision_reasoning
+from folith.vision_reply import decode_semantic_reply
 from folith.spatial_index import SpatialTextIndex, align_blocks
 
 LOG = logging.getLogger(__name__)
@@ -62,82 +63,18 @@ skip empty cells. Vertical text is read in its reading order, column by column.'
 
 
 def decode_semantics(raw):
-    """Strict adapter validation: malformed/truncated content is never accepted."""
+    """Decode one structured page reply, keeping safely recoverable blocks."""
     return _decode_semantics(raw)[0]
 
 
-def _decode_semantics(raw):
+def _decode_semantics(raw, page_number=None):
     """``decode_semantics`` 的实现，另外返回丢掉的空白块数（写进读页诊断）。"""
-    try:
-        text = str(raw or '').strip()
-        # The exercised relay wraps otherwise valid JSON in Markdown fences.
-        # Accept only an entire fenced payload, not JSON buried in prose.
-        if text.startswith('```') and text.endswith('```'):
-            text = re.sub(r'^```(?:json)?\s*', '', text, flags=re.I)
-            text = re.sub(r'\s*```$', '', text)
-        value = json.loads(text)
-    except (TypeError, ValueError) as exc:
-        raise ValueError('invalid_semantic_json') from exc
-    if not isinstance(value, dict) or not isinstance(value.get('b'), list):
-        raise ValueError('invalid_semantic_blocks')
-    # The transport historically rejects empty OCR. A sentinel permits explicit
-    # blank-page understanding without treating malformed content as blank.
-    if not value['b']:
-        return [None], 0
-    blocks = []
-    dropped = 0
-    for item in value['b']:
-        if not isinstance(item, dict) or item.get('t') not in BLOCK_TYPES:
-            raise ValueError('invalid_semantic_block')
-        text = item.get('s')
-        if text is None and item['t'] in {'table', 'figure'}:
-            # Models routinely leave ``s`` out of a table (its text lives in the cells)
-            # or a figure (the prompt asks for an empty one); that is not a broken page.
-            text = ''
-        if not isinstance(text, str):
-            raise ValueError('invalid_semantic_block')
-        if (item.get('d') not in {None, 'ltr', 'rtl'}
-                or (item.get('l') is not None and not isinstance(item.get('l'), str))):
-            raise ValueError('invalid_semantic_language')
-        cells = []
-        if item['t'] == 'table':
-            if not isinstance(item.get('c'), list) or not item['c']:
-                raise ValueError('missing_table_cells')
-            occupied = set()
-            for cell in item['c']:
-                if not isinstance(cell, dict) or not isinstance(cell.get('s'), str):
-                    raise ValueError('invalid_table_cell')
-                coords = [cell.get('r'), cell.get('c'), cell.get('rs', 1), cell.get('cs', 1)]
-                if any(type(v) is not int for v in coords) or min(coords[:2]) < 0 or min(coords[2:]) < 1:
-                    raise ValueError('invalid_table_coordinates')
-                r, c, rs, cs = coords
-                # Check intervals instead of expanding untrusted row/col spans.
-                if any(r < er and pr < r + rs and c < ec and pc < c + cs for pr, pc, er, ec in occupied):
-                    raise ValueError('overlapping_table_cells')
-                occupied.add((r, c, r + rs, c + cs))
-                cells.append({'row': r, 'col': c, 'row_span': rs, 'col_span': cs,
-                              'text': cell['s'], 'source_anchor': None})
-        if item['t'] == 'table' and not text.strip():
-            rows = {}
-            for cell in cells:
-                rows.setdefault(cell['row'], []).append((cell['col'], cell['text']))
-            text = '\n'.join('\t'.join(t for _, t in sorted(row)) for _, row in sorted(rows.items()))
-        if not text.strip() and item['t'] not in {'figure', 'table'}:
-            # 模型常在页尾多给一个空 paragraph（只带 p/n）：丢掉它，不拒收整页。
-            # 它的 p/n 不挪给相邻块——那是猜测，续段判断会退回看文字。
-            dropped += 1
-            continue
-        flags = {}
-        for key, name in (('p', 'continues_previous'), ('n', 'continues_next')):
-            # 续段标记只是提示：缺失或取值不合法都当作"没给"，不拒收整页。
-            if item.get(key) in (0, 1, True, False):
-                flags[name] = bool(item[key])
-        blocks.append(SemanticBlock(item['t'], text.strip(), language=item.get('l'),
-                                    direction=item.get('d'), cells=cells, **flags))
-    if not blocks:
-        # 只有空白块不是空白页：空白页要明确回答 {"b":[]}。
-        raise ValueError('empty_semantic_block')
+    blocks, dropped, _recovery = decode_semantic_reply(raw, page_number=page_number)
     return blocks, dropped
+
+
+def decode_semantics_with_recovery(raw, page_number=None):
+    return decode_semantic_reply(raw, page_number=page_number)
 
 
 class DocumentUnderstandingError(ValueError):
@@ -274,16 +211,41 @@ class VLMDocumentProvider:
             transport._usage_ledger = self._usage_ledger
 
     def _read(self, transport, page, system_prompt=None):
+        """Read one image.  A reply that lost content is an error the fallbacks can retry.
+
+        What could be kept of it stays in ``_last_partial``, for when they all fail.
+        """
+        self._last_recovery = {}
+        self._last_partial = None
         def decoder(raw):
-            blocks, dropped = _decode_semantics(raw)
+            blocks, dropped, recovery = decode_semantics_with_recovery(
+                raw, page_number=page.page_index + 1)
             # 丢弃的空块数挂在实例上：读页诊断要用，但不改 _read 的调用约定
             # （测试与调用方都把它当成「读一次图」）。
             self._dropped_empty_blocks = getattr(self, '_dropped_empty_blocks', 0) + dropped
+            self._last_recovery = dict(recovery or {})
             return blocks
-        return transport.read_image(page.image, system_prompt=system_prompt or self.system_prompt,
-                                    user_prompt='Read all content on this page.', decoder=decoder,
-                                    page_index=page.page_index,
-                                    page_number=page.page_index + 1)
+        # The transport may call the decoder on finish_reason=length to keep the
+        # complete blocks written before the cut instead of discarding the page.
+        decoder.recover_truncated = True
+        blocks, error = transport.read_image(
+            page.image, system_prompt=system_prompt or self.system_prompt,
+            user_prompt='Read all content on this page.', decoder=decoder,
+            page_index=page.page_index, page_number=page.page_index + 1)
+        recovery = self._last_recovery
+        if error or not recovery:
+            return blocks, error
+        request = transport._last_request
+        request['recovery'] = dict(recovery)
+        if not recovery.get('partial'):
+            return blocks, error
+        request.update(partial=True, semantic_partial=True)
+        code = ('truncated' if request.get('recovered_from_truncation')
+                else 'missing_table_cells' if recovery.get('reason') == 'partial_validation'
+                and recovery.get('unread_tables') else str(recovery['reason']))
+        self._last_partial = (blocks, dict(request))
+        request['error_code'] = code
+        return [], code
 
     def _thinking_fallback(self, page, first):
         """Final failure with thinking switched off: read the page once more with it on.
@@ -363,6 +325,8 @@ class VLMDocumentProvider:
                          message='整页读不完，分上下两半再读')
         system = self.system_prompt + PLAIN_PROMPT_SUFFIX
 
+        lost = []
+
         def read_band(top, bottom, depth):
             """A band that still runs away is cut in two again, down to an eighth of the page."""
             buffer = io.BytesIO()
@@ -372,7 +336,11 @@ class VLMDocumentProvider:
             if not error:
                 return blocks, None
             if depth >= TILE_DEPTH or not any(code in str(error) for code in TILE_ERROR_CODES):
-                return [], error
+                if self._last_partial is None or len(lost) >= 2:
+                    return [], error        # smaller bands are not helping: stop paying for them
+                kept, request = self._last_partial      # the rest of the page still reads
+                lost.append(request['recovery'])
+                return kept, None
             return halves(top, bottom, depth)
 
         def halves(top, bottom, depth):
@@ -392,9 +360,14 @@ class VLMDocumentProvider:
             if block is None:
                 continue
             key = (block.type, block.text.strip())
-            if key not in seen:             # a line on the overlap is read twice
+            if block.unread_reason or key not in seen:             # a line on the overlap is read twice
                 seen.add(key)
                 merged.append(block)
+        if lost:
+            fallback._last_request.update(partial=True, semantic_partial=True, recovery=lost[0])
+        else:       # an earlier, larger band may have been partial; its halves replaced it
+            for name in ('partial', 'semantic_partial'):
+                fallback._last_request.pop(name, None)
         return merged, None, fallback
 
     def _adopt(self, fallback, first, key, extra=None):
@@ -412,28 +385,43 @@ class VLMDocumentProvider:
     def understand_page(self, page):
         self._dropped_empty_blocks = 0
         blocks, error = self._read(self.transport, page)
+        partials = [self._last_partial]
         dropped = self._dropped_empty_blocks
         diagnostics = dict(self.transport._last_request)
         diagnostics['prompt_version'] = PROMPT_VERSION
         if dropped and not error:
             diagnostics['dropped_empty_blocks'] = dropped
         diagnostics['latency_s'] = self.transport._last_timings.get('request_s')
-        if error:
+        truncated = str(diagnostics.get('error_code') or '') == 'truncated'
+        if error and not truncated:
             retried = self._thinking_fallback(page, diagnostics)
             if retried is not None:
                 blocks, error, fallback = retried
+                partials.append(self._last_partial)
                 diagnostics = self._adopt(fallback, diagnostics, 'thinking_fallback',
                                           {'from': str(self._init_args[0].reasoning_mode)})
-        if error:
+            truncated = str(diagnostics.get('error_code') or '') == 'truncated'
+        if error and not truncated:
             retried = self._plain_fallback(page, diagnostics)
             if retried is not None:
                 blocks, error, fallback = retried
+                partials.append(self._last_partial)
                 diagnostics = self._adopt(fallback, diagnostics, 'plain_fallback')
+        # A length cut-off is not retried with the same full page: the tiled
+        # fallback reads smaller bands, which is what breaks a runaway table.
         if error:
             retried = self._tiled_fallback(page, diagnostics)
             if retried is not None:
                 blocks, error, fallback = retried
                 diagnostics = self._adopt(fallback, diagnostics, 'tiled_fallback')
+        partials = [item for item in partials if item]
+        if error and partials:
+            # Nothing read the whole page: keep the reading that holds the most text.
+            blocks, request = max(partials, key=lambda item: sum(
+                len(block.text) for block in item[0] if block is not None))
+            diagnostics = {**request, 'prompt_version': PROMPT_VERSION,
+                           'latency_s': diagnostics.get('latency_s'), 'fallback_error': str(error)}
+            error = None
         if error:
             raise DocumentUnderstandingError(f'Visual understanding failed for {page.page_id}: {error}',
                                                {**diagnostics, 'page_id':page.page_id, 'provider':'vlm',
@@ -966,6 +954,7 @@ class VisualDocumentAssembler:
         document = self.document
         aligned = 0
         joined = 0
+        unread_tables = []
         for order, (block, spans) in enumerate(zip(semantic.blocks, anchors)):
             bid = f'{envelope.page_id}-semantic-{order}'
             for span in spans:
@@ -975,6 +964,13 @@ class VisualDocumentAssembler:
                       'provenance':{'provider':semantic.provider, 'model':semantic.diagnostics.get('model'),
                                     'model_provider':semantic.diagnostics.get('provider'),
                                     'prompt_version':semantic.diagnostics.get('prompt_version')}}
+            if block.unread_reason:
+                record['provenance']['unread'] = True
+                unread_tables.append({
+                    'page': envelope.page_index + 1, 'page_index': envelope.page_index,
+                    'page_id': envelope.page_id, 'order': order, 'position': order + 1,
+                    'block_id': bid, 'reason': block.unread_reason,
+                })
             aligned += int(any(s['bbox'] is not None for s in spans))
             translatable = bool(block.text) and block.type not in _UNTRANSLATED_TYPES
             if translatable and block.type == 'footnote':
@@ -1050,14 +1046,28 @@ class VisualDocumentAssembler:
         if fn_candidate_open:
             # 本页没有任何脚注续接上页末条脚注：该脚注至此闭合。
             self._footnote_tail = None
+        partial = bool(semantic.diagnostics.get('partial')
+                       or semantic.diagnostics.get('semantic_partial')
+                       or semantic.diagnostics.get('semantic_result') == 'partial'
+                       or unread_tables)
         diag = {**semantic.diagnostics, 'page_id':envelope.page_id, 'provider':semantic.provider,
+                'page': envelope.page_index + 1, 'page_index': envelope.page_index,
                 'model_provider':semantic.diagnostics.get('provider'),
-                'semantic_result':'complete', 'spatial_available':bool(index.regions), 'regions':len(index.regions),
+                'semantic_result':'partial' if partial else 'complete',
+                'spatial_available':bool(index.regions), 'regions':len(index.regions),
                 'aligned_blocks':aligned, 'unresolved_blocks':len(semantic.blocks)-aligned,
                 'fallback_level':1 if aligned == len(semantic.blocks) else 4,
                 'spatial_error':index.error, 'latency_s':time.perf_counter()-started}
+        if partial:
+            diag['partial'] = True
+        if unread_tables:
+            diag['unread_tables'] = unread_tables
         if joined:
             diag['joined_from_previous_page'] = joined
+        if partial:
+            for entry in document['pages']:
+                if entry.get('page_id') == envelope.page_id:
+                    entry['recognition'] = 'partial'
         self.diagnostics.append(diag)
         LOG.info('document_page %s', json.dumps(diag, ensure_ascii=False))
 

@@ -90,6 +90,8 @@ class SemanticBlock:
     # 翻页续段（视觉模型看缩进与满行给出；None = 没给，交给文字规则判断）。
     continues_previous: bool | None = None
     continues_next: bool | None = None
+    # 回复损坏、表格内容无法恢复时的占位标记；旧缓存没有这个字段，默认正常。
+    unread_reason: str | None = None
 
 
 @dataclass

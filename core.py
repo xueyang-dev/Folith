@@ -2275,7 +2275,13 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                 paragraphs, document = understand(
                     *args, spatial_engine=spatial_engine, max_pages=ocr_max_pages, dpi=150,
                     on_progress=on_progress, cancel_check=cancel_check, checkpoint_dir=checkpoint_dir)
-                report = _build_extraction_report(filename, paragraphs, facts=facts, warnings=warnings)
+                from folith.vision_reply import recovery_report_notes
+                recovery_notes = recovery_report_notes(
+                    document["provenance"]["page_diagnostics"])
+                warnings.extend(recovery_notes["warnings"])
+                report = _build_extraction_report(
+                    filename, paragraphs, facts=facts, warnings=warnings,
+                    unsupported=recovery_notes["unsupported"])
                 report.update({"semantic_source":"mixed" if visual_indices else "vlm", "document_ir":document,
                                "ocr_used":False, "ocr_mode":resolved_ocr_mode,
                                "ocr_trigger":ocr_trigger, "pdf_text_layer_quality":text_layer_report.get("status"),
@@ -2286,7 +2292,8 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                                "pdf_text_layer_rejection_reasons":list(text_layer_report.get("reasons") or []),
                                "pdf_text_layer_evidence":text_layer_report.get("evidence") or {},
                                "page_diagnostics":document["provenance"]["page_diagnostics"]})
-                if (ocr_max_pages is not None and len(document["provenance"]["page_diagnostics"])
+                if recovery_notes["partial"] or (
+                        ocr_max_pages is not None and len(document["provenance"]["page_diagnostics"])
                         < (len(visual_indices) if visual_indices else len(document["pages"]))):
                     report["status"] = "partial"
                 return paragraphs, warnings, report
@@ -13254,20 +13261,25 @@ def _commit_scan_stream(state, snapshot, *, filename, facts, segmentation_mode,
             "请删除该任务后重新导入。")
     document = snapshot["document"]
     failed_pages = list(snapshot.get("failed_pages") or [])
+    from folith.vision_reply import recovery_report_notes
+    page_diagnostics = (document.get("provenance") or {}).get("page_diagnostics") or []
+    recovery_notes = recovery_report_notes(page_diagnostics)
     warnings = list(warnings) + [
         "第 {page} 页识别失败（{reason}）{conn}，原文缺失；继续任务时会补读".format(
             page=row["page"],
             reason=row.get("reason") or row.get("code") or "请求失败",
             conn=(f"（连接：{row.get('connection')}）" if row.get("connection") else ""))
         for row in failed_pages]
-    report = _build_extraction_report(filename, paragraphs, facts=facts,
-                                      warnings=list(warnings))
+    warnings.extend(recovery_notes["warnings"])
+    report = _build_extraction_report(
+        filename, paragraphs, facts=facts, warnings=list(warnings),
+        unsupported=recovery_notes["unsupported"])
     report.update({
         "semantic_source": "vlm", "document_ir": document, "ocr_used": False,
         "ocr_mode": ocr_mode, "ocr_trigger": "scanned_pdf_streaming",
-        "page_diagnostics": (document.get("provenance") or {}).get("page_diagnostics") or [],
+        "page_diagnostics": page_diagnostics,
     })
-    if not snapshot["finished"] or failed_pages:
+    if not snapshot["finished"] or failed_pages or recovery_notes["partial"]:
         report["status"] = "partial"  # 缺页的书：原文不完整，交付门禁据此拦截
     state["extraction_report"] = report
     state["source_paras"] = list(paragraphs)
