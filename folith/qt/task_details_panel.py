@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
+from folith.review_gate import review_reason_label
+
 from . import i18n
 from . import style as style_module
 from . import theme as theme_module
@@ -150,7 +152,7 @@ class TaskDetailsPanel(QWidget):
 
     def _apply_review(self, review: dict) -> None:
         counts = review.get("review_trigger_counts") or {}
-        parts = [f"{i18n.tr_dynamic(str(reason))} × {int(count)}"
+        parts = [f"{i18n.tr_dynamic(review_reason_label(reason))} × {int(count)}"
                  for reason, count in sorted(counts.items(), key=lambda item: -int(item[1]))
                  if int(count or 0) > 0]
         text = i18n.tr('送审原因：{v0}', v0="；".join(parts)) if parts else ""

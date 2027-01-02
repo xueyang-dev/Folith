@@ -874,6 +874,13 @@ def test_benchmark_blocked_fragment_review_share(tmp_path, monkeypatch):
     assert len(page_indexes) == n_mixed
 
 
+def test_every_review_reason_has_a_plain_label():
+    from folith.review_gate import (RISK_RULES, REVIEW_REASON_LABELS, review_reason_label)
+    assert {reason for _key, reason in RISK_RULES} | {"always_mode", "unknown"} \
+        == set(REVIEW_REASON_LABELS)
+    assert review_reason_label("some_new_token") == "未记录"
+
+
 def test_review_trigger_counts_cover_always_mode(tmp_path):
     provider = ScriptedProvider(targets=dict(zip(SEGMENTS, TARGETS)))
     state = _run(tmp_path, provider=provider,
@@ -1029,5 +1036,5 @@ def test_review_trigger_distribution_in_usage_and_status_json(tmp_path):
     from folith.engine.document_export import findings_report_md
     report = findings_report_md(state)
     assert "送审原因分布" in report
-    assert "- actionable deterministic finding in batch：2 批次" in report
-    assert "- always_mode：1 批次" in report
+    assert "- 自动检查发现待处理问题：2 批次" in report
+    assert "- 设置为全部送审：1 批次" in report

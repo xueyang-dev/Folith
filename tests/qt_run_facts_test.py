@@ -162,6 +162,7 @@ def test_review_trigger_distribution_is_exposed_and_shown(app):
         assert not panel.review_label.isHidden()
         text = panel.review_label.text()
         assert "送审原因" in text and "× 2" in text and "× 1" in text
+        assert "自动检查发现待处理问题" in text and "deterministic" not in text
         panel.apply_run_facts(adapter.run_facts({}))
         assert panel.review_label.isHidden()
         assert panel.usage_card.isHidden()

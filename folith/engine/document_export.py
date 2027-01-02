@@ -200,9 +200,10 @@ def findings_report_md(state):
     trigger_counts = stats.get("review_trigger_counts") or {}
     if trigger_counts:
         lines.append("")
+        from folith.review_gate import review_reason_label
         lines.append("### 送审原因分布")
         for reason, count in sorted(trigger_counts.items(), key=lambda x: -x[1]):
-            lines.append(f"- {reason}：{count} 批次")
+            lines.append(f"- {review_reason_label(reason)}：{count} 批次")
     lines.extend(["", "## 待处理问题"])
     findings = state.get("findings") or []
     if not findings:

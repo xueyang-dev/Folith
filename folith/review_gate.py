@@ -71,6 +71,28 @@ RISK_RULES: Tuple[Tuple[str, str], ...] = (
     ("semantic_risk", "semantic role, logic, coreference, or cross-segment risk"),
 )
 
+#: What the reader sees for a recorded review reason (Chinese source wording).
+REVIEW_REASON_LABELS: Dict[str, str] = {
+    "blocking deterministic finding in batch": "自动检查发现阻断问题",
+    "actionable deterministic finding in batch": "自动检查发现待处理问题",
+    "deterministic completion or source-language residue finding in batch": "疑似漏译或残留原文",
+    "deterministic repair changed this batch": "译文经过自动修复",
+    "provider protocol failure during generation": "翻译时模型返回异常",
+    "empty, truncated or structurally invalid target": "译文为空、截断或结构异常",
+    "entity conflict or drift on a batch segment": "人名或专名不一致",
+    "translation-memory context conflict in batch": "翻译记忆的上下文不同",
+    "source-quality gate flagged a batch segment": "原文质量存疑",
+    "direction or participant roles may be reversed": "方向或人物关系可能译反",
+    "semantic role, logic, coreference, or cross-segment risk": "语义、逻辑或指代有风险",
+    "always_mode": "设置为全部送审",
+    "unknown": "未记录",
+}
+
+
+def review_reason_label(reason: Any) -> str:
+    """Plain wording for a stored reason token; an unrecognised one is not shown raw."""
+    return REVIEW_REASON_LABELS.get(str(reason), REVIEW_REASON_LABELS["unknown"])
+
 
 def resolve_review_mode(
     explicit: Optional[str] = None,
