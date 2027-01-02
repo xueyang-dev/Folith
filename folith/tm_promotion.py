@@ -37,20 +37,26 @@ def write_tm_promotions(promotions: Iterable[Sequence[Any]]) -> None:
     """
     import core
 
+    grouped = {}
     for promotion in promotions:
-        project_id, source, target, target_lang = promotion[:4]
-        ctx_prev = promotion[4] if len(promotion) > 4 else ""
-        ctx_next = promotion[5] if len(promotion) > 5 else ""
-        tier = promotion[6] if len(promotion) > 6 else TM_PROVENANCE_REVIEWED_CLEAN
+        grouped.setdefault(promotion[0], []).append(promotion)
+
+    for project_id, group in grouped.items():
         tm = core.load_tm(project_id)
-        fields: Dict[str, Any] = {}
-        if ctx_prev:
-            fields[core.TM_CONTEXT_PREV] = ctx_prev
-        if ctx_next:
-            fields[core.TM_CONTEXT_NEXT] = ctx_next
-        fields.update(tm_provenance_fields(tier))
-        key = core.tm_put(tm, source, target, target_lang, **fields)
-        if key:
+        changed = False
+        for promotion in group:
+            source, target, target_lang = promotion[1:4]
+            ctx_prev = promotion[4] if len(promotion) > 4 else ""
+            ctx_next = promotion[5] if len(promotion) > 5 else ""
+            tier = promotion[6] if len(promotion) > 6 else TM_PROVENANCE_REVIEWED_CLEAN
+            fields = tm_provenance_fields(tier)
+            if ctx_prev:
+                fields[core.TM_CONTEXT_PREV] = ctx_prev
+            if ctx_next:
+                fields[core.TM_CONTEXT_NEXT] = ctx_next
+            if core.tm_put(tm, source, target, target_lang, **fields):
+                changed = True
+        if changed:
             core.save_tm(tm, project_id)
 
 
