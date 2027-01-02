@@ -238,7 +238,7 @@ def test_a_new_task_uses_the_adaptive_policy():
 @pytest.mark.parametrize("state,expected", [
     ({"pairs": [{"target": "已有译文"}]}, "0.8.4"),
     ({"pairs": [{"target": ""}]}, "0.8.5"),
-    ({"p1_done": True, "pairs": []}, "0.8.4"),
+    ({"p1_done": True, "pairs": []}, "0.8.5"),
     ({"translation_policy": "0.8.4", "pairs": [{"target": ""}]}, "0.8.4"),
     ({"translation_policy": "0.8.5", "pairs": [{"target": "已有"}]}, "0.8.5"),
 ])

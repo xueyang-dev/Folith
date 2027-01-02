@@ -4378,7 +4378,8 @@ def _translation_policy(state):
     recorded = str(state.get("translation_policy") or "")
     if recorded in {"0.8.4", "0.8.5"}:
         return recorded
-    started = bool(state.get("p1_done")) or any(
+    # ``p1_done`` only means the source was read; every new task has it by now.
+    started = any(
         str(pair.get("target") or "").strip() for pair in (state.get("pairs") or [])
         if isinstance(pair, dict))
     return "0.8.4" if started else "0.8.5"
