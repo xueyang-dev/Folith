@@ -5809,7 +5809,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     ``"dynamic_v2"`` 进入，不可能因为配置漂移而变成隐式路径。
 
     ``translation_policy`` 固定本任务的请求策略：0.8.4 已在译的任务续跑沿用原提示、
-    温度与窗口（CX-49）；新任务记录 0.9.2.2，之后续跑沿用它。
+    温度与窗口；新任务记录 0.9.2.2，之后续跑沿用它。
     """
     policy = _translation_policy(state)
     legacy_policy, strict_alignment = policy != "0.8.5", policy != "0.8.4"

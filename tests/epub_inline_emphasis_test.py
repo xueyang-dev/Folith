@@ -324,7 +324,7 @@ def _emphasis_state_for_epub(source: bytes, job_id: str) -> tuple[dict, list[str
 
 
 def test_plain_sibling_segment_cleans_leaked_batch_markers_while_keeping_literal_brackets(monkeypatch):
-    """Returned AG-8: plain segment in an emphasized batch strips leaked ⟦/em1⟧, keeps literal ⟦⟧."""
+    """plain segment in an emphasized batch strips leaked ⟦/em1⟧, keeps literal ⟦⟧."""
     source = synthetic_epub([
         {"href": "ch1.xhtml", "body": (
             "<p>She saw <em>alpha</em> first.</p>"
@@ -353,7 +353,7 @@ def test_plain_sibling_segment_cleans_leaked_batch_markers_while_keeping_literal
 
 
 def test_one_by_one_fallback_cleans_markers_from_subsequent_context(monkeypatch):
-    """Returned AG-8: 1-by-1 fallback must not leak marked source or unstripped target into next context."""
+    """1-by-1 fallback must not leak marked source or unstripped target into next context."""
     source = synthetic_epub([
         {"href": "ch1.xhtml", "body": (
             "<p>She saw <em>alpha</em> first.</p>"
@@ -387,7 +387,7 @@ def test_one_by_one_fallback_cleans_markers_from_subsequent_context(monkeypatch)
 
 
 def test_empty_segment_retry_cleans_leaked_markers(monkeypatch):
-    """Returned AG-8: empty-segment retry strips leaked markers on plain and emphasized segments."""
+    """empty-segment retry strips leaked markers on plain and emphasized segments."""
     source = synthetic_epub([
         {"href": "ch1.xhtml", "body": (
             "<p>She saw <em>alpha</em> first.</p>"
@@ -414,7 +414,7 @@ def test_empty_segment_retry_cleans_leaked_markers(monkeypatch):
 
 
 def test_review_rewrite_leaves_no_residual_markers(monkeypatch):
-    """Returned AG-8: review rewrite suggestions strip leaked markers and never corrupt export."""
+    """review rewrite suggestions strip leaked markers and never corrupt export."""
     source = synthetic_epub([
         {"href": "ch1.xhtml", "body": (
             "<p>She saw <em>alpha</em> first.</p>"

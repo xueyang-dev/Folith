@@ -254,7 +254,7 @@ def test_new_note_marker_variants_start_a_new_footnote(marker):
 
 
 # ---------------------------------------------------------------------------
-# OC-462 rework: reference-page continuation and split captions
+# Reference-page continuation and split captions
 # ---------------------------------------------------------------------------
 
 

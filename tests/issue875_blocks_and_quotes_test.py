@@ -215,7 +215,7 @@ def test_delivery_verification_checks_original_input_and_detects_whole_block_omi
 
 
 def test_legacy_pre_quote_state_reexports_epub_and_docx_without_error():
-    """Legacy state built before AG-10 (quote in verbatim_blocks, no pre_quote_paragraphs) exports cleanly."""
+    """Legacy state built before the pre-quote field existed (quote in verbatim_blocks, no pre_quote_paragraphs) exports cleanly."""
     from verbatim_blocks_test import EPUB_QUOTE, EPUB_TEXT, delivery_state, epub_with_pre
 
     source = epub_with_pre()

@@ -242,7 +242,7 @@ def test_docx_identity_preserves_multiline_code_breaks_and_indentation():
 
 
 def test_docx_translated_line_breaks_aligned_mismatched_and_legacy_compat():
-    """AG-18: aligned <w:br/> maps line-by-line, mismatched uses target's own breaks, legacy unchanged."""
+    """aligned <w:br/> maps line-by-line, mismatched uses target's own breaks, legacy unchanged."""
     doc = Document()
     p_aligned = doc.add_paragraph()
     r1 = p_aligned.add_run("First line")

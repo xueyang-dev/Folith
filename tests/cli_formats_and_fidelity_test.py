@@ -1,4 +1,4 @@
-"""Tests for AG-20: `folith formats --json` and `folith validate JOB --fidelity` (#1097)."""
+"""Tests for `folith formats --json` and `folith validate JOB --fidelity` (#1097)."""
 from __future__ import annotations
 
 import hashlib

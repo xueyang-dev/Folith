@@ -1,4 +1,4 @@
-"""Tests for AG-21: lossless folith/tabular/ readers and writers (#1098).
+"""Tests for lossless folith/tabular/ readers and writers (#1098).
 
 Covers:
 - 300 randomized fixtures per format (CSV/TSV, JSON, PO, RPY) with fixed seed:
@@ -429,7 +429,7 @@ def test_50k_row_csv_read_and_write_under_5_seconds():
 
 
 def test_json_deep_nesting_raises_parse_error_not_recursion_error():
-    """Director review AG-21 #1: 5000 nested arrays raise ParseError instead of RecursionError."""
+    """5000 nested arrays raise ParseError instead of RecursionError."""
     from folith.tabular import ParseError
 
     deep = (b"[" * 5000) + b'"x"' + (b"]" * 5000)
@@ -440,7 +440,7 @@ def test_json_deep_nesting_raises_parse_error_not_recursion_error():
 
 
 def test_json_preserves_ascii_unicode_escape_style_only_when_file_is_pure_ascii():
-    """Director review AG-21 #2: pure \\uXXXX ASCII JSON writes \\uXXXX; any raw non-ASCII writes raw chars."""
+    """pure \\uXXXX ASCII JSON writes \\uXXXX; any raw non-ASCII writes raw chars."""
     # Case 1: entire file is ASCII (non-ASCII written as \uXXXX) -> edited Chinese uses \uXXXX
     ascii_only = b'{\n  "a": "\\u4f60\\u597d",\n  "b": "hello"\n}\n'
     out_ascii = json_kv.write(ascii_only, {"$/b": "世界"})
