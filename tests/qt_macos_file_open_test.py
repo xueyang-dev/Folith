@@ -279,8 +279,15 @@ def test_bundle_declares_every_supported_document_type():
         ".txt": "public.plain-text",
         ".md": "net.daringfireball.markdown",
         ".markdown": "net.daringfireball.markdown",
+        ".html": "public.html",
+        ".htm": "public.html",
+        ".fb2": "dev.folith.fictionbook",
+        ".kepub": "dev.folith.kepub",
     }
-    assert set(adapter.SUPPORTED_SUFFIXES) == set(ingestible), adapter.SUPPORTED_SUFFIXES
+    # Finder sees a .fb2.zip as a plain zip archive; it cannot be declared.
+    assert set(adapter.SUPPORTED_SUFFIXES) - {".fb2.zip"} == set(ingestible), adapter.SUPPORTED_SUFFIXES
+    own = {item["UTTypeIdentifier"] for item in constants["IMPORTED_TYPES"]}
+    assert own == {uti for uti in utis if uti.startswith("dev.folith.")}
     assert utis == set(ingestible.values()), utis
     for unsupported in ("com.microsoft.word.doc",):
         assert unsupported not in utis, f"{unsupported} 会被声明成可打开，但导入层拒绝它"

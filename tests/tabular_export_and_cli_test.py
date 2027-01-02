@@ -392,7 +392,9 @@ def test_gui_defers_all_7_tabular_formats_while_cli_keeps_them(tmp_path):
     for ext in all_tabular_suffixes:
         assert ext in job_config.SOURCE_SUFFIXES
 
-    assert adapter.SOURCE_SUFFIXES == (".pdf", ".docx", ".epub", ".txt", ".md", ".markdown")
+    assert adapter.SOURCE_SUFFIXES == (
+        ".pdf", ".docx", ".epub", ".txt", ".md", ".markdown",
+        ".fb2", ".fb2.zip", ".kepub", ".html", ".htm")
     for deferred in all_tabular_suffixes:
         assert deferred in job_config.GUI_DEFERRED_TABULAR_SUFFIXES
         assert deferred not in adapter.SOURCE_SUFFIXES

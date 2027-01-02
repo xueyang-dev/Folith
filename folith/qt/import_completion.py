@@ -127,7 +127,7 @@ def partition_external_files(
     supported: list[str] = []
     refused: list[str] = []
     for item in kept:
-        if Path(item).suffix.lower() in supported_suffixes:
+        if str(item).lower().endswith(tuple(supported_suffixes)):
             supported.append(item)
         else:
             refused.append(item)

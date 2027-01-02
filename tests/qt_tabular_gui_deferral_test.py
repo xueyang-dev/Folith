@@ -80,7 +80,9 @@ def _close_window(qapp, win):
 def test_all_7_tabular_formats_deferred_from_gui_and_message_is_generic():
     expected_deferred = (".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx")
     assert job_config.GUI_DEFERRED_TABULAR_SUFFIXES == expected_deferred
-    assert job_config.GUI_SOURCE_SUFFIXES == (".pdf", ".docx", ".epub", ".txt", ".md", ".markdown")
+    assert job_config.GUI_SOURCE_SUFFIXES == (
+        ".pdf", ".docx", ".epub", ".txt", ".md", ".markdown",
+        ".fb2", ".fb2.zip", ".kepub", ".html", ".htm")
     assert adapter.SUPPORTED_SUFFIXES == job_config.GUI_SOURCE_SUFFIXES
     for ext in expected_deferred:
         assert ext in job_config.SOURCE_SUFFIXES

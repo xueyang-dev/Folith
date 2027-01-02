@@ -264,6 +264,25 @@ DOCUMENT_TYPES = [
     {"CFBundleTypeName": "Markdown document", "CFBundleTypeRole": "Viewer",
      "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["md", "markdown"],
      "LSItemContentTypes": ["net.daringfireball.markdown"]},
+    {"CFBundleTypeName": "HTML document", "CFBundleTypeRole": "Viewer",
+     "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["html", "htm"],
+     "LSItemContentTypes": ["public.html"]},
+    {"CFBundleTypeName": "FictionBook", "CFBundleTypeRole": "Viewer",
+     "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["fb2"],
+     "LSItemContentTypes": ["dev.folith.fictionbook"]},
+    {"CFBundleTypeName": "Kobo EPUB book", "CFBundleTypeRole": "Viewer",
+     "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["kepub"],
+     "LSItemContentTypes": ["dev.folith.kepub"]},
+]
+# macOS has no type of its own for these two.  A ``.fb2.zip`` is a zip archive to
+# Finder, so it is opened from inside Folith or dropped on its window.
+IMPORTED_TYPES = [
+    {"UTTypeIdentifier": "dev.folith.fictionbook", "UTTypeDescription": "FictionBook",
+     "UTTypeConformsTo": ["public.xml"],
+     "UTTypeTagSpecification": {"public.filename-extension": ["fb2"]}},
+    {"UTTypeIdentifier": "dev.folith.kepub", "UTTypeDescription": "Kobo EPUB book",
+     "UTTypeConformsTo": ["public.data"],
+     "UTTypeTagSpecification": {"public.filename-extension": ["kepub"]}},
 ]
 
 info_plist = {
@@ -281,6 +300,7 @@ info_plist = {
     "NSHumanReadableCopyright": "Folith · 译页",
     "NSRequiresAquaSystemAppearance": False,
     "CFBundleDocumentTypes": DOCUMENT_TYPES,
+    "UTImportedTypeDeclarations": IMPORTED_TYPES,
 }
 
 _ICON = OUT_DIR / "Folith.icns"

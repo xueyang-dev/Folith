@@ -242,6 +242,7 @@ def test_bundle_declares_only_ingestible_document_types():
 
     assert SOURCE_SUFFIXES == (
         ".pdf", ".docx", ".epub", ".txt", ".md", ".markdown",
+        ".fb2", ".fb2.zip", ".kepub", ".html", ".htm",
         ".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx",
     )
     declared = {
@@ -256,9 +257,14 @@ def test_bundle_declares_only_ingestible_document_types():
         "org.idpf.epub-container",
         "public.plain-text",
         "net.daringfireball.markdown",
+        "public.html",
+        "dev.folith.fictionbook",
+        "dev.folith.kepub",
     }
     assert "com.microsoft.word.doc" not in declared
     assert adapter.SUPPORTED_SUFFIXES == GUI_SOURCE_SUFFIXES
-    assert GUI_SOURCE_SUFFIXES == (".pdf", ".docx", ".epub", ".txt", ".md", ".markdown")
+    assert GUI_SOURCE_SUFFIXES == (
+        ".pdf", ".docx", ".epub", ".txt", ".md", ".markdown",
+        ".fb2", ".fb2.zip", ".kepub", ".html", ".htm")
     for ext in GUI_DEFERRED_TABULAR_SUFFIXES:
         assert ext not in adapter.SUPPORTED_SUFFIXES
