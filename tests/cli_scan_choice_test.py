@@ -68,7 +68,8 @@ def test_cli_uncertain_scan_asks_with_samples_and_runnable_next_step(
     assert "内嵌文字：" in str(error)
     assert "无法生成对照" in str(error)
     assert "--ocr-mode force" in error.hint
-    tokens = shlex.split(error.next_command)
+    # Windows paths keep their backslashes, so POSIX escaping rules do not apply there.
+    tokens = [token.strip('"') for token in shlex.split(error.next_command, posix=sys.platform != "win32")]
     assert tokens[0:3] == ["folith", "run", str(source)]
     assert "--ocr-mode" in tokens
     assert tokens[tokens.index("--ocr-mode") + 1] == "force"
