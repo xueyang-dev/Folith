@@ -741,6 +741,192 @@ def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
     }
 
 
+def _unregistered_entity_suggestion(
+    candidate: Mapping[str, Any],
+    state: Mapping[str, Any],
+    known_forms: Sequence[str],
+    known_source_forms: Any,
+) -> Optional[Dict[str, Any]]:
+    """Build a read-only preview item for a detected unregistered name."""
+    pairs = state.get("pairs") or []
+    preferred = str(candidate.get("preferred_target") or "").strip()
+    source_form = str(candidate.get("source_form") or "").strip()
+    if not preferred or not source_form:
+        return None
+    observed = sorted({
+        str(value).strip() for value in candidate.get("observed_targets") or []
+        if str(value or "").strip()})
+    rows = [row for row in candidate.get("rows") or []
+            if isinstance(row, Mapping) and isinstance(row.get("index"), int)
+            and not isinstance(row.get("index"), bool)
+            and 0 <= row["index"] < len(pairs)]
+    changes: list = []
+    protected: list = []
+    manual: list = []
+    malformed_preferred = consistency.has_unbalanced_quotes(preferred)
+    for row in rows:
+        index = int(row["index"])
+        pair = pairs[index]
+        if not isinstance(pair, Mapping):
+            continue
+        source = str(row.get("source") or pair.get("source") or "")
+        before = str(row.get("target") or pair.get("target") or "")
+        variants = sorted({
+            str(variant).strip() for variant in row.get("variants") or []
+            if str(variant or "").strip()
+            and str(variant).casefold() != preferred.casefold()})
+        if not variants:
+            continue
+        protection = _protected_segment(state, index, source, before)
+        if protection:
+            protected.append({
+                "index": index, "reason": protection,
+                "label": _PROTECT_LABELS.get(protection, protection),
+                "before": before})
+            continue
+        if malformed_preferred:
+            manual.append({"index": index, "source": source, "before": before,
+                           "reason": "malformed_preferred_target"})
+            continue
+        if _is_untranslated_segment(source, before):
+            manual.append({"index": index, "source": source, "before": before,
+                           "reason": "untranslated_segment"})
+            continue
+        wrong = {variant.casefold() for variant in variants}
+        protected_forms = {preferred}
+        for form in [*observed, *known_forms, source_form, *(
+                known_source_forms.keys() if isinstance(known_source_forms, Mapping)
+                else known_source_forms or ())]:
+            text = str(form or "").strip()
+            if not text or text.casefold() == preferred.casefold():
+                continue
+            if text.casefold() in wrong:
+                continue
+            if any(variant.casefold() in text.casefold() for variant in variants):
+                protected_forms.add(text)
+        after = consistency.safe_replace(
+            before, variants, preferred, protected_forms)
+        if after != before:
+            changes.append({
+                "index": index,
+                "uid": str(pair.get(_candidates.SEGMENT_UID_FIELD) or ""),
+                "source": source,
+                "before": before,
+                "after": after,
+                "observed": variants,
+            })
+        else:
+            manual.append({"index": index, "source": source, "before": before,
+                           "reason": "missing_preferred"})
+    if not changes and not manual and not protected:
+        return None
+    occurrences = [
+        {"index": int(row["index"]),
+         "source": str(row.get("source") or pairs[int(row["index"])].get("source") or ""),
+         "target": str(row.get("target") or pairs[int(row["index"])].get("target") or ""),
+         "variants": [str(value) for value in row.get("variants") or []
+                      if str(value or "").strip()]}
+        for row in rows
+    ]
+    repair_id = _repair_id(
+        KIND_ENTITY, str(candidate.get("id") or source_form),
+        preferred, observed, "")
+    finding_ids = sorted({
+        str(item.get("finding_id") or item.get("id")
+            or _delivery.finding_id(dict(item)) or "")
+        for item in (state.get("findings") or [])
+        if isinstance(item, Mapping) and item.get("type") == "entity_conflict"
+        and not item.get("resolved")
+        and str(item.get("source") or "") == source_form
+    } - {""})
+    return {
+        "repair_id": repair_id,
+        "kind": KIND_ENTITY,
+        "entity_id": str(candidate.get("id") or ""),
+        "source": source_form,
+        "preferred_target": preferred,
+        "observed_targets": observed,
+        "usage": "",
+        "segment_indexes": [row["index"] for row in changes],
+        "changes": changes,
+        "protected": protected,
+        "manual": manual,
+        "finding_ids": finding_ids,
+        "occurrences": occurrences,
+        "summary": f"按已确认译名「{preferred}」回修实体「{source_form}」",
+    }
+
+
+def _merge_unregistered_candidate(
+    item: Dict[str, Any],
+    candidate: Mapping[str, Any],
+    state: Mapping[str, Any],
+    known_forms: Sequence[str],
+    known_source_forms: Any,
+) -> Dict[str, Any]:
+    """Add newly detected renderings/occurrences to a registered entity item."""
+    preferred = str(item.get("preferred_target") or "").strip()
+    if not preferred:
+        return item
+    proxy = dict(candidate)
+    proxy["preferred_target"] = preferred
+    proxy["observed_targets"] = []
+    extra = _unregistered_entity_suggestion(
+        proxy, state, known_forms, known_source_forms)
+    if extra is None:
+        return item
+    covered = {
+        int(row["index"]) for key in ("changes", "protected", "manual")
+        for row in item.get(key) or []
+        if isinstance(row, Mapping) and isinstance(row.get("index"), int)
+        and not isinstance(row.get("index"), bool)}
+    new_changes = [row for row in extra.get("changes") or []
+                   if int(row["index"]) not in covered]
+    new_protected = [row for row in extra.get("protected") or []
+                     if int(row["index"]) not in covered]
+    new_manual = [row for row in extra.get("manual") or []
+                  if int(row["index"]) not in covered]
+    if not (new_changes or new_protected or new_manual):
+        return item
+    observed = set(str(value) for value in item.get("observed_targets") or []
+                   if str(value or "").strip())
+    for change in new_changes:
+        observed.update(str(value) for value in change.get("observed") or []
+                        if str(value or "").strip())
+    new_indexes = {
+        int(row["index"]) for row in [*new_changes, *new_protected, *new_manual]}
+    for row in candidate.get("rows") or []:
+        if isinstance(row, Mapping) and row.get("index") in new_indexes:
+            observed.update(str(value) for value in row.get("variants") or []
+                            if str(value or "").strip())
+    observed = sorted(
+        {value for value in observed if value.casefold() != preferred.casefold()},
+        key=lambda value: (value.casefold(), value))
+    item["observed_targets"] = observed
+    item["changes"] = sorted(
+        [*(item.get("changes") or []), *new_changes],
+        key=lambda row: int(row["index"]))
+    item["protected"] = [*(item.get("protected") or []), *new_protected]
+    item["manual"] = [*(item.get("manual") or []), *new_manual]
+    item["segment_indexes"] = [
+        int(row["index"]) for row in item["changes"]]
+    item["occurrences"] = [
+        {"index": int(row["index"]),
+         "source": str(row.get("source") or ""),
+         "target": str(row.get("target") or ""),
+         "variants": [str(value) for value in row.get("variants") or []
+                      if str(value or "").strip()]}
+        for row in candidate.get("rows") or []
+        if isinstance(row, Mapping) and isinstance(row.get("index"), int)
+        and not isinstance(row.get("index"), bool)]
+    usage = str(item.get("usage") or "")
+    item["repair_id"] = _repair_id(
+        KIND_ENTITY,
+        str(item.get("entity_id") or item.get("source") or ""),
+        preferred, observed, usage)
+    return item
+
+
 def _retrospective_suggestions(state: Mapping[str, Any], pairs: Sequence[Any],
                                covered: set) -> list:
     """Pending cross-batch retrospective suggestions not already covered.
@@ -888,6 +1074,21 @@ def suggestions(state: Optional[Mapping[str, Any]]) -> list:
                                   known_source_forms, registry_records)
         if item is not None:
             output.append(item)
+    existing_entity_items = {
+        str(item.get("source") or "").casefold(): item
+        for item in output if item.get("kind") == KIND_ENTITY}
+    for candidate in consistency.unregistered_name_conflicts(state):
+        source_key = str(candidate.get("source_form") or "").casefold()
+        existing = existing_entity_items.get(source_key)
+        if existing is not None:
+            _merge_unregistered_candidate(
+                existing, candidate, state, known_forms, known_source_forms)
+            continue
+        item = _unregistered_entity_suggestion(
+            candidate, state, known_forms, known_source_forms)
+        if item is not None:
+            output.append(item)
+            existing_entity_items[str(item.get("source") or "").casefold()] = item
     covered = {
         (str(item.get("entry_id") or ""), int(change["index"]))
         for item in output
