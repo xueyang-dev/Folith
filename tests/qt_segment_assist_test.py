@@ -1198,3 +1198,40 @@ def test_note_store_writes_through_a_unique_temporary_name(bench, monkeypatch): 
     assert seen[0].name.startswith(".") and seen[0].name.endswith(".tmp")
     assert str(os.getpid()) in seen[0].name
     assert not seen[0].exists()
+
+
+def test_candidate_diff_uses_soft_theme_tokens_and_refreshes_on_theme_change(qapp):
+    from folith.qt import segment_assist, style, theme
+
+    style.apply_theme(qapp, "light")
+    box = segment_assist.CandidateBox()
+    item = {
+        "candidate_id": "c1", "status": "pending", "candidate_target": "共有 13 个",
+        "current_target": "共有 12 个",
+        "diff": {"chunks": [
+            {"tag": "equal", "text": "共有 "},
+            {"tag": "delete", "text": "12"},
+            {"tag": "insert", "text": "13"},
+            {"tag": "equal", "text": " 个"},
+        ]},
+    }
+    try:
+        for name in ("light", "dark"):
+            style.apply_theme(qapp, name)
+            box.setVisible(True)
+            box._key = None
+            box.set_candidates([item])
+            html = box.proposal.text()
+            tokens = theme.tokens(name)
+            assert tokens["success-soft"] in html and tokens["success"] in html
+            assert tokens["danger-soft"] in html and tokens["danger"] in html
+            assert "#1f7a4d" not in html and "#7a1f1f" not in html and "#e8b4b4" not in html
+            # A palette change while the card is open repaints from the current theme.
+            style.apply_theme(qapp, "dark" if name == "light" else "light")
+            box.changeEvent(QEvent(QEvent.Type.PaletteChange))
+            other = theme.tokens("dark" if name == "light" else "light")
+            assert other["success-soft"] in box.proposal.text()
+            assert other["danger-soft"] in box.proposal.text()
+    finally:
+        style.apply_theme(qapp, "light")
+        box.close()

@@ -690,6 +690,8 @@ class CandidateBox(QWidget):
         super().__init__(parent)
         self._candidate_id = ""
         self._candidate_target = ""
+        self._last_diff: dict = {}
+        self._last_fallback = ""
         self._key = None
         self.label = style_module.SectionLabel(i18n.tr('待采用候选'))
         self.meta = _wrapped("", "hint")
@@ -770,8 +772,8 @@ class CandidateBox(QWidget):
         self.meta.setText(meta)
         self.meta.setVisible(bool(meta))
         self.current.setText(str(item.get("current_target") or "") or "—")
-        self.proposal.setText(self._diff_html(item.get("diff") or {},
-                                              str(item.get("candidate_target") or "")))
+        self._show_diff(item.get("diff") or {},
+                        str(item.get("candidate_target") or ""))
         checks = item.get("checks") or {}
         warning = []
         if checks.get("blocking"):
@@ -802,6 +804,7 @@ class CandidateBox(QWidget):
         style_module.repolish(self.status)
 
     def _diff_html(self, diff: dict, fallback: str) -> str:
+        tokens = theme_module.tokens(style_module.current_theme())
         chunks = diff.get("chunks") or []
         if not chunks:
             return escape(fallback) or "—"
@@ -810,19 +813,36 @@ class CandidateBox(QWidget):
             text = escape(str(chunk.get("text") or ""))
             tag = str(chunk.get("tag") or "equal")
             if tag == "insert":
-                parts.append(f'<span style="background:#1f7a4d;color:#ffffff">{text}</span>')
+                parts.append(
+                    f'<span style="background:{tokens["success-soft"]};'
+                    f'color:{tokens["success"]}">{text}</span>')
             elif tag == "delete":
-                parts.append(f'<span style="background:#7a1f1f;color:#e8b4b4;'
-                             f'text-decoration:line-through">{text}</span>')
+                parts.append(
+                    f'<span style="background:{tokens["danger-soft"]};'
+                    f'color:{tokens["danger"]};'
+                    f'text-decoration:line-through">{text}</span>')
             else:
                 parts.append(text)
         return "".join(parts) or "—"
+
+    def _show_diff(self, diff: dict, fallback: str) -> None:
+        self._last_diff = diff
+        self._last_fallback = fallback
+        self.proposal.setText(self._diff_html(diff, fallback))
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().changeEvent(event)
+        if (event.type() == QEvent.Type.PaletteChange
+                and getattr(self, "_last_diff", None) is not None):
+            self.proposal.setText(self._diff_html(
+                self._last_diff, self._last_fallback))
 
     def reset(self) -> None:
         self._key = None
         self._candidate_id = ""
         self._candidate_target = ""
-        self._candidate_target = ""
+        self._last_diff = {}
+        self._last_fallback = ""
         self.proposal.setText("")
         self.current.setText("")
         self.checks.setVisible(False)
