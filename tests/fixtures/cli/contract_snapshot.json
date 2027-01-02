@@ -4677,6 +4677,17 @@
             "type": "string"
           },
           {
+            "name": "--ocr-mode",
+            "type": "string",
+            "required": false,
+            "enum": [
+              "auto",
+              "force",
+              "off"
+            ],
+            "description": "仅 PDF：auto 自动判断 / force 强制重新识别 / off 仅用文本层"
+          },
+          {
             "description": "只输出计划，不调模型、不写任务",
             "name": "--dry-run",
             "required": false,
@@ -5617,6 +5628,17 @@
             "name": "--vision-connection",
             "required": false,
             "type": "string"
+          },
+          {
+            "name": "--ocr-mode",
+            "type": "string",
+            "required": false,
+            "enum": [
+              "auto",
+              "force",
+              "off"
+            ],
+            "description": "仅 PDF：auto 自动判断 / force 强制重新识别 / off 仅用文本层"
           },
           {
             "description": "本任务最多调用模型的次数（正整数；0、负数、非数字拒绝；到上限暂停并返回退出码 3 / usage_cap_reached）",

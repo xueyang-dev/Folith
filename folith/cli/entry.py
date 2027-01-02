@@ -146,6 +146,9 @@ def build_parser() -> argparse.ArgumentParser:
                                help="覆盖视觉/OCR 角色的已保存连接（名称或 ID）")
             child.add_argument("--pages", default=None,
                                help="仅 PDF：只导入指定页码范围（含首尾，例如 69-163）")
+            child.add_argument("--ocr-mode", dest="ocr_mode", default=None,
+                               choices=("auto", "force", "off"),
+                               help="仅 PDF：auto 自动判断 / force 强制重新识别 / off 仅用文本层")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
             child.add_argument("--reuse-existing", action="store_true",
                                help="显式复用同内容任务已有结果（配置不同也不重译、不调用模型）")
@@ -180,6 +183,9 @@ def build_parser() -> argparse.ArgumentParser:
                                help="将本机网关连接标记为可能转发到云端（隐私模式会拦截）")
         elif name == "resume":
             child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--ocr-mode", dest="ocr_mode", default=None,
+                               choices=("auto", "force", "off"),
+                               help="仅 PDF：auto 自动判断 / force 强制重新识别 / off 仅用文本层")
             child.add_argument("--connection", default=None,
                                help="覆盖翻译角色的已保存连接（名称或 ID）；其他角色用各自的参数/桌面角色设置")
             child.add_argument("--reviewer-connection", dest="reviewer_connection", default=None,
@@ -1922,6 +1928,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         auxiliary_connection=getattr(ns, "auxiliary_connection", None),
                         vision_connection=getattr(ns, "vision_connection", None),
                         pages=getattr(ns, "pages", None),
+                        ocr_mode=getattr(ns, "ocr_mode", None),
                         reuse_existing=bool(getattr(ns, "reuse_existing", False)),
                         new_task=bool(getattr(ns, "new_task", False)),
                         max_calls=getattr(ns, "max_calls", None),
@@ -1941,6 +1948,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         vision_connection=getattr(ns, "vision_connection", None),
                         dry_run=bool(getattr(ns, "dry_run", False)),
                         pages=getattr(ns, "pages", None),
+                        ocr_mode=getattr(ns, "ocr_mode", None),
                         reuse_existing=bool(getattr(ns, "reuse_existing", False)),
                         new_task=bool(getattr(ns, "new_task", False)),
                         max_calls=getattr(ns, "max_calls", None),
@@ -1966,6 +1974,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                                  max_calls=getattr(ns, "max_calls", None),
                                  max_tokens=getattr(ns, "max_tokens", None),
                                  max_usd=getattr(ns, "max_usd", None),
+                                 ocr_mode=getattr(ns, "ocr_mode", None),
                                  on_started=_on_started, **_progress_kw),
                 }
             elif command == "export":

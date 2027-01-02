@@ -31,11 +31,14 @@ from folith.application.cli_run import (
     _conflict_error,
     _connection_view,
     _contract,
+    _cli_ocr_mode,
     _core,
+    _ensure_scan_choice,
     _fail,
     _job_result,
     _preset_values,
     _read_source,
+    _scan_choice_next_command,
     _record_page_range,
     _resolve_role_targets,
     _run_project_id,
@@ -64,6 +67,7 @@ CONNECTION_ENV = "FOLITH_CLI_BACKGROUND_CONNECTION"
 REVIEWER_CONNECTION_ENV = "FOLITH_CLI_BACKGROUND_REVIEWER_CONNECTION"
 AUXILIARY_CONNECTION_ENV = "FOLITH_CLI_BACKGROUND_AUXILIARY_CONNECTION"
 VISION_CONNECTION_ENV = "FOLITH_CLI_BACKGROUND_VISION_CONNECTION"
+OCR_MODE_ENV = "FOLITH_CLI_BACKGROUND_OCR_MODE"
 READY_TIMEOUT_SECONDS = 20.0
 WORKER_START_TIMEOUT_SECONDS = 5.0
 _BUILD_ID_FALLBACK = "cli-background"
@@ -128,7 +132,8 @@ def _child_env(job_id: str, data_dir: Path, connection: Optional[str],
                ready_file: Path, *,
                reviewer_connection: Optional[str] = None,
                auxiliary_connection: Optional[str] = None,
-               vision_connection: Optional[str] = None) -> Dict[str, str]:
+               vision_connection: Optional[str] = None,
+               ocr_mode: Optional[str] = None) -> Dict[str, str]:
     env = dict(os.environ)
     if not getattr(sys, "frozen", False):
         existing = env.get("PYTHONPATH", "")
@@ -146,6 +151,7 @@ def _child_env(job_id: str, data_dir: Path, connection: Optional[str],
     env[REVIEWER_CONNECTION_ENV] = str(reviewer_connection or "")
     env[AUXILIARY_CONNECTION_ENV] = str(auxiliary_connection or "")
     env[VISION_CONNECTION_ENV] = str(vision_connection or "")
+    env[OCR_MODE_ENV] = str(ocr_mode or "")
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
     return env
@@ -203,7 +209,8 @@ def _spawn_worker(job_id: str, data_dir: Path,
                   connection: Optional[str], *,
                   reviewer_connection: Optional[str] = None,
                   auxiliary_connection: Optional[str] = None,
-                  vision_connection: Optional[str] = None
+                  vision_connection: Optional[str] = None,
+                  ocr_mode: Optional[str] = None
                   ) -> tuple[subprocess.Popen[Any], Dict[str, Any]]:
     fd, ready_name = tempfile.mkstemp(prefix="folith-detach-", suffix=".json")
     os.close(fd)
@@ -213,7 +220,7 @@ def _spawn_worker(job_id: str, data_dir: Path,
         job_id, data_dir, connection, ready_file,
         reviewer_connection=reviewer_connection,
         auxiliary_connection=auxiliary_connection,
-        vision_connection=vision_connection)
+        vision_connection=vision_connection, ocr_mode=ocr_mode)
     try:
         proc = subprocess.Popen(_child_command(), env=env, **_popen_kwargs())
         try:
@@ -259,7 +266,8 @@ def _start_detached_worker(job_id: str, data_dir: Path,
                            connection: Optional[str], *,
                            reviewer_connection: Optional[str] = None,
                            auxiliary_connection: Optional[str] = None,
-                           vision_connection: Optional[str] = None) -> None:
+                           vision_connection: Optional[str] = None,
+                           ocr_mode: Optional[str] = None) -> None:
     """Child side: start the already-imported task and keep the worker alive."""
     resolved, core = pin_data_dir(data_dir), _core()
     job_id = str(job_id or "").strip()
@@ -286,6 +294,8 @@ def _start_detached_worker(job_id: str, data_dir: Path,
         data_dir=resolved)
     conn = _connection_view(targets)
     explicit = role_resolution.contract_explicit_values(targets)
+    if ocr_mode:
+        explicit["ocr_mode"] = ocr_mode
     sources = SettingsSources(
         explicit=explicit, provider_profile=dict(conn["values"]),
         job_state=dict(state))
@@ -334,7 +344,8 @@ def background_worker_main() -> int:
         job_id, resolved, connection,
         reviewer_connection=(os.environ.get(REVIEWER_CONNECTION_ENV) or None),
         auxiliary_connection=(os.environ.get(AUXILIARY_CONNECTION_ENV) or None),
-        vision_connection=(os.environ.get(VISION_CONNECTION_ENV) or None))
+        vision_connection=(os.environ.get(VISION_CONNECTION_ENV) or None),
+        ocr_mode=(os.environ.get(OCR_MODE_ENV) or None))
         _write_ready(ready, {"ok": True, "job_id": job_id, "pid": os.getpid()})
         wrote_ready = True
         while worker_alive(job_id):
@@ -374,6 +385,7 @@ def detached_run_job(
     style: Optional[str] = None,
     dry_run: bool = False,
     pages: Optional[str] = None,
+    ocr_mode: Optional[str] = None,
     reuse_existing: bool = False,
     new_task: bool = False,
     max_calls: Any = None,
@@ -392,11 +404,13 @@ def detached_run_job(
             auxiliary_connection=auxiliary_connection,
             vision_connection=vision_connection,
             source_lang=source_lang, style=style, dry_run=True, pages=pages,
+            ocr_mode=ocr_mode,
             reuse_existing=reuse_existing, new_task=new_task,
             max_calls=max_calls, max_tokens=max_tokens, max_usd=max_usd,
             on_started=on_started)
     max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
     resolved, core = pin_data_dir(data_dir), _core()
+    ocr_mode = _cli_ocr_mode(ocr_mode, resolved)
     if reuse_existing and new_task:
         raise _fail("invalid_arguments", "--reuse-existing 与 --new-task 不能同时使用。",
                     hint="只选一个：复用已有结果不调用模型，或另建任务按请求配置运行。",
@@ -421,6 +435,8 @@ def detached_run_job(
                 **role_resolution.contract_explicit_values(targets)}
     if source_value:
         explicit["source_lang"] = source_value
+    if ocr_mode is not None:
+        explicit["ocr_mode"] = ocr_mode
     sources = SettingsSources(explicit=explicit,
                               provider_profile=dict(conn["values"]))
     contract = _contract(sources)
@@ -443,6 +459,18 @@ def detached_run_job(
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=status_command(job_id, resolved))
+    if str(resolution.get("action") or "") == "new":
+        _ensure_scan_choice(
+            path, data, source_language=effective_source, ocr_mode=ocr_mode,
+            next_command=_scan_choice_next_command(
+                path, resolved, target_lang=target_lang, preset=preset,
+                source_lang=source_lang, style=style, project_id=project_id,
+                connection=connection,
+                reviewer_connection=reviewer_connection,
+                auxiliary_connection=auxiliary_connection,
+                vision_connection=vision_connection, pages=pages,
+                reuse_existing=reuse_existing, new_task=new_task,
+                max_calls=max_calls, max_tokens=max_tokens))
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）后重试；先用 doctor 查看状态。",
@@ -475,7 +503,7 @@ def detached_run_job(
         job_id, resolved, connection,
         reviewer_connection=reviewer_connection,
         auxiliary_connection=auxiliary_connection,
-        vision_connection=vision_connection)
+        vision_connection=vision_connection, ocr_mode=ocr_mode)
     if on_started is not None:
         on_started(job_id, reused)
     payload = job_status_view(job_id, resolved)

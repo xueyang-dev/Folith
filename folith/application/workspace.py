@@ -5845,6 +5845,42 @@ def source_size(job_id: str) -> dict:
 
 
 
+_text_layer_quality_cache: dict[tuple[str, int], dict] = {}
+
+
+def pdf_text_layer_quality(job_id: str) -> dict:
+    """Assess the text layer quality of the PDF source for *job_id*.
+
+    Returns the report from
+    :func:`folith.text_layer_quality.assess_pdf_text_layer`, or an empty dict
+    if the source is not a PDF or cannot be read.  The result is cached per
+    job and source size so a scope edit or a poll does not run the bounded
+    Tesseract spot-check again.
+    """
+    try:
+        data = core.load_source(job_id)
+    except Exception:  # noqa: BLE001
+        return {}
+    if not data:
+        return {}
+    state = load_state(job_id)
+    filename = str(state.get("filename") or "")
+    if not filename.lower().endswith(".pdf"):
+        return {}
+    key = (job_id, len(data))
+    cached = _text_layer_quality_cache.get(key)
+    if cached is not None:
+        return dict(cached)
+    try:
+        from folith import text_layer_quality as _tlq
+        report = _tlq.assess_pdf_text_layer(
+            data, source_language=state.get("source_lang"))
+    except Exception:  # noqa: BLE001
+        return {}
+    _text_layer_quality_cache[key] = dict(report)
+    return report
+
+
 def strategy_estimates(size: dict, batch_strategy: str | None = None, *,
                        is_local: bool = False) -> dict:
     """三种预设在这份原文上的预估（键为预设的内部键）。
@@ -6421,6 +6457,7 @@ __all__ = [
     '_size_after_plan',
     '_source_name',
     '_source_size_cache',
+    '_text_layer_quality_cache',
     '_structure_call',
     '_task_entry',
     '_term_in',

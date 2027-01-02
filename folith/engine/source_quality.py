@@ -47,6 +47,11 @@ def _text_layer_decision(quality, ocr_mode):
     if status == "accepted":
         return True, "text_layer_accepted", ""
     if status == "uncertain":
+        if (quality or {}).get("scan_choice_required"):
+            return True, "text_layer_uncertain", (
+                "扫描件的内嵌文字层可能有错字，无法自动确认；"
+                "已按设置沿用内嵌文字层。如需重新识别，请在准备页选择「重新识别」"
+                "或改用命令行 --ocr-mode force。")
         return True, "text_layer_uncertain", (
             "PDF 含有文本层，但其提取质量不确定；已按「自动」使用文本层。"
             "如结果异常，请在任务设置中改用「强制 OCR」。")

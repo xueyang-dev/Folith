@@ -32,7 +32,7 @@ from folith.application.task_setup import STRATEGY_PRESETS, batch_params
 from folith.application.working_export import working_export_plan
 from folith.job_ids import require_job_id
 from folith.command_line import (
-    connections_command, doctor_command, export_command, jobs_command,
+    connections_command, doctor_command, export_command, format_cli, jobs_command,
     resume_command, schema_command, show_command, status_command,
 )
 
@@ -908,6 +908,89 @@ def _conflict_error(resolution: Mapping[str, Any], resolved: Path) -> CliCommand
                  details=details, extra=extra)
 
 
+def _cli_ocr_mode(value: Any, data_dir: Optional[Path] = None) -> Optional[str]:
+    if value is None:
+        return None
+    mode = str(value).strip().lower()
+    if mode not in {"auto", "force", "off"}:
+        raise _fail("invalid_arguments",
+                    f"未知的 OCR 模式：{value}（可选 auto / force / off）。",
+                    hint="例如 --ocr-mode force。",
+                    next_command=schema_command("run", data_dir), exit_code=2)
+    return mode
+
+
+def _scan_choice_next_command(source: Any, data_dir: Path, *,
+                              target_lang: Optional[str] = None,
+                              preset: str = "standard",
+                              source_lang: Optional[str] = None,
+                              style: Optional[str] = None,
+                              project_id: Optional[str] = None,
+                              connection: Optional[str] = None,
+                              reviewer_connection: Optional[str] = None,
+                              auxiliary_connection: Optional[str] = None,
+                              vision_connection: Optional[str] = None,
+                              pages: Optional[str] = None,
+                              reuse_existing: bool = False,
+                              new_task: bool = False,
+                              max_calls: Any = None,
+                              max_tokens: Any = None,
+                              ocr_mode: str = "force") -> str:
+    args: list[Any] = ["run", str(source)]
+    for flag, value in (
+            ("--target", target_lang),
+            ("--preset", preset if preset != "standard" else None),
+            ("--source", source_lang),
+            ("--style", style),
+            ("--project", project_id),
+            ("--connection", connection),
+            ("--reviewer-connection", reviewer_connection),
+            ("--auxiliary-connection", auxiliary_connection),
+            ("--vision-connection", vision_connection),
+            ("--pages", pages),
+            ("--max-calls", max_calls),
+            ("--max-tokens", max_tokens)):
+        if value is not None and str(value) != "":
+            args += [flag, value]
+    if reuse_existing:
+        args.append("--reuse-existing")
+    if new_task:
+        args.append("--new-task")
+    args += ["--ocr-mode", ocr_mode, "--json"]
+    return format_cli(*args, data_dir=data_dir)
+
+
+def _ensure_scan_choice(path: Path, data: bytes, *, source_language: Any,
+                        ocr_mode: Optional[str], next_command: str) -> None:
+    """Ask for an explicit choice when a scanned layer cannot be verified."""
+    if ocr_mode is not None or path.suffix.lower() != ".pdf":
+        return
+    try:
+        from folith import text_layer_quality as _quality  # noqa: PLC0415
+        report = _quality.assess_pdf_text_layer(
+            data, source_language=source_language)
+    except Exception:  # noqa: BLE001 - the extraction gate still runs later
+        return
+    if not report.get("scan_choice_required"):
+        return
+    layer = str(report.get("scan_layer_sample") or "").strip()[:160]
+    ocr = str(report.get("scan_ocr_sample") or "").strip()[:160]
+    lines = ["扫描件的内嵌文字层可能有错字，无法自动确认。"]
+    if layer:
+        lines.append(f"内嵌文字：{layer}")
+    reason = str((report.get("tesseract") or {}).get("reason") or "")
+    if ocr:
+        lines.append(f"本机 OCR：{ocr}")
+    elif reason == "not_installed":
+        lines.append("本机 OCR：未安装 Tesseract，无法生成对照。")
+    else:
+        lines.append("本机 OCR：不可用，无法生成对照。")
+    raise _fail(
+        "needs_human", "\n".join(lines),
+        hint="请对照两种识别结果，选择使用内嵌文字（--ocr-mode auto）或重新识别（--ocr-mode force）后重试。",
+        next_command=next_command, exit_code=3)
+
+
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, source_lang: Optional[str] = None,
@@ -915,13 +998,14 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             auxiliary_connection: Optional[str] = None,
             vision_connection: Optional[str] = None,
             style: Optional[str] = None, dry_run: bool = False,
-            pages: Optional[str] = None,
+            pages: Optional[str] = None, ocr_mode: Optional[str] = None,
             reuse_existing: bool = False, new_task: bool = False,
             max_calls: Any = None, max_tokens: Any = None, max_usd: Any = None,
             on_started: Optional[Callable[[str, bool], None]] = None,
             on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
     resolved, core = pin_data_dir(data_dir), _core()
+    ocr_mode = _cli_ocr_mode(ocr_mode, resolved)
     if reuse_existing and new_task:
         raise _fail("invalid_arguments", "--reuse-existing 与 --new-task 不能同时使用。",
                     hint="只选一个：复用已有结果不调用模型，或另建任务按请求配置运行。",
@@ -947,6 +1031,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                 **role_resolution.contract_explicit_values(targets)}
     if source_value:
         explicit["source_lang"] = source_value
+    if ocr_mode is not None:
+        explicit["ocr_mode"] = ocr_mode
     sources = SettingsSources(explicit=explicit,
                               provider_profile=dict(conn["values"]))
     contract = _contract(sources)
@@ -972,6 +1058,18 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=status_command(job_id, resolved))
+    if str(resolution.get("action") or "") == "new":
+        _ensure_scan_choice(
+            path, data, source_language=effective_source, ocr_mode=ocr_mode,
+            next_command=_scan_choice_next_command(
+                path, resolved, target_lang=target_lang, preset=preset,
+                source_lang=source_lang, style=style, project_id=project_id,
+                connection=connection,
+                reviewer_connection=reviewer_connection,
+                auxiliary_connection=auxiliary_connection,
+                vision_connection=vision_connection, pages=pages,
+                reuse_existing=reuse_existing, new_task=new_task,
+                max_calls=max_calls, max_tokens=max_tokens))
     if dry_run:
         figures = _plan_figures(path, data, contract)
         return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
@@ -1048,12 +1146,14 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
                auxiliary_connection: Optional[str] = None,
                vision_connection: Optional[str] = None,
                max_calls: Any = None, max_tokens: Any = None, max_usd: Any = None,
+               ocr_mode: Optional[str] = None,
                source_bytes: Optional[bytes] = None,
                on_started: Optional[Callable[[str, bool], None]] = None,
                on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
     job_id = require_job_id(job_id)
     resolved, core = pin_data_dir(data_dir), _core()
+    ocr_mode = _cli_ocr_mode(ocr_mode, resolved)
     summary, state = get_job(job_id, output_dir=resolved), (core.load_job_state(job_id) if job_id else None)
     if summary is None or not isinstance(state, Mapping):
         raise _fail("job_not_found", f"任务 {job_id} 不存在。", hint="用 folith jobs --json 找回任务 ID。",
@@ -1080,6 +1180,8 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
         vision_connection=vision_connection, data_dir=resolved)
     conn = _connection_view(targets)
     explicit = role_resolution.contract_explicit_values(targets)
+    if ocr_mode is not None:
+        explicit["ocr_mode"] = ocr_mode
     sources = SettingsSources(
         explicit=explicit, provider_profile=dict(conn["values"]),
         job_state=dict(state))
