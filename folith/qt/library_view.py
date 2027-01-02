@@ -605,6 +605,8 @@ class HomeView(QWidget):
     def set_rows(self, rows: list) -> None:
         self._rows = list(rows)
         self._loaded, self._loading = True, False
+        # A finished read replaces the "loading" line; an empty library is not a failed read.
+        self._status_override = ""
         self.sidebar.set_counts(len(self._rows), library_text.group_counts(self._rows))
         self._apply_filter()
         self._skeleton.finish()

@@ -275,7 +275,8 @@ return found
 tell application "Folith" to activate
 tell application "System Events" to tell process "Folith"
   set m to menu 1 of menu bar item 2 of menu bar 1
-  click (first menu item of m whose name contains "Folith" and name contains "About")
+  -- The application menu follows the interface language.
+  click (first menu item of m whose name contains "Folith" and (name contains "About" or name contains "关于"))
 end tell""")
 
     def refuse_damaged(self) -> None:
