@@ -665,6 +665,16 @@ def test_pipeline_blocked_fragments_do_not_review_clean_batches(tmp_path, monkey
         assert state["pairs"][index]["review_status"] == "source_review_required"
     assert all(state["pairs"][index]["review_status"] == _gate.SKIPPED_LOW_RISK
                for index in (0, 1, 3, 4))
+    # The skipped batches' audit trail proves neither removed signal fired.
+    skip_events = [event for event in state.get("review_evidence") or []
+                   if event.get("phase") == "risk_selective_skip"]
+    assert len(skip_events) == 2
+    assert all(event.get("skip_reason") == "clean_deterministic"
+               for event in skip_events)
+    for event in skip_events:
+        signals = event.get("risk_signals") or {}
+        assert signals.get("source_quality_flag") == 0
+        assert signals.get("malformed_output") is False
 
 
 def test_pipeline_blocked_fragment_with_real_risk_still_reviewed(tmp_path, monkeypatch):
@@ -709,6 +719,83 @@ def test_pipeline_blocked_fragment_with_real_risk_still_reviewed(tmp_path, monke
     counts = stats.get("review_trigger_counts") or {}
     assert counts and sum(counts.values()) == 1
     assert "actionable" in next(iter(counts))
+
+
+def test_pipeline_blocked_fragment_with_empty_model_translation_still_reviews(
+        tmp_path, monkeypatch):
+    """A page-number fragment must not hide a real empty translation beside it."""
+    segs = [SEGMENTS[0], SEGMENTS[1], "1"]
+    targets = {SEGMENTS[1]: TARGETS[1]}
+    monkeypatch.setattr(
+        core, "_audit_source_quality_for_state",
+        lambda state, **kwargs: _make_quality_gate_report([2]))
+
+    core.OUTPUT_DIR = tmp_path
+    state = core.new_job_state("gate-empty.txt")
+    state["paras"] = list(segs)
+    state["target_lang"] = "简体中文"
+    state["pairs"] = []
+    state["style_rules"] = ""
+    state["review_mode"] = _gate.REVIEW_MODE_RISK_SELECTIVE
+    from folith import models as _models
+    state["glossary_frozen"] = {
+        "entries": [],
+        "glossary_hash": _models.glossary_hash(_models.normalize_glossary([])),
+    }
+    provider = ScriptedProvider(targets=targets)
+    original = core.call_llm
+    core.call_llm = provider
+    try:
+        core.translate_stage(
+            state, "blocked-empty-job", [], "Benchmark", "key", "model",
+            "简体中文", "", enable_review=True, use_tm=True,
+            batch_size=3, max_batch_chars=100000,
+            translation_concurrency=1,
+            review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE)
+    finally:
+        core.call_llm = original
+
+    stats = state["review_stats"]
+    assert provider.review_calls >= 1
+    assert stats["batches_reviewed"] == 1
+    assert state["pairs"][0]["target"] == ""
+    assert state["pairs"][2]["review_status"] == "source_review_required"
+    counts = stats.get("review_trigger_counts") or {}
+    assert counts and sum(counts.values()) == 1
+
+
+def test_pure_number_mixed_with_text_does_not_trigger_review(tmp_path):
+    """A pure-number segment alone is no reason to review its whole batch."""
+    core.OUTPUT_DIR = tmp_path
+    state = core.new_job_state("numbers-mixed.txt")
+    state["paras"] = ["12", SEGMENTS[0]]
+    state["target_lang"] = "简体中文"
+    state["pairs"] = []
+    state["style_rules"] = ""
+    state["review_mode"] = _gate.REVIEW_MODE_RISK_SELECTIVE
+    from folith import models as _models
+    state["glossary_frozen"] = {
+        "entries": [],
+        "glossary_hash": _models.glossary_hash(_models.normalize_glossary([])),
+    }
+    provider = ScriptedProvider(targets={SEGMENTS[0]: TARGETS[0]})
+    original = core.call_llm
+    core.call_llm = provider
+    try:
+        core.translate_stage(
+            state, "numbers-mixed-job-1232", [], "Benchmark", "key", "model",
+            "简体中文", "", enable_review=True, use_tm=False,
+            batch_size=2, max_batch_chars=100000,
+            translation_concurrency=1,
+            review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE)
+    finally:
+        core.call_llm = original
+    stats = state["review_stats"]
+    assert provider.review_calls == 0
+    assert stats["batches_reviewed"] == 0
+    assert stats["batches_skipped_low_risk"] == 1
+    assert (stats.get("review_trigger_counts") or {}) == {}
+    assert state["pairs"][0]["target"] == "12"
 
 
 # --------------------------------------------------------------------------- #
@@ -810,6 +897,36 @@ def test_review_trigger_counts_survive_overlap_path(tmp_path):
     assert counts and sum(counts.values()) == stats["batches_reviewed"]
 
 
+def test_overlap_path_reviews_a_risky_batch_once(tmp_path):
+    targets = dict(zip(SEGMENTS, TARGETS))
+    targets[SEGMENTS[2]] = "该机构负责协调欧洲的航天活动。"
+    provider = ScriptedProvider(targets=targets)
+    state = _run_overlap(tmp_path, provider=provider,
+                         review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE,
+                         job_id="overlap-once")
+    assert provider.review_calls == 1
+    assert state["review_stats"]["batches_reviewed"] == 1
+
+
+def test_overlap_path_blocked_fragments_skip_without_review(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        core, "_audit_source_quality_for_state",
+        lambda state, **kwargs: _make_quality_gate_report([0, 1]))
+    provider = ScriptedProvider(targets=dict(zip(SEGMENTS, TARGETS)))
+    state = _run_overlap(tmp_path, provider=provider,
+                         review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE,
+                         job_id="overlap-blocked")
+    stats = state["review_stats"]
+    assert provider.review_calls == 0
+    assert stats["batches_reviewed"] == 0
+    assert stats["batches_skipped_low_risk"] == 4
+    assert (stats.get("review_trigger_counts") or {}) == {}
+    assert state["pairs"][0]["review_status"] == "source_review_required"
+    assert state["pairs"][1]["review_status"] == "source_review_required"
+    assert all(state["pairs"][index]["review_status"] == _gate.SKIPPED_LOW_RISK
+               for index in range(2, len(SEGMENTS)))
+
+
 def test_pure_number_only_batch_is_not_reviewed(tmp_path):
     core.OUTPUT_DIR = tmp_path
     state = core.new_job_state("numbers.txt")
@@ -907,3 +1024,10 @@ def test_review_trigger_distribution_in_usage_and_status_json(tmp_path):
     assert status["review"]["review_trigger_counts"] == expected
     assert status["review"]["batches_reviewed"] == 3
     assert status["review"]["batches_skipped_low_risk"] == 2
+    show = inspection.job_show_view(job_id, tmp_path)
+    assert show["usage"]["review"]["review_trigger_counts"] == expected
+    from folith.engine.document_export import findings_report_md
+    report = findings_report_md(state)
+    assert "送审原因分布" in report
+    assert "- actionable deterministic finding in batch：2 批次" in report
+    assert "- always_mode：1 批次" in report
