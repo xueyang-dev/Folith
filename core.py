@@ -6356,6 +6356,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         "batches_skipped_low_risk": 0, "skipped_segments": 0,
         "blocking": 0, "actionable": 0, "informational": 0, "review_failed": 0,
         "review_failed_segments": 0, "review_failure_reasons": {},
+        "review_trigger_counts": {},
     })
     findings_all = state.setdefault("findings", [])
     existing_source_gate_indexes = {
@@ -6963,10 +6964,20 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             # skipped batch pays neither the packet nor the request.
             review_skipped = False
             review_skip_reason = ""
+            review_trigger_reason = ""
             review_signals = None
+            # Keep the caller's inline/deferred choice separate from the gate.
+            inline_review = bool(run_review)
+            run_review = True
             split_outcomes: List[Dict[str, Any]] = []
             parent_failed_trace = None
-            if enable_review and effective_review_mode == _review_gate.REVIEW_MODE_RISK_SELECTIVE \
+            if enable_review and not formal_segment_ids:
+                # Every segment here was blocked by the source quality gate:
+                # there is no translation output to review.
+                review_skipped = True
+                review_skip_reason = "all_segments_source_blocked"
+                run_review = False
+            elif enable_review and effective_review_mode == _review_gate.REVIEW_MODE_RISK_SELECTIVE \
                     and formal_segment_ids:
                 review_signals = _review_gate.batch_signals_from_context(
                     findings=findings,
@@ -6984,7 +6995,11 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 run_review, review_skip_reason = \
                     _review_gate.should_run_independent_review(review_signals)
                 review_skipped = not run_review
-            if usage_cap_stop is None and run_review and enable_review and not review_skipped:
+                if run_review:
+                    review_trigger_reason = review_skip_reason
+            elif enable_review and formal_segment_ids:
+                review_trigger_reason = "always_mode"
+            if usage_cap_stop is None and inline_review and run_review and enable_review and not review_skipped:
                 _translation_runtime("translation_review", f"正在审校第 {bi + 1} 批译文")
                 if formal_segment_ids:
                     with _critical_path.phase("review_input_state_copy") as _copy_sink:
@@ -7225,7 +7240,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     },
                 }
                 _mark("translation_semantic_review_skipped")
-            elif not run_review and enable_review and formal_segment_ids and not review_skipped:
+            elif not inline_review and enable_review and formal_segment_ids and not review_skipped:
                 # #656: no prefix copy.  ``effective_pairs`` is an explicit
                 # override from the caller and is used as-is.
                 current_pairs = pairs if effective_pairs is None else effective_pairs
@@ -7263,6 +7278,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 "review_succeeded": review_succeeded,
                 "review_skipped": review_skipped,
                 "review_skip_reason": review_skip_reason,
+                "review_trigger_reason": review_trigger_reason,
                 "review_signals": review_signals,
                 "rfindings": rfindings,
                 "review_failed": review_failed,
@@ -7481,6 +7497,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         review_succeeded = bundle["review_succeeded"]
         review_skipped = bool(bundle.get("review_skipped"))
         review_skip_reason = str(bundle.get("review_skip_reason") or "")
+        review_trigger_reason = str(bundle.get("review_trigger_reason") or "")
         usage_cap_stop = bool(bundle.get("usage_cap_stop"))
         rfindings = bundle["rfindings"]
         review_failed = bundle["review_failed"]
@@ -7605,6 +7622,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             })
         elif enable_review:
             stats["batches_reviewed"] += 1
+            trigger_reason = review_trigger_reason or "unknown"
+            trigger_counts = stats.setdefault("review_trigger_counts", {})
+            trigger_counts[trigger_reason] = trigger_counts.get(trigger_reason, 0) + 1
             if split_outcomes:
                 if parent_failed_trace:
                     state.setdefault("review_evidence", []).append({
@@ -10775,6 +10795,7 @@ def new_job_state(filename):
             "reviewed_segments": 0, "batches_reviewed": 0,
             "batches_skipped_low_risk": 0, "skipped_segments": 0,
             "blocking": 0, "actionable": 0, "informational": 0, "review_failed": 0,
+            "review_trigger_counts": {},
         },
         "tm_used_count": 0,
         "has_blocking": False,
@@ -11867,6 +11888,7 @@ def _reset_source_dependent_state(state, *, job_id=None):
             "batches_skipped_low_risk": 0, "skipped_segments": 0,
             "blocking": 0, "actionable": 0,
             "informational": 0, "review_failed": 0,
+            "review_trigger_counts": {},
         },
         "p2_done": False,
         "p3_done": False,

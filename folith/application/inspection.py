@@ -950,6 +950,7 @@ def _full_job_status_view(job_id: str, resolved: Path, summary: Any) -> Dict[str
                            blocking_count=delivery["blocking_count"]),
     }
     add_scope_fields(payload, page_scope_for_state(state))
+    _attach_usage_review(payload, state)
     scrubbed = _scrub(payload, _secrets_for(state, _provider_profile()))
     _remember_full_status(job_id, resolved, scrubbed)
     return scrubbed
@@ -1058,7 +1059,18 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         page_range = _page_range_value(state)
         if page_range:
             payload["page_range"] = page_range
+    _attach_usage_review(payload, state)
     return _scrub(payload, _secrets_for(state, _provider_profile()))
+
+
+def _attach_usage_review(payload: Dict[str, Any], state: Any) -> None:
+    if not isinstance(state, Mapping):
+        return
+    from folith import task_usage as _task_usage  # noqa: PLC0415
+
+    review = _task_usage.review_view(state.get("review_stats") or {})
+    if review["available"]:
+        payload["usage"] = {**dict(payload.get("usage") or {}), "review": review}
 
 
 def job_usage_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
@@ -1071,4 +1083,10 @@ def job_usage_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     state = _load_state(job_id, resolved)
     ledger = state.get("llm_usage") if isinstance(state, Mapping) else {}
     payload = {"job_id": job_id, **_usage_payload(ledger, job_id=job_id)}
+    if isinstance(state, Mapping):
+        from folith import task_usage as _task_usage  # noqa: PLC0415
+
+        review = _task_usage.review_view(state.get("review_stats") or {})
+        if review["available"]:
+            payload["review"] = review
     return _scrub(payload, _secrets_for(state or {}, _provider_profile()))

@@ -75,6 +75,25 @@ USAGE_CAPS_SCHEMA = {
     },
 }
 
+REVIEW_USAGE_SCHEMA = {
+    "type": "object",
+    "description": "审校批次统计与送审触发原因分布",
+    "required": [
+        "available", "batches_reviewed", "batches_skipped_low_risk",
+        "reviewed_segments", "review_trigger_counts",
+    ],
+    "properties": {
+        "available": _BOOL,
+        "batches_reviewed": _INT,
+        "batches_skipped_low_risk": _INT,
+        "reviewed_segments": _INT,
+        "review_trigger_counts": {
+            "type": "object",
+            "additionalProperties": _INT,
+        },
+    },
+}
+
 USAGE_SCHEMA = {
     "type": "object",
     "required": [
@@ -114,6 +133,7 @@ USAGE_SCHEMA = {
         "roles": {"type": "array", "items": {"type": "object"}},
         "models": {"type": "array", "items": {"type": "object"}},
         "caps": USAGE_CAPS_SCHEMA,
+        "review": REVIEW_USAGE_SCHEMA,
     },
 }
 
@@ -275,8 +295,14 @@ _STATUS_OBJECT_SCHEMAS = {
     "review": {
         "type": "object",
         "required": ["required", "ready", "status", "complete"],
-        "properties": {"required": _BOOL, "ready": _BOOL, "status": _STR,
-                       "complete": _BOOL},
+        "properties": {
+            "required": _BOOL, "ready": _BOOL, "status": _STR,
+            "complete": _BOOL, "batches_reviewed": _INT,
+            "batches_skipped_low_risk": _INT,
+            "review_trigger_counts": {
+                "type": "object", "additionalProperties": _INT,
+            },
+        },
     },
     "working_export": WORKING_EXPORT_SCHEMA,
     "deliverable_status": {
@@ -492,6 +518,7 @@ USAGE_RESULT_SCHEMA = {
         "estimated": USAGE_SCHEMA["properties"]["estimated"],
         "roles": USAGE_SCHEMA["properties"]["roles"],
         "models": USAGE_SCHEMA["properties"]["models"],
+        "review": REVIEW_USAGE_SCHEMA,
     },
 }
 

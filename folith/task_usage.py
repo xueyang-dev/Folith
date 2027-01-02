@@ -28,6 +28,29 @@ def _as_int(value: Any) -> int:
         return 0
 
 
+def review_view(review_stats: Dict[str, Any]) -> Dict[str, Any]:
+    """Project review batch/segment counts and trigger reasons for displays."""
+    review_stats = review_stats if isinstance(review_stats, dict) else {}
+    reviewed = _as_int(review_stats.get("batches_reviewed"))
+    skipped = _as_int(review_stats.get("batches_skipped_low_risk"))
+    reviewed_segments = _as_int(review_stats.get("reviewed_segments"))
+    raw_counts = review_stats.get("review_trigger_counts")
+    counts: Dict[str, int] = {}
+    if isinstance(raw_counts, dict):
+        for reason, count in raw_counts.items():
+            key = str(reason or "").strip()
+            value = _as_int(count)
+            if key and value:
+                counts[key] = value
+    return {
+        "available": bool(reviewed or skipped or reviewed_segments or counts),
+        "batches_reviewed": reviewed,
+        "batches_skipped_low_risk": skipped,
+        "reviewed_segments": reviewed_segments,
+        "review_trigger_counts": counts,
+    }
+
+
 def usage_view(ledger: Dict[str, Any]) -> Dict[str, Any]:
     """Build the overview's usage dict from ``state["llm_usage"]``."""
     ledger = ledger if isinstance(ledger, dict) else {}

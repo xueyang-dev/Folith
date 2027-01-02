@@ -2984,6 +2984,18 @@
                 },
                 "status": {
                   "type": "string"
+                },
+                "batches_reviewed": {
+                  "type": "integer"
+                },
+                "batches_skipped_low_risk": {
+                  "type": "integer"
+                },
+                "review_trigger_counts": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object"
                 }
               },
               "required": [
@@ -3429,6 +3441,37 @@
                     "type": "object"
                   },
                   "type": "array"
+                },
+                "review": {
+                  "description": "审校批次统计与送审触发原因分布",
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "batches_reviewed": {
+                      "type": "integer"
+                    },
+                    "batches_skipped_low_risk": {
+                      "type": "integer"
+                    },
+                    "review_trigger_counts": {
+                      "additionalProperties": {
+                        "type": "integer"
+                      },
+                      "type": "object"
+                    },
+                    "reviewed_segments": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "available",
+                    "batches_reviewed",
+                    "batches_skipped_low_risk",
+                    "reviewed_segments",
+                    "review_trigger_counts"
+                  ],
+                  "type": "object"
                 }
               },
               "required": [
@@ -3926,6 +3969,18 @@
                 },
                 "status": {
                   "type": "string"
+                },
+                "batches_reviewed": {
+                  "type": "integer"
+                },
+                "batches_skipped_low_risk": {
+                  "type": "integer"
+                },
+                "review_trigger_counts": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object"
                 }
               },
               "required": [
@@ -4371,6 +4426,37 @@
                     "type": "object"
                   },
                   "type": "array"
+                },
+                "review": {
+                  "description": "审校批次统计与送审触发原因分布",
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "batches_reviewed": {
+                      "type": "integer"
+                    },
+                    "batches_skipped_low_risk": {
+                      "type": "integer"
+                    },
+                    "review_trigger_counts": {
+                      "additionalProperties": {
+                        "type": "integer"
+                      },
+                      "type": "object"
+                    },
+                    "reviewed_segments": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "available",
+                    "batches_reviewed",
+                    "batches_skipped_low_risk",
+                    "reviewed_segments",
+                    "review_trigger_counts"
+                  ],
+                  "type": "object"
                 }
               },
               "required": [
@@ -4631,6 +4717,37 @@
             "schema_version": {
               "const": 1,
               "type": "integer"
+            },
+            "review": {
+              "description": "审校批次统计与送审触发原因分布",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "batches_reviewed": {
+                  "type": "integer"
+                },
+                "batches_skipped_low_risk": {
+                  "type": "integer"
+                },
+                "review_trigger_counts": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object"
+                },
+                "reviewed_segments": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "available",
+                "batches_reviewed",
+                "batches_skipped_low_risk",
+                "reviewed_segments",
+                "review_trigger_counts"
+              ],
+              "type": "object"
             }
           },
           "required": [
@@ -5710,6 +5827,37 @@
                     "type": "object"
                   },
                   "type": "array"
+                },
+                "review": {
+                  "description": "审校批次统计与送审触发原因分布",
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "batches_reviewed": {
+                      "type": "integer"
+                    },
+                    "batches_skipped_low_risk": {
+                      "type": "integer"
+                    },
+                    "review_trigger_counts": {
+                      "additionalProperties": {
+                        "type": "integer"
+                      },
+                      "type": "object"
+                    },
+                    "reviewed_segments": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "available",
+                    "batches_reviewed",
+                    "batches_skipped_low_risk",
+                    "reviewed_segments",
+                    "review_trigger_counts"
+                  ],
+                  "type": "object"
                 }
               },
               "required": [
@@ -6652,6 +6800,37 @@
                     "type": "object"
                   },
                   "type": "array"
+                },
+                "review": {
+                  "description": "审校批次统计与送审触发原因分布",
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "batches_reviewed": {
+                      "type": "integer"
+                    },
+                    "batches_skipped_low_risk": {
+                      "type": "integer"
+                    },
+                    "review_trigger_counts": {
+                      "additionalProperties": {
+                        "type": "integer"
+                      },
+                      "type": "object"
+                    },
+                    "reviewed_segments": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "available",
+                    "batches_reviewed",
+                    "batches_skipped_low_risk",
+                    "reviewed_segments",
+                    "review_trigger_counts"
+                  ],
+                  "type": "object"
                 }
               },
               "required": [
@@ -8791,6 +8970,18 @@
                 },
                 "status": {
                   "type": "string"
+                },
+                "batches_reviewed": {
+                  "type": "integer"
+                },
+                "batches_skipped_low_risk": {
+                  "type": "integer"
+                },
+                "review_trigger_counts": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object"
                 }
               },
               "required": [
@@ -9247,6 +9438,37 @@
                     "type": "object"
                   },
                   "type": "array"
+                },
+                "review": {
+                  "description": "审校批次统计与送审触发原因分布",
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "batches_reviewed": {
+                      "type": "integer"
+                    },
+                    "batches_skipped_low_risk": {
+                      "type": "integer"
+                    },
+                    "review_trigger_counts": {
+                      "additionalProperties": {
+                        "type": "integer"
+                      },
+                      "type": "object"
+                    },
+                    "reviewed_segments": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "available",
+                    "batches_reviewed",
+                    "batches_skipped_low_risk",
+                    "reviewed_segments",
+                    "review_trigger_counts"
+                  ],
+                  "type": "object"
                 }
               },
               "required": [
@@ -14227,6 +14449,37 @@
                     "type": "object"
                   },
                   "type": "array"
+                },
+                "review": {
+                  "description": "审校批次统计与送审触发原因分布",
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "batches_reviewed": {
+                      "type": "integer"
+                    },
+                    "batches_skipped_low_risk": {
+                      "type": "integer"
+                    },
+                    "review_trigger_counts": {
+                      "additionalProperties": {
+                        "type": "integer"
+                      },
+                      "type": "object"
+                    },
+                    "reviewed_segments": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "available",
+                    "batches_reviewed",
+                    "batches_skipped_low_risk",
+                    "reviewed_segments",
+                    "review_trigger_counts"
+                  ],
+                  "type": "object"
                 }
               },
               "required": [
@@ -14686,6 +14939,18 @@
                 },
                 "status": {
                   "type": "string"
+                },
+                "batches_reviewed": {
+                  "type": "integer"
+                },
+                "batches_skipped_low_risk": {
+                  "type": "integer"
+                },
+                "review_trigger_counts": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object"
                 }
               },
               "required": [
@@ -15139,6 +15404,37 @@
                     "type": "object"
                   },
                   "type": "array"
+                },
+                "review": {
+                  "description": "审校批次统计与送审触发原因分布",
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "batches_reviewed": {
+                      "type": "integer"
+                    },
+                    "batches_skipped_low_risk": {
+                      "type": "integer"
+                    },
+                    "review_trigger_counts": {
+                      "additionalProperties": {
+                        "type": "integer"
+                      },
+                      "type": "object"
+                    },
+                    "reviewed_segments": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "available",
+                    "batches_reviewed",
+                    "batches_skipped_low_risk",
+                    "reviewed_segments",
+                    "review_trigger_counts"
+                  ],
+                  "type": "object"
                 }
               },
               "required": [
