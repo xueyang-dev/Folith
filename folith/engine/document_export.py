@@ -197,6 +197,12 @@ def findings_report_md(state):
         lines.append(
             f"独立审校覆盖 {readiness.get('reviewed_count', 0)} / "
             f"{len(readiness.get('expected_segment_ids') or [])} 段。")
+    trigger_counts = stats.get("review_trigger_counts") or {}
+    if trigger_counts:
+        lines.append("")
+        lines.append("### 送审原因分布")
+        for reason, count in sorted(trigger_counts.items(), key=lambda x: -x[1]):
+            lines.append(f"- {reason}：{count} 批次")
     lines.extend(["", "## 待处理问题"])
     findings = state.get("findings") or []
     if not findings:

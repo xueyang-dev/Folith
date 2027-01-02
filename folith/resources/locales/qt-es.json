@@ -3706,6 +3706,7 @@
   "退出 Folith": "Salir de Folith",
   "退出前检查失败": "La comprobación previa a la salida no pasó",
   "退出前检查未完成": "La comprobación previa a la salida no terminó",
+  "送审原因：{v0}": "Motivos de revisión: {v0}",
   "适合上下文 {v0}K 及以上的模型（估算，已给思考内容留余量）。": "Adecuado para modelos con una ventana de contexto de {v0}K o más (estimación, con margen para el razonamiento).",
   "适合宽度": "Ajustar al ancho",
   "适用范围：{v0} · 检查方式：{v1} · 规则层级：{v2}": "Ámbito: {v0} · tipo de comprobación: {v1} · nivel de la regla: {v2}",

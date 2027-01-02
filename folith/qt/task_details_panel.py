@@ -126,8 +126,13 @@ class TaskDetailsPanel(QWidget):
         self.retrospective_label = QLabel("")
         self.retrospective_label.setObjectName("hint")
         self.retrospective_label.setWordWrap(True)
+        self.review_label = QLabel("")
+        self.review_label.setObjectName("hint")
+        self.review_label.setWordWrap(True)
+        self.review_label.setVisible(False)
         layout.addWidget(self.usage_summary)
         layout.addWidget(self.reuse_label)
+        layout.addWidget(self.review_label)
         layout.addWidget(self.retrospective_label)
         self.usage_card = card
         card.setVisible(False)
@@ -135,9 +140,22 @@ class TaskDetailsPanel(QWidget):
 
     def apply_run_facts(self, facts: dict) -> None:
         facts = facts or {}
+        review = facts.get("review") or {}
         self._apply_understanding(facts.get("understanding") or {})
         self._apply_usage(facts.get("usage") or {}, facts.get("reuse") or {})
+        self._apply_review(review)
+        if review.get("review_trigger_counts"):
+            self.usage_card.setVisible(True)
         self._apply_retrospective(facts.get("retrospective") or {})
+
+    def _apply_review(self, review: dict) -> None:
+        counts = review.get("review_trigger_counts") or {}
+        parts = [f"{i18n.tr_dynamic(str(reason))} × {int(count)}"
+                 for reason, count in sorted(counts.items(), key=lambda item: -int(item[1]))
+                 if int(count or 0) > 0]
+        text = i18n.tr('送审原因：{v0}', v0="；".join(parts)) if parts else ""
+        self.review_label.setText(text)
+        self.review_label.setVisible(bool(text))
 
     def _apply_retrospective(self, view: dict) -> None:
         view = view or {}

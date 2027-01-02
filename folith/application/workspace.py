@@ -2317,9 +2317,11 @@ def run_facts(state: dict) -> dict:
         "pending": len(_retrospective.pending_suggestions(state)),
         "evidence": len(state.get("retrospective_evidence") or []),
     }
+    review = _task_usage.review_view(
+        state.get("review_stats") if isinstance(state.get("review_stats"), dict) else {})
     return {"usage": usage, "reuse": reuse, "understanding": understanding,
             "failures": failures, "failures_recovered": recovered,
-            "retrospective": retrospective}
+            "retrospective": retrospective, "review": review}
 
 
 

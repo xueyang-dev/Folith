@@ -3705,6 +3705,7 @@
   "退出 Folith": "Quit Folith",
   "退出前检查失败": "Pre-quit check failed",
   "退出前检查未完成": "Pre-quit check did not finish",
+  "送审原因：{v0}": "Review triggers: {v0}",
   "适合上下文 {v0}K 及以上的模型（估算，已给思考内容留余量）。": "Suits models with a context window of {v0}K or more (estimate, with room for reasoning).",
   "适合宽度": "Fit width",
   "适用范围：{v0} · 检查方式：{v1} · 规则层级：{v2}": "Scope: {v0} · check type: {v1} · rule level: {v2}",

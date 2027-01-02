@@ -158,6 +158,20 @@ def business_status(job_id: str, state: Mapping[str, Any], *,
     if working.get("untranslated"):
         deliverable_blockers.append(
             _blocker("empty_target", working["untranslated"]["summary"]))
+    from folith import task_usage  # noqa: PLC0415
+
+    review_view = task_usage.review_view(
+        state.get("review_stats") if isinstance(state.get("review_stats"), Mapping) else {})
+    review_payload = {"required": review_required, "ready": review_ready,
+                      "status": review_status, "complete": reviewed}
+    if (review_view["batches_reviewed"]
+            or review_view["batches_skipped_low_risk"]
+            or review_view["review_trigger_counts"]):
+        review_payload.update({
+            "batches_reviewed": review_view["batches_reviewed"],
+            "batches_skipped_low_risk": review_view["batches_skipped_low_risk"],
+            "review_trigger_counts": review_view["review_trigger_counts"],
+        })
     return {
         "translated": translated,
         "reviewed": reviewed,
@@ -180,8 +194,7 @@ def business_status(job_id: str, state: Mapping[str, Any], *,
         },
         "translation": {"complete": translated,
                          "status": "complete" if translated else "incomplete"},
-        "review": {"required": review_required, "ready": review_ready,
-                   "status": review_status, "complete": reviewed},
+        "review": review_payload,
     }
 
 

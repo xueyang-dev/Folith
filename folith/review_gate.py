@@ -31,6 +31,9 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from .batch_alignment import is_pure_number_segment
+from .textual import has_textual_content
+
 REVIEW_MODE_ALWAYS = "always"
 REVIEW_MODE_RISK_SELECTIVE = "risk_selective"
 REVIEW_MODES = (REVIEW_MODE_ALWAYS, REVIEW_MODE_RISK_SELECTIVE)
@@ -448,8 +451,29 @@ def batch_signals_from_context(
                 and segment_id in ids:
             conflicts += 1
     pairs = [p for p in batch_pairs if isinstance(p, Mapping)]
+    # Segments at blocked_local_indexes were intentionally skipped by the quality
+    # gate (e.g. page numbers, unscannable fragments).  They carry no translation
+    # output, so an empty target at those positions is expected and must not be
+    # treated as a model failure.  Only a genuinely empty translation from a
+    # non-blocked position triggers malformed_output.
+    blocked = {int(i) for i in (blocked_local_indexes or ())}
+
+    def _intentionally_skipped(idx: int, pair: Mapping[str, Any]) -> bool:
+        # Quality-gated pairs (``source_review_required``), pure numbers and
+        # non-textual auto-filled pairs carry no model translation to check.
+        if idx in blocked:
+            return True
+        if str(pair.get("review_status") or "") == "source_review_required":
+            return True
+        source = pair.get("source")
+        if not isinstance(source, str) or not source:
+            return False
+        return not has_textual_content(source) or is_pure_number_segment(source)
+
     malformed = False
-    for pair in pairs:
+    for idx, pair in enumerate(pairs):
+        if _intentionally_skipped(idx, pair):
+            continue
         target = str(pair.get("target") or "")
         if not target.strip():
             malformed = True
@@ -464,14 +488,20 @@ def batch_signals_from_context(
         malformed_output=malformed,
         entity_conflicts=conflicts,
         context_conflicts=context_conflicts,
-        source_quality_flags=len(list(blocked_local_indexes or ())),
+        # Blocked segments were already handled by the quality gate and carry no
+        # translation output; reviewing them would find nothing.  Do not count
+        # them as source_quality_flags so a batch that contains only
+        # quality-gated fragments (page numbers, etc.) is not sent to review on
+        # that basis alone.
+        source_quality_flags=0,
         all_from_tm=all_from_tm,
     )
-    signals["relation_risk"] = any(_relation_risk(pair) for pair in pairs)
-    blocked = {int(i) for i in (blocked_local_indexes or ())}
+    signals["relation_risk"] = any(
+        _relation_risk(pair) for idx, pair in enumerate(pairs)
+        if not _intentionally_skipped(idx, pair))
     risk_reasons: List[str] = []
     for idx, pair in enumerate(pairs):
-        if idx in blocked:
+        if _intentionally_skipped(idx, pair):
             continue
         prev = str(pairs[idx - 1].get("source") or "") if idx > 0 else previous_source
         for reason in semantic_risk_reasons(pair, previous_source=prev):

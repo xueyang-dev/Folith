@@ -477,3 +477,433 @@ def test_overlap_path_still_reviews_a_risky_batch(tmp_path):
     assert provider.review_calls >= 1
     assert state["review_stats"]["batches_reviewed"] >= 1
     assert any(p["review_status"] != _gate.SKIPPED_LOW_RISK for p in state["pairs"])
+
+
+# --------------------------------------------------------------------------- #
+# Blocked (quality-gated) segments: fix for over-review (#1232)
+# --------------------------------------------------------------------------- #
+
+def test_blocked_segments_do_not_trigger_malformed_output():
+    """A batch where ALL translations were intentionally skipped by the quality
+    gate must not raise malformed_output.
+
+    Before the fix, blocked segments' empty target raised this signal, so every
+    batch containing one went to review even when the rest was clean.
+    This test FAILS on the old code and passes on the fixed code.
+    """
+    # Both pairs are at blocked indexes; their empty targets are expected.
+    signals = _gate.batch_signals_from_context(
+        batch_pairs=[{"target": "", "from_tm": False},
+                     {"target": "", "from_tm": False}],
+        blocked_local_indexes=[0, 1],
+        segment_ids=[10, 11],
+    )
+    assert not signals["malformed_output"], (
+        "empty target at a blocked index is expected, not a model failure")
+    run_review, _ = _gate.should_run_independent_review(signals)
+    assert not run_review, (
+        "a batch with only quality-gated segments should be skipped, not reviewed")
+
+
+def test_blocked_segments_do_not_raise_source_quality_flag():
+    """source_quality_flag must be 0 regardless of how many blocked segments are
+    in the batch.
+
+    Blocked segments were already handled by the quality gate; reviewing them
+    would find nothing.  This test FAILS on the old code.
+    """
+    signals = _gate.batch_signals_from_context(
+        batch_pairs=[{"target": "", "from_tm": False}] * 4,
+        blocked_local_indexes=[0, 1, 2, 3],
+        segment_ids=[0, 1, 2, 3],
+    )
+    assert signals.get("source_quality_flag") == 0, (
+        "blocked segments are intentionally skipped; they are not a review risk")
+
+
+def test_pure_number_and_non_textual_pairs_do_not_trigger_malformed():
+    """Intentionally non-translatable segments carry no model translation, so
+    an empty target there is expected rather than a model failure.
+
+    This test FAILS on the old code.
+    """
+    signals = _gate.batch_signals_from_context(
+        batch_pairs=[
+            {"source": "12", "target": "", "from_tm": False},
+            {"source": "***", "target": "", "from_tm": False},
+        ],
+        segment_ids=[0, 1],
+    )
+    assert not signals["malformed_output"]
+    assert _gate.should_run_independent_review(signals) == (
+        False, "clean_deterministic")
+
+
+def test_non_blocked_empty_target_still_triggers_malformed():
+    """An empty translation from a segment that was NOT blocked by the quality
+    gate is still a model failure and must trigger review."""
+    # index 0 is blocked (expected empty), index 1 is NOT blocked but model
+    # returned an empty target — that is a real failure.
+    signals = _gate.batch_signals_from_context(
+        batch_pairs=[{"target": "", "from_tm": False},
+                     {"target": "", "from_tm": False}],
+        blocked_local_indexes=[0],   # only index 0 is blocked
+        segment_ids=[5, 6],
+    )
+    assert signals["malformed_output"], (
+        "index 1 is not blocked; its empty target is a model failure")
+    run_review, _ = _gate.should_run_independent_review(signals)
+    assert run_review
+
+
+def test_batch_with_blocked_and_real_risk_still_reviewed():
+    """Even when some segments are blocked, other risk signals must still cause
+    the batch to go to review."""
+    # index 0 is blocked; there is also a blocking finding for the batch.
+    signals = _gate.batch_signals_from_context(
+        batch_pairs=[{"target": "", "from_tm": False},
+                     {"target": "译文", "from_tm": False}],
+        blocked_local_indexes=[0],
+        findings=[{"severity": "blocking"}],
+        segment_ids=[0, 1],
+    )
+    run_review, reason = _gate.should_run_independent_review(signals)
+    assert run_review, "blocking finding must still trigger review"
+    assert "blocking" in reason
+
+
+def test_review_trigger_counts_recorded_in_stats(tmp_path):
+    """When a batch is reviewed in risk_selective mode the trigger reason must
+    be accumulated in review_stats['review_trigger_counts']."""
+    targets = dict(zip(SEGMENTS, TARGETS))
+    # Drop the locked term so the terminology check fires for batch 1.
+    targets[SEGMENTS[2]] = "该机构负责协调欧洲的航天活动。"
+    provider = ScriptedProvider(targets=targets)
+    state = _run(tmp_path, provider=provider,
+                 review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE)
+    stats = state["review_stats"]
+    counts = stats.get("review_trigger_counts") or {}
+    assert stats["batches_reviewed"] >= 1, "at least one batch should be reviewed"
+    assert counts, "review_trigger_counts must be non-empty when batches are reviewed"
+    assert sum(counts.values()) == stats["batches_reviewed"], (
+        "trigger count total must equal batches_reviewed")
+
+
+def _make_quality_gate_report(blocked_indexes):
+    """Build a minimal source_quality_gate report that marks specific indexes."""
+    return {
+        "version": "1",
+        "status": "ok",
+        "checked_count": max(blocked_indexes, default=-1) + 1,
+        "flagged_count": len(blocked_indexes),
+        "flags": [
+            {
+                "segment_index": idx,
+                "reason": "page_number",
+                "text": str(idx),
+            }
+            for idx in blocked_indexes
+        ],
+        "clusters": [],
+    }
+
+
+def test_pipeline_blocked_fragments_do_not_review_clean_batches(tmp_path, monkeypatch):
+    """Integration: a batch mixing a quality-gated page-number fragment with
+    real translations must not be reviewed when nothing else is risky.
+
+    Before the fix the blocked pair's empty target raised ``malformed_output``
+    and its presence raised ``source_quality_flag``, so every mixed batch went
+    to review.  The last batch has only blocked segments (nothing to review).
+    """
+    real_segs = SEGMENTS[:4]
+    all_segs = [
+        real_segs[0], real_segs[1], "1",
+        real_segs[2], real_segs[3], "2",
+        "3", "4",
+    ]
+    real_targets = dict(zip(SEGMENTS[:4], TARGETS[:4]))
+
+    gate_report = _make_quality_gate_report([2, 5, 6, 7])
+    monkeypatch.setattr(
+        core, "_audit_source_quality_for_state",
+        lambda state, **kwargs: gate_report)
+
+    core.OUTPUT_DIR = tmp_path
+    state = core.new_job_state("gate.txt")
+    state["paras"] = list(all_segs)
+    state["target_lang"] = "简体中文"
+    state["pairs"] = []
+    state["style_rules"] = ""
+    state["review_mode"] = _gate.REVIEW_MODE_RISK_SELECTIVE
+    from folith import models as _models
+    state["glossary_frozen"] = {
+        "entries": [dict(LOCKED_TERM)],
+        "glossary_hash": _models.glossary_hash(
+            _models.normalize_glossary([dict(LOCKED_TERM)])),
+    }
+    provider = ScriptedProvider(targets=real_targets)
+    original = core.call_llm
+    core.call_llm = provider
+    try:
+        core.translate_stage(
+            state, "blocked-pipeline-job", [dict(LOCKED_TERM)], "Benchmark", "key",
+            "model", "简体中文", "", enable_review=True, use_tm=True,
+            batch_size=3, max_batch_chars=100000, translation_concurrency=1,
+            review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE)
+    finally:
+        core.call_llm = original
+
+    stats = state["review_stats"]
+    # Batches: [real, real, page], [real, real, page], [page, page].
+    assert provider.review_calls == 0, (
+        "blocked fragments must not send a clean batch to review")
+    assert stats["batches_reviewed"] == 0
+    assert stats["batches_skipped_low_risk"] == 3
+    assert (stats.get("review_trigger_counts") or {}) == {}
+    for index in (2, 5, 6, 7):
+        assert state["pairs"][index]["review_status"] == "source_review_required"
+    assert all(state["pairs"][index]["review_status"] == _gate.SKIPPED_LOW_RISK
+               for index in (0, 1, 3, 4))
+
+
+def test_pipeline_blocked_fragment_with_real_risk_still_reviewed(tmp_path, monkeypatch):
+    """A real risk signal in a mixed batch still sends the batch to review."""
+    segs = [SEGMENTS[2], SEGMENTS[3], "1"]
+    targets = {
+        SEGMENTS[2]: "该机构负责协调欧洲的航天活动。",  # drops the locked term
+        SEGMENTS[3]: TARGETS[3],
+    }
+    monkeypatch.setattr(
+        core, "_audit_source_quality_for_state",
+        lambda state, **kwargs: _make_quality_gate_report([2]))
+
+    core.OUTPUT_DIR = tmp_path
+    state = core.new_job_state("gate-risky.txt")
+    state["paras"] = list(segs)
+    state["target_lang"] = "简体中文"
+    state["pairs"] = []
+    state["style_rules"] = ""
+    state["review_mode"] = _gate.REVIEW_MODE_RISK_SELECTIVE
+    from folith import models as _models
+    state["glossary_frozen"] = {
+        "entries": [dict(LOCKED_TERM)],
+        "glossary_hash": _models.glossary_hash(
+            _models.normalize_glossary([dict(LOCKED_TERM)])),
+    }
+    provider = ScriptedProvider(targets=targets)
+    original = core.call_llm
+    core.call_llm = provider
+    try:
+        core.translate_stage(
+            state, "blocked-risky-job", [dict(LOCKED_TERM)], "Benchmark", "key",
+            "model", "简体中文", "", enable_review=True, use_tm=True,
+            batch_size=3, max_batch_chars=100000, translation_concurrency=1,
+            review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE)
+    finally:
+        core.call_llm = original
+
+    stats = state["review_stats"]
+    assert provider.review_calls >= 1
+    assert stats["batches_reviewed"] == 1
+    counts = stats.get("review_trigger_counts") or {}
+    assert counts and sum(counts.values()) == 1
+    assert "actionable" in next(iter(counts))
+
+
+# --------------------------------------------------------------------------- #
+# Synthetic benchmark: before/after review-share for a book of ~250 batches
+# --------------------------------------------------------------------------- #
+
+def test_benchmark_blocked_fragment_review_share(tmp_path, monkeypatch):
+    """Measure review share on a synthetic book of 250 batches.
+
+    185 batches mix one page-number fragment with a normal sentence (the shape
+    of the real over-review), and 65 batches are clean sentences.  With no real
+    risk signal, the fixed gate reviews 0/250 batches (0%).  Before the fix the
+    185 mixed batches raised both signals and were reviewed (74%).
+    """
+    total_batches = 250
+    n_mixed = 185
+    batch_size = 2
+
+    all_segs = []
+    page_indexes = []
+    real_targets = {}
+    for batch in range(total_batches):
+        real_sentence = (
+            f"Regional office number {batch} filed its annual report on time.")
+        real_target = f"第 {batch} 号地区办事处按时提交了年度报告。"
+        real_targets[real_sentence] = real_target
+        all_segs.append(real_sentence)
+        if batch < n_mixed:
+            page_indexes.append(len(all_segs))
+            all_segs.append(str(batch + 1))
+        else:
+            second = f"Regional office number {batch}b filed its annual report."
+            real_targets[second] = f"第 {batch}b 号地区办事处按时提交了年度报告。"
+            all_segs.append(second)
+
+    gate_report = _make_quality_gate_report(page_indexes)
+    monkeypatch.setattr(
+        core, "_audit_source_quality_for_state",
+        lambda state, **kwargs: gate_report)
+
+    core.OUTPUT_DIR = tmp_path
+    state = core.new_job_state("bench.txt")
+    state["paras"] = list(all_segs)
+    state["target_lang"] = "简体中文"
+    state["pairs"] = []
+    state["style_rules"] = ""
+    state["review_mode"] = _gate.REVIEW_MODE_RISK_SELECTIVE
+    from folith import models as _models
+    state["glossary_frozen"] = {
+        "entries": [],
+        "glossary_hash": _models.glossary_hash(_models.normalize_glossary([])),
+    }
+    provider = ScriptedProvider(targets=real_targets)
+    original = core.call_llm
+    core.call_llm = provider
+    try:
+        core.translate_stage(
+            state, "bench-job-1232", [], "Benchmark", "key", "model",
+            "简体中文", "", enable_review=True, use_tm=False,
+            batch_size=batch_size, max_batch_chars=100000,
+            translation_concurrency=1,
+            review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE)
+    finally:
+        core.call_llm = original
+
+    stats = state["review_stats"]
+    reviewed = stats["batches_reviewed"]
+    skipped = stats.get("batches_skipped_low_risk", 0)
+    assert provider.review_calls == 0, (
+        f"review share after fix must be 0/250, got {reviewed}/250 reviewed "
+        f"and {provider.review_calls} review calls")
+    assert reviewed == 0
+    assert skipped == total_batches
+    assert (stats.get("review_trigger_counts") or {}) == {}
+    assert len(state["pairs"]) == len(all_segs)
+    assert len(page_indexes) == n_mixed
+
+
+def test_review_trigger_counts_cover_always_mode(tmp_path):
+    provider = ScriptedProvider(targets=dict(zip(SEGMENTS, TARGETS)))
+    state = _run(tmp_path, provider=provider,
+                 review_mode=_gate.REVIEW_MODE_ALWAYS)
+    stats = state["review_stats"]
+    counts = stats.get("review_trigger_counts") or {}
+    assert counts and sum(counts.values()) == stats["batches_reviewed"] == 4
+    assert set(counts) == {"always_mode"}
+
+
+def test_review_trigger_counts_survive_overlap_path(tmp_path):
+    targets = dict(zip(SEGMENTS, TARGETS))
+    targets[SEGMENTS[2]] = "该机构负责协调欧洲的航天活动。"
+    provider = ScriptedProvider(targets=targets)
+    state = _run_overlap(tmp_path, provider=provider,
+                         review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE,
+                         job_id="overlap-trigger")
+    stats = state["review_stats"]
+    counts = stats.get("review_trigger_counts") or {}
+    assert stats["batches_reviewed"] >= 1
+    assert counts and sum(counts.values()) == stats["batches_reviewed"]
+
+
+def test_pure_number_only_batch_is_not_reviewed(tmp_path):
+    core.OUTPUT_DIR = tmp_path
+    state = core.new_job_state("numbers.txt")
+    state["paras"] = ["1", "2"]
+    state["target_lang"] = "简体中文"
+    state["pairs"] = []
+    state["style_rules"] = ""
+    state["review_mode"] = _gate.REVIEW_MODE_RISK_SELECTIVE
+    from folith import models as _models
+    state["glossary_frozen"] = {
+        "entries": [],
+        "glossary_hash": _models.glossary_hash(_models.normalize_glossary([])),
+    }
+    provider = ScriptedProvider(targets={})
+    original = core.call_llm
+    core.call_llm = provider
+    try:
+        core.translate_stage(
+            state, "numbers-job-1232", [], "Benchmark", "key", "model",
+            "简体中文", "", enable_review=True, use_tm=True,
+            batch_size=2, max_batch_chars=100000,
+            translation_concurrency=1,
+            review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE)
+    finally:
+        core.call_llm = original
+    stats = state["review_stats"]
+    assert provider.review_calls == 0, "pure-number batch must not be reviewed"
+    assert stats["batches_reviewed"] == 0
+    assert (stats.get("review_trigger_counts") or {}) == {}
+    assert all("." not in (p.get("target") or "") for p in state["pairs"])
+
+
+def test_empty_model_translation_still_forces_review(tmp_path):
+    targets = dict(zip(SEGMENTS, TARGETS))
+    targets.pop(SEGMENTS[0])  # model returns an empty target for segment 0
+    provider = ScriptedProvider(targets=targets)
+    state = _run(tmp_path, provider=provider,
+                 review_mode=_gate.REVIEW_MODE_RISK_SELECTIVE)
+    stats = state["review_stats"]
+    assert provider.review_calls >= 1, "an empty non-blocked target still needs review"
+    assert stats["batches_reviewed"] >= 1
+    counts = stats.get("review_trigger_counts") or {}
+    assert counts and sum(counts.values()) == stats["batches_reviewed"]
+
+
+def test_review_trigger_distribution_in_usage_and_status_json(tmp_path):
+    """Finished-task CLI usage/status JSON exposes the same trigger counts."""
+    from folith.application import inspection
+    from folith.storage import job_repository
+
+    core.OUTPUT_DIR = tmp_path
+    job_id = "review-trigger-json"
+    state = core.new_job_state("book.docx")
+    state.update({
+        "target_lang": "简体中文",
+        "p1_done": True,
+        "p2_done": True,
+        "paras": list(SEGMENTS[:1]),
+        "pairs": [{
+            "source": SEGMENTS[0],
+            "target": TARGETS[0],
+            "review_status": _gate.SKIPPED_LOW_RISK,
+        }],
+        "findings": [],
+        "review_stats": {
+            "reviewed_segments": 0,
+            "batches_reviewed": 3,
+            "batches_skipped_low_risk": 2,
+            "skipped_segments": 2,
+            "blocking": 0, "actionable": 0, "informational": 0,
+            "review_failed": 0,
+            "review_trigger_counts": {
+                "actionable deterministic finding in batch": 2,
+                "always_mode": 1,
+            },
+        },
+        "translation_core_review_required": False,
+        "delivery_status": "draft",
+        "delivery_config": core.default_delivery_config(),
+    })
+    job_repository.save_job_state_atomic(job_id, state, output_dir=tmp_path)
+    (tmp_path / job_id / "runtime_state.json").write_text(json.dumps({
+        "status": "completed", "phase": "completed",
+        "worker": {"owner_pid": None, "worker_id": None},
+    }), encoding="utf-8")
+
+    expected = {
+        "actionable deterministic finding in batch": 2,
+        "always_mode": 1,
+    }
+    usage = inspection.job_usage_view(job_id, tmp_path)
+    assert usage["review"]["review_trigger_counts"] == expected
+    status = inspection.job_status_view(job_id, tmp_path)
+    assert status["usage"]["review"]["review_trigger_counts"] == expected
+    assert status["review"]["review_trigger_counts"] == expected
+    assert status["review"]["batches_reviewed"] == 3
+    assert status["review"]["batches_skipped_low_risk"] == 2

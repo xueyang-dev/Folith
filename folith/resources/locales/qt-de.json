@@ -3707,6 +3707,7 @@
   "退出 Folith": "Folith beenden",
   "退出前检查失败": "Prüfung vor dem Beenden fehlgeschlagen",
   "退出前检查未完成": "Prüfung vor dem Beenden nicht abgeschlossen",
+  "送审原因：{v0}": "Prüfanlässe: {v0}",
   "适合上下文 {v0}K 及以上的模型（估算，已给思考内容留余量）。": "Geeignet für Modelle mit einem Kontextfenster ab {v0}K (Schätzung, mit Reserve für Denkschritte).",
   "适合宽度": "An Breite anpassen",
   "适用范围：{v0} · 检查方式：{v1} · 规则层级：{v2}": "Anwendungsbereich: {v0} · Prüfmethode: {v1} · Regelebene: {v2}",

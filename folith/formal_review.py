@@ -232,10 +232,11 @@ def execute_batch_review(
             total_wall_s=0.0,
         )
     if not snapshot.formal_segment_ids:
+        skipped = bool(snapshot.review_gate_skip)
         return _review_scheduler.ReviewResult(
             batch_index=snapshot.batch_index,
             offset=snapshot.offset,
-            review_succeeded=True,
+            review_succeeded=not skipped,
             review_failed=False,
             rfindings=[],
             review_trace=None,
@@ -245,6 +246,9 @@ def execute_batch_review(
             repair_overlays=[],
             review_evidence=[],
             accepted_suggestions={},
+            review_skipped=skipped,
+            review_skip_reason=(str(snapshot.review_gate_reason or "")
+                                if skipped else ""),
             started_at_s=started_at,
             finished_at_s=time.perf_counter(),
             total_wall_s=0.0,
