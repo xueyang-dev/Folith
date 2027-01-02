@@ -237,6 +237,14 @@ DELIVERY_SCHEMA = {
     },
 }
 
+#: Paragraphs a working draft carries as marked source text; absent when none.
+UNTRANSLATED_SCHEMA = {
+    "type": "object",
+    "required": ["count", "segments", "summary"],
+    "properties": {"count": _INT, "summary": _STR,
+                   "segments": {"type": "array", "items": _INT}},
+}
+
 WORKING_EXPORT_SCHEMA = {
     "type": "object",
     "required": ["exportable", "reason_codes", "blockers", "validation_status"],
@@ -245,6 +253,7 @@ WORKING_EXPORT_SCHEMA = {
         "reason_codes": {"type": "array", "items": _STR},
         "blockers": {"type": "array", "items": {"type": "object"}},
         "validation_status": _STR,
+        "untranslated": UNTRANSLATED_SCHEMA,
     },
 }
 
@@ -654,6 +663,7 @@ EXPORT_RESULT_SCHEMA = {
         "file_plan": {"type": "array", "items": {"type": "object"}},
         "skipped_files": {"type": "array", "items": {"type": "object"}},
         "skipped_assets": {"type": "object"},
+        "untranslated": UNTRANSLATED_SCHEMA,
         "page_range": _STR,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},

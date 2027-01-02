@@ -283,7 +283,9 @@ def is_untranslated_target_blocker(state: Dict[str, Any], blocker: Any) -> bool:
     code = str(blocker.get("code") or blocker.get("invariant_code") or "")
     category = str(blocker.get("category") or "")
     summary = str(blocker.get("summary") or blocker.get("reason") or "")
-    if code != "empty_target" and not (
+    # A source fragment held back by the quality gate has no translation by
+    # design; with an empty target it is one more untranslated unit (#1229).
+    if code != "empty_target" and blocker.get("type") != "source_quality_gate" and not (
             category == "completeness" and summary == "译文为空"):
         return False
     index = _segment_index(blocker)

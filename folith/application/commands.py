@@ -37,6 +37,7 @@ from folith.application.task_setup import (
     normalize_usage_caps,
 )
 from folith import book_bible_proposal_producer as _proposal_producer
+from folith import working_draft
 
 
 class ApplicationError(RuntimeError):
@@ -90,7 +91,8 @@ def build_working_delivery_bundle(
             working_state["delivery_config"] = config
             working_state["report_enabled"] = bool(config.get("enable_report", False))
             working_state["enable_annotate"] = bool(config.get("enable_annotate", False))
-        if core.validate_delivery_translation_state(dict(source_state)).get("blocking"):
+        if any(working_draft.remaining_blockers(
+                source_state, core.validate_delivery_translation_state(dict(source_state)))):
             # Preserve the existing blocked-export failure path (core persists
             # validation findings) without ever persisting the draft/format
             # override into the task's own state.

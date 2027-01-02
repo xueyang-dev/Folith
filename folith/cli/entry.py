@@ -1393,6 +1393,8 @@ def _render_export(result: Dict[str, Any]) -> str:
     for item in result.get("skipped_files") or []:
         if isinstance(item, dict):
             lines.append(f"条件文件未生成：{item.get('name')} — {item.get('reason')}")
+    if result.get("untranslated"):
+        lines.append(f"未译：{result['untranslated'].get('summary')}")
     return "\n".join(lines)
 
 
