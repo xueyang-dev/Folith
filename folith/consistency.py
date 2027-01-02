@@ -1593,7 +1593,7 @@ def unregistered_name_conflicts(state):
             key=lambda value: (value.casefold(), value))
         segments = [row["index"] for row in rows]
         conflicts.append({
-            "id": "unregistered-" + re.sub(r"[^a-z0-9]+", "-", candidate["key"]).strip("-"),
+            "id": "unregistered-" + re.sub(r"[\W_]+", "-", candidate["key"]).strip("-"),
             "key": candidate["key"],
             "source_form": candidate["source"],
             "aliases": candidate["aliases"],

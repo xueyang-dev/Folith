@@ -207,3 +207,15 @@ def test_preview_and_approval_never_automatic(tmp_path, monkeypatch):
                    for record in persisted["entity_registry"])
     finally:
         repo.invalidate_cache()
+
+
+def test_names_in_other_scripts_get_distinct_ids():
+    from folith import consistency
+    pairs = [{"source": f"Вчера {name} пришёл домой. Потом Наташа увидела, что {name} спит.",
+              "target": f"Yesterday {form} came home. Then {form} slept."}
+             for name, form in (("Раскольников", "Raskolnikov"), ("Раскольников", "Raskolnikoff"),
+                                ("Свидригайлов", "Svidrigailov"), ("Свидригайлов", "Svidrigaylov"))]
+    found = consistency.unregistered_name_conflicts({"pairs": pairs})
+    ids = [item["id"] for item in found]
+    assert all(len(item) > len("unregistered-") for item in ids)
+    assert len(ids) == len(set(ids))
