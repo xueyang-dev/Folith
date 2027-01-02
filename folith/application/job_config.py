@@ -88,7 +88,11 @@ DEFAULT_SEGMENTATION_MODE = "sentence"
 #: Source formats the core can turn into paragraphs. File
 #: admission has exactly one authority — this tuple — so no surface can advertise
 #: a format the engine cannot ingest.
-SOURCE_SUFFIXES: Tuple[str, ...] = (".pdf", ".docx", ".epub", ".txt", ".md", ".markdown")
+SOURCE_SUFFIXES: Tuple[str, ...] = (
+    ".pdf", ".docx", ".epub", ".txt", ".md", ".markdown",
+    # Formats that are pre-converted to EPUB before the normal import pipeline
+    ".fb2", ".fb2.zip", ".kepub", ".html", ".htm",
+)
 
 #: A single document larger than this is refused up front instead of being read
 #: into memory and failing deep inside the pipeline.
@@ -179,6 +183,9 @@ def normalize_source_suffix(value: Any) -> str:
     if not text:
         return ""
     tail = text.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    # Compound suffix must be checked before the single-dot fallback.
+    if tail.endswith(".fb2.zip"):
+        return ".fb2.zip"
     index = tail.rfind(".")
     if index < 0:
         return ""

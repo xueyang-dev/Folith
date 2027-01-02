@@ -464,6 +464,25 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
     omitted = {}
     facts = {}
     chapter_groups: list[list[str]] = []
+
+    # Pre-convert formats that are not natively EPUB.
+    # The conversion runs before any other branch so the EPUB path below handles
+    # the result without knowing the original format.
+    from folith.ebook_convert import CONVERTIBLE_SUFFIXES, convert_to_epub
+    _needs_conversion = (
+        lower.endswith(".fb2.zip")
+        or any(lower.endswith(s) for s in CONVERTIBLE_SUFFIXES if s != ".fb2.zip")
+    )
+    if _needs_conversion:
+        from folith.ebook_convert.epub_builder import EbookConvertError
+        try:
+            data, _conv_record = convert_to_epub(filename, data)
+            filename = filename.rsplit(".", 1)[0] + ".epub"
+            lower = filename.lower()
+            facts["conversion_record"] = _conv_record
+        except EbookConvertError as _exc:
+            raise ValueError(str(_exc)) from _exc
+
     if lower.endswith(".epub"):
         with open_epub(data) as (book, package_path, _package, manifest, spine, encrypted):
             paragraphs = []
