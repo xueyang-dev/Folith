@@ -29,6 +29,7 @@ NON_ACTION_BUTTONS = {
     "iconButton", "navItem", "navProject", "segment",
     "settingsGroupHeader", "jumpLatest", "stageUtility",
     "pill",  # 筛选芯片
+    "textTab",  # 风格页的文字页签
     "accentOption",  # 设置 · 通用的主题色点
     "reviewDisclosure",   # 审校正文下面的一行（证据、AI 解读），点开在下面展开
     "inspectorLink",      # 工作台右侧栏分组标题末端的文字链接（添加、采用、提问）

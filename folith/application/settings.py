@@ -372,6 +372,29 @@ def _from_layers(name: str, layers: Iterable[str], sources: SettingsSources,
     return _MISSING, "default"
 
 
+_OCR_FIELDS = ("ocr_language", "ocr_mode", "ocr_backend")
+_OCR_LEGACY_DEFAULTS = {"ocr_language": "", "ocr_mode": "auto", "ocr_backend": "online"}
+
+
+def _ocr_state_decision(name: str, state: Mapping[str, Any]) -> Tuple[Any, str]:
+    """Read an OCR choice stored with the task outside pipeline_config.
+
+    The core writes ``ocr_config`` after the first run and the import path
+    stores the same keys on a new task.  A legacy state only has the top-level
+    migration defaults (``""`` / ``"auto"``), which must not shadow a live
+    choice; a non-default top-level value is a real legacy selection.
+    """
+    config = state.get("ocr_config")
+    if isinstance(config, Mapping) and name in config and config.get(name) is not None:
+        return config.get(name), "job_state"
+    if name in state and state.get(name) is not None:
+        value = state.get(name)
+        default = _OCR_LEGACY_DEFAULTS.get(name, _MISSING)
+        if value != default:
+            return value, "job_state"
+    return _MISSING, "default"
+
+
 def _resolve_task_field(spec: _Field, sources: SettingsSources,
                         saved: Mapping[str, Any], state: Mapping[str, Any],
                         persisted: bool) -> Tuple[Any, str]:
@@ -379,6 +402,10 @@ def _resolve_task_field(spec: _Field, sources: SettingsSources,
         value = saved[spec.name]
         if not (spec.truthy and not value):
             return value, "job_state"
+    if spec.name in _OCR_FIELDS:
+        value, layer = _ocr_state_decision(spec.name, state)
+        if value is not _MISSING:
+            return value, layer
     for key in spec.state_keys:
         if key in state and (not spec.truthy or state[key]):
             return state[key], "job_state"

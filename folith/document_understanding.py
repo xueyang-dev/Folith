@@ -14,7 +14,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-import fitz
+import pymupdf as fitz
 
 from folith.document_ir import (BLOCK_TYPES, DocumentUnderstandingProvider, PageEnvelope, PageUnderstanding,
                                 SemanticBlock, SourceSpan, new_document, normalized_bbox)
@@ -22,6 +22,7 @@ from folith import page_events
 from folith.engine import ocr_config as _ocr_config
 from folith.engine.redaction import redact_error_text
 from folith.ocr_online import OnlineOCRBackend, default_vision_reasoning
+from folith.vision_reply import decode_semantic_reply
 from folith.spatial_index import SpatialTextIndex, align_blocks
 
 LOG = logging.getLogger(__name__)
@@ -62,82 +63,18 @@ skip empty cells. Vertical text is read in its reading order, column by column.'
 
 
 def decode_semantics(raw):
-    """Strict adapter validation: malformed/truncated content is never accepted."""
+    """Decode one structured page reply, keeping safely recoverable blocks."""
     return _decode_semantics(raw)[0]
 
 
-def _decode_semantics(raw):
+def _decode_semantics(raw, page_number=None):
     """``decode_semantics`` 的实现，另外返回丢掉的空白块数（写进读页诊断）。"""
-    try:
-        text = str(raw or '').strip()
-        # The exercised relay wraps otherwise valid JSON in Markdown fences.
-        # Accept only an entire fenced payload, not JSON buried in prose.
-        if text.startswith('```') and text.endswith('```'):
-            text = re.sub(r'^```(?:json)?\s*', '', text, flags=re.I)
-            text = re.sub(r'\s*```$', '', text)
-        value = json.loads(text)
-    except (TypeError, ValueError) as exc:
-        raise ValueError('invalid_semantic_json') from exc
-    if not isinstance(value, dict) or not isinstance(value.get('b'), list):
-        raise ValueError('invalid_semantic_blocks')
-    # The transport historically rejects empty OCR. A sentinel permits explicit
-    # blank-page understanding without treating malformed content as blank.
-    if not value['b']:
-        return [None], 0
-    blocks = []
-    dropped = 0
-    for item in value['b']:
-        if not isinstance(item, dict) or item.get('t') not in BLOCK_TYPES:
-            raise ValueError('invalid_semantic_block')
-        text = item.get('s')
-        if text is None and item['t'] in {'table', 'figure'}:
-            # Models routinely leave ``s`` out of a table (its text lives in the cells)
-            # or a figure (the prompt asks for an empty one); that is not a broken page.
-            text = ''
-        if not isinstance(text, str):
-            raise ValueError('invalid_semantic_block')
-        if (item.get('d') not in {None, 'ltr', 'rtl'}
-                or (item.get('l') is not None and not isinstance(item.get('l'), str))):
-            raise ValueError('invalid_semantic_language')
-        cells = []
-        if item['t'] == 'table':
-            if not isinstance(item.get('c'), list) or not item['c']:
-                raise ValueError('missing_table_cells')
-            occupied = set()
-            for cell in item['c']:
-                if not isinstance(cell, dict) or not isinstance(cell.get('s'), str):
-                    raise ValueError('invalid_table_cell')
-                coords = [cell.get('r'), cell.get('c'), cell.get('rs', 1), cell.get('cs', 1)]
-                if any(type(v) is not int for v in coords) or min(coords[:2]) < 0 or min(coords[2:]) < 1:
-                    raise ValueError('invalid_table_coordinates')
-                r, c, rs, cs = coords
-                # Check intervals instead of expanding untrusted row/col spans.
-                if any(r < er and pr < r + rs and c < ec and pc < c + cs for pr, pc, er, ec in occupied):
-                    raise ValueError('overlapping_table_cells')
-                occupied.add((r, c, r + rs, c + cs))
-                cells.append({'row': r, 'col': c, 'row_span': rs, 'col_span': cs,
-                              'text': cell['s'], 'source_anchor': None})
-        if item['t'] == 'table' and not text.strip():
-            rows = {}
-            for cell in cells:
-                rows.setdefault(cell['row'], []).append((cell['col'], cell['text']))
-            text = '\n'.join('\t'.join(t for _, t in sorted(row)) for _, row in sorted(rows.items()))
-        if not text.strip() and item['t'] not in {'figure', 'table'}:
-            # 模型常在页尾多给一个空 paragraph（只带 p/n）：丢掉它，不拒收整页。
-            # 它的 p/n 不挪给相邻块——那是猜测，续段判断会退回看文字。
-            dropped += 1
-            continue
-        flags = {}
-        for key, name in (('p', 'continues_previous'), ('n', 'continues_next')):
-            # 续段标记只是提示：缺失或取值不合法都当作"没给"，不拒收整页。
-            if item.get(key) in (0, 1, True, False):
-                flags[name] = bool(item[key])
-        blocks.append(SemanticBlock(item['t'], text.strip(), language=item.get('l'),
-                                    direction=item.get('d'), cells=cells, **flags))
-    if not blocks:
-        # 只有空白块不是空白页：空白页要明确回答 {"b":[]}。
-        raise ValueError('empty_semantic_block')
+    blocks, dropped, _recovery = decode_semantic_reply(raw, page_number=page_number)
     return blocks, dropped
+
+
+def decode_semantics_with_recovery(raw, page_number=None):
+    return decode_semantic_reply(raw, page_number=page_number)
 
 
 class DocumentUnderstandingError(ValueError):
@@ -274,16 +211,41 @@ class VLMDocumentProvider:
             transport._usage_ledger = self._usage_ledger
 
     def _read(self, transport, page, system_prompt=None):
+        """Read one image.  A reply that lost content is an error the fallbacks can retry.
+
+        What could be kept of it stays in ``_last_partial``, for when they all fail.
+        """
+        self._last_recovery = {}
+        self._last_partial = None
         def decoder(raw):
-            blocks, dropped = _decode_semantics(raw)
+            blocks, dropped, recovery = decode_semantics_with_recovery(
+                raw, page_number=page.page_index + 1)
             # 丢弃的空块数挂在实例上：读页诊断要用，但不改 _read 的调用约定
             # （测试与调用方都把它当成「读一次图」）。
             self._dropped_empty_blocks = getattr(self, '_dropped_empty_blocks', 0) + dropped
+            self._last_recovery = dict(recovery or {})
             return blocks
-        return transport.read_image(page.image, system_prompt=system_prompt or self.system_prompt,
-                                    user_prompt='Read all content on this page.', decoder=decoder,
-                                    page_index=page.page_index,
-                                    page_number=page.page_index + 1)
+        # The transport may call the decoder on finish_reason=length to keep the
+        # complete blocks written before the cut instead of discarding the page.
+        decoder.recover_truncated = True
+        blocks, error = transport.read_image(
+            page.image, system_prompt=system_prompt or self.system_prompt,
+            user_prompt='Read all content on this page.', decoder=decoder,
+            page_index=page.page_index, page_number=page.page_index + 1)
+        recovery = self._last_recovery
+        if error or not recovery:
+            return blocks, error
+        request = transport._last_request
+        request['recovery'] = dict(recovery)
+        if not recovery.get('partial'):
+            return blocks, error
+        request.update(partial=True, semantic_partial=True)
+        code = ('truncated' if request.get('recovered_from_truncation')
+                else 'missing_table_cells' if recovery.get('reason') == 'partial_validation'
+                and recovery.get('unread_tables') else str(recovery['reason']))
+        self._last_partial = (blocks, dict(request))
+        request['error_code'] = code
+        return [], code
 
     def _thinking_fallback(self, page, first):
         """Final failure with thinking switched off: read the page once more with it on.
@@ -363,6 +325,8 @@ class VLMDocumentProvider:
                          message='整页读不完，分上下两半再读')
         system = self.system_prompt + PLAIN_PROMPT_SUFFIX
 
+        lost = []
+
         def read_band(top, bottom, depth):
             """A band that still runs away is cut in two again, down to an eighth of the page."""
             buffer = io.BytesIO()
@@ -372,7 +336,11 @@ class VLMDocumentProvider:
             if not error:
                 return blocks, None
             if depth >= TILE_DEPTH or not any(code in str(error) for code in TILE_ERROR_CODES):
-                return [], error
+                if self._last_partial is None or len(lost) >= 2:
+                    return [], error        # smaller bands are not helping: stop paying for them
+                kept, request = self._last_partial      # the rest of the page still reads
+                lost.append(request['recovery'])
+                return kept, None
             return halves(top, bottom, depth)
 
         def halves(top, bottom, depth):
@@ -392,9 +360,14 @@ class VLMDocumentProvider:
             if block is None:
                 continue
             key = (block.type, block.text.strip())
-            if key not in seen:             # a line on the overlap is read twice
+            if block.unread_reason or key not in seen:             # a line on the overlap is read twice
                 seen.add(key)
                 merged.append(block)
+        if lost:
+            fallback._last_request.update(partial=True, semantic_partial=True, recovery=lost[0])
+        else:       # an earlier, larger band may have been partial; its halves replaced it
+            for name in ('partial', 'semantic_partial'):
+                fallback._last_request.pop(name, None)
         return merged, None, fallback
 
     def _adopt(self, fallback, first, key, extra=None):
@@ -412,28 +385,43 @@ class VLMDocumentProvider:
     def understand_page(self, page):
         self._dropped_empty_blocks = 0
         blocks, error = self._read(self.transport, page)
+        partials = [self._last_partial]
         dropped = self._dropped_empty_blocks
         diagnostics = dict(self.transport._last_request)
         diagnostics['prompt_version'] = PROMPT_VERSION
         if dropped and not error:
             diagnostics['dropped_empty_blocks'] = dropped
         diagnostics['latency_s'] = self.transport._last_timings.get('request_s')
-        if error:
+        truncated = str(diagnostics.get('error_code') or '') == 'truncated'
+        if error and not truncated:
             retried = self._thinking_fallback(page, diagnostics)
             if retried is not None:
                 blocks, error, fallback = retried
+                partials.append(self._last_partial)
                 diagnostics = self._adopt(fallback, diagnostics, 'thinking_fallback',
                                           {'from': str(self._init_args[0].reasoning_mode)})
-        if error:
+            truncated = str(diagnostics.get('error_code') or '') == 'truncated'
+        if error and not truncated:
             retried = self._plain_fallback(page, diagnostics)
             if retried is not None:
                 blocks, error, fallback = retried
+                partials.append(self._last_partial)
                 diagnostics = self._adopt(fallback, diagnostics, 'plain_fallback')
+        # A length cut-off is not retried with the same full page: the tiled
+        # fallback reads smaller bands, which is what breaks a runaway table.
         if error:
             retried = self._tiled_fallback(page, diagnostics)
             if retried is not None:
                 blocks, error, fallback = retried
                 diagnostics = self._adopt(fallback, diagnostics, 'tiled_fallback')
+        partials = [item for item in partials if item]
+        if error and partials:
+            # Nothing read the whole page: keep the reading that holds the most text.
+            blocks, request = max(partials, key=lambda item: sum(
+                len(block.text) for block in item[0] if block is not None))
+            diagnostics = {**request, 'prompt_version': PROMPT_VERSION,
+                           'latency_s': diagnostics.get('latency_s'), 'fallback_error': str(error)}
+            error = None
         if error:
             raise DocumentUnderstandingError(f'Visual understanding failed for {page.page_id}: {error}',
                                                {**diagnostics, 'page_id':page.page_id, 'provider':'vlm',
@@ -531,6 +519,12 @@ def native_pdf_document(filename, data, paragraphs, *, paragraph_records=None, l
                                    'source_anchor':{'source_spans':spans}, 'provenance':{'provider':'native_pdf'}})
         document['translation_block_ids'].append(bid)
     document['provenance'] = {'provider':'native_pdf'}
+    from folith.footnote_links import apply_footnote_links, build_footnote_links, collect_native_footnotes
+    native_footnotes = collect_native_footnotes(layouts)
+    apply_footnote_links(
+        document,
+        build_footnote_links(document, native_footnotes=native_footnotes, native_layouts=layouts),
+    )
     return document
 
 
@@ -547,8 +541,31 @@ _PARAGRAPH_TERMINALS = set('.!?…:;。！？；：؟۔')
 _PARAGRAPH_CLOSERS = '"\'”’»」』）)]】〕'
 #: 跨页时能接在上一段后面的块类型。
 _CONTINUABLE_TYPES = frozenset({'paragraph'})
+#: 浮动附属块：夹在页底或页首时不应打断跨页正文的延续状态。
+_FLOATING_TYPES = frozenset({'footnote', 'caption'})
 #: 不进入翻译的块类型。
 _UNTRANSLATED_TYPES = frozenset({'header', 'footer', 'page_number', 'figure'})
+#: 新脚注起始标记（第二道防线）：数字/全角/阿拉伯/波斯数字、带圈/上标数字、各类括号、罗马数字、单字母标号、中英文注号与符号，避开小数与常见单词。
+_FOOTNOTE_DIGITS = r'[0-9０-９٠-٩۰-۹]'
+_FOOTNOTE_ROMAN = r'(?=[ivxIVX])(?:[xX]{0,3}(?:[iI][xX]|[iI][vV]|[vV]?[iI]{0,3}))'
+_FOOTNOTE_CHINESE_NUM = r'[一二三四五六七八九十百千万零〇两]+'
+_NEW_FOOTNOTE_MARKER_RE = re.compile(
+    rf'^\s*(?:'
+    rf'(?:note\s+{_FOOTNOTE_DIGITS}+(?:[:：.)．、]|\s|$))'
+    rf'|(?:[注註]\s*(?:{_FOOTNOTE_DIGITS}+|[①-⑳])(?:[:：.)．、\s]|$))'
+    rf'|(?:[\[\(（［〔【]\s*(?:{_FOOTNOTE_DIGITS}+|{_FOOTNOTE_ROMAN}|{_FOOTNOTE_CHINESE_NUM}|[a-zA-Z])\s*[\]\)）］〕】]\s*)'
+    rf'|(?:{_FOOTNOTE_DIGITS}+[.)．、）](?!{_FOOTNOTE_DIGITS})\s*)'
+    rf'|(?:{_FOOTNOTE_CHINESE_NUM}+、\s*)'
+    rf'|(?:{_FOOTNOTE_DIGITS}{{1,3}}\s+)'
+    rf'|(?:[\u00b9\u00b2\u00b3\u2070\u2074-\u2079]+(?=\s|\D|$)\s*)'
+    rf'|(?:[①-⑳⑴-⒇⒈-⒛]\s*)'
+    rf'|(?:(?:{_FOOTNOTE_ROMAN}|[a-zA-Z])(?:[)）]|[.．](?=\s|[^a-zA-Z]|$))\s*)'
+    rf'|(?:[（(]\s*{_FOOTNOTE_CHINESE_NUM}\s*[）)]\s*)'
+    rf'|(?:(?:ibid)\.?(?=\s|$|[,，;；:：、])|同上)'
+    rf'|(?:[*†‡§¶]\s*)'
+    rf')',
+    re.IGNORECASE,
+)
 
 
 def page_worker_count(workers=None, provider="", base_url=""):
@@ -601,6 +618,38 @@ def _continues_across_page(tail_text, tail_flag, block):
     if text[:1] in _OPENING_QUOTES:
         return str(tail_text or '').rstrip().endswith((',', '，', '、'))
     return _paragraph_is_open(tail_text)
+
+
+def _body_clearly_open(tail_text, tail_flag):
+    """上页末段是否明显未写完（用于决定是否跳过下一页页首图注去接正文）。"""
+    if tail_flag is not None:
+        return bool(tail_flag)
+    return _paragraph_is_open(tail_text)
+
+
+def _footnote_continues_across_page(tail_text, tail_flag, block):
+    """上一页末条脚注是否延续到下一页脚注块：默认分开，仅在明确正面信号时合并。"""
+    if block.continues_previous is False:
+        return False
+    text = str(block.text or '').lstrip()
+    if not text or _NEW_FOOTNOTE_MARKER_RE.match(text):
+        return False
+    if block.continues_previous is True:
+        return True
+    if tail_flag is True:
+        return True
+    if tail_flag is False:
+        return False
+    tail = str(tail_text or '').rstrip()
+    if not tail:
+        return False
+    if tail.endswith(('-', ',', '，', '、', '،')):
+        return True
+    if text[0].isalpha() and text[0].islower():
+        stripped = tail.rstrip(_PARAGRAPH_CLOSERS).rstrip()
+        if stripped and stripped[-1] not in _PARAGRAPH_TERMINALS and not stripped[-1].isdigit():
+            return True
+    return False
 
 
 def _join_continuation(left, right):
@@ -835,7 +884,26 @@ class VisualDocumentAssembler:
         self.paragraph_pages = []  # 与 paragraphs 一一对应：每段起始的页（页序从 0 起）
         self.diagnostics = []
         self.failed_pages = {}  # page_id -> PageFailed：读失败、等待重试的页
-        self._tail = None  # (block record, 段落索引, 末行续段标记)：最后一个正文段
+        self._body_tail = None  # (block record, 段落索引, 末行续段标记)：最后一个待续正文段
+        self._footnote_tail = None  # (block record, 段落索引, 末行续段标记)：最后一个待续脚注
+
+    def _is_known_finalised(self, pointer):
+        """已定稿前缀里的段落不得再跨页续接（续跑旧任务时保证前缀逐字不变）。"""
+        if pointer is None:
+            return False
+        record, paragraph_index, _ = pointer
+        return (paragraph_index < len(self._known)
+                and self._known[paragraph_index] == record['text'])
+
+    def _merge_continuation(self, pointer, block, spans, bid):
+        tail, paragraph_index, _ = pointer
+        for span in spans:
+            span['block_id'] = tail['block_id']
+        tail['text'] = _join_continuation(tail['text'], block.text)
+        tail['source_anchor']['source_spans'].extend(spans)
+        tail.setdefault('relations', []).append({'type':'continued_by', 'block_id':bid})
+        self.paragraphs[paragraph_index] = tail['text']
+        return (tail, paragraph_index, block.continues_next)
 
     def add_page(self, envelope, result, *, late=False):
         """``late``：补读之前失败的页——页登记已经在，文字接在全书末尾，不跨页续段。
@@ -844,12 +912,14 @@ class VisualDocumentAssembler:
         ``paragraph_pages``，调用方译完后按页序重排（见 core 的 ``_apply_scan_page_order``）。"""
         page = envelope.to_page()
         if late:
-            self._tail = None
+            self._body_tail = None
+            self._footnote_tail = None
         else:
             self.document['pages'].append(page)
         if isinstance(result, PageFailed):
             # 这一页没读到：留下标记（页上的 recognition=failed 与诊断），不和前后页拼接。
-            self._tail = None
+            self._body_tail = None
+            self._footnote_tail = None
             for entry in self.document['pages']:
                 if entry.get('page_id') == envelope.page_id:
                     entry['recognition'] = 'failed'
@@ -870,12 +940,21 @@ class VisualDocumentAssembler:
                     entry.pop('recognition_error', None)
         if result is None:
             # 没读的页（混合 PDF 的原生页、抽样跳过的页）隔开了前后，不能跨它续段。
-            self._tail = None
+            self._body_tail = None
+            self._footnote_tail = None
             return
+        if self._is_known_finalised(self._body_tail):
+            self._body_tail = None
+        if self._is_known_finalised(self._footnote_tail):
+            self._footnote_tail = None
+        body_candidate_open = self._body_tail is not None
+        fn_candidate_open = self._footnote_tail is not None
+        saw_leading_caption = False
         semantic, anchors, index, started = result
         document = self.document
         aligned = 0
         joined = 0
+        unread_tables = []
         for order, (block, spans) in enumerate(zip(semantic.blocks, anchors)):
             bid = f'{envelope.page_id}-semantic-{order}'
             for span in spans:
@@ -885,27 +964,51 @@ class VisualDocumentAssembler:
                       'provenance':{'provider':semantic.provider, 'model':semantic.diagnostics.get('model'),
                                     'model_provider':semantic.diagnostics.get('provider'),
                                     'prompt_version':semantic.diagnostics.get('prompt_version')}}
+            if block.unread_reason:
+                record['provenance']['unread'] = True
+                unread_tables.append({
+                    'page': envelope.page_index + 1, 'page_index': envelope.page_index,
+                    'page_id': envelope.page_id, 'order': order, 'position': order + 1,
+                    'block_id': bid, 'reason': block.unread_reason,
+                })
             aligned += int(any(s['bbox'] is not None for s in spans))
             translatable = bool(block.text) and block.type not in _UNTRANSLATED_TYPES
-            joins = (self._tail is not None and translatable and block.type in _CONTINUABLE_TYPES
-                     and order == self._first_translatable(semantic.blocks)
-                     and _continues_across_page(self._tail[0]['text'], self._tail[2], block))
-            if joins:
-                known_end = self._tail[1] + 1 < len(self._known) and self._known[self._tail[1]] == self._tail[0]['text']
-                if known_end:               # the finalised text ends here: keep them apart
-                    joins, self._tail = False, None
-            if joins:
-                tail, paragraph_index, _ = self._tail
-                for span in spans:
-                    span['block_id'] = tail['block_id']
-                tail['text'] = _join_continuation(tail['text'], block.text)
-                tail['source_anchor']['source_spans'].extend(spans)
-                tail.setdefault('relations', []).append({'type':'continued_by', 'block_id':bid})
-                self.paragraphs[paragraph_index] = tail['text']
-                # 一段跨三页时，下一次判断看的是这一块的末行标记。
-                self._tail = (tail, paragraph_index, block.continues_next)
-                joined += 1
+            if translatable and block.type == 'footnote':
+                if (fn_candidate_open and self._footnote_tail is not None
+                        and _footnote_continues_across_page(
+                            self._footnote_tail[0]['text'], self._footnote_tail[2], block)):
+                    self._footnote_tail = self._merge_continuation(self._footnote_tail, block, spans, bid)
+                    fn_candidate_open = False
+                    joined += 1
+                    continue
+                fn_candidate_open = False
+                self.paragraphs.append(block.text)
+                self.paragraph_pages.append(envelope.page_index)
+                document['translation_block_ids'].append(bid)
+                self._footnote_tail = (record, len(self.paragraphs) - 1, block.continues_next)
+                document['blocks'].append(record)
                 continue
+            if translatable and block.type == 'caption':
+                if body_candidate_open:
+                    saw_leading_caption = True
+                self.paragraphs.append(block.text)
+                self.paragraph_pages.append(envelope.page_index)
+                document['translation_block_ids'].append(bid)
+                document['blocks'].append(record)
+                continue
+            if translatable and block.type in _CONTINUABLE_TYPES and body_candidate_open:
+                body_candidate_open = False
+                joins = (self._body_tail is not None
+                         and _continues_across_page(
+                             self._body_tail[0]['text'], self._body_tail[2], block)
+                         and (not saw_leading_caption
+                              or _body_clearly_open(
+                                  self._body_tail[0]['text'], self._body_tail[2])))
+                if joins:
+                    # 一段跨三页时，下一次判断看的是这一块的末行标记。
+                    self._body_tail = self._merge_continuation(self._body_tail, block, spans, bid)
+                    joined += 1
+                    continue
             # Each cell remains its own source node and translation patch
             # target. Table structure survives; Markdown is never canonical.
             if block.type == 'table':
@@ -919,45 +1022,70 @@ class VisualDocumentAssembler:
                         self.paragraphs.append(cell['text'])
                         self.paragraph_pages.append(envelope.page_index)
                         document['translation_block_ids'].append(cid)
-                self._tail = None
+                body_candidate_open = False
+                self._body_tail = None
             elif translatable:
                 self.paragraphs.append(block.text)
                 self.paragraph_pages.append(envelope.page_index)
                 document['translation_block_ids'].append(bid)
+                body_candidate_open = False
                 # 每个正文段都可能被下一页续上：留到看见下一页再决定。
-                self._tail = ((record, len(self.paragraphs) - 1, block.continues_next)
-                              if block.type in _CONTINUABLE_TYPES else None)
+                if block.type in _CONTINUABLE_TYPES:
+                    self._body_tail = (record, len(self.paragraphs) - 1, block.continues_next)
+                else:
+                    self._body_tail = None
+                    if block.type in ('heading', 'title') and fn_candidate_open:
+                        fn_candidate_open = False
+                        self._footnote_tail = None
             if block.type == 'figure':
                 aid = f'{bid}-asset'
                 record['asset_ref'] = aid
                 document['assets'].append({'asset_id':aid, 'source_artifact':envelope.source_artifact,
                                            'page_id':envelope.page_id, 'source_anchor':record['source_anchor']})
             document['blocks'].append(record)
+        if fn_candidate_open:
+            # 本页没有任何脚注续接上页末条脚注：该脚注至此闭合。
+            self._footnote_tail = None
+        partial = bool(semantic.diagnostics.get('partial')
+                       or semantic.diagnostics.get('semantic_partial')
+                       or semantic.diagnostics.get('semantic_result') == 'partial'
+                       or unread_tables)
         diag = {**semantic.diagnostics, 'page_id':envelope.page_id, 'provider':semantic.provider,
+                'page': envelope.page_index + 1, 'page_index': envelope.page_index,
                 'model_provider':semantic.diagnostics.get('provider'),
-                'semantic_result':'complete', 'spatial_available':bool(index.regions), 'regions':len(index.regions),
+                'semantic_result':'partial' if partial else 'complete',
+                'spatial_available':bool(index.regions), 'regions':len(index.regions),
                 'aligned_blocks':aligned, 'unresolved_blocks':len(semantic.blocks)-aligned,
                 'fallback_level':1 if aligned == len(semantic.blocks) else 4,
                 'spatial_error':index.error, 'latency_s':time.perf_counter()-started}
+        if partial:
+            diag['partial'] = True
+        if unread_tables:
+            diag['unread_tables'] = unread_tables
         if joined:
             diag['joined_from_previous_page'] = joined
+        if partial:
+            for entry in document['pages']:
+                if entry.get('page_id') == envelope.page_id:
+                    entry['recognition'] = 'partial'
         self.diagnostics.append(diag)
         LOG.info('document_page %s', json.dumps(diag, ensure_ascii=False))
 
-    @staticmethod
-    def _first_translatable(blocks):
-        return next((order for order, block in enumerate(blocks)
-                     if block.text and block.type not in _UNTRANSLATED_TYPES), None)
-
     def committed_paragraph_count(self):
-        """可以定稿的段数：末段若还可能被下一页续上，就先不算。"""
-        if self._tail is not None and self._tail[1] == len(self.paragraphs) - 1:
-            return len(self.paragraphs) - 1
-        return len(self.paragraphs)
+        """可以定稿的段数：正文或脚注还可能被下一页续上时，连同其后附属块一起暂存。"""
+        pending = [
+            pointer[1]
+            for pointer in (self._body_tail, self._footnote_tail)
+            if pointer is not None and not self._is_known_finalised(pointer)
+        ]
+        return min(pending) if pending else len(self.paragraphs)
 
     def finish(self):
-        self._tail = None
+        self._body_tail = None
+        self._footnote_tail = None
         self.document['provenance'] = {'provider':'vlm', 'page_diagnostics':self.diagnostics}
+        from folith.footnote_links import apply_footnote_links, build_footnote_links
+        apply_footnote_links(self.document, build_footnote_links(self.document))
         return self.paragraphs, self.document
 
 
@@ -995,11 +1123,14 @@ def understand_mixed_pdf(filename, data, visual_indices, provider, **kwargs):
                        if r['text'] and not ORNAMENT_RE.fullmatch(r['text']))
     # Pass the already-computed layouts to avoid a second full-document parse
     # inside native_pdf_document.
+    visual_set = set(visual_indices)
+    native_layouts = [b for b in layouts if b['page_number'] - 1 not in visual_set]
     document = native_pdf_document(filename, data, [r['text'] for r in records],
-                                   paragraph_records=records, layouts=layouts)
+                                   paragraph_records=records, layouts=native_layouts)
     _, visual = understand_visual_pdf(filename,data,provider,page_indices=visual_indices,**kwargs)
     document['blocks'].extend(visual['blocks'])
     document['assets'].extend(visual['assets'])
+    document['references'].extend(visual.get('references') or [])
     document['translation_block_ids'].extend(visual['translation_block_ids'])
     pages = {p['page_id']:p['page_index'] for p in document['pages']}
     blocks = {b['block_id']:b for b in document['blocks']}
@@ -1007,5 +1138,7 @@ def understand_mixed_pdf(filename, data, visual_indices, provider, **kwargs):
         b = blocks[bid]
         return (min((pages[s['page_id']] for s in b['source_anchor']['source_spans']),default=len(pages)), b['reading_order'])
     document['translation_block_ids'].sort(key=order)
+    from folith.footnote_links import reference_sort_key
+    document['references'].sort(key=lambda r: reference_sort_key(r, pages, default_page_rank=len(pages)))
     document['provenance'] = {'provider':'mixed', 'page_diagnostics':visual['provenance']['page_diagnostics']}
     return [blocks[bid]['text'] for bid in document['translation_block_ids']], document

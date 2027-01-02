@@ -6,10 +6,11 @@
 """
 from __future__ import annotations
 
+import math
 import weakref
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtCore import QEvent, QPointF, QSize, Qt, QTimer
+from PySide6.QtGui import QFontMetrics, QTextLayout, QTextOption
 from PySide6.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
                                QPushButton, QSizePolicy, QToolButton, QVBoxLayout)
 
@@ -25,6 +26,56 @@ TONE_ICONS = {key: feedback_style.TONES[tone][0] for key, tone in (
 TONE_ICONS["progress"] = "pulse"
 #: 自动消失时间（毫秒）：错误与警告常驻，由用户关闭。
 DISMISS_MS = 5000
+#: 长通知在这么宽时换行，不无限拉宽，也不裁掉右端。
+MAX_WIDTH = 560
+#: 极端长的消息最多显示这么多行，其余放省略号与完整提示里。
+MAX_LINES = 5
+
+
+def _wrapped_metrics(font, text: str, width: int) -> tuple[int, int]:
+    """(height, line count) of *text* wrapped at *width*; long words break anywhere."""
+    layout = QTextLayout(str(text or ""), font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    height = 0.0
+    lines = 0
+    while True:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(max(1, int(width)))
+        line.setPosition(QPointF(0.0, height))
+        height += line.height()
+        lines += 1
+    layout.endLayout()
+    return int(math.ceil(height)), lines
+
+
+def _wrapped_height(font, text: str, width: int) -> int:
+    return _wrapped_metrics(font, text, width)[0]
+
+
+def _fit_wrapped_text(font, text: str, width: int, max_lines: int) -> tuple[str, int]:
+    """Return the visible text (truncated with an ellipsis past *max_lines*) and height."""
+    height, lines = _wrapped_metrics(font, text, width)
+    if lines <= max_lines:
+        return text, height
+    source = str(text)
+    low, high = 0, len(source)
+    best = "…"
+    best_height = _wrapped_height(font, best, width)
+    while low <= high:
+        middle = (low + high) // 2
+        candidate = source[:middle].rstrip() + "…"
+        candidate_height, candidate_lines = _wrapped_metrics(font, candidate, width)
+        if candidate_lines <= max_lines:
+            best, best_height = candidate, candidate_height
+            low = middle + 1
+        else:
+            high = middle - 1
+    return best, best_height
 
 
 def tone_of(error: bool = False, tone: str = "") -> str:
@@ -40,7 +91,9 @@ class Toast(QFrame):
         self.icon_label.setAccessibleName("")
         self.label = QLabel(self)
         self.label.setTextFormat(Qt.TextFormat.PlainText)
-        self.label.setWordWrap(False)
+        self.label.setWordWrap(True)
+        self.label.setAlignment(Qt.AlignmentFlag.AlignLeading
+                                | Qt.AlignmentFlag.AlignVCenter)
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         style.set_text_role(self.label, "status")
         self.label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -99,7 +152,7 @@ class Toast(QFrame):
         self.label.setProperty("tone", status)
         style.repolish(self.label)
         self.label.setText(self._message)
-        # 完整文字始终在提示与辅助技术里，省略只发生在可见的单行上。
+        # 完整文字始终在提示与辅助技术里；可见处按最大宽度换行，不裁掉右端。
         self.setAccessibleName(message)
         self.setAccessibleDescription(detail or message)
         self.details.setVisible(bool(detail) or len(self._message) > 240)
@@ -159,28 +212,45 @@ class Toast(QFrame):
         layout = self.layout()
         margins = layout.contentsMargins()
         chrome = margins.left() + margins.right()
+        visible_controls = 1
         for part in (self.icon_label, self.details, self.action_button, self.close_button):
             if not part.isHidden():
-                chrome += max(part.minimumWidth(), part.sizeHint().width()) + layout.spacing()
+                chrome += max(part.minimumWidth(), part.sizeHint().width())
+                visible_controls += 1
+        chrome += layout.spacing() * max(0, visible_controls - 1)
         fm = QFontMetrics(self.label.font())
         natural = chrome + fm.horizontalAdvance(self._message) + 4
-        width = min(max(136, natural), 580, max(1, content_width - 32))
-        self.setFixedSize(width, 46)
-        self.label.setText(fm.elidedText(
-            self._message, Qt.TextElideMode.ElideMiddle, max(1, width - chrome)))
+        edge = 16 if content_width >= 48 else max(0, content_width // 4)
+        available = max(1, content_width - 2 * edge)
+        width = min(max(136, natural), MAX_WIDTH, available)
+        label_width = max(1, width - chrome)
+        shown, text_height = _fit_wrapped_text(
+            self.label.font(), self._message, label_width, MAX_LINES)
+        height = max(46, text_height + margins.top() + margins.bottom())
+        self.setFixedSize(width, height)
+        self.label.setText(shown)
         self.label.setToolTip(self._message)
         stack = getattr(self, "_stack", None)
-        count = max(1, len(getattr(stack, '_toasts', ()))) if stack is not None else 1
-        h = self.height()
-        y_last = parent.height() - 24 - h
-        y = y_last - (count - 1 - self._slot) * (h + 8)
-        self.move(left + (content_width - self.width()) // 2, self.y())
+        members = [t for t in getattr(stack, "_toasts", ()) if not t.isHidden()] \
+            if stack is not None else [self]
+        if self not in members:
+            members.append(self)
+        y = parent.height() - 24
+        target_y = 0
+        for member in sorted(members, key=lambda item: item._slot, reverse=True):
+            y -= member.height()
+            if member is self:
+                target_y = y
+            y -= 8
+        x = left + (content_width - self.width()) // 2
+        self.move(max(left, min(x, left + content_width - self.width())), self.y())
         # 已经在屏幕上的那条给新的一条让位：滑过去，不跳过去。
         if self.isVisible() and not resized:
-            self._motion.animate("place", self._rest_y, max(0, y), self._settle_at, kind="panel")
+            self._motion.animate("place", self._rest_y, max(0, target_y),
+                                 self._settle_at, kind="panel")
         else:
             self._motion.stop("place")
-            self._settle_at(max(0, y))
+            self._settle_at(max(0, target_y))
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.Resize and watched is self.parentWidget() and self.isVisible():
@@ -361,11 +431,14 @@ class ToastStack:
         toast._stack = self
         self._toasts.append(toast)
         # Newest gets slot 0 (the topmost position); older ones shift down.
-        for slot, existing in enumerate(reversed(self._toasts[:-1]), start=1):
-            existing._slot = slot
-            existing._place()
+        for slot, item in enumerate(reversed(self._toasts)):
+            item._slot = slot
         toast.present(message, error=error, detail=detail, tone=tone, slot=0,
                       action=action, on_action=on_action)
+        # The new toast's wrapped height is final now; let the existing stack
+        # reflow above/below it.
+        for existing in self._toasts[:-1]:
+            existing._place()
         return toast
 
     def _prune_and_reflow(self) -> None:

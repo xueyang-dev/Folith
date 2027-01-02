@@ -39,7 +39,7 @@ _TEXT_SUFFIXES = (".txt", ".md", ".markdown")
 
 
 def _pdf_first_page(data: bytes, width: int = PAGE_WIDTH) -> QImage | None:
-    import fitz
+    import pymupdf as fitz
 
     with fitz.open(stream=data, filetype="pdf") as document:
         if document.needs_pass or document.page_count < 1:

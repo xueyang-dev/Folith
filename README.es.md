@@ -179,6 +179,8 @@ Novedades de 0.9.0: `consistency` genera un informe de coherencia del libro comp
 
 Novedades de 0.9.1: `batch plan` / `run` / `resume` traducen una carpeta de libros uno por uno; `--max-calls` y `--max-tokens` limitan el consumo de una tarea (también desde el cliente de escritorio); al llegar al límite se detiene y se conserva lo ya traducido.
 
+Novedades de 0.9.3: `folith run --ocr-mode auto|force|off --ocr-engine auto|tesseract|paddle|online` selecciona el modo y el motor de OCR para documentos escaneados (se guardan en la configuración de la tarea y en el plan de simulación); `--source` fija el idioma de OCR predeterminado al idioma original indicado.
+
 **Acceso por MCP para agentes de IA (nuevo en 0.9.1).** `folith mcp serve` permite que un cliente MCP local lea los proyectos que autorices, envíe sugerencias para que las revises y exporte copias de revisión. Está **desactivado por defecto** y se activa **proyecto por proyecto** en Ajustes. Lo que el agente lea puede enviarse a sus propios servidores. Consulta la [guía de configuración](docs/agent-access.md) (en chino); solo se ha comprobado con un script local, todavía no en Claude Desktop, Cursor ni Cherry Studio.
 
 - Códigos de salida: `0` terminado · `3` detenido por una decisión humana o bloqueado por el modo privacidad · `4` interrumpido o tiempo agotado (la tarea se conserva y se reanuda con `folith resume`) · `5` aún no se puede exportar.

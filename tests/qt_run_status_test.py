@@ -161,6 +161,68 @@ def test_status_group_opens_the_run_log_by_click_and_keyboard(app):
     bench.close()
 
 
+def test_run_log_popover_stays_inside_window_and_open_until_closed(app):
+    """Task stage changes / window movement must not dismiss or clip the run log."""
+    from PySide6.QtCore import QPoint, QRect
+
+    bench = views.WorkbenchView()
+    bench.resize(900, 650)
+    bench.show()
+    app.processEvents()
+    bench.run_status.setVisible(True)
+    app.processEvents()
+    bench.open_activity()
+    app.processEvents()
+    popover = bench.activity_popover
+    assert popover.isVisible()
+
+    for stage, op in (("translation_qa", "translation_qa"),
+                      ("final_review", "final_review")):
+        bench.apply_runtime({
+            "status": "running", "headline": "stage", "detail": op,
+            "progress_total": 10, "progress_completed": 3,
+            "runtime": {"stage": stage, "operation_id": op}})
+        app.processEvents()
+        assert popover.isVisible(), "changing task stage must not close the run log"
+    bench.show_page("review")
+    app.processEvents()
+    assert popover.isVisible()
+    bench.move(bench.x() + 40, bench.y() + 20)
+    app.processEvents()
+    panel = QRect(popover.mapToGlobal(QPoint(0, 0)), popover.size()).adjusted(11, 0, -11, -11)
+    window = QRect(bench.mapToGlobal(QPoint(0, 0)), bench.size())
+    assert window.contains(panel), (panel, window)
+    assert popover.isVisible()
+    popover.close()
+    app.processEvents()
+    assert not popover.isVisible()
+    bench.close()
+
+
+def test_run_log_popover_shrinks_to_a_narrow_window(app):
+    from PySide6.QtCore import QPoint, QRect, QSize
+    from PySide6.QtWidgets import QLabel, QPushButton, QWidget
+
+    host = QWidget()
+    host.resize(320, 360)
+    host.show()
+    app.processEvents()
+    anchor = QPushButton("anchor", host)
+    anchor.setGeometry(280, 10, 30, 24)
+    anchor.show()
+    app.processEvents()
+    popover = components.Popover("run", QLabel("body"), host, size=QSize(440, 320),
+                                 header=False, persistent=True)
+    try:
+        assert popover.open_at(anchor, align="center", tether=True)
+        panel = QRect(popover.mapToGlobal(QPoint(0, 0)), popover.size()).adjusted(11, 0, -11, -11)
+        window = QRect(host.mapToGlobal(QPoint(0, 0)), host.size())
+        assert window.contains(panel), (panel, window)
+    finally:
+        popover.close()
+        host.close()
+
+
 def test_check_icon_tones(app):
     button = views.CheckStatusButton()
     button.set_count(0, "danger")

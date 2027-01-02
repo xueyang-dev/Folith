@@ -160,3 +160,27 @@ def test_home_with_no_tasks_shows_only_the_drop_area(app):
     home.select_all()
     assert home.delete_button.isVisibleTo(home) and home.move_button.isVisibleTo(home)
     home.deleteLater()
+
+
+def test_first_read_of_an_empty_library_is_not_shown_as_a_failure(app):
+    """The window sets a loading line before the first read; finding no tasks is a success."""
+    from folith.qt.library_view import HomeView
+
+    home = HomeView()
+    home.set_status("loading")
+    home.begin_loading()
+    home.set_rows([])
+    home.set_status("")
+    assert home.stack.currentWidget() is home.empty_state
+    home.deleteLater()
+
+
+def test_failed_first_read_still_offers_a_retry(app):
+    from folith.qt.library_view import HomeView
+
+    home = HomeView()
+    home.set_status("loading")
+    home.begin_loading()
+    home.set_status("read failed")
+    assert home.stack.currentWidget() is home.empty_page
+    home.deleteLater()

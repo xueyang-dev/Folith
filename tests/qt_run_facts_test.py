@@ -130,3 +130,41 @@ def test_followup_lists_failed_batches_and_locates_them(app):
     panel.apply({})
     assert panel.failures_card.isHidden()
     panel.deleteLater()
+
+
+def test_review_trigger_distribution_is_exposed_and_shown(app):
+    from folith.qt import i18n
+    from folith.qt.task_details_panel import TaskDetailsPanel
+
+    state = {
+        "review_stats": {
+            "batches_reviewed": 3,
+            "batches_skipped_low_risk": 2,
+            "reviewed_segments": 5,
+            "review_trigger_counts": {
+                "actionable deterministic finding in batch": 2,
+                "repair_attempted": 1,
+            },
+        }
+    }
+    facts = adapter.run_facts(state)
+    review = facts["review"]
+    assert review["available"] is True
+    assert review["batches_reviewed"] == 3
+    assert review["review_trigger_counts"] == {
+        "actionable deterministic finding in batch": 2,
+        "repair_attempted": 1,
+    }
+    i18n.set_language("zh-CN")
+    panel = TaskDetailsPanel()
+    try:
+        panel.apply_run_facts(facts)
+        assert not panel.review_label.isHidden()
+        text = panel.review_label.text()
+        assert "送审原因" in text and "× 2" in text and "× 1" in text
+        assert "自动检查发现待处理问题" in text and "deterministic" not in text
+        panel.apply_run_facts(adapter.run_facts({}))
+        assert panel.review_label.isHidden()
+        assert panel.usage_card.isHidden()
+    finally:
+        panel.deleteLater()

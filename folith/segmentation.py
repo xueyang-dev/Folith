@@ -297,9 +297,13 @@ def source_line_text(value: Any, *, preserve_lines: bool = False) -> str:
 def target_line_text(source: Any, value: Any, *,
                      preserve_lines: bool = False) -> str:
     """Target cleanup matching :func:`source_line_text` (no prose hard breaks)."""
+    raw = str(value or "")
+    if "⟦" in raw and "⟦" not in str(source or "") and "⟧" not in str(source or ""):
+        from .epub_emphasis import strip_injected_markers
+        raw = strip_injected_markers(raw, source=source)
     if preserve_lines or structured_line_text(source) is not None:
-        return _trim_edge_blank_lines(normalise_line_breaks(value))
-    return normalise_line_breaks(value).replace("\n", " ")
+        return _trim_edge_blank_lines(normalise_line_breaks(raw))
+    return normalise_line_breaks(raw).replace("\n", " ")
 
 
 def line_structure_mismatch(source: Any, target: Any) -> bool:
@@ -759,6 +763,7 @@ def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
 def segment_paragraphs(
     paragraphs: Sequence[Any], *, mode: Any = DEFAULT_MODE,
     source_lang: Any = None,
+    preserve_line_indexes: Any = None,
 ) -> Tuple[List[str], Dict[str, Any]]:
     """Build ordered CAT units from cleaned source paragraphs.
 
@@ -777,9 +782,14 @@ def segment_paragraphs(
     else:
         segments = []
         ranges = []
+        preserve_set = set(preserve_line_indexes or ())
         for paragraph_index, paragraph in enumerate(values):
             start = len(segments)
-            structured = structured_line_text(paragraph)
+            structured = (
+                _trim_edge_blank_lines(normalise_line_breaks(paragraph))
+                if paragraph_index in preserve_set and "\n" in paragraph
+                else structured_line_text(paragraph)
+            )
             if structured is not None:
                 # Verse / address block: the line breaks are the structure the
                 # translator and the DOCX writer must reproduce.  Keeping the
@@ -882,6 +892,8 @@ def migrate_legacy_state(state: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[st
     """
     if not isinstance(state, dict):
         return state, {"status": "skipped", "reason": "invalid_state"}
+    if isinstance(state.get("tabular"), dict):
+        return state, {"status": "skipped", "reason": "tabular_atomic"}
     segmentation = state.get("segmentation")
     if not isinstance(segmentation, dict):
         return state, {"status": "skipped", "reason": "no_segmentation_metadata"}

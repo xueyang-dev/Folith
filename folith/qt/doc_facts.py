@@ -19,7 +19,7 @@ MAX_PAGES_SCANNED = 2000
 
 
 def _pdf_facts(data: bytes) -> dict:
-    import fitz
+    import pymupdf as fitz
 
     facts: dict = {}
     with fitz.open(stream=data, filetype="pdf") as document:

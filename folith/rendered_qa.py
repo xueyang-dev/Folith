@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterable, Mapping
 from folith.lazy_imports import LazyModule
 
 # #659: PyMuPDF is only needed when rendered-PDF QA actually runs.
-fitz = LazyModule("fitz")
+fitz = LazyModule("pymupdf")
 
 
 VERSION = "rendered-qa-v1"

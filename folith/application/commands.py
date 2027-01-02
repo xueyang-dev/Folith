@@ -258,7 +258,8 @@ def import_document(
 
 
 def _apply_task_defaults(state: dict, contract: JobConfig, *,
-                         include_delivery: bool = True) -> None:
+                         include_delivery: bool = True,
+                         include_ocr: bool = True) -> None:
     """Persist the task defaults a *new* task was created with.
 
     Without this the runtime would take the state as authoritative and silently
@@ -282,6 +283,18 @@ def _apply_task_defaults(state: dict, contract: JobConfig, *,
     state["style_rules"] = contract.style_rules
     state["translation_theory"] = contract.translation_theory
     state["segmentation_mode"] = contract.segmentation_mode
+    if include_ocr:
+        state["ocr_mode"] = contract.ocr_mode
+        state["ocr_backend"] = contract.ocr_backend
+        state["ocr_language"] = contract.ocr_language
+        ocr_config = state.get("ocr_config")
+        ocr_config = dict(ocr_config) if isinstance(ocr_config, Mapping) else {}
+        ocr_config.update({
+            "ocr_mode": contract.ocr_mode,
+            "ocr_backend": contract.ocr_backend,
+            "ocr_language": contract.ocr_language,
+        })
+        state["ocr_config"] = ocr_config
 
 
 def apply_task_setup(
@@ -343,7 +356,9 @@ def apply_task_setup(
         if persist_delivery:
             state["delivery_config"] = dict(contract.delivery_config)
         if persist_strategy:
-            _apply_task_defaults(state, contract, include_delivery=persist_delivery)
+            _apply_task_defaults(
+                state, contract, include_delivery=persist_delivery,
+                include_ocr=False)
             # The panel's own round-trip keys: the resolver reads some of them back,
             # the rest only let the panel reopen with the user's choices intact.
             if "ocr_backend" in explicit:
@@ -354,6 +369,20 @@ def apply_task_setup(
                     state[key] = explicit[key]
                     if key == "source_lang" and str(explicit[key]).strip():
                         state["source_lang_source"] = "explicit"
+            explicit_ocr = [key for key in ("ocr_language", "ocr_mode", "ocr_backend")
+                            if key in explicit and explicit[key] is not None]
+            if explicit_ocr:
+                ocr_config = state.get("ocr_config")
+                ocr_config = dict(ocr_config) if isinstance(ocr_config, Mapping) else {}
+                contract_ocr = {
+                    "ocr_language": contract.ocr_language,
+                    "ocr_mode": contract.ocr_mode,
+                    "ocr_backend": contract.ocr_backend,
+                }
+                for key in explicit_ocr:
+                    state[key] = contract_ocr[key]
+                    ocr_config[key] = contract_ocr[key]
+                state["ocr_config"] = ocr_config
             if target_lang is not None:
                 text = str(target_lang).strip()
                 if text:

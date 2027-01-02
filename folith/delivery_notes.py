@@ -19,10 +19,15 @@ ORIGINAL_LAYOUT_OVERFLOW = "original_layout.overflow"
 ORIGINAL_FORMAT_DOCX_PRESERVED = "original_format_docx.preserved"
 ORIGINAL_FORMAT_DOCX_UNTRANSLATED = "original_format_docx.untranslated"
 ORIGINAL_FORMAT_DOCX_REJECTED = "original_format_docx.rejected"
+EPUB_INFERRED_LINKS = "epub_export.inferred_links"
+MARKDOWN_EXPORT_FALLBACK = "markdown_export.fallback"
+MARKDOWN_LEGACY_FOOTNOTES_UNTRANSLATED = "markdown_export.legacy_footnotes_untranslated"
+MARKDOWN_LEGACY_FOOTNOTE_REFS_UNRESTORED = "markdown_export.legacy_footnote_refs_unrestored"
 ORIGINAL_FORMAT_DOCX_INFERRED = "original_format_docx.inferred"
 ORIGINAL_FORMAT_DOCX_OBJECTS_MOVED = "original_format_docx.objects_moved"
 ORIGINAL_FORMAT_DOCX_STATIC_FIELDS = "original_format_docx.static_fields"
 ORIGINAL_FORMAT_DOCX_FAILED = "original_format_docx.failed"
+ORIGINAL_TABULAR_UNTRANSLATED = "original_tabular.untranslated"
 
 
 def note(code: str, **params: Any) -> Dict[str, Any]:
@@ -31,6 +36,10 @@ def note(code: str, **params: Any) -> Dict[str, Any]:
 
 
 __all__ = [
+    "EPUB_INFERRED_LINKS",
+    "MARKDOWN_EXPORT_FALLBACK",
+    "MARKDOWN_LEGACY_FOOTNOTES_UNTRANSLATED",
+    "MARKDOWN_LEGACY_FOOTNOTE_REFS_UNRESTORED",
     "ORIGINAL_FORMAT_DOCX_FAILED",
     "ORIGINAL_FORMAT_DOCX_INFERRED",
     "ORIGINAL_FORMAT_DOCX_OBJECTS_MOVED",
@@ -43,5 +52,6 @@ __all__ = [
     "ORIGINAL_LAYOUT_OVERFLOW",
     "ORIGINAL_LAYOUT_PARTIAL",
     "ORIGINAL_LAYOUT_UNFINISHED",
+    "ORIGINAL_TABULAR_UNTRANSLATED",
     "note",
 ]

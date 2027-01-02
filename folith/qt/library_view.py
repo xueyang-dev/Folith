@@ -143,6 +143,7 @@ class HomeView(QWidget):
     connectionRequested = Signal()          # 侧栏连接状态：打开逐项状态的浮窗
     #: 文档被拖进来、且至少有一个格式能导入（只带能导入的路径）。
     filesDropped = Signal(list)
+    dropRejected = Signal(str)
 
     COLUMNS = ("文档", "状态", "语言", "段落", "更新时间")
     SIDEBAR_WIDTH = LibrarySidebar.WIDTH
@@ -538,7 +539,7 @@ class HomeView(QWidget):
 
     @staticmethod
     def _importable(path: str) -> bool:
-        return Path(path).suffix.lower() in (*adapter.SOURCE_SUFFIXES, *xliff_io.BILINGUAL_SUFFIXES)
+        return path.lower().endswith((*adapter.SOURCE_SUFFIXES, *xliff_io.BILINGUAL_SUFFIXES))
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         paths = self._dropped_paths(event)
@@ -560,15 +561,24 @@ class HomeView(QWidget):
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        from ..application.job_config import GUI_DEFERRED_TABULAR_SUFFIXES  # noqa: PLC0415
+        from . import import_completion  # noqa: PLC0415
+
         paths = self._dropped_paths(event)
         good = [path for path in paths if self._importable(path)]
+        deferred_paths = [
+            path for path in paths
+            if Path(path).suffix.lower() in GUI_DEFERRED_TABULAR_SUFFIXES
+        ]
         self._drop_skipped = [Path(path).name for path in paths if not self._importable(path)]
         event.acceptProposedAction()
         if not good:
+            if deferred_paths:
+                self.dropRejected.emit(import_completion.deferred_tabular_notice())
             self.drop_tile.show_result([], [], self._drop_skipped)
             return
         self.drop_tile.set_busy(len(good))
-        self.filesDropped.emit(good)
+        self.filesDropped.emit(good + deferred_paths)
 
     def show_drop_result(self, imported: list[str], failed: list[str]) -> None:
         self.drop_tile.show_result(imported, failed, self._drop_skipped)
@@ -595,6 +605,8 @@ class HomeView(QWidget):
     def set_rows(self, rows: list) -> None:
         self._rows = list(rows)
         self._loaded, self._loading = True, False
+        # A finished read replaces the "loading" line; an empty library is not a failed read.
+        self._status_override = ""
         self.sidebar.set_counts(len(self._rows), library_text.group_counts(self._rows))
         self._apply_filter()
         self._skeleton.finish()

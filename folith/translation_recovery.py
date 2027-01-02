@@ -16,7 +16,7 @@ def recover_failed_batch(
     ctx_prev: Sequence[str], ctx_next: Sequence[str], glossary_text: str,
     style_rules: str, target_lang: str, translator_config: Mapping[str, Any],
     translator_call: Callable, prompt_cost: List[Any], result_cache: Any,
-    legacy_policy: bool, state: Dict[str, Any], commit_lock: Any,
+    legacy_policy: bool, enforce_alignment: bool, state: Dict[str, Any], commit_lock: Any,
     save_failure: Callable[[], None], append_event: Callable[[Dict[str, Any]], None],
     on_caption: Optional[Callable],
 ) -> List[str]:
@@ -92,7 +92,7 @@ def recover_failed_batch(
                     context_packet=None, call_llm_fn=translator_call,
                     prompt_stats=prompt_cost,
                     result_cache=result_cache, legacy_policy=legacy_policy,
-                    enforce_alignment=not legacy_policy, max_attempts=2)[0]
+                    enforce_alignment=enforce_alignment, max_attempts=2)[0]
                 if str(retried_one or "").strip():
                     targets[pos] = retried_one
             except RuntimeError as single_error:
@@ -125,7 +125,7 @@ def recover_failed_batch(
                         translator_config["model"], context_packet=pkt,
                         call_llm_fn=translator_call, prompt_stats=prompt_cost,
                         result_cache=result_cache, legacy_policy=legacy_policy,
-                        enforce_alignment=not legacy_policy, max_attempts=2)[0]
+                        enforce_alignment=enforce_alignment, max_attempts=2)[0]
                 except RuntimeError as s_err:
                     _workflow_errors.raise_if_fatal(s_err, job_id)
                     if "任务已请求取消" in str(s_err):
@@ -156,6 +156,7 @@ def retry_empty_targets(
     ctx_prev: Sequence[str], ctx_next: Sequence[str], glossary_text: str,
     style_rules: str, target_lang: str, translator_config: Mapping[str, Any],
     translator_call: Callable, prompt_cost: List[Any], legacy_policy: bool,
+    enforce_alignment: bool,
 ) -> Set[int]:
     """Retry blank items once in place; return batch indexes still blank."""
     import core
@@ -184,7 +185,7 @@ def retry_empty_targets(
                 call_llm_fn=translator_call,
                 prompt_stats=prompt_cost,
                 legacy_policy=legacy_policy,
-                enforce_alignment=not legacy_policy,
+                enforce_alignment=enforce_alignment,
                 max_attempts=2)
         except Exception as retry_error:
             if _privacy_mode.is_privacy_blocked_error(retry_error) \

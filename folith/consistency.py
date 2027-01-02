@@ -1,7 +1,10 @@
 """Review current entity spellings and preview narrowly scoped human repairs."""
 import re
+from difflib import SequenceMatcher
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from functools import lru_cache
+from pathlib import Path
 
 from . import entity_exceptions
 from . import terminology
@@ -942,3 +945,729 @@ def change_snippets(record, pairs, target, known_forms=(), *,
                 'new_snippet': text[ctx_start:start] + replacement + text[end:ctx_end],
             })
     return result
+
+
+#: Deterministic scan for names that were never registered in the glossary or
+#: entity registry but are rendered inconsistently in the translation.
+_NAME_TOKEN_RE = re.compile(
+    r"[A-ZÀ-ÖØ-ÞА-ЯЁ][A-Za-zÀ-ÖØ-öø-ÿА-Яа-яЁё'’\-]*")
+_CYRILLIC_TOKEN_RE = re.compile(r"^[А-Яа-яЁё'’\-]+$")
+_CYRILLIC_ENDINGS = (
+    "ого", "его", "ому", "ему", "ыми", "ими", "ями", "ами", "ой", "ей",
+    "ую", "юю", "ая", "яя", "ое", "ее", "ые", "ие", "ам", "ям", "ах", "ях",
+    "ом", "ем", "у", "ю", "а", "я", "ы", "и", "е", "о",
+)
+_HAN_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
+_TARGET_TITLE_RE = re.compile(
+    r"(?:先生|女士|小姐|太太|夫人|老师|医生|教授|王子|公主|陛下|阁下|"
+    r"大人|老爷|少爷|姑娘)")
+_NAME_LEADER_WORDS = frozenset(
+    "the a an mr mrs ms miss dr prof sir madam lady lord capt col gen lt sgt st".split())
+_CJK_NAME_STOPWORDS = frozenset({
+    "老师", "先生", "女士", "小姐", "太太", "夫人", "医生", "教授", "孩子",
+    "老人", "女人", "男人", "朋友", "大家", "众人", "他们", "她们", "我们",
+    "你们", "有人", "那人", "这人", "什么", "怎么", "这里", "那里", "时候",
+    "于是", "因此", "所以", "但是", "可是", "如果", "虽然", "已经", "正在",
+    "可以", "应该", "没有", "不是", "一个", "这个", "那个", "自己", "别人",
+    "母亲", "父亲", "哥哥", "姐姐", "弟弟", "妹妹", "儿子", "女儿", "妻子",
+    "丈夫", "学生", "同学", "主人", "客人", "人们", "夫子", "君子", "小人",
+})
+_CJK_SPEAKER_RE = re.compile(r"[曰云謂谓言問问對对答說说道]")
+#: Function words and common verbs that do not belong inside a transliterated
+#: personal name.  Keeping them out of candidate spans prevents a target
+#: sentence fragment around the name from being clustered as a variant.
+_NAME_FORM_STOP_CHARS = frozenset(
+    "的了是在和与也就都很他她它我你们说道这那有不没个上下中来去着过把被给让对向从到"
+    "而但却又再还只才吗呢吧啊呀哦笑走开起始结束问看听吃喝拿放关站坐躺睡醒想要能可会"
+    "作做为成变使令叫请求回进出起落生死活老少大小多少高低长短新旧好坏真假对错前后左右"
+    "内外间时刻天日月年人离留等停转提推")
+_CYRILLIC_STOPWORDS = frozenset({
+    "он", "она", "они", "оно", "это", "этот", "эта", "эти", "тот", "та", "те",
+    "но", "когда", "потом", "однако", "да", "нет", "так", "как", "что", "где",
+    "почему", "тогда", "теперь", "здесь", "там", "все", "всё", "я", "ты", "мы",
+    "вы", "его", "её", "их", "мой", "твой", "наш", "ваш", "свой", "был", "была",
+    "было", "были", "есть", "будет", "можно", "нужно", "надо", "очень", "уже",
+    "ещё", "еще", "только", "даже", "вдруг", "снова", "опять", "перед", "после",
+    "через", "между", "около", "вокруг", "среди", "возле", "против", "ради",
+    "благодаря", "погода", "утро", "вечер", "день", "ночь", "весна", "лето",
+    "осень", "зима", "господин", "госпожа",
+})
+_EXTRA_NAME_STOPWORDS = frozenset("""
+however nevertheless therefore meanwhile suddenly finally indeed perhaps maybe
+yes no well now then once along away back down here there today yesterday
+tomorrow tonight always never often sometimes again already still just only
+even also too very quite rather almost enough nothing something anything
+everything everyone someone anyone nobody everybody god lord christ jesus
+monday tuesday wednesday thursday friday saturday sunday january february
+march april may june july august september october november december
+english french german russian chinese japanese spanish italian latin greek
+british american european chapter part book volume section figure table page
+pages appendix note notes press edition university
+""".split())
+
+
+@lru_cache(maxsize=1)
+def _english_common_words():
+    path = Path(__file__).resolve().parent / "resources" / "en_common.txt"
+    try:
+        return frozenset(
+            line.strip().casefold() for line in
+            path.read_text(encoding="utf-8").splitlines() if line.strip())
+    except OSError:
+        return frozenset()
+
+
+@lru_cache(maxsize=1)
+def _name_stopwords():
+    from . import batch_alignment
+
+    return (frozenset(terminology._PROPER_STOPWORDS)
+            | _EXTRA_NAME_STOPWORDS
+            | frozenset(batch_alignment._ANCHOR_STOPWORDS))
+
+
+def _name_identity_key(surface):
+    """Case/declension-insensitive key for a single name or full name."""
+    text = str(surface or "").strip().strip(" ,;:，；：")
+    text = terminology._without_possessive(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    if " " in text:
+        return " ".join(filter(None, (_name_identity_key(part) for part in text.split())))
+    key = text.casefold()
+    if _CYRILLIC_TOKEN_RE.match(text):
+        for suffix in _CYRILLIC_ENDINGS:
+            if key.endswith(suffix) and len(key) - len(suffix) >= 3:
+                key = key[:-len(suffix)]
+                break
+    return key
+
+
+def _name_surfaces(source):
+    """Capitalised name runs in *source*, with titles/determiners stripped."""
+    tokens = list(_NAME_TOKEN_RE.finditer(str(source or "")))
+    result = []
+    index = 0
+    while index < len(tokens):
+        raw = tokens[index].group(0)
+        token = terminology._without_possessive(raw)
+        if not token or not token[0].isupper():
+            index += 1
+            continue
+        parts = [(token, tokens[index].start())]
+        cursor = index + 1
+        while cursor < len(tokens):
+            gap = source[tokens[cursor - 1].end():tokens[cursor].start()]
+            nxt_raw = tokens[cursor].group(0)
+            nxt = terminology._without_possessive(nxt_raw)
+            if (re.fullmatch(r"[ \t]+", gap) and nxt and nxt[0].isupper()
+                    and nxt.casefold() not in _name_stopwords()):
+                parts.append((nxt, tokens[cursor].start()))
+                cursor += 1
+            else:
+                break
+        while parts and parts[0][0].casefold().strip(".") in _NAME_LEADER_WORDS:
+            parts.pop(0)
+        if parts:
+            result.append((" ".join(part for part, _pos in parts), parts[0][1],
+                           len(parts) > 1, [part for part, _pos in parts]))
+        index = cursor
+    return result
+
+
+def _display_surface(record):
+    surfaces = record["surfaces"]
+    first = record["first_index"]
+    return min(surfaces, key=lambda form: (-surfaces[form], first, len(form), form))
+
+
+def _source_name_candidates(pairs, state):
+    """Names repeated in the source, grouped across possessive/declined forms."""
+    groups = {}
+    token_in_full = defaultdict(set)
+    standalone = set()
+    for index, pair in enumerate(pairs):
+        if not isinstance(pair, Mapping) or pair.get("excluded"):
+            continue
+        source = str(pair.get("source") or "")
+        if not source:
+            continue
+        for surface, position, multiword, parts in _name_surfaces(source):
+            key = _name_identity_key(surface)
+            if not key:
+                continue
+            record = groups.get(key)
+            if record is None:
+                record = groups[key] = {
+                    "key": key, "surfaces": Counter(),
+                    "occurrences": defaultdict(list), "non_initial": False,
+                    "first_index": index,
+                }
+            record["surfaces"][surface] += 1
+            record["occurrences"][index].append(surface)
+            if not terminology._is_sentence_start(source, position):
+                record["non_initial"] = True
+            if multiword:
+                for part in parts:
+                    part_key = _name_identity_key(part)
+                    if part_key:
+                        token_in_full[part_key].add(key)
+            else:
+                standalone.add(key)
+        if _HAN_RUN_RE.search(source):
+            for match in _CJK_SPEAKER_RE.finditer(source):
+                start = match.start()
+                while start > 0 and _HAN_RUN_RE.fullmatch(source[start - 1]):
+                    start -= 1
+                run = source[start:match.start()]
+                if len(run) < 2:
+                    continue
+                for size in (2, 3):
+                    if len(run) < size:
+                        continue
+                    surface = run[-size:]
+                    if surface in _CJK_NAME_STOPWORDS:
+                        continue
+                    key = _name_identity_key(surface)
+                    record = groups.get(key)
+                    if record is None:
+                        record = groups[key] = {
+                            "key": key, "surfaces": Counter(),
+                            "occurrences": defaultdict(list), "non_initial": True,
+                            "first_index": index,
+                        }
+                    record["surfaces"][surface] += 1
+                    record["occurrences"][index].append(surface)
+    # A shared surname belongs to different people; merge a single-token name
+    # only when exactly one full name owns it, otherwise drop the bare token.
+    for key in sorted(standalone):
+        owners = token_in_full.get(key)
+        if not owners:
+            continue
+        standalone_record = groups.get(key)
+        if standalone_record is None:
+            continue
+        if len(owners) == 1:
+            owner_key = next(iter(owners))
+            owner = groups.get(owner_key)
+            if owner is not None and owner_key != key:
+                for idx, surfaces in standalone_record["occurrences"].items():
+                    owner["occurrences"][idx].extend(surfaces)
+                owner["surfaces"].update(standalone_record["surfaces"])
+                owner["non_initial"] = owner["non_initial"] or standalone_record["non_initial"]
+                del groups[key]
+        else:
+            del groups[key]
+
+    glossary_keys = set()
+    for entry in (state or {}).get("glossary") or []:
+        if not isinstance(entry, Mapping) or entry.get("status") == "rejected":
+            continue
+        for form in [entry.get("source"), *(entry.get("source_aliases") or [])]:
+            form_text = spelling(form)
+            if form_text:
+                glossary_keys.add(_name_identity_key(form_text))
+                glossary_keys.add(form_text.casefold())
+
+    registry_by_key = {}
+    for record in (state or {}).get("entity_registry") or []:
+        if not isinstance(record, Mapping) or record.get("status") == "rejected":
+            continue
+        for form in [record.get("source_form"), *(record.get("aliases") or [])]:
+            form_text = spelling(form)
+            if not form_text:
+                continue
+            for key in (_name_identity_key(form_text), form_text.casefold()):
+                registry_by_key.setdefault(key, []).append(record)
+
+    stopwords = _name_stopwords()
+    common = _english_common_words()
+    candidates = []
+    for key, record in groups.items():
+        surface = _display_surface(record)
+        tokens = surface.split()
+        if key in glossary_keys or surface.casefold() in glossary_keys:
+            continue
+        if len(surface) < 2 or surface.isupper():
+            continue
+        if len(record["occurrences"]) < 2:
+            continue
+        if len(tokens) == 1:
+            lowered = surface.casefold()
+            if lowered in stopwords or lowered in common or lowered in _CYRILLIC_STOPWORDS:
+                continue
+            if surface in _CJK_NAME_STOPWORDS:
+                continue
+        else:
+            if all(part.casefold() in stopwords or part.casefold() in common
+                   for part in tokens):
+                continue
+        known_records = registry_by_key.get(key, []) or registry_by_key.get(
+            surface.casefold(), [])
+        known_forms = []
+        for rec in known_records:
+            values = [rec.get("preferred_target"), rec.get("observed_target")]
+            values.extend(
+                item.get("target") for item in rec.get("observations") or []
+                if isinstance(item, Mapping))
+            for value in values:
+                text = spelling(value)
+                if text and text not in known_forms:
+                    known_forms.append(text)
+        candidates.append({
+            "key": key,
+            "source": surface,
+            "aliases": sorted({
+                form for form in record["surfaces"] if form.casefold() != surface.casefold()}),
+            "occurrences": dict(record["occurrences"]),
+            "known_forms": known_forms,
+        })
+    candidates.sort(key=lambda item: (item["key"], item["source"]))
+    return candidates
+
+
+def _han_form_dice(left, right):
+    if not left or not right:
+        return 0.0
+    counts_a = Counter(left)
+    counts_b = Counter(right)
+    shared = sum(min(counts_a[ch], counts_b.get(ch, 0)) for ch in counts_a)
+    return 2.0 * shared / (len(left) + len(right))
+
+
+def _is_subsequence(short, long):
+    cursor = iter(long)
+    return all(char in cursor for char in short)
+
+
+def _component_root(parent, item):
+    while parent[item] != item:
+        parent[item] = parent[parent[item]]
+        item = parent[item]
+    return item
+
+
+def _plausible_han_form(form):
+    if len(form) < 2:
+        return False
+    if any(char in _NAME_FORM_STOP_CHARS for char in form):
+        return False
+    if form[-1] == form[-2]:
+        return False
+    return len(set(form)) > 1
+
+
+def _han_candidates(text, low, high):
+    result = set()
+    scrubbed = _TARGET_TITLE_RE.sub(" ", str(text or ""))
+    for run in _HAN_RUN_RE.findall(scrubbed):
+        for length in range(low, high + 1):
+            if length > len(run):
+                continue
+            for start in range(0, len(run) - length + 1):
+                form = run[start:start + length]
+                if _plausible_han_form(form):
+                    result.add(form)
+    return result
+
+
+def _expected_han_lengths(source):
+    han = "".join(_HAN_RUN_RE.findall(source))
+    if han:
+        estimate = max(2, len(han))
+    else:
+        letters = sum(1 for char in source if char.isalpha())
+        estimate = max(2, min(6, round(letters * 0.5)))
+    return max(2, estimate - 1), min(8, estimate + 1)
+
+
+def _fuzzy_han_renderings(source, occurrences, known_forms=()):
+    """Extract likely target renderings of *source* from CJK target segments."""
+    known_hits = {}
+    missing = []
+    for idx, target in occurrences:
+        hit = ""
+        for form in known_forms:
+            if form and form.casefold() in target.casefold():
+                hit = form
+                break
+        if hit:
+            known_hits[idx] = hit
+        else:
+            missing.append((idx, target))
+    if not missing:
+        return known_hits
+    normalized = {idx: re.sub(r"\d+", "", " ".join(str(target).split()))
+                  for idx, target in missing}
+    if not known_hits and len(set(normalized.values())) == 1:
+        # Every source occurrence has the same target text (up to digits), so
+        # there is no target-name variation to extract.
+        return known_hits
+    low, high = _expected_han_lengths(source)
+    sample = []
+    seen_targets = set()
+    for idx, target in missing:
+        signature = normalized[idx]
+        if signature in seen_targets:
+            continue
+        seen_targets.add(signature)
+        sample.append((idx, target))
+        if len(sample) >= 8:
+            break
+    candidates = {idx: _han_candidates(target, low, high)
+                  for idx, target in sample}
+    best = None
+    for length in range(high, low - 1, -1):
+        forms = sorted({
+            form for forms in candidates.values() for form in forms
+            if len(form) == length})
+        if not forms:
+            continue
+        parent = {form: form for form in forms}
+
+        for pos, left in enumerate(forms):
+            for right in forms[pos + 1:]:
+                if left[0] != right[0] or _han_form_dice(left, right) < 0.49:
+                    continue
+                root_a = _component_root(parent, left)
+                root_b = _component_root(parent, right)
+                if root_a != root_b:
+                    parent[root_b] = root_a
+        components = defaultdict(set)
+        for form in forms:
+            components[_component_root(parent, form)].add(form)
+        for component in components.values():
+            chosen = {}
+            for idx, _target in sample:
+                hits = sorted(component & candidates[idx])
+                if hits:
+                    chosen[idx] = hits[0]
+            distinct = set(chosen.values())
+            if len(distinct) < 2:
+                continue
+            similarities = [
+                _han_form_dice(chosen[a], chosen[b])
+                for a in sorted(chosen) for b in sorted(chosen) if a < b]
+            average = sum(similarities) / len(similarities) if similarities else 0.0
+            score = (len(chosen), length, average)
+            if best is None or score > best[0]:
+                best = (score, set(distinct))
+    if best is None:
+        if not known_forms:
+            return known_hits
+        selected_forms = set(known_forms)
+    else:
+        selected_forms = best[1]
+    renderings = dict(known_hits)
+    all_forms = set(selected_forms) | set(known_forms)
+    for idx, target in missing:
+        candidates_all = _han_candidates(target, low, high)
+        exact = sorted(candidates_all & all_forms, key=len, reverse=True)
+        if exact:
+            renderings[idx] = exact[0]
+            continue
+        best_form, best_score = "", 0.0
+        for candidate in sorted(candidates_all):
+            for form in all_forms:
+                if not form or candidate[0] != form[0]:
+                    continue
+                score = _han_form_dice(candidate, form)
+                if len(candidate) < len(form) and _is_subsequence(candidate, form):
+                    score -= 0.35
+                if score > best_score:
+                    best_form, best_score = candidate, score
+        if best_form and best_score >= 0.49:
+            renderings[idx] = best_form
+    return renderings
+
+
+def _matching_known_target(target, forms):
+    for form in sorted(forms, key=len, reverse=True):
+        if form and form.casefold() in target.casefold():
+            return form
+    return ""
+
+
+def _latin_form_key(form):
+    text = terminology._without_possessive(str(form or "").strip())
+    return re.sub(r"[^0-9a-zà-öø-ÿа-яё]+", "", text.casefold())
+
+
+def _latin_bigram_dice(left, right):
+    if len(left) < 2 or len(right) < 2:
+        return 0.0
+    grams_a = Counter(left[pos:pos + 2] for pos in range(len(left) - 1))
+    grams_b = Counter(right[pos:pos + 2] for pos in range(len(right) - 1))
+    shared = sum(min(grams_a[gram], grams_b.get(gram, 0)) for gram in grams_a)
+    return 2.0 * shared / ((len(left) - 1) + (len(right) - 1))
+
+
+def _latin_candidates(text):
+    """Capitalised word spans in a spaced target, keyed without spacings."""
+    tokens = list(_NAME_TOKEN_RE.finditer(str(text or "")))
+    stop = _name_stopwords()
+    candidates = {}
+    index = 0
+    while index < len(tokens):
+        token = terminology._without_possessive(tokens[index].group(0))
+        if not token or not token[0].isupper() or token.casefold() in stop:
+            index += 1
+            continue
+        run = [token]
+        cursor = index + 1
+        while cursor < len(tokens):
+            gap = text[tokens[cursor - 1].end():tokens[cursor].start()]
+            nxt = terminology._without_possessive(tokens[cursor].group(0))
+            if (re.fullmatch(r"[ \t]+", gap) and nxt and nxt[0].isupper()
+                    and nxt.casefold() not in stop):
+                run.append(nxt)
+                cursor += 1
+            else:
+                break
+        for start in range(len(run)):
+            for end in range(start + 1, min(len(run), start + 3) + 1):
+                parts = run[start:end]
+                if any(part.casefold() in stop or part.casefold() in _name_stopwords()
+                       for part in parts):
+                    continue
+                display = " ".join(parts)
+                key = _latin_form_key(display)
+                if len(key) < 3:
+                    continue
+                variants = candidates.setdefault(key, set())
+                variants.add(display)
+        index = cursor
+    return candidates
+
+
+def _fuzzy_latin_renderings(source, occurrences, known_forms=()):
+    known_hits = {}
+    missing = []
+    for idx, target in occurrences:
+        hit = _matching_known_target(target, known_forms)
+        if hit:
+            known_hits[idx] = hit
+        else:
+            missing.append((idx, target))
+    if not missing:
+        return known_hits
+    normalized = {idx: re.sub(r"\d+", "", " ".join(str(target).split()))
+                  for idx, target in missing}
+    if not known_hits and len(set(normalized.values())) == 1:
+        return known_hits
+    candidates = {idx: _latin_candidates(target) for idx, target in missing}
+    sample = sorted(candidates)
+    keys = sorted({key for found in candidates.values() for key in found})
+    parent = {key: key for key in keys}
+
+    for pos, left in enumerate(keys):
+        for right in keys[pos + 1:]:
+            if abs(len(left) - len(right)) > 2:
+                continue
+            if _latin_bigram_dice(left, right) >= 0.65:
+                root_a = _component_root(parent, left)
+                root_b = _component_root(parent, right)
+                if root_a != root_b:
+                    parent[root_b] = root_a
+    components = defaultdict(set)
+    for key in keys:
+        components[_component_root(parent, key)].add(key)
+    best = None
+    for component in components.values():
+        per_target = {}
+        for idx in sample:
+            hits = sorted(component & set(candidates[idx]), key=lambda k: (-len(k), k))
+            if hits:
+                per_target[idx] = hits[0]
+        if len(set(per_target.values())) < 2:
+            continue
+        score = (len(per_target), max(len(key) for key in per_target.values()))
+        if best is None or score > best[0]:
+            best = (score, component)
+    if best is None:
+        if not known_forms:
+            return known_hits
+        selected = {_latin_form_key(form) for form in known_forms if _latin_form_key(form)}
+    else:
+        selected = set(best[1])
+    renderings = dict(known_hits)
+    for idx, _target in missing:
+        found = candidates[idx]
+        exact = sorted(selected & set(found), key=lambda k: (-len(k), k))
+        if exact:
+            key = exact[0]
+            renderings[idx] = max(found[key], key=lambda form: (len(form), form))
+            continue
+        best_key, best_display, best_score = "", "", 0.0
+        for key, displays in found.items():
+            for selected_key in selected:
+                if abs(len(key) - len(selected_key)) > 2:
+                    continue
+                score = _latin_bigram_dice(key, selected_key)
+                if score > best_score:
+                    best_key, best_display, best_score = (
+                        key, max(displays, key=lambda form: (len(form), form)), score)
+        if best_key and best_score >= 0.65:
+            renderings[idx] = best_display
+    return renderings
+
+
+def _name_renderings(candidate, pairs):
+    occurrences = []
+    for idx in sorted(candidate["occurrences"]):
+        if not (0 <= idx < len(pairs)):
+            continue
+        pair = pairs[idx]
+        if not isinstance(pair, Mapping) or pair.get("excluded"):
+            continue
+        target = str(pair.get("target") or "").strip()
+        if not target:
+            continue
+        occurrences.append((idx, target))
+    if len({idx for idx, _target in occurrences}) < 2:
+        return [], {}
+    known_forms = list(candidate.get("known_forms") or [])
+    source_forms = [candidate["source"], *candidate["aliases"]]
+    known_forms.extend(form for form in source_forms if form not in known_forms)
+    renderings = {}
+    if all(_HAN_RUN_RE.search(target) for _idx, target in occurrences):
+        renderings = _fuzzy_han_renderings(
+            candidate["source"], occurrences, known_forms)
+    elif all(not _HAN_RUN_RE.search(target) for _idx, target in occurrences):
+        renderings = _fuzzy_latin_renderings(
+            candidate["source"], occurrences, known_forms)
+    else:
+        for idx, target in occurrences:
+            hit = _matching_known_target(target, known_forms)
+            if hit:
+                renderings[idx] = hit
+    rows = []
+    for idx, target in occurrences:
+        form = renderings.get(idx, "")
+        rows.append({
+            "index": idx,
+            "source": str(pairs[idx].get("source") or ""),
+            "target": target,
+            "variants": [form] if form else [],
+            "readonly": bool(pairs[idx].get("readonly")),
+        })
+    return rows, renderings
+
+
+#: Characters that transliterated foreign names are written with.  Two renderings of
+#: one name differ in these; ordinary words next to a name differ in others.
+_TRANSLITERATION_CHARS = frozenset(
+    "阿埃艾爱安昂奥澳巴芭白百柏班邦包鲍保贝倍本比彼毕宾滨波伯博布达大戴丹当道德登邓迪蒂狄丁"
+    "杜都顿多朵厄恩尔耳法范凡方菲斐费芬丰冯夫弗福佛富盖甘冈高戈哥格葛根贡古瓜圭郭哈海汉翰豪赫"
+    "黑亨洪侯胡华怀惠霍基吉季加贾嘉简姜杰金津京久喀卡凯坎康考柯科可克肯孔库夸奎昆拉腊莱赖兰朗"
+    "劳勒雷蕾黎李里理丽莉利立连廉良列烈林琳灵留隆龙卢鲁露伦罗洛吕马玛迈麦曼芒毛梅美门蒙孟弥米"
+    "密蜜敏明摩莫默姆穆拿娜纳乃南瑙内嫩尼妮涅宁纽农努诺女欧帕派潘庞佩彭皮匹平珀普漆齐奇契恰钱"
+    "乔切钦琴青丘琼让热仁日荣茹儒瑞若萨塞赛森沙莎珊山尚香绍舍申圣胜施什石史士舒朔丝斯思松苏"
+    "素索塔泰坦汤唐陶特藤提田铁汀廷通图托陀瓦万旺威韦维魏温文翁沃乌武伍西希锡席夏显肖谢辛欣兴"
+    "休修许雪逊雅亚延扬杨耶叶伊依易因英尤于约月泽扎詹珍芝治朱茱卓兹子宗祖佐措")
+
+
+def _same_transliteration(left, right):
+    """Whether two Chinese renderings read as spellings of one foreign name.
+
+    Precision first: a wrong pair would offer to replace ordinary words.
+    """
+    if len(left) != len(right) or len(left) < 3:
+        return False
+    different = [(a, b) for a, b in zip(left, right) if a != b]
+    shared = len(left) - len(different)
+    if not different:
+        return False
+    if shared >= 2 and len(different) * 5 <= len(left) * 2:
+        return all(a in _TRANSLITERATION_CHARS and b in _TRANSLITERATION_CHARS
+                   for a, b in different)
+    if left[0] != right[0] or any(
+            char not in _TRANSLITERATION_CHARS and char != "·" for char in left + right):
+        return False
+    common = SequenceMatcher(None, left, right, autojunk=False).get_matching_blocks()
+    return sum(block.size for block in common) * 2 >= len(left)
+
+
+def _same_name_rendering(left, right, source_forms):
+    """Whether two renderings are close enough to be one name written two ways."""
+    if not (_HAN_RUN_RE.search(left) or _HAN_RUN_RE.search(right)):
+        return True         # spaced scripts were already clustered by spelling
+    if _same_transliteration(left, right):
+        return True
+    # A classical name kept as it is beside its honorific form (孔子 / 孔夫子).
+    for name, other in ((left, right), (right, left)):
+        if (name in source_forms and _HAN_RUN_RE.fullmatch(name)
+                and len(other) == len(name) + 1
+                and other[0] == name[0] and other.endswith("夫子")):
+            return True
+    return False
+
+
+def unregistered_name_conflicts(state):
+    """Repeated unregistered names whose target rendering varies in one book.
+
+    Read-only: returns candidate records for the existing consistency report
+    and repair preview.  Nothing is written to the task state here.
+    """
+    state = state if isinstance(state, Mapping) else {}
+    pairs = state.get("pairs") or []
+    if not pairs:
+        return []
+    conflicts = []
+    for candidate in _source_name_candidates(pairs, state):
+        rows, renderings = _name_renderings(candidate, pairs)
+        if not rows or not renderings:
+            continue
+        normalized = {}
+        for idx, form in renderings.items():
+            key = spelling(form).casefold().rstrip("的")
+            if key:
+                normalized[idx] = key
+        counts = Counter(normalized.values())
+        first_seen = {}
+        for row in rows:
+            key = normalized.get(row["index"])
+            if key and key not in first_seen:
+                first_seen[key] = row["index"]
+        source_forms = {candidate["source"], *candidate["aliases"]}
+        mates = {
+            key: {other for other in counts
+                  if other != key and _same_name_rendering(key, other, source_forms)}
+            for key in counts}
+        linked = [key for key in counts if mates[key]]
+        if not linked:
+            continue
+        preferred_key = min(
+            linked, key=lambda key: (-counts[key], first_seen.get(key, 0), key))
+        kept = {preferred_key, *mates[preferred_key]}
+        # Anything else found near the name is not a rendering of it: never offer to change it.
+        renderings = {idx: form for idx, form in renderings.items()
+                      if normalized.get(idx) in kept}
+        rows = [row if row["index"] in renderings else {**row, "variants": []} for row in rows]
+        preferred = next(renderings[idx] for idx in sorted(renderings)
+                         if normalized[idx] == preferred_key)
+        observed = sorted(
+            {form for idx, form in renderings.items() if normalized[idx] != preferred_key},
+            key=lambda value: (value.casefold(), value))
+        segments = [row["index"] for row in rows]
+        conflicts.append({
+            "id": "unregistered-" + re.sub(r"[\W_]+", "-", candidate["key"]).strip("-"),
+            "key": candidate["key"],
+            "source_form": candidate["source"],
+            "aliases": candidate["aliases"],
+            "preferred_target": preferred,
+            "observed_targets": observed,
+            "entity_type": "person",
+            "behavior": "translate",
+            "status": "observed",
+            "provenance": "generated_detection",
+            "observations": [
+                {"target": renderings[row["index"]], "segment_id": row["index"],
+                 "provenance": "generated_detection"}
+                for row in rows if row["index"] in renderings],
+            "occurrences": segments,
+            "rows": rows,
+        })
+    conflicts.sort(key=lambda item: (item["source_form"].casefold(), item["key"]))
+    return conflicts

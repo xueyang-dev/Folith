@@ -1213,12 +1213,8 @@ def apply_entity_repair(job_id, source_form, target, preview, *, actor="user",
         pair = state["pairs"][index]
         if _c.is_excluded(pair):
             raise ValueError("预览包含已排除的段落，请重新查看预览")
-        pair.setdefault("_translation_edit_restore", {
-            key: pair.get(key) for key in ("target", "reviewed", "review_status", "target_provenance", "from_tm")})
-        pair.update(target=change["after"], human_edited=True, reviewed=False,
-                    review_status="not_reviewed", target_provenance="human_edit", from_tm=False)
-        for key in ("accepted_target", "human_accepted", "accepted_by_human"):
-            pair.pop(key, None)
+        from folith import epub_emphasis_keep as _emp_keep
+        _emp_keep.apply_human_replacement_with_restore(pair, change["after"])
         indexes.append(index)
     if indexes:
         _c._recount_reviewed_segments(state)
@@ -1426,16 +1422,9 @@ def _apply_terminology_changes(job_id, state, changes, key, *, actor, action):
     for change in changes:
         index = change['index']
         pair = state['pairs'][index]
-        if not pair.get('human_edited'):
-            pair['_translation_edit_restore'] = {
-                'target': pair.get('target') or '', 'reviewed': bool(pair.get('reviewed')),
-                'review_status': pair.get('review_status', 'not_reviewed'),
-                'target_provenance': pair.get('target_provenance', 'generated'),
-                'from_tm': bool(pair.get('from_tm'))}
-        pair.update(target=change[key], human_edited=True, reviewed=False,
-                    review_status='not_reviewed', target_provenance='human_edit', from_tm=False)
-        for field in ('accepted_target', 'human_accepted', 'accepted_by_human'):
-            pair.pop(field, None)
+        from folith import epub_emphasis_keep as _emp_keep
+        _emp_keep.apply_human_replacement_with_restore(
+            pair, change[key], overwrite_if_not_human_edited=True)
         indexes.append(index)
     _c._recount_reviewed_segments(state)
     _c._mark_translation_truth_changed(job_id, state, indexes, '人工修改术语译名',

@@ -606,7 +606,7 @@ class WorkbenchView(QWidget):
                 (self.back_button.clicked, self.backRequested.emit),
                 (self.stage_bar.pageRequested, self.show_page),
                 (self.stage_bar.artifactRequested, self.revealRequested.emit),
-                (self.run_status.clicked, self.open_activity),
+                (self.run_status.clicked, self._toggle_activity),
                 (header.activity_action.triggered, self.open_activity),
                 (self.privacy_badge.clicked, self.privacyBadgeClicked.emit),
                 (self.check_button.clicked, self._toggle_followup_drawer),
@@ -1085,7 +1085,8 @@ class WorkbenchView(QWidget):
         self.drawer_escape = drawer_escape
         # 运行记录从进度条下面展开（tether）：没有标题和关闭按钮，点外面或 Esc 收回。
         self.activity_popover = components.Popover(i18n.tr('运行记录'), self.activity_panel, self,
-                                                   size=QSize(440, 320), header=False)
+                                                   size=QSize(440, 320), header=False,
+                                                   persistent=True)
         self.details_panel = TaskDetailsPanel()
         self.details_panel.profileEditRequested.connect(self.profileEditRequested.emit)
         self.details_panel.promoteRequested.connect(self.promoteMemoryRequested.emit)
@@ -1710,6 +1711,13 @@ class WorkbenchView(QWidget):
         else:
             self.activity_popover.open_at(anchor)
 
+    def _toggle_activity(self) -> None:
+        """Clicking the progress group opens the run log; clicking again closes it."""
+        if self.activity_popover.isVisible():
+            self.activity_popover.close()
+        else:
+            self.open_activity()
+
     def open_details(self) -> None:
         """任务详情浮窗：锚定在顶栏的 ⓘ 上。"""
         if self._projections_loading:
@@ -2024,9 +2032,7 @@ class WorkbenchView(QWidget):
             return self.clear_term_focus()
         if self._term_focus is not None and self._term_focus.focus.source == term.get("source"):
             return self.step_term_focus(1)
-        focus = term_highlight.Focus(str(term.get("source") or ""), str(term.get("target") or ""),
-                                     tuple(term.get("forbidden") or ()),
-                                     tuple(term.get('source_aliases') or ()))
+        focus = self._term_focus_for(term)
         self._term_focus = term_highlight.occurrences(
             self._rows, focus, lambda row: row.draft_text if row.has_draft else row.target)
         self._apply_term_focus()
@@ -2035,6 +2041,33 @@ class WorkbenchView(QWidget):
         if after and current not in self._term_focus.positions:
             self._jump_occurrence(after[0])
         self._sync_term_focus_label()
+
+    def _term_focus_for(self, term):
+        """Build the locating focus with the task's concept decision resolver."""
+        from folith import terminology
+        from . import term_highlight
+
+        source = str(term.get("source") or "")
+        entry = next((item for item in self._state.get("glossary") or []
+                      if item.get("id") == term.get("id")
+                      or item.get("source") == source), None)
+        concept = terminology._concept_input(None, self._state)
+        profile = self._state.get("document_profile") or {}
+
+        def decision_for_row(row):
+            if concept is None or entry is None:
+                return None
+            index = getattr(row, "index", None)
+            section = (terminology._section_id_for_segment(
+                profile, None, index) if profile and index is not None else None)
+            return concept.for_entry(entry, segment_id=index,
+                                     section_id=section or None)
+
+        return term_highlight.Focus(
+            source, str(term.get("target") or ""),
+            tuple(term.get("forbidden") or ()),
+            tuple(term.get("source_aliases") or ()),
+            decision_for_row=decision_for_row)
 
     def _apply_term_focus(self) -> None:
         found = self._term_focus
@@ -2123,9 +2156,7 @@ class WorkbenchView(QWidget):
             term['forbidden'] = list(entry.get('forbidden') or [])
             term['source_aliases'] = list(entry.get('source_aliases') or [])
         from . import term_highlight
-
-        focus = term_highlight.Focus(term["source"], term["target"], tuple(term["forbidden"]),
-                                     tuple(term['source_aliases']))
+        focus = self._term_focus_for(term)
         self._term_focus = term_highlight.occurrences(
             self._rows, focus, lambda row: row.draft_text if row.has_draft else row.target)
         self._apply_term_focus()
@@ -3320,13 +3351,18 @@ class WorkbenchView(QWidget):
                 i18n.tr('满 {v0} 页后开始翻译；已识别的页会保存，暂停或重开后不会重读。',
                         v0=min(FIRST_WINDOW_PAGES, total)))
             return
-        if state.get("excluded_segments"):
+        running = str((self._last_runtime or {}).get("status") or "") in RUNNING_STATUSES
+        if self._filters_active() and (
+                has_rows or state.get("paras") or state.get("pairs")):
+            title = i18n.tr('没有匹配的段落')
+            hint = i18n.tr('清空搜索词或把状态筛选切回「全部」，就能看到剩下的段落。')
+        elif state.get("excluded_segments"):
             title = i18n.tr('所有段落都被排除了')
             hint = i18n.tr('被排除的段落不进入译文与交付。可以在「交付」页的已排除清单里恢复，'
                            '原文与当前译文都完整保留。')
-        elif state.get("paras") or state.get("pairs"):
-            title = i18n.tr('没有匹配的段落')
-            hint = i18n.tr('清空搜索词或把状态筛选切回「全部」，就能看到剩下的段落。')
+        elif running:
+            title = i18n.tr('正在准备段落…')
+            hint = i18n.tr('段落准备好后会出现在这里，翻译也会随之开始。')
         else:
             title = i18n.tr('还没有可编辑的段落')
             hint = i18n.tr('这份文档目前没有切分出的段落。点上方「开始翻译」会导入并切分正文；'
@@ -4257,6 +4293,9 @@ class WorkbenchView(QWidget):
             self._loading = False
         self._dirty = False
         self._loaded_text = target or ""
+        # A newly shown paragraph opens at its first line, never inherited or
+        # cursor-induced scroll from the previous text.
+        self.target_edit.verticalScrollBar().setValue(0)
 
     def _text_changed(self) -> None:
         if self._loading:
@@ -4461,6 +4500,7 @@ class WorkbenchView(QWidget):
             limit = max(0, self.target_edit.document().characterCount() - 1)
             cursor.setPosition(min(keep, limit))
         self.target_edit.setTextCursor(cursor)
+        self.target_edit.verticalScrollBar().setValue(0)
 
     def _sync_inline_footer(self) -> bool:
         """改过（或有草稿/正在保存）才出现保存条；没改时编辑框下面什么都没有。"""

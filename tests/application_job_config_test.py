@@ -361,9 +361,16 @@ def test_source_cleanup_tristate_on_resume():
 # ---------------------------------------------------------------------------
 
 def test_only_ingestible_suffixes_are_advertised():
+    from folith.application.job_config import GUI_DEFERRED_TABULAR_SUFFIXES, GUI_SOURCE_SUFFIXES
     from folith.qt import adapter
-    assert SOURCE_SUFFIXES == (".pdf", ".docx", ".epub", ".txt", ".md", ".markdown")
-    assert adapter.SUPPORTED_SUFFIXES == SOURCE_SUFFIXES
+    assert SOURCE_SUFFIXES == (
+        ".pdf", ".docx", ".epub", ".txt", ".md", ".markdown",
+        ".fb2", ".fb2.zip", ".kepub", ".html", ".htm",
+        ".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx",
+    )
+    assert adapter.SUPPORTED_SUFFIXES == GUI_SOURCE_SUFFIXES
+    for ext in GUI_DEFERRED_TABULAR_SUFFIXES:
+        assert ext not in adapter.SUPPORTED_SUFFIXES
     assert adapter.MAX_SOURCE_BYTES > 0
 
 

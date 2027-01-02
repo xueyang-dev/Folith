@@ -198,8 +198,18 @@ def is_abnormal_expansion(
         return None
 
     if len(src) <= 12 and len(_WORD_RE.findall(src)) <= 2:
-        cjk_expanded = cjk_count >= 25 and len(tgt) >= max(30, len(src) * 5)
-        spaced_expanded = word_count >= 12 and len(tgt) >= max(50, len(src) * 6)
+        # CJK characters are dense: a short Classical Chinese line normally
+        # expands into a much longer modern-Chinese sentence.  Only extreme
+        # expansion is suspicious for a CJK source.
+        cjk_source = len(_CJK_CHAR_RE.findall(src)) >= 2
+        if cjk_source:
+            cjk_min = max(60, len(src) * 8)
+            spaced_min = max(100, len(src) * 12)
+        else:
+            cjk_min = max(30, len(src) * 5)
+            spaced_min = max(50, len(src) * 6)
+        cjk_expanded = cjk_count >= 25 and len(tgt) >= cjk_min
+        spaced_expanded = word_count >= 12 and len(tgt) >= spaced_min
         if cjk_expanded or spaced_expanded:
             return {
                 "kind": "short_fragment_expanded",
@@ -235,8 +245,37 @@ def _normalized_key(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
 
 
-def _word_set(text: str) -> FrozenSet[str]:
-    return frozenset(re.findall(r"[^\W_]+", str(text or "").casefold(), re.UNICODE))
+def _source_tokens(text: str) -> FrozenSet[str]:
+    """Comparable content tokens for source-similarity evidence.
+
+    Spaced scripts keep word tokens.  CJK text has no spaces, so treating a
+    whole line as one token made every pair of Chinese lines look completely
+    unrelated; CJK characters are therefore compared individually.
+    """
+    value = str(text or "")
+    tokens = {match.group(0).casefold()
+              for match in _CJK_CHAR_RE.finditer(value)}
+    non_cjk = _CJK_CHAR_RE.sub(" ", value)
+    tokens.update(word.casefold()
+                  for word in re.findall(r"[^\W_]+", non_cjk, re.UNICODE))
+    return frozenset(tokens)
+
+
+def _is_terse_source(text: Any) -> bool:
+    """True for a very short source line whose translation may repeat another.
+
+    A handful of CJK characters can carry a whole classical sentence, and
+    modern-Chinese renderings may be much longer than the source.  Script-aware
+    length keeps such lines from being treated as distinct full paragraphs.
+    """
+    value = str(text or "").strip()
+    if not value:
+        return True
+    cjk_chars = len(_CJK_CHAR_RE.findall(value))
+    letters = sum(1 for char in value if char.isalpha())
+    if cjk_chars >= 2 and cjk_chars * 2 >= letters:
+        return cjk_chars <= 12
+    return len(value) <= 12 and len(_WORD_RE.findall(value)) <= 3
 
 
 def _jaccard(a: FrozenSet[str], b: FrozenSet[str]) -> float:
@@ -554,12 +593,12 @@ def detect_batch_alignment_issues(
                 continue
             # Word sets are built once per segment, and compared once per distinct
             # pair: a bulk replacement can leave hundreds of identical targets.
-            words = [_word_set(src_list[idx]) for idx in group]
-            distinct = {word_set: pos for pos, word_set in enumerate(dict.fromkeys(words))}
+            words = [_source_tokens(src_list[idx]) for idx in group]
+            distinct = {token_set: pos for pos, token_set in enumerate(dict.fromkeys(words))}
             if len(distinct) == 1 and words[0]:
                 continue
             similar = [[_jaccard(a, b) >= 0.4 for b in distinct] for a in distinct]
-            kinds = [distinct[word_set] for word_set in words]
+            kinds = [distinct[token_set] for token_set in words]
             for pos_a in range(len(group)):
                 for pos_b in range(pos_a + 1, len(group)):
                     ia, ib = group[pos_a], group[pos_b]
@@ -568,7 +607,14 @@ def detect_batch_alignment_issues(
                     anchor_backed = bool(
                         target_hits_owner[ia] or target_hits_owner[ib]
                     )
-                    if (len(key) >= 20) or (anchor_backed and len(key) >= 6):
+                    # Two terse source lines (Classical Chinese, one-word
+                    # replies) can legitimately share one translation.  A long
+                    # shared target is only evidence when the sources carry
+                    # enough content, or an anchor proves cross-segment reuse.
+                    both_terse = (_is_terse_source(src_list[ia])
+                                  and _is_terse_source(src_list[ib]))
+                    if ((len(key) >= 20 and not both_terse)
+                            or (anchor_backed and len(key) >= 6)):
                         misaligned_indices.add(ia)
                         misaligned_indices.add(ib)
                         shift_reasons.setdefault(

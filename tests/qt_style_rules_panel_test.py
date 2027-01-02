@@ -118,18 +118,15 @@ def test_confirmed_rules_show_source_budget_and_delete_with_confirmation(
     _add_job(core, env["pid"], "rule-src", "守灯人.docx", _pairs("您", "你"))
     _seed_rule(env, "rule-src", "称呼读者用「你」，不用「您」。")
     panel = _panel(app, env)
-    assert panel.rules_title.text() == "已确认的规则"
-    assert "1 条" in panel.rules_count.text()
     assert len(panel.rule_rows) == 1
     row = panel.rule_rows[0]
     assert row.rule_label.text() == "称呼读者用「你」，不用「您」。"
-    assert "守灯人.docx" in row.source_label.fullText()
-    assert "3 段" in row.source_label.fullText()
+    assert row.source_label.text() == "修改中确认"
+    assert "守灯人.docx" in row.source_label.toolTip() and "3 段" in row.source_label.toolTip()
     assert row.delete_button.toolTip() == "删除"
     assert row.delete_button.accessibleName() == "删除"
     assert row.source_button.toolTip() == "看出处"
     assert row.source_button.accessibleName() == "看出处"
-    assert "停用" not in row.delete_button.toolTip()
     assert "1,200" in panel.budget_label.text()
     assert panel.budget_bar.accessibleName() == panel.budget_label.text()
 
@@ -157,7 +154,74 @@ def test_confirmed_rules_show_source_budget_and_delete_with_confirmation(
     row.delete_button.click()
     assert _wait(app, lambda: not panel._write_busy and not panel.rule_rows)
     assert _project(env)["style_rules"] == []
-    assert panel.rules_count.text() == "还没有"
+
+
+def test_rules_are_written_edited_and_switched_off_in_the_list(env, app):
+    panel = _panel(app, env)
+    notes = []
+    panel.changed.connect(notes.append)
+    panel.start_new_rule()
+    assert not panel.editor.save_button.isEnabled() and not panel.has_unsaved_changes()
+    panel.editor.edit.setPlainText("长辈称“您”")
+    assert panel.has_unsaved_changes()
+    panel.set_project_state(env["pid"], _detail(env))          # 后台刷新不吃掉正在写的字
+    assert panel.editor.edit.text() == "长辈称“您”"
+    panel.start_new_rule()                                      # 没保存就不换到另一条
+    assert not panel.editor.error_label.isHidden()
+    panel.editor.save_button.click()
+    assert _wait(app, lambda: panel.editor is None and len(panel.rule_rows) == 1)
+    assert panel.rule_rows[0].source_label.text() == "手写" and not panel.has_unsaved_changes()
+
+    panel.rule_rows[0].edit_button.click()
+    panel.editor.edit.setPlainText("长辈称“您”，平辈称“你”")
+    panel.editor.save_button.click()
+    assert _wait(app, lambda: panel.editor is None and not panel._write_busy)
+    assert [rule["rule"] for rule in _project(env)["style_rules"]] == ["长辈称“您”，平辈称“你”"]
+
+    panel.rule_rows[0].check.click()
+    assert _wait(app, lambda: panel.rule_rows[0].source_label.text() == "已停用")
+    assert _project(env)["style_rules"][0]["disabled"] is True
+    panel.rule_rows[0].check.click()
+    assert _wait(app, lambda: panel.rule_rows[0].source_label.text() == "手写")
+    assert not _project(env)["style_rules"][0].get("disabled")
+    assert "规则已保存。" in notes
+
+
+def test_a_failed_switch_goes_back_and_says_why(env, app, monkeypatch):
+    ops.add_rule(env["pid"], "章节标题不加句号")
+    panel = _panel(app, env)
+    notes = []
+    panel.changed.connect(notes.append)
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("磁盘已满")
+    monkeypatch.setattr(ops, "set_rule_enabled", broken)
+    panel.rule_rows[0].check.click()
+    assert _wait(app, lambda: notes)
+    assert "磁盘已满" in notes[0] and panel.rule_rows[0].check.isChecked()
+
+
+def test_guide_fields_are_rows_and_search_narrows_the_list(env, app):
+    from folith import project_style_assets
+
+    ops.add_rule(env["pid"], "章节标题不加句号")
+    project_style_assets.save(env["pid"], {"punctuation": "书名用《》", "banned_words": ["综上所述", "总而言之"]})
+    panel = _panel(app, env)
+    assert [row.rule_label.text() for row in panel.rule_rows] == [
+        "章节标题不加句号", "标点：书名用《》", "禁用词：综上所述、总而言之"]
+    guide = panel.rule_rows[1]
+    assert guide.source_label.text() == "风格指南" and guide.delete_button.isHidden()
+    asked = []
+    panel.guideFieldRequested.connect(asked.append)
+    guide.edit_button.click()
+    assert asked == ["punctuation"]
+    guide.check.click()
+    assert _wait(app, lambda: panel.rule_rows[1].source_label.text() == "已停用")
+    assert _project(env)["style_guide_disabled"] == ["punctuation"]
+    panel.set_filter("综上")
+    assert [row.rule_label.text() for row in panel.rule_rows] == ["禁用词：综上所述、总而言之"]
+    panel.set_filter("没有这条")
+    assert panel.rule_rows == []
 
 
 def test_candidates_only_from_selected_book_and_default_is_most_recent(
@@ -318,7 +382,7 @@ def test_long_rule_long_book_and_rtl_candidate_are_accessible(env, app):
     assert len(panel.rule_rows) == 1
     row = panel.rule_rows[0]
     assert row.rule_label.wordWrap() and row.rule_label.text() == long_rule
-    assert row.source_label.fullText().endswith("· 3 段")
+    assert row.source_label.toolTip().endswith("· 3 段")
     assert long_book in row.source_label.toolTip()
     assert panel.book_combo.maximumWidth() <= 240
     card = next(iter(panel.candidate_cards.values()))
@@ -360,13 +424,11 @@ def test_ui_copy_has_english_and_six_other_locales(env, app):
     try:
         i18n.set_language("en")
         panel = _panel(app, env)
-        assert panel.rules_title.text() == "Confirmed rules"
-        assert panel.rules_count.text() == "None yet"
+        assert panel.priority_label.text().startswith("Meaning and locked terms come first")
         assert panel.candidates_title.text() == "Candidate"
         assert panel.book_label.text() == "From"
         i18n.set_language("ar")
         panel_ar = _panel(app, env)
-        assert panel_ar.rules_title.text() == "القواعد المعتمدة"
         assert panel_ar.candidates_title.text() == "مرشّح"
     finally:
         i18n.set_language(previous)

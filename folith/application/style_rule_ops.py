@@ -106,6 +106,10 @@ def _build_rule(state, job_id, candidate, text, actor) -> dict:
     }
 
 
+def _enabled(project) -> list:
+    return [rule for rule in project["style_rules"] if not rule.get("disabled")]
+
+
 def _evaluate(current, state, job_id, candidate, text, actor, *,
               check_duplicate: bool = True) -> dict:
     """与 confirm_candidate 完全同一套判断；只算不写。"""
@@ -119,13 +123,13 @@ def _evaluate(current, state, job_id, candidate, text, actor, *,
         source_job_name=str(state.get("filename") or ""), actor=actor)
     in_limit = any(
         r.get("rule_id") == rule["rule_id"]
-        for r in merged["style_rules"][:project_core.DEFAULT_STYLE_RULE_LIMIT]
+        for r in _enabled(merged)[:project_core.DEFAULT_STYLE_RULE_LIMIT]
     )
     if not in_limit:
         return {"ok": False, "reason": "rule_limit", "rule": rule,
                 "rule_limit": project_core.DEFAULT_STYLE_RULE_LIMIT}
     confirmed_text = project_core.confirmed_style_rules_text(merged)
-    guide = merged.get("style_guide")
+    guide = project_core.active_style_guide(merged)
     full_length = project_style.full_prompt_length(confirmed_text, guide)
     injected = project_core.injection_for(merged)["style_rules"]
     if full_length > project_style.MAX_PROMPT_CHARS or text not in injected:
@@ -158,6 +162,7 @@ def _max_fitting_length(current, state, job_id, candidate, text, actor) -> int:
 
 def candidate_fit(style_rules, style_guide, *, project_id: str, candidate,
                   rule_text, source_job_id: str = "", source_job_name: str = "",
+                  style_guide_disabled=(),
                   project_direction: dict | None = None,
                   task_direction: tuple[str, str] | None = None,
                   actor: str = "user") -> dict:
@@ -177,10 +182,11 @@ def candidate_fit(style_rules, style_guide, *, project_id: str, candidate,
         "source_lang": str(direction.get("source_lang") or ""),
         "target_lang": str(direction.get("target_lang") or ""),
         "style_rules": list(style_rules or []), "style_guide": style_guide or {},
+        "style_guide_disabled": list(style_guide_disabled),
     })
     base = {"rule_chars": len(text), "remaining": len(text), "shortfall": 0,
             "limit": project_style.MAX_PROMPT_CHARS,
-            "rules_count": len(current["style_rules"]),
+            "rules_count": len(_enabled(current)),
             "rule_limit": project_core.DEFAULT_STYLE_RULE_LIMIT}
     if not text:
         return {**base, "ok": False, "reason": "empty"}
@@ -203,14 +209,14 @@ def candidate_fit(style_rules, style_guide, *, project_id: str, candidate,
 
 
 def style_budget(project: dict | None = None, *, style_rules=None,
-                 style_guide=None) -> dict:
+                 style_guide=None, style_guide_disabled=()) -> dict:
     """规则与风格指南合计占用的提示词字符数（与 confirm_candidate 同源）。"""
     if project is None:
         project = {"project_id": "project", "style_rules": list(style_rules or []),
-                   "style_guide": style_guide or {}}
+                   "style_guide": style_guide or {}, "style_guide_disabled": list(style_guide_disabled)}
     current = project_core.normalize_project(project)
     confirmed = project_core.confirmed_style_rules_text(current)
-    guide = current.get("style_guide")
+    guide = project_core.active_style_guide(current)
     guide_text = project_style.prompt_block(guide)
     used = project_style.full_prompt_length(confirmed, guide)
     limit = project_style.MAX_PROMPT_CHARS
@@ -278,3 +284,88 @@ def remove_rule(project_id, rule_id):
         if keys:
             current[DISMISSED_KEY] = sorted({*(current.get(DISMISSED_KEY) or []), *keys})
         return projects.save_project(current)
+
+
+# ---------------- 手写、改写与停用 ----------------
+
+def _require_fits(project) -> None:
+    """启用的规则超出提示词上限时不保存：多出来的部分不会真的发给模型。"""
+    budget = style_budget(project)
+    limit = project_core.DEFAULT_STYLE_RULE_LIMIT
+    if len(_enabled(project)) > limit:
+        raise ValueError(f"启用的规则最多 {limit} 条。请先停用或删掉不用的规则。")
+    if budget["over"]:
+        raise ValueError(
+            f"启用的规则和风格指南合计超过 {budget['limit']:,} 字符，这次没有保存。"
+            "请缩短措辞，或先停用不用的规则。")
+
+
+def _change(project_id, change):
+    with projects.project_mutation_lock(project_id):
+        current = project_core.normalize_project(projects.require_project(project_id))
+        if project_core.is_system_project(current):
+            raise ValueError("「未分类」没有风格规则；请先新建一个项目。")
+        change(current)
+        return projects.save_project(current)
+
+
+def _rule_of(project, rule_id):
+    found = next((r for r in project["style_rules"] if rule_id and r.get("rule_id") == rule_id), None)
+    if found is None:
+        raise ValueError("这条规则已经不在项目里。")
+    return found
+
+
+def _clean_rule(rule_text, project, *, besides="") -> str:
+    text = " ".join(str(rule_text or "").split())
+    if not text:
+        raise ValueError("风格规则不能为空。")
+    if any(r["rule"].casefold() == text.casefold() and r.get("rule_id") != besides
+           for r in project["style_rules"]):
+        raise ValueError("项目里已经有这条规则。")
+    return text
+
+
+def add_rule(project_id, rule_text, actor="user"):
+    """手写一条规则。"""
+    def change(project):
+        text = _clean_rule(rule_text, project)
+        project["style_rules"].append({
+            "rule_id": models.stable_id(text.casefold(), prefix="s"), "rule": text,
+            "status": "confirmed", "confirmed_by": actor,
+            "confirmed_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        _require_fits(project)
+    return _change(project_id, change)
+
+
+def edit_rule(project_id, rule_id, rule_text):
+    """改措辞；来源、停用状态都不变。"""
+    def change(project):
+        rule = _rule_of(project, rule_id)
+        longer = len(str(rule_text or "")) > len(rule["rule"])
+        rule["rule"] = _clean_rule(rule_text, project, besides=rule_id)
+        if longer and not rule.get("disabled"):
+            _require_fits(project)
+    return _change(project_id, change)
+
+
+def set_rule_enabled(project_id, rule_id, enabled):
+    def change(project):
+        rule = _rule_of(project, rule_id)
+        if enabled:
+            rule.pop("disabled", None)
+            _require_fits(project)
+        else:
+            rule["disabled"] = True
+    return _change(project_id, change)
+
+
+def set_guide_field_enabled(project_id, field, enabled):
+    """停用或启用风格指南的一栏；内容留着。"""
+    if field not in project_style.STYLE_GUIDE_LABELS:
+        raise ValueError("风格指南里没有这一栏。")
+
+    def change(project):
+        off = set(project["style_guide_disabled"])
+        project["style_guide_disabled"] = sorted(off - {field} if enabled else off | {field})
+    return _change(project_id, change)

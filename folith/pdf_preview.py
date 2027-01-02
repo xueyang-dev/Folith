@@ -13,7 +13,7 @@ import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
-    import fitz
+    import pymupdf as fitz
 except ImportError:  # pragma: no cover
     fitz = None
 

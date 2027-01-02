@@ -32,16 +32,20 @@ from folith.application.cli_run import (
     _connection_view,
     _contract,
     _core,
+    _ensure_scan_choice,
     _fail,
     _job_result,
+    _ocr_explicit_settings,
     _preset_values,
     _read_source,
     _record_page_range,
+    _scan_choice_next_command,
     _resolve_role_targets,
     _run_project_id,
     _select_pdf_pages,
     _source_language,
     _style_rules,
+    _validate_ocr_engine_available,
     import_document,
     parse_usage_caps,
 )
@@ -51,6 +55,7 @@ from folith.application.inspection import job_status_view, pin_data_dir
 from folith.application.job_config import DEFAULT_TARGET_LANG
 from folith.application.read_models import get_job
 from folith.application.settings import SettingsSources
+from folith.ebook_convert import imported_filename
 from folith.job_ids import require_job_id
 from folith.command_line import (
     connections_command, doctor_command, jobs_command, status_command,
@@ -374,12 +379,15 @@ def detached_run_job(
     style: Optional[str] = None,
     dry_run: bool = False,
     pages: Optional[str] = None,
+    mapping: Optional[str] = None,
     reuse_existing: bool = False,
     new_task: bool = False,
     max_calls: Any = None,
     max_tokens: Any = None,
     max_usd: Any = None,
     on_started: Optional[Callable[[str, bool], None]] = None,
+    ocr_mode: Optional[str] = None,
+    ocr_engine: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create/open the task, start a detached worker and return its status."""
     if dry_run:
@@ -392,11 +400,13 @@ def detached_run_job(
             auxiliary_connection=auxiliary_connection,
             vision_connection=vision_connection,
             source_lang=source_lang, style=style, dry_run=True, pages=pages,
+            mapping=mapping,
             reuse_existing=reuse_existing, new_task=new_task,
             max_calls=max_calls, max_tokens=max_tokens, max_usd=max_usd,
-            on_started=on_started)
+            on_started=on_started, ocr_mode=ocr_mode, ocr_engine=ocr_engine)
     max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
     resolved, core = pin_data_dir(data_dir), _core()
+    _ocr_explicit_settings(ocr_mode, ocr_engine, None, resolved)
     if reuse_existing and new_task:
         raise _fail("invalid_arguments", "--reuse-existing 与 --new-task 不能同时使用。",
                     hint="只选一个：复用已有结果不调用模型，或另建任务按请求配置运行。",
@@ -404,6 +414,13 @@ def detached_run_job(
     proj = _run_project_id(core, project_id)
     path, data = _read_source(source, resolved)
     data, page_scope = _select_pdf_pages(path, data, pages, resolved)
+    from folith.application.cli_run import (  # noqa: PLC0415
+        _emit_pre_translation_tabular_notices,
+        _prepare_tabular_mapping,
+        _record_tabular_mapping,
+        _tabular_locked_summary,
+    )
+    tab_opened = _prepare_tabular_mapping(path, data, mapping, resolved)
     from folith import role_resolution  # noqa: PLC0415
     targets = _resolve_role_targets(
         connection=connection, reviewer_connection=reviewer_connection,
@@ -414,16 +431,20 @@ def detached_run_job(
     source_value = _source_language(source_lang)
     from folith import source_languages  # noqa: PLC0415
 
-    effective_source = source_value or source_languages.detect_from_bytes(path.name, data)
+    effective_source = source_value or source_languages.detect_from_bytes(
+        imported_filename(path.name), data)
     style_rules, style_id = _style_rules(style, target, effective_source)
+    ocr_extra = _ocr_explicit_settings(ocr_mode, ocr_engine, source_value, resolved)
     explicit = {**_preset_values(preset), "target_lang": target,
                 "style_rules": style_rules,
-                **role_resolution.contract_explicit_values(targets)}
+                **role_resolution.contract_explicit_values(targets),
+                **ocr_extra}
     if source_value:
         explicit["source_lang"] = source_value
     sources = SettingsSources(explicit=explicit,
                               provider_profile=dict(conn["values"]))
     contract = _contract(sources)
+    _validate_ocr_engine_available(ocr_extra.get("ocr_backend"), contract, resolved)
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
                     hint="在桌面端补全连接后重试。",
@@ -435,7 +456,8 @@ def detached_run_job(
         core=core, data=data, data_dir=resolved, project_id=proj,
         target_lang=target, contract=contract, preset=preset, style_id=style_id,
         role_report=role_report, reuse_existing=bool(reuse_existing),
-        new_task=bool(new_task), is_complete=lambda jid: _complete(jid, resolved))
+        new_task=bool(new_task), is_complete=lambda jid: _complete(jid, resolved),
+        explicit_ocr=ocr_extra)
     job_id = str(decision["target_job_id"])
     resolution = dict(decision["resolution"])
     summary = decision["target_summary"]
@@ -443,6 +465,17 @@ def detached_run_job(
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=status_command(job_id, resolved))
+    if resolution.get("action") == "new":
+        _ensure_scan_choice(
+            path, data, source_language=effective_source, ocr_mode=ocr_mode,
+            next_command=_scan_choice_next_command(
+                path, resolved, target_lang=target_lang, preset=preset,
+                source_lang=source_lang, style=style, project_id=project_id,
+                connection=connection, reviewer_connection=reviewer_connection,
+                auxiliary_connection=auxiliary_connection,
+                vision_connection=vision_connection, pages=pages,
+                reuse_existing=reuse_existing, new_task=new_task,
+                max_calls=max_calls, max_tokens=max_tokens, ocr_engine=ocr_engine, detach=True))
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）后重试；先用 doctor 查看状态。",
@@ -452,7 +485,7 @@ def detached_run_job(
         raise _conflict_error(resolution, resolved)
     reused = summary is not None
     if not reused:
-        imported = import_document(path.name, data, sources, project_id=proj,
+        imported = import_document(imported_filename(path.name), data, sources, project_id=proj,
                                    source_path=str(path), job_id=job_id)
         job_id, reused = imported.job_id, not imported.created
         if job_id != resolution.get("target_job_id"):
@@ -463,6 +496,8 @@ def detached_run_job(
                         next_command=status_command(job_id, resolved))
     if page_scope:
         _record_page_range(core, job_id, page_scope)
+    if tab_opened is not None:
+        _record_tabular_mapping(core, job_id, tab_opened)
     _apply_usage_caps(job_id, max_calls, max_tokens, resolved)
     if reused and summary is not None and _complete(job_id, resolved):
         if on_started is not None:
@@ -471,6 +506,7 @@ def detached_run_job(
                              resolution=resolution)
         result.update({"detached": False, "pid": None, "worker_alive": False})
         return result
+    _emit_pre_translation_tabular_notices(tab_opened)
     proc, _ready = _spawn_worker(
         job_id, resolved, connection,
         reviewer_connection=reviewer_connection,
@@ -482,6 +518,9 @@ def detached_run_job(
     result = _job_result(job_id, payload, reused=reused, resolution=resolution)
     result.update({"detached": True, "pid": int(proc.pid),
                    "worker_alive": worker_alive(job_id)})
+    if tab_opened is not None:
+        result["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+        result["tabular_locked_summary"] = _tabular_locked_summary(tab_opened)
     return result
 
 

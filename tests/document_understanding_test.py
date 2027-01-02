@@ -378,7 +378,9 @@ def test_scan_with_invisible_ocr_layer_goes_to_vlm_not_the_text_layer():
     data=_with_invisible_ocr_layer(scanned_pdf(2),'Tbe sensorlum of tbe drone, garbled by someone else OCR.')
     paras,warnings,report=core.extract_document_paragraphs_with_report('scan.pdf',data,
         ocr_max_pages=None,understanding_provider=Provider(),spatial_engine=lambda p:SpatialTextIndex(p.page_id))
-    assert report['semantic_source']=='vlm' and report['ocr_trigger']=='scanned_ocr_overlay'
+    assert report['semantic_source']=='vlm'
+    # With Tesseract installed the bad reading is caught one step earlier.
+    assert report['ocr_trigger'] in {'scanned_ocr_overlay','text_layer_quality_rejected'}
     assert paras and all(p.startswith('The sensorium') for p in paras)
     assert any('隐形 OCR 层' in w for w in warnings)
 
@@ -500,13 +502,12 @@ def test_a_page_that_runs_away_even_as_plain_lines_is_read_in_two_bands():
                           api_key='fixture-secret', max_retries=0, reasoning_mode='thinking_disabled')
     client, calls = scripted_client(
         response('{"b":[{"t":"table","c":[', finish='length'),
-        response('{"b":[{"t":"paragraph","s":"一 | 一"}]}', finish='length'),
         response('{"b":[{"t":"paragraph","s":"top"},{"t":"paragraph","s":"cut line"}]}'),
         response('{"b":[{"t":"paragraph","s":"cut line"},{"t":"paragraph","s":"bottom"}]}'))
     tall = PageEnvelope('doc', 'p2', 1, 400, 600, image=_png(), image_width=40, image_height=80)
     result = VLMDocumentProvider(cfg, client=client).understand_page(tall)
     assert [b.text for b in result.blocks] == ['top', 'cut line', 'bottom']     # the overlap line once
-    assert len(calls) == 4
+    assert len(calls) == 3
     assert 'tiled_fallback' in result.diagnostics
     assert result.diagnostics['tiled_fallback']['first_error'] == 'truncated'
 
@@ -526,13 +527,13 @@ def test_a_band_that_still_runs_away_is_cut_again():
                           api_key='fixture-secret', max_retries=0, reasoning_mode='thinking_disabled')
     loop = lambda: response('{"b":[{"t":"paragraph","s":"一 | 一', finish='length')
     ok = lambda text: response('{"b":[{"t":"paragraph","s":"%s"}]}' % text)
-    client, calls = scripted_client(loop(), loop(),             # whole page: structured, then plain
+    client, calls = scripted_client(loop(),                       # whole page runs away
                                     ok('top'),                    # upper half reads
                                     loop(), ok('b1'), ok('b2'))   # lower half runs away, its two quarters read
     tall = PageEnvelope('doc', 'p2', 1, 400, 600, image=_png(40, 160), image_width=40, image_height=160)
     result = VLMDocumentProvider(cfg, client=client).understand_page(tall)
     assert [b.text for b in result.blocks] == ['top', 'b1', 'b2']
-    assert len(calls) == 6
+    assert len(calls) == 5
 
 
 def test_bands_skip_empty_blocks_and_retry_a_table_without_cells():
@@ -540,7 +541,7 @@ def test_bands_skip_empty_blocks_and_retry_a_table_without_cells():
                           api_key='fixture-secret', max_retries=0, reasoning_mode='thinking_disabled')
     run = lambda: response('{"b":[{"t":"paragraph","s":"一 | 一', finish='length')
     ok = lambda text: response('{"b":[{"t":"paragraph","s":"%s"}]}' % text)
-    client, _ = scripted_client(run(), run(), ok('top'), ok('bottom'))
+    client, _ = scripted_client(run(), ok('top'), ok('bottom'))
     tall = PageEnvelope('doc', 'p2', 1, 400, 600, image=_png(), image_width=40, image_height=80)
     provider = VLMDocumentProvider(cfg, client=client)
     real = provider._read

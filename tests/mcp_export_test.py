@@ -252,20 +252,22 @@ def test_export_folder_symlink_readonly_and_deleted_are_rejected(
 
     # A folder that refuses a write after the first file (chmod cannot build
     # this on Windows, so the refusal is injected into the real write).
+    from folith.application import atomic_export
+
     readonly = tmp_path / "readonly-export"
     readonly.mkdir()
     _grant(data_dir, project_id, readonly)
-    write_bytes, written = Path.write_bytes, []
+    open_temp, written = atomic_export._open_sibling_temp, []
 
-    def refuse(path, data):
-        if readonly in path.parents:
-            written.append(path)
+    def refuse(parent):
+        if readonly in parent.parents or parent == readonly:
+            written.append(parent)
             if len(written) > 1:
-                raise PermissionError(13, "denied", str(path))
-        return write_bytes(path, data)
+                raise PermissionError(13, "denied", str(parent))
+        return open_temp(parent)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "write_bytes", refuse)
+        patch.setattr(atomic_export, "_open_sibling_temp", refuse)
         is_error, payload, raw = _call(srv, "export_review_copy",
                                        {"task_id": job_id}, 2)
     assert len(written) == 2

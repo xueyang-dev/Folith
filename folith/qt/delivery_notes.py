@@ -86,6 +86,48 @@ def _render_record(record: Dict[str, Any]) -> str:
         return i18n.tr(
             "原格式 DOCX：{v0}未处理"
             "（详见 original_format_report.json 的 rejected）。", v0=label)
+    if code == _notes.EPUB_INFERRED_LINKS:
+        count = int(params.get("count") or 0)
+        if count <= 0:
+            return ""
+        return i18n.tr(
+            "EPUB：有 {v0} 处正文链接的位置是推定的，已放在段末，请核对。",
+            v0=count,
+        )
+    if code == _notes.MARKDOWN_EXPORT_FALLBACK:
+        parts: List[str] = []
+        dropped_styles = int(params.get("dropped_styles") or 0)
+        appended_links = int(params.get("appended_links") or 0)
+        dropped_code = int(params.get("dropped_code") or 0)
+        dropped_hardbreaks = int(params.get("dropped_hardbreaks") or 0)
+        if dropped_styles:
+            parts.append(i18n.tr("{v0} 处强调没有保留", v0=dropped_styles))
+        if appended_links:
+            parts.append(i18n.tr("{v0} 处链接放在段末", v0=appended_links))
+        if dropped_code:
+            parts.append(i18n.tr("{v0} 处行内代码未出现在译文中", v0=dropped_code))
+        if dropped_hardbreaks:
+            parts.append(i18n.tr("{v0} 处强制换行未保留", v0=dropped_hardbreaks))
+        if not parts:
+            return ""
+        sep = "，" if i18n.language().startswith("zh") else ", "
+        return i18n.tr("Markdown：{v0}，请核对。", v0=sep.join(parts))
+    if code == _notes.MARKDOWN_LEGACY_FOOTNOTES_UNTRANSLATED:
+        count = int(params.get("count") or 0)
+        if count <= 0:
+            return ""
+        return i18n.tr(
+            "Markdown：旧任务有 {v0} 条脚注当时未导入，导出时已保留原文、未翻译。",
+            v0=count,
+        )
+    if code == _notes.MARKDOWN_LEGACY_FOOTNOTE_REFS_UNRESTORED:
+        count = int(params.get("count") or 0)
+        if count <= 0:
+            return ""
+        return i18n.tr(
+            "Markdown：旧任务有 {v0} 处段落的脚注标记与译文数量对不上，未自动还原，请核对。",
+            v0=count,
+        )
     if code == _notes.ORIGINAL_FORMAT_DOCX_INFERRED:
         return i18n.tr(
             "原格式 DOCX：{v0} 处链接和 {v1} 处脚注的位置是推定的，请核对"
@@ -104,6 +146,15 @@ def _render_record(record: Dict[str, Any]) -> str:
     if code == _notes.ORIGINAL_FORMAT_DOCX_FAILED:
         reason = str(params.get("reason") or "")
         return i18n.tr(_DOCX_FAILED_KEYS.get(reason, _DOCX_FAILED_KEYS["other"]))
+    if code == _notes.ORIGINAL_TABULAR_UNTRANSLATED:
+        count = int(params.get("count") or 0)
+        if count <= 0:
+            return ""
+        return i18n.tr(
+            "原格式表格：{v0} 个单元没有译文，保留了原文"
+            "（详见 tabular_export_report.json 的 untranslated_unit_ids）。",
+            v0=count,
+        )
     # New unknown codes are not shown: the default producer only emits known
     # codes.  Legacy plain text is handled separately below.
     return ""

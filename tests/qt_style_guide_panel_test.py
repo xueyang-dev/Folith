@@ -55,6 +55,23 @@ def test_panel_emits_save_import_and_export_signals(app):
     assert exported == [True]
 
 
+def test_form_opens_for_a_field_and_stays_open_with_unsaved_text(app):
+    from folith.qt.style_guide_panel import StyleGuidePanel
+
+    panel = StyleGuidePanel()
+    panel.load({"register": "正式"})
+    assert panel.guide_host.isHidden()
+    panel.edit_guide("punctuation")
+    assert not panel.guide_host.isHidden()
+    panel.punctuation_edit.setText("全角")
+    panel.close_button.click()
+    assert not panel.guide_host.isHidden() and not panel.warning.isHidden()
+    panel.discard_unsaved_changes()
+    assert panel.guide_host.isHidden() and panel.punctuation_edit.text() == ""
+    panel.set_warning("有无法识别的内容")      # 导入留下的提醒要看得见
+    assert not panel.guide_host.isHidden()
+
+
 def test_panel_labels_follow_the_ui_language(app):
     from folith.qt import i18n
     from folith.qt.style_guide_panel import StyleGuidePanel
@@ -87,7 +104,8 @@ def test_project_page_exposes_the_style_tab_and_saves(env, app):  # noqa: F811
     view.apply_detail(adapter.project_detail(project_id))
     assert view.tab_bar.button("style") is not None
     view.tab_bar.button("style").click()
-    assert view.pages.currentWidget() is view.page_style
+    assert view.pages.currentWidget() is view.page_learned_style
+    assert view.page_learned_style.guide is view.page_style
     assert view.page_style.register_edit.text() == "正式"
     assert view.page_style.banned_edit.toPlainText() == "进行"
 

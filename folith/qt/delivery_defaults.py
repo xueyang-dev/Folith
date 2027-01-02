@@ -21,7 +21,9 @@ ROWS = (
         ("deliver_original_docx_box", "deliver_original_docx", False, "DOCX", "", "原格式译文 DOCX",
          "仅 DOCX 任务可用：在原 DOCX 文件上写回译文，保留样式、表格与页眉页脚。"),
         ("deliver_original_pdf_box", "deliver_original_pdf", False, "PDF", "", "原排版译文 PDF",
-         "仅 PDF 任务可用：按原文件的版式重建译文页面。"))),
+         "仅 PDF 任务可用：按原文件的版式重建译文页面。"),
+        ("deliver_markdown_box", "deliver_markdown", False, "MD", "", "Markdown（原格式）",
+         "仅 Markdown 任务可用：保留标题层级、列表、链接与行内代码，只替换可译文本。"))),
     ("语言资产", (
         ("deliver_terms_box", "deliver_terms_xlsx", True, "术语表", "XLSX", "术语表 XLSX", ""),
         ("deliver_evidence_box", "deliver_evidence", True, "JSONL", "", "段落证据 JSONL", ""))),
@@ -37,7 +39,7 @@ class DeliveryDefaults(components.FormGroup):
         for title, cells in ROWS:
             row = ChipRow()
             for name, field, default, text, fmt, full, tip in cells:
-                label = text if text in ("DOCX", "PDF", "EPUB", "JSONL") else i18n.tr(text)
+                label = text if text in ("DOCX", "PDF", "EPUB", "MD", "JSONL") else i18n.tr(text)
                 chip = FormatChip(label, fmt or text)
                 chip.setChecked(bool(getattr(config, field, default)))
                 chip.setAccessibleName(i18n.tr(full))

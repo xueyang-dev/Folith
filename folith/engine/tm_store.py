@@ -11,12 +11,14 @@ import heapq
 import math
 import os
 import unicodedata
+from array import array
 from collections import namedtuple
 from folith import project as _project
 from folith import translation_target as _translation_target
 from folith.textual import has_textual_content
 from folith.textual import normalize_language
 from folith.translation_memory import (
+    TM_CONTEXT_NEXT, TM_CONTEXT_PREV, TM_SCOPE_SEP,
     tm_context_status, tm_legacy_keys, tm_provenance_trusted,
 )
 from folith.engine._link import core as _c
@@ -211,6 +213,10 @@ def tm_fuzzy_max_evals():
     return max(1, value)
 
 
+_CandidateRecord = namedtuple(
+    "_CandidateRecord", "prefix target language provenance previous following")
+
+
 class TmCandidateIndex:
     """候选索引：一次构建、多次查询的**只读快照**（按目标语言过滤）。
 
@@ -223,24 +229,22 @@ class TmCandidateIndex:
     旧版无作用域条目天然不在候选里（#108：保留数据，但永不参与复用）。
     """
 
-    __slots__ = ("target_lang", "keys", "sources", "records", "normalized",
-                 "lengths", "sorted_lengths", "order", "by_normalized",
+    __slots__ = ("target_lang", "sources", "records", "normalized",
+                 "sorted_lengths", "order", "by_normalized",
                  "legacy_unscoped_count")
 
     def __init__(self, target_lang=""):
         self.target_lang = target_lang
-        self.keys = []
         self.sources = []
         self.records = []
         self.normalized = []
-        self.lengths = []
         self.sorted_lengths = []
         self.order = []
         self.by_normalized = {}
         self.legacy_unscoped_count = 0
 
     def __len__(self):
-        return len(self.keys)
+        return len(self.sources)
 
 
 def tm_candidate_index(tm, target_lang=None):
@@ -254,22 +258,38 @@ def tm_candidate_index(tm, target_lang=None):
     index = TmCandidateIndex(language)
     if not language:
         return index
+    # Share repeated metadata locally without retaining the TM record dicts.
+    shared = {}
     for key, record in (tm or {}).items():
         if not _tm_hit(record, language, key):
             continue
-        _, source = _c.tm_unscope_key(key)
+        head, source = _c.tm_unscope_key(key)
         normalized = tm_normalize(source)
         if not normalized:
-            # 纯排版/空白段没有可比较的内容；它也不会是"相似段落"。
             continue
-        index.keys.append(key)
-        index.sources.append(str(source))
-        index.records.append(record)
+        prefix = head + TM_SCOPE_SEP if source != key else ""
+        declared = str(record.get("target_lang") or head or language)
+        provenance = str(record.get("source") or "")
+        pos = len(index)
+        index.sources.append(source)
+        index.records.append(_CandidateRecord(
+            shared.setdefault(prefix, prefix), record["target"],
+            shared.setdefault(declared, declared), shared.setdefault(provenance, provenance),
+            str(record.get(TM_CONTEXT_PREV) or ""), str(record.get(TM_CONTEXT_NEXT) or "")))
+        if normalized == source:
+            normalized = source
         index.normalized.append(normalized)
-        index.lengths.append(len(normalized))
-        index.by_normalized.setdefault(normalized, []).append(len(index.keys) - 1)
-    index.order = sorted(range(len(index.keys)), key=lambda pos: index.lengths[pos])
-    index.sorted_lengths = [index.lengths[pos] for pos in index.order]
+        # Allocate a bucket only for multiple spellings of the same text.
+        prior = index.by_normalized.get(normalized)
+        if prior is None:
+            index.by_normalized[normalized] = pos
+        elif isinstance(prior, int):
+            index.by_normalized[normalized] = [prior, pos]
+        else:
+            prior.append(pos)
+    lengths = [len(text) for text in index.normalized]
+    index.order = array("I", sorted(range(len(index)), key=lengths.__getitem__))
+    index.sorted_lengths = array("I", (lengths[pos] for pos in index.order))
     index.legacy_unscoped_count = len(tm_legacy_keys(tm))
     return index
 
@@ -593,7 +613,8 @@ def tm_candidates(tm, source, target_lang, *, previous_source=None,
     items = []
     scan = None
     # 1) 可证明等价：精确（原文逐字相同）与规范化等价（只差排版），都是 100。
-    for pos in index.by_normalized.get(normalized_query, ()):
+    exact = index.by_normalized.get(normalized_query, ())
+    for pos in (exact,) if isinstance(exact, int) else exact:
         source_text = index.sources[pos]
         items.append(_tm_candidate_item(
             index, pos, 100,
@@ -644,15 +665,14 @@ def _tm_candidate_item(index, pos, score, kind, previous_source, next_source,
                        scan_truncated=False):
     """把索引里的一个位置组装成候选条目（上下文状态在这里统一标注）。"""
     record = index.records[pos]
-    status = tm_context_status(record, previous_source, next_source)
-    # 条目声明语言优先（写入时落盘），键前缀兜底；两者都没有时用索引的
-    # 比较键——但那种条目根本不会进索引（`_tm_hit` 已经要求语言可证明）。
-    declared = record.get("target_lang") or _c.tm_unscope_key(
-        index.keys[pos])[0] or index.target_lang
+    status = tm_context_status(
+        {TM_CONTEXT_PREV: record.previous, TM_CONTEXT_NEXT: record.following},
+        previous_source, next_source)
+    source = index.sources[pos]
     return {
-        "key": index.keys[pos],
-        "source": index.sources[pos],
-        "target": record.get("target", ""),
+        "key": record.prefix + source,
+        "source": source,
+        "target": record.target,
         "score": score,
         "kind": kind,
         "context_status": status,
@@ -660,9 +680,9 @@ def _tm_candidate_item(index, pos, score, kind, previous_source, next_source,
         # #108：旧版无作用域条目保留在文件里，但永远不进入候选；这里恒为
         # False 是为了让调用方可以显式断言"这条候选的作用域是可证明的"。
         "legacy_unscoped": False,
-        "reviewed": bool(record.get("reviewed")),
-        "provenance": str(record.get("source") or ""),
-        "target_lang": str(declared),
+        "reviewed": True,  # _tm_hit admits only reviewed records.
+        "provenance": record.provenance,
+        "target_lang": record.language,
         # 工作预算耗尽时是"部分检索"：分数仍然精确，但集合可能不完整。
         # 不做静默截断——调用方有权知道这次查询没有扫完。
         "scan_truncated": bool(scan_truncated),

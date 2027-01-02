@@ -88,7 +88,28 @@ DEFAULT_SEGMENTATION_MODE = "sentence"
 #: Source formats the core can turn into paragraphs. File
 #: admission has exactly one authority — this tuple — so no surface can advertise
 #: a format the engine cannot ingest.
-SOURCE_SUFFIXES: Tuple[str, ...] = (".pdf", ".docx", ".epub", ".txt", ".md", ".markdown")
+SOURCE_SUFFIXES: Tuple[str, ...] = (
+    ".pdf", ".docx", ".epub", ".txt", ".md", ".markdown",
+    # Formats that are pre-converted to EPUB before the normal import pipeline
+    ".fb2", ".fb2.zip", ".kepub", ".html", ".htm",
+    ".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx",
+)
+
+#: Tabular and key-value formats deferred from desktop GUI until original-format export UI lands.
+GUI_DEFERRED_TABULAR_SUFFIXES: Tuple[str, ...] = (
+    ".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx",
+)
+
+#: Single unified refusal message shown by every desktop GUI import entry point.
+GUI_DEFERRED_TABULAR_MESSAGE = (
+    "图形界面暂不支持导入表格与键值文件（.csv、.tsv、.json、.po、.rpy、.yaml、.yml、.xlsx），"
+    "请改用命令行处理（folith run）。"
+)
+
+#: Source formats currently exposed in desktop GUI pickers and drag-and-drop.
+GUI_SOURCE_SUFFIXES: Tuple[str, ...] = tuple(
+    s for s in SOURCE_SUFFIXES if s not in GUI_DEFERRED_TABULAR_SUFFIXES
+)
 
 #: A single document larger than this is refused up front instead of being read
 #: into memory and failing deep inside the pipeline.
@@ -179,6 +200,9 @@ def normalize_source_suffix(value: Any) -> str:
     if not text:
         return ""
     tail = text.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    # Compound suffix must be checked before the single-dot fallback.
+    if tail.endswith(".fb2.zip"):
+        return ".fb2.zip"
     index = tail.rfind(".")
     if index < 0:
         return ""
@@ -197,6 +221,24 @@ def source_suffix_problem(filename_or_suffix: Any) -> str:
     if not suffix:
         return f"无法识别文件类型；当前只支持 {supported} 文件。"
     if suffix not in SOURCE_SUFFIXES:
+        return f"暂不支持 {suffix} 文件；当前只能导入 {supported} 文件。"
+    return ""
+
+
+def is_supported_gui_source(filename_or_suffix: Any) -> bool:
+    """True when the desktop GUI currently accepts this filename/suffix."""
+    return normalize_source_suffix(filename_or_suffix) in GUI_SOURCE_SUFFIXES
+
+
+def gui_source_suffix_problem(filename_or_suffix: Any) -> str:
+    """A user-facing GUI admission reason, or ``""`` when GUI accepts this suffix."""
+    suffix = normalize_source_suffix(filename_or_suffix)
+    if suffix in GUI_DEFERRED_TABULAR_SUFFIXES:
+        return GUI_DEFERRED_TABULAR_MESSAGE
+    supported = "、".join(GUI_SOURCE_SUFFIXES)
+    if not suffix:
+        return f"无法识别文件类型；当前只支持 {supported} 文件。"
+    if suffix not in GUI_SOURCE_SUFFIXES:
         return f"暂不支持 {suffix} 文件；当前只能导入 {supported} 文件。"
     return ""
 

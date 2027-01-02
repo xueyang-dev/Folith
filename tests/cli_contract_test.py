@@ -26,6 +26,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -431,7 +432,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     schema_payload = _json_stdout(root_schema_result)
     assert schema_payload["data_dir"] is None
     names = [entry["name"] for entry in schema_payload["commands"]]
-    assert names == ["init", "batch", "mcp", "jobs", "show", "status", "usage",
+    assert names == ["init", "formats", "batch", "mcp", "jobs", "show", "status", "usage",
                      "schema", "run", "resume", "export", "snapshots", "bench",
                      "connections", "projects", "wait", "doctor", "segments",
                      "findings", "consistency", "names", "validate", "propose",
@@ -468,6 +469,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     dry_output = tmp_path / "dry export"
     result_by_command = {
         "init": _run_cli(["init", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "formats": _run_cli(["formats", "--json"], data_dir=data_dir),
         "jobs": _run_cli(["jobs", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "show": _run_cli(["show", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "status": _run_cli(["status", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
@@ -1117,3 +1119,12 @@ def test_human_and_error_output_are_key_free(tmp_path):
     assert err_result.returncode == 2
     assert "job_not_found" in err_result.stderr
     assert err_result.stdout == ""
+
+
+def test_product_never_imports_the_fitz_alias():
+    """``import fitz`` prints a deprecation line on stdout and breaks ``--json`` output."""
+    root = Path(__file__).resolve().parents[1]
+    pattern = re.compile(r"^\s*(?:import fitz\b|from fitz\b)|LazyModule\(['\"]fitz", re.MULTILINE)
+    sources = [root / "core.py", *(root / "folith").rglob("*.py")]
+    assert [str(path.relative_to(root)) for path in sources
+            if pattern.search(path.read_text(encoding="utf-8"))] == []

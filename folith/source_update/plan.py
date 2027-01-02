@@ -326,6 +326,10 @@ def create_source_update_plan(
         state = dict(state_or_job_id)
         job_id = job_id or str(state.get("job_id") or "unspecified")
 
+    from folith.tabular.pipeline import is_tabular_state
+    if is_tabular_state(state):
+        raise ValueError("表格/键值任务不支持原文更新。")
+
     paras_v1 = list(state.get("paras") or [])
     pairs_v1 = list(state.get("pairs") or [])
 

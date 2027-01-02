@@ -416,8 +416,11 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
         and isinstance(item.get("segment_index"), int)
         and not isinstance(item.get("segment_index"), bool)
     }
+    from folith.tabular.pipeline import is_tabular_locked_pair  # noqa: PLC0415
     expected = [index for index in range(len(state.get("pairs") or []))
                 if index not in blocked_source_indexes
+                and not is_tabular_locked_pair(state["pairs"][index])
+                and state["pairs"][index].get("target_provenance") != "imported_existing"
                 and str(state["pairs"][index].get("target") or "").strip()]
     base = {
         "required": required,
@@ -958,6 +961,7 @@ def build_runtime_review_packet(
     context_value = dict(review_context) if isinstance(review_context, Mapping) else {}
     dependency_ids = context_value.pop("_dependency_segment_ids", None)
     target_dependency_ids = context_value.pop("_dependency_target_segment_ids", None)
+    in_batch_pairs = context_value.pop("_in_batch_pairs", None)
     dependency_ids = [value for value in (dependency_ids or ids)
                       if isinstance(value, int) and not isinstance(value, bool)]
     target_dependency_ids = {
@@ -993,6 +997,11 @@ def build_runtime_review_packet(
         for index in touched:
             pair = committed[index]
             values[index] = dict(pair) if isinstance(pair, dict) else {}
+        if isinstance(in_batch_pairs, Mapping):
+            for idx, pair in in_batch_pairs.items():
+                if isinstance(idx, int) and not isinstance(idx, bool) and isinstance(pair, Mapping):
+                    values[idx] = dict(pair)
+                    committed_length = max(committed_length, idx + 1)
         values.update(overrides)
         projected_pairs = _ProjectedPairs(committed_length, values)
     projection = dict(state)

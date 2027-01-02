@@ -25,6 +25,7 @@ import os
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import QLibraryInfo
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 SPEC_DIR = Path(SPECPATH).resolve()
@@ -99,6 +100,16 @@ if BUILD_INFO.exists():
 # Studio poses are drawn by Qt. Retain the original sheets in the source tree only.
 datas += collect_data_files("folith", includes=["resources/**"], excludes=["resources/studio/*_sheet.png"])
 datas += [(str(ROOT / "folith/desktop/install-update.ps1"), "folith/desktop")]
+# Qt's own standard-control strings (text-field right-click menus: Undo, Cut,
+# Copy, Paste…) live in the PySide6 wheel's ``qtbase_<locale>.qm`` files.  Bundle
+# the seven interface languages under a fixed resource folder so
+# ``folith.qt.qt_translator`` finds them inside the frozen app.
+_QT_TRANSLATIONS = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath))
+for _qt_locale in ("ar", "de", "en", "es", "fr", "ru", "zh_CN"):
+    _qt_qm = _QT_TRANSLATIONS / f"qtbase_{_qt_locale}.qm"
+    if not _qt_qm.is_file():
+        raise SystemExit(f"missing Qt translation file: {_qt_qm}")
+    datas.append((str(_qt_qm), "folith/resources/qt-translations"))
 # folith/resources/update-public-key.txt (the trust root for in-app updates) is
 # a normal package resource collected above.
 
@@ -253,6 +264,25 @@ DOCUMENT_TYPES = [
     {"CFBundleTypeName": "Markdown document", "CFBundleTypeRole": "Viewer",
      "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["md", "markdown"],
      "LSItemContentTypes": ["net.daringfireball.markdown"]},
+    {"CFBundleTypeName": "HTML document", "CFBundleTypeRole": "Viewer",
+     "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["html", "htm"],
+     "LSItemContentTypes": ["public.html"]},
+    {"CFBundleTypeName": "FictionBook", "CFBundleTypeRole": "Viewer",
+     "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["fb2"],
+     "LSItemContentTypes": ["dev.folith.fictionbook"]},
+    {"CFBundleTypeName": "Kobo EPUB book", "CFBundleTypeRole": "Viewer",
+     "LSHandlerRank": "Alternate", "CFBundleTypeExtensions": ["kepub"],
+     "LSItemContentTypes": ["dev.folith.kepub"]},
+]
+# macOS has no type of its own for these two.  A ``.fb2.zip`` is a zip archive to
+# Finder, so it is opened from inside Folith or dropped on its window.
+IMPORTED_TYPES = [
+    {"UTTypeIdentifier": "dev.folith.fictionbook", "UTTypeDescription": "FictionBook",
+     "UTTypeConformsTo": ["public.xml"],
+     "UTTypeTagSpecification": {"public.filename-extension": ["fb2"]}},
+    {"UTTypeIdentifier": "dev.folith.kepub", "UTTypeDescription": "Kobo EPUB book",
+     "UTTypeConformsTo": ["public.data"],
+     "UTTypeTagSpecification": {"public.filename-extension": ["kepub"]}},
 ]
 
 info_plist = {
@@ -270,6 +300,7 @@ info_plist = {
     "NSHumanReadableCopyright": "Folith · 译页",
     "NSRequiresAquaSystemAppearance": False,
     "CFBundleDocumentTypes": DOCUMENT_TYPES,
+    "UTImportedTypeDeclarations": IMPORTED_TYPES,
 }
 
 _ICON = OUT_DIR / "Folith.icns"

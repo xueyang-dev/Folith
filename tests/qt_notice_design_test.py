@@ -72,8 +72,8 @@ def test_error_toast_is_sticky_even_after_hover(app):
         parent.close()
 
 
-def test_long_filename_is_elided_in_the_middle_with_full_text_available(app):
-    # 窄窗口 + 长名字：在不同平台的字体下都必然触发中间省略。
+def test_long_filename_wraps_inside_a_narrow_window(app):
+    # 窄窗口 + 长名字：按宽度换行，文字不被裁掉或省略。
     parent = QWidget()
     parent.resize(420, 300)
     parent.show()
@@ -82,12 +82,35 @@ def test_long_filename_is_elided_in_the_middle_with_full_text_available(app):
     name = "示例长篇小说·第一卷（含很长的副标题用于测试中间省略，任何平台的字体都放不下这么长的文件名）.epub"
     try:
         toast.present(f"已创建 1 个新任务（{name}）")
-        assert toast.label.text() != toast._message
-        assert "…" in toast.label.text()
-        assert toast.label.text().startswith("已创建")
-        assert toast.label.text().endswith("）.epub") or ".epub" in toast.label.text()
+        assert toast.label.wordWrap()
+        assert toast.label.text() == toast._message
+        assert toast.height() > 46, "long text must wrap onto more than one line"
+        assert toast.x() >= 0 and toast.x() + toast.width() <= parent.width()
         assert toast.label.toolTip() == toast._message
         assert toast.accessibleName() == f"已创建 1 个新任务（{name}）"
+    finally:
+        parent.close()
+
+
+def test_long_toast_messages_wrap_and_stay_inside_a_narrow_window(app):
+    parent = QWidget()
+    parent.resize(320, 300)
+    parent.show()
+    app.processEvents()
+    toast = notifications.Toast(parent)
+    messages = [
+        "候选删除了注号，请逐项核对原稿与候选译文里的注释标记",
+        "已提升到项目「一个名字很长的项目用于测试窄窗口换行」；3 条在项目里改过或删掉，没有更新",
+    ]
+    try:
+        for message in messages:
+            toast.present(message, tone="info")
+            app.processEvents()
+            assert toast.label.text() == message
+            assert toast.height() > 46
+            assert toast.width() <= parent.width()
+            assert toast.x() >= 0 and toast.x() + toast.width() <= parent.width()
+            assert not toast.label.text().endswith("…")
     finally:
         parent.close()
 

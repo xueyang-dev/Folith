@@ -46,10 +46,11 @@ def _glyph(painter: QPainter, text: str, centre: float, baseline: float, size: i
     font = QFont(style_module.font_for(style_module.current_theme()))
     font.setPixelSize(size)
     font.setWeight(weight)
-    painter.setFont(font)
-    painter.setPen(colour)
     width = QFontMetricsF(font).horizontalAdvance(text)
-    painter.drawText(QPointF(centre - width / 2, baseline), text)
+    # 图标里的字按矢量轮廓填充，避免 Qt 在不同缩放/DPR 间复用字形位图缓存时产生子像素漂移。
+    path = QPainterPath()
+    path.addText(QPointF(centre - width / 2, baseline), font, text)
+    painter.fillPath(path, colour)
 
 
 def _paint_pattern(painter: QPainter, pattern: str, ink: QColor, line: QColor, muted: QColor) -> None:

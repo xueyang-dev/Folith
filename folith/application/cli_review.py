@@ -526,7 +526,103 @@ def state_dict(state: Mapping[str, Any]) -> Dict[str, Any]:
     return dict(state)
 
 
-def validate_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
+def _inspect_job_fidelity(
+    job_id: str,
+    state: Dict[str, Any],
+    *,
+    artifact_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Read-only structural fidelity check for a job's latest exported artifact."""
+    import json
+    import core  # noqa: PLC0415
+    from folith.fidelity import detect_format, inspect_delivery_fidelity  # noqa: PLC0415
+
+    filename = str(state.get("filename") or "")
+    source_bytes = core.load_source(job_id)
+    src_fmt = detect_format(filename, source_bytes)
+
+    exported_bytes: Optional[bytes] = None
+    exported_name = ""
+    exporter_report: Optional[Dict[str, Any]] = None
+
+    if artifact_path:
+        path_obj = Path(str(artifact_path)).expanduser()
+        exported_name = path_obj.name
+        if path_obj.is_file():
+            try:
+                exported_bytes = path_obj.read_bytes()
+            except OSError:
+                exported_bytes = None
+    else:
+        snapshots = core.list_delivery_snapshots(job_id)
+        if snapshots:
+            latest = max(snapshots, key=lambda item: int(item.get("snapshot_version") or 0))
+            ver = int(latest.get("snapshot_version") or 0)
+            asset_names = [
+                str(item.get("name") or "")
+                for item in (latest.get("assets") or [])
+                if isinstance(item, dict) and item.get("name")
+            ]
+            preferred: Dict[str, tuple[tuple[str, str], ...]] = {
+                "docx": (
+                    ("original_format.docx", "original_format_report.json"),
+                    ("translation.docx", "docx_export_report.json"),
+                ),
+                "epub": (("translation.epub", "epub_export_report.json"),),
+                "markdown": (("translation.md", "markdown_export_report.json"),),
+                "txt": (
+                    ("translation.docx", "docx_export_report.json"),
+                    ("translation.epub", "epub_export_report.json"),
+                ),
+                "pdf": (
+                    ("original_layout.pdf", "original_layout_report.json"),
+                    ("translation.pdf", ""),
+                ),
+                "csv": (("translation.csv", "tabular_export_report.json"),),
+                "tsv": (("translation.tsv", "tabular_export_report.json"),),
+                "json": (("translation.json", "tabular_export_report.json"),),
+                "po": (("translation.po", "tabular_export_report.json"),),
+                "rpy": (("translation.rpy", "tabular_export_report.json"),),
+                "yaml": (
+                    ("translation.yaml", "tabular_export_report.json"),
+                    ("translation.yml", "tabular_export_report.json"),
+                ),
+                "xlsx": (("translation.xlsx", "tabular_export_report.json"),),
+            }
+            for asset_candidate, report_candidate in preferred.get(src_fmt, ()):
+                if asset_candidate in asset_names:
+                    apath = core.delivery_snapshot_asset_path(job_id, ver, asset_candidate)
+                    if apath.is_file():
+                        exported_bytes = apath.read_bytes()
+                        exported_name = asset_candidate
+                        if report_candidate and report_candidate in asset_names:
+                            rpath = core.delivery_snapshot_asset_path(job_id, ver, report_candidate)
+                            if rpath.is_file():
+                                try:
+                                    parsed = json.loads(rpath.read_text(encoding="utf-8"))
+                                    if isinstance(parsed, dict):
+                                        exporter_report = parsed
+                                except (OSError, ValueError):
+                                    exporter_report = None
+                        break
+
+    return inspect_delivery_fidelity(
+        state,
+        source_bytes,
+        exported_bytes,
+        source_filename=filename,
+        exported_filename=exported_name,
+        exporter_report=exporter_report,
+    )
+
+
+def validate_view(
+    job_id: str,
+    data_dir: Path,
+    *,
+    fidelity: bool = False,
+    artifact_path: Optional[str] = None,
+) -> Dict[str, Any]:
     """Run deterministic checks + delivery pre-check; same blockers as GUI."""
     job_id = require_job_id(job_id)
     resolved = pin_data_dir(data_dir)
@@ -575,4 +671,8 @@ def validate_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "next_action": _next_action(job_id, runtime.status, delivery, state=state),
     }
     add_scope_fields(payload, scope)
+    if fidelity:
+        payload["fidelity"] = _inspect_job_fidelity(
+            job_id, state, artifact_path=artifact_path,
+        )
     return payload

@@ -14,17 +14,29 @@ layer usable?**  It is a *quality* gate, not language identification: the
 declared source language is an input, never an output, and no page or document
 is ever re-labelled.
 
-Sampling follows the existing quick-profile contract: first / middle / last
-representative pages, not all 390.
+Sampling spreads up to ten body pages across the document, skipping obvious
+covers and blanks.  For scanned documents with a Latin-script layer, a bounded
+local Tesseract spot-check compares the embedded layer against a fresh reading
+of the same pages; an unavailable comparison, or another script, degrades
+cleanly to an explicit user choice when the layer is still uncertain.
+
+Why the earlier signals missed a bad Latin scan layer: printable/control ratios
+and density were all normal, the Arabic order checks do not apply, and the old
+first/middle/last sample was skewed by an empty cover into a sparse "uncertain"
+verdict which automatic mode treated as usable.  Body sampling removes that
+skew, and the Tesseract word-error rate gives Latin scans a real error signal.
 """
 from __future__ import annotations
 
+import os
+import re
+import time
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence
 
 from .textual import normalize_language
 
-TEXT_LAYER_QUALITY_VERSION = 2
+TEXT_LAYER_QUALITY_VERSION = 3
 
 #: score >= ACCEPT and no hard reason -> accepted
 ACCEPT_THRESHOLD = 0.70
@@ -82,6 +94,35 @@ _ARABIC_SCRIPT_LANGUAGES = {
 }
 _WORD_STRIP = ".,!?;:\"'()[]{}«»…،؛؟۔\u200f\u200e\u0640"
 
+# ── Scan-detection / body-sampling constants ─────────────────────────────
+#: Spread up to this many body pages evenly across the document.
+BODY_SAMPLE_PAGES = 10
+#: Skip the first N pages when the document is long enough; covers and title
+#: pages are almost always blank and skew the quality score down.
+COVER_SKIP_PAGES = 2
+#: Pages with fewer characters than this are considered blank and replaced
+#: when possible.
+BLANK_PAGE_MIN_CHARS = 5
+#: When at least this fraction of the sampled pages are full-page scan images,
+#: the document is treated as a scanned book for the extra quality checks.
+SCAN_FRACTION_THRESHOLD = 0.5
+#: Only a file scanned (almost) throughout may have its whole layer rejected for a
+#: bad scan reading; in a mixed file that would throw the good native pages away.
+SCAN_REJECT_FRACTION = 0.8
+#: Minimum Latin-letter population before the Tesseract comparison applies.
+LATIN_MIN_LETTERS = 20
+LATIN_MIN_RATIO = 0.5
+#: Word error rate at or below this confirms a trustworthy scan layer.
+TESSERACT_WER_ACCEPT = 0.06
+#: Word error rate at or above this rejects the embedded scan layer.
+TESSERACT_WER_THRESHOLD = 0.25
+#: Bound the spot-check: at most this many pages within the shared time budget.
+TESSERACT_MAX_PAGES = 2
+TESSERACT_DPI = 150
+TESSERACT_COMPARE_BUDGET_SECONDS = 2.0
+TESSERACT_MIN_TOKENS = 5
+SAMPLE_EXCERPT_CHARS = 180
+
 
 def is_arabic_script_language(source_language: Any) -> bool:
     """Whether the declared language uses the Arabic script (never a guess)."""
@@ -104,6 +145,15 @@ def _in_ranges(char: str, ranges) -> bool:
 
 def _is_arabic_letter(char: str) -> bool:
     return _in_ranges(char, ARABIC_RANGES)
+
+
+def _is_latin_letter(char: str) -> bool:
+    if not char.isalpha():
+        return False
+    try:
+        return "LATIN" in unicodedata.name(char)
+    except ValueError:
+        return False
 
 
 def _strip_token(token: str) -> str:
@@ -233,6 +283,7 @@ def assess_text_layer_sample(samples: Sequence[Dict[str, Any]],
     chars = len(joined)
     letters = sum(1 for c in joined if c.isalpha())
     arabic_letters = sum(1 for c in joined if _is_arabic_letter(c))
+    latin_letters = sum(1 for c in joined if _is_latin_letter(c))
     replacements = joined.count("\ufffd")
     controls = sum(1 for c in joined
                    if (ord(c) < 32 and c not in "\t\n\r") or 0xD800 <= ord(c) <= 0xDFFF)
@@ -260,6 +311,7 @@ def assess_text_layer_sample(samples: Sequence[Dict[str, Any]],
         "printable_ratio": round(printable / chars, 4) if chars else 0.0,
         "letter_ratio": round(letters / chars, 4) if chars else 0.0,
         "arabic_ratio": round(arabic_letters / letters, 4) if letters else 0.0,
+        "latin_ratio": round(latin_letters / letters, 4) if letters else 0.0,
         "replacement_ratio": round(replacements / chars, 6) if chars else 0.0,
         "control_ratio": round(controls / chars, 6) if chars else 0.0,
         "presentation_form_ratio": round(presentation / chars, 6) if chars else 0.0,
@@ -268,6 +320,8 @@ def assess_text_layer_sample(samples: Sequence[Dict[str, Any]],
     # needs a real Arabic-letter population before Arabic order rules apply.
     arabic_text = (arabic_letters >= ARABIC_SCRIPT_MIN_LETTERS
                    and ratios["arabic_ratio"] >= ARABIC_SCRIPT_MIN_RATIO)
+    latin_text = (latin_letters >= LATIN_MIN_LETTERS
+                  and ratios["latin_ratio"] >= LATIN_MIN_RATIO)
     evidence = {
         "version": TEXT_LAYER_QUALITY_VERSION,
         "sampled_pages": [s.get("page_index") for s in sampled],
@@ -275,13 +329,16 @@ def assess_text_layer_sample(samples: Sequence[Dict[str, Any]],
         "chars": chars,
         "median_page_chars": median_chars,
         "arabic_letters": arabic_letters,
+        "latin_letters": latin_letters,
         "arabic_text_detected": arabic_text,
+        "latin_text_detected": latin_text,
         **ratios, **order, **visual,
     }
 
     if not sampled or pages_with_text == 0 or chars == 0:
         return {"status": "absent", "score": 0.0,
                 "reasons": ["no_text_layer"], "evidence": evidence,
+                "scan_choice_required": False,
                 "source_language_script": "arabic" if arabic else "other"}
 
     reasons: List[str] = []
@@ -357,52 +414,423 @@ def assess_text_layer_sample(samples: Sequence[Dict[str, Any]],
         "reasons": hard + reasons,
         "hard_reasons": hard,
         "evidence": evidence,
+        "scan_choice_required": False,
         "source_language_script": "arabic" if arabic else "other",
     }
 
 
-def sample_pdf_text_pages(file_bytes, max_pages: int = 3) -> List[Dict[str, Any]]:
-    """First / middle / last representative pages of a PDF text layer."""
-    import fitz
+def _locate_tesseract() -> str:
+    """Return the installed Tesseract path using the app's one locator."""
+    try:
+        import core as _core  # noqa: PLC0415 - lazy; avoids a circular import at load
+        finder = getattr(_core, "_find_tesseract", None)
+        if callable(finder):
+            return str(finder() or "")
+    except Exception:  # noqa: BLE001 - a missing locator means "not installed"
+        pass
+    return ""
+
+
+def _is_scan_page(page) -> bool:
+    """True when a full-page raster image covers most of the page."""
+    from . import pdf_ingestion as _pdf_ingestion  # noqa: PLC0415
+    rect = page.rect
+    page_area = float(rect.width) * float(rect.height)
+    if page_area <= 0:
+        return False
+    try:
+        images = page.get_image_info()
+    except Exception:  # noqa: BLE001 - unreadable image list is not a scan proof
+        return False
+    for info in images:
+        bbox = info.get("bbox")
+        if not bbox or len(bbox) < 4:
+            continue
+        ix0 = max(float(rect.x0), min(float(bbox[0]), float(bbox[2])))
+        iy0 = max(float(rect.y0), min(float(bbox[1]), float(bbox[3])))
+        ix1 = min(float(rect.x1), max(float(bbox[0]), float(bbox[2])))
+        iy1 = min(float(rect.y1), max(float(bbox[1]), float(bbox[3])))
+        if ix1 > ix0 and iy1 > iy0:
+            if ((ix1 - ix0) * (iy1 - iy0)) / page_area >= _pdf_ingestion.FULL_PAGE_IMAGE_AREA:
+                return True
+    return False
+
+
+def _scan_fraction(samples: Sequence[Dict[str, Any]]) -> float:
+    """Fraction of sampled pages that are full-page scan images."""
+    values = [bool(s.get("is_scan")) for s in samples or [] if isinstance(s, dict)]
+    return sum(values) / len(values) if values else 0.0
+
+
+def _word_tokens(text: str) -> List[str]:
+    folded = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    return re.findall(r"[^\W_]+(?:['’][^\W_]+)?", folded, flags=re.UNICODE)
+
+
+def _word_error_rate(layer_text: str, ocr_text: str) -> Optional[float]:
+    """Normalised word-level Levenshtein distance (OCR reading as reference)."""
+    reference = _word_tokens(ocr_text)[:400]
+    hypothesis = _word_tokens(layer_text)[:400]
+    if len(reference) < TESSERACT_MIN_TOKENS:
+        return None
+    if not hypothesis:
+        return 1.0
+    previous = list(range(len(hypothesis) + 1))
+    for i, ref_token in enumerate(reference, 1):
+        current = [i] + [0] * len(hypothesis)
+        for j, hyp_token in enumerate(hypothesis, 1):
+            current[j] = min(
+                previous[j] + 1,
+                current[j - 1] + 1,
+                previous[j - 1] + (0 if ref_token == hyp_token else 1),
+            )
+        previous = current
+    return round(min(1.0, previous[-1] / len(reference)), 4)
+
+
+def _sample_excerpt(text: str) -> str:
+    compact = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(compact) <= SAMPLE_EXCERPT_CHARS:
+        return compact
+    cut = compact[:SAMPLE_EXCERPT_CHARS]
+    space = cut.rfind(" ")
+    if space >= SAMPLE_EXCERPT_CHARS * 0.6:
+        cut = cut[:space]
+    return cut.rstrip() + "…"
+
+
+def _resolve_tesseract_language(source_language: Any, layer_text: str) -> str:
+    try:
+        from . import source_languages  # noqa: PLC0415
+        code = source_languages.ocr_code(source_language)
+        if code:
+            return code
+        detected = source_languages.detect(layer_text)
+        code = source_languages.ocr_code(detected)
+        if code:
+            return code
+    except Exception:  # noqa: BLE001
+        pass
+    return "eng" if _word_tokens(layer_text) else ""
+
+
+def _compare_with_tesseract(file_bytes, page_indices: Sequence[int], *,
+                            source_language: Any = None,
+                            layer_texts: Optional[Dict[int, str]] = None,
+                            budget_seconds: float = TESSERACT_COMPARE_BUDGET_SECONDS
+                            ) -> Dict[str, Any]:
+    """Compare the embedded OCR layer with a fresh bounded Tesseract reading.
+
+    At most :data:`TESSERACT_MAX_PAGES` pages are rendered and recognised inside
+    a shared :data:`TESSERACT_COMPARE_BUDGET_SECONDS` wall-clock budget.  The
+    result never raises; missing Tesseract, missing language data and timeouts
+    are reported as ``available=False`` with a ``reason``.
+    """
+    result: Dict[str, Any] = {
+        "available": False,
+        "reason": "not_installed",
+        "wer": None,
+        "language": "",
+        "compared_pages": [],
+        "layer_sample": "",
+        "ocr_sample": "",
+        "elapsed_seconds": 0.0,
+    }
+    tess_path = _locate_tesseract()
+    if not tess_path:
+        return result
+
+    indices = []
+    for value in page_indices or []:
+        try:
+            index = int(value)
+        except (TypeError, ValueError):
+            continue
+        if index >= 0 and index not in indices:
+            indices.append(index)
+    indices = indices[:TESSERACT_MAX_PAGES]
+    if not indices:
+        result["reason"] = "no_pages"
+        return result
+
+    started = time.monotonic()
+    deadline = started + max(0.1, float(budget_seconds))
+    result["reason"] = "timeout"
+    layers: List[str] = []
+    ocr_texts: List[str] = []
+    try:
+        import tempfile  # noqa: PLC0415
+        import pymupdf as fitz  # noqa: PLC0415
+        from .desktop.process import hidden_console_kwargs  # noqa: PLC0415
+        from .subprocess_bounds import run_bounded  # noqa: PLC0415
+
+        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+            for index in indices:
+                if index >= doc.page_count:
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.05:
+                    break
+                page = doc[index]
+                layer_text = None
+                if isinstance(layer_texts, dict):
+                    layer_text = layer_texts.get(index)
+                if layer_text is None:
+                    layer_text = page.get_text("text") or ""
+                if len(_word_tokens(layer_text)) < TESSERACT_MIN_TOKENS:
+                    result["reason"] = "insufficient_text"
+                    continue
+                language = _resolve_tesseract_language(source_language, layer_text)
+                if not language:
+                    result["reason"] = "unsupported_language"
+                    break
+                result["language"] = language
+
+                zoom = float(TESSERACT_DPI) / 72.0
+                try:
+                    png_bytes = page.get_pixmap(
+                        matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("png")
+                except Exception:  # noqa: BLE001
+                    result["reason"] = "render_failed"
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.05:
+                    break
+
+                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
+                    image_path = handle.name
+                    handle.write(png_bytes)
+                try:
+                    proc = run_bounded(
+                        [tess_path, image_path, "stdout", "-l", language, "--psm", "3"],
+                        capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=max(0.05, remaining),
+                        kill_grace=0.2, **hidden_console_kwargs())
+                finally:
+                    try:
+                        os.unlink(image_path)
+                    except OSError:
+                        pass
+                if int(proc.returncode or 0) != 0:
+                    result["reason"] = "language_unavailable"
+                    break
+                ocr_text = str(proc.stdout or "").strip()
+                if len(_word_tokens(ocr_text)) < TESSERACT_MIN_TOKENS:
+                    result["reason"] = "empty_ocr"
+                    continue
+                layers.append(layer_text)
+                ocr_texts.append(ocr_text)
+                result["compared_pages"].append(index)
+                result["layer_sample"] = _sample_excerpt(" ".join(layers))
+                result["ocr_sample"] = _sample_excerpt(" ".join(ocr_texts))
+    except Exception as exc:  # noqa: BLE001 - never gate ingestion on this probe
+        reason = "timeout" if "TimeoutExpired" in type(exc).__name__ else "failed"
+        result["reason"] = reason
+    finally:
+        result["elapsed_seconds"] = round(time.monotonic() - started, 3)
+
+    if layers:
+        wer = _word_error_rate(" ".join(layers), " ".join(ocr_texts))
+        if wer is None:
+            result["available"] = False
+            result["reason"] = "insufficient_text"
+        else:
+            result["available"] = True
+            result["reason"] = ""
+            result["wer"] = wer
+    return result
+
+
+def sample_pdf_text_pages(file_bytes, max_pages: int = BODY_SAMPLE_PAGES) -> List[Dict[str, Any]]:
+    """Sample representative body pages from a PDF text layer.
+
+    Spreads up to *max_pages* pages evenly across the document body, skipping
+    the first :data:`COVER_SKIP_PAGES` pages on a book-sized file, drops blank
+    pages and fills their slots from nearby non-blank pages when possible.
+    Never raises.
+    """
+    import pymupdf as fitz  # noqa: PLC0415
+    if max_pages is not None and max_pages <= 0:
+        return []
     samples: List[Dict[str, Any]] = []
+    text_cache: Dict[int, str] = {}
+
+    def page_text(document, index: int) -> str:
+        if index not in text_cache:
+            try:
+                text_cache[index] = str(document[index].get_text("text") or "")
+            except Exception:  # noqa: BLE001
+                text_cache[index] = ""
+        return text_cache[index]
+
+    def has_text(document, index: int) -> bool:
+        return len(page_text(document, index).strip()) >= BLANK_PAGE_MIN_CHARS
+
     try:
         with fitz.open(stream=file_bytes, filetype="pdf") as document:
             count = document.page_count
             if count <= 0:
                 return []
+
             if max_pages is None or max_pages >= count:
-                indices = list(range(count))
+                candidates = list(range(count))
             else:
-                indices = sorted({0, count // 2, count - 1})[:max_pages]
+                skip = COVER_SKIP_PAGES if count > COVER_SKIP_PAGES * 3 else 0
+                start = min(skip, count - 1)
+                body_len = count - start
+                n = min(max_pages, body_len)
+                step = body_len / n
+                candidates = sorted({
+                    min(count - 1, start + int(i * step))
+                    for i in range(n)
+                })
+
+            selected: List[int] = [index for index in candidates
+                                   if has_text(document, index)]
+            needed = min(max_pages, len(candidates)) - len(selected)
+            if needed > 0:
+                taken = set(selected)
+                start = min(COVER_SKIP_PAGES if count > COVER_SKIP_PAGES * 3 else 0,
+                            count - 1)
+                for index in candidates:
+                    if needed <= 0:
+                        break
+                    if index in taken:
+                        continue
+                    for delta in range(1, 25):
+                        found = False
+                        for alt in (index - delta, index + delta):
+                            if (start <= alt < count and alt not in taken
+                                    and has_text(document, alt)):
+                                selected.append(alt)
+                                taken.add(alt)
+                                needed -= 1
+                                found = True
+                                break
+                        if found:
+                            break
+            indices = sorted(set(selected))[:max_pages]
+
             for index in indices:
                 page = document[index]
+                text = page_text(document, index)
                 try:
                     words = [list(w) for w in page.get_text("words")]
                 except Exception:  # noqa: BLE001 - sampling must never raise
                     words = []
+                try:
+                    is_scan = _is_scan_page(page)
+                except Exception:  # noqa: BLE001
+                    is_scan = False
                 samples.append({
                     "page_index": index,
-                    "text": str(page.get_text("text") or ""),
+                    "text": text,
                     "words": words,
+                    "is_scan": is_scan,
                 })
     except Exception:  # noqa: BLE001 - an unreadable PDF has no usable layer
         return []
     return samples
 
 
+def _set_hard_reason(report: Dict[str, Any], reason: str, *, score_cap: float = 0.2) -> None:
+    reasons = list(report.get("reasons") or [])
+    if reason not in reasons:
+        reasons.append(reason)
+    report["reasons"] = reasons
+    hard = list(report.get("hard_reasons") or [])
+    if reason not in hard:
+        hard.append(reason)
+    report["hard_reasons"] = hard
+    report["score"] = round(min(float(report.get("score") or 0.0), score_cap), 4)
+    report["status"] = "rejected"
+
+
+def _add_reason(report: Dict[str, Any], reason: str) -> None:
+    reasons = list(report.get("reasons") or [])
+    if reason not in reasons:
+        reasons.append(reason)
+    report["reasons"] = reasons
+
+
+def _mark_uncertain(report: Dict[str, Any], reason: str = "") -> None:
+    if reason:
+        _add_reason(report, reason)
+    score = float(report.get("score") or 0.0)
+    report["score"] = round(
+        min(ACCEPT_THRESHOLD - 0.01, max(REJECT_THRESHOLD + 0.01, score)), 4)
+    report["status"] = "uncertain"
+
+
 def assess_pdf_text_layer(file_bytes, *, source_language: Any = None,
-                          max_pages: int = 3,
+                          max_pages: int = BODY_SAMPLE_PAGES,
                           _page_dict_cache=None) -> Dict[str, Any]:
     """Sample a PDF text layer and judge whether it is usable.
 
-    Pass ``_page_dict_cache`` (from
-    :func:`folith.pdf_ingestion.build_page_dict_cache`) to reuse
-    already-parsed page dicts in ``superscript_marker_census`` and avoid a
-    redundant ``fitz.open`` call.
+    The sample spreads across the document body and records which pages are
+    full-page scans.  For scanned documents with a Latin-script layer, up to
+    two sampled pages are compared against a bounded local Tesseract reading:
+    a high word error rate rejects the layer, a low rate confirms it, and an
+    unavailable or inconclusive comparison leaves it ``uncertain`` with
+    ``scan_choice_required=True`` and side-by-side samples for the caller.
     """
     samples = sample_pdf_text_pages(file_bytes, max_pages=max_pages)
     report = assess_text_layer_sample(samples, source_language=source_language)
     report["sampled_pages"] = [s.get("page_index") for s in samples]
+    scan_fraction = _scan_fraction(samples)
+    report["scan_fraction"] = round(scan_fraction, 4)
+    scan_detected = scan_fraction >= SCAN_FRACTION_THRESHOLD
+    report["scan_detected"] = scan_detected
+    report["scan_choice_required"] = bool(report.get("scan_choice_required"))
+
+    status = str(report.get("status") or "")
+    if scan_detected and status in {"accepted", "uncertain"}:
+        scan_samples = [
+            s for s in samples
+            if isinstance(s, dict) and s.get("is_scan")
+            and len(_word_tokens(str(s.get("text") or ""))) >= TESSERACT_MIN_TOKENS
+        ]
+        fallback = next((s for s in scan_samples if s.get("text")), None) \
+            or next((s for s in samples if str(s.get("text") or "").strip()), None)
+        layer_sample = _sample_excerpt(fallback.get("text") if fallback else "")
+        report["scan_layer_sample"] = layer_sample
+        report["scan_ocr_sample"] = ""
+        if not bool((report.get("evidence") or {}).get("latin_text_detected")):
+            if status == "uncertain":
+                report["scan_choice_required"] = True
+                _add_reason(report, "scan_text_layer_unverified")
+        else:
+            scan_indices = [int(s["page_index"]) for s in scan_samples[:TESSERACT_MAX_PAGES]]
+            layer_texts = {int(s["page_index"]): str(s.get("text") or "")
+                           for s in scan_samples}
+            comparison = _compare_with_tesseract(
+                file_bytes, scan_indices, source_language=source_language,
+                layer_texts=layer_texts)
+            report["tesseract"] = {
+                key: comparison.get(key) for key in
+                ("available", "reason", "language", "wer", "compared_pages",
+                 "elapsed_seconds")
+            }
+            layer_sample = comparison.get("layer_sample") or layer_sample
+            ocr_sample = comparison.get("ocr_sample") or ""
+            report["scan_layer_sample"] = layer_sample
+            report["scan_ocr_sample"] = ocr_sample
+            wer = comparison.get("wer")
+            if comparison.get("available") and wer is not None:
+                if (wer >= TESSERACT_WER_THRESHOLD
+                        and scan_fraction >= SCAN_REJECT_FRACTION):
+                    _set_hard_reason(report, "scan_text_layer_error_rate")
+                elif wer <= TESSERACT_WER_ACCEPT:
+                    report["status"] = "accepted"
+                    report["score"] = round(
+                        max(float(report.get("score") or 0.0), ACCEPT_THRESHOLD), 4)
+                else:
+                    _mark_uncertain(report, "scan_text_layer_suspect")
+                    report["scan_choice_required"] = True
+            else:
+                _mark_uncertain(report, "scan_text_layer_unverified")
+                report["scan_choice_required"] = True
+
     if report.get("status") in {"accepted", "uncertain"}:
         try:
             from folith.pdf_ingestion import superscript_marker_census
@@ -410,14 +838,35 @@ def assess_pdf_text_layer(file_bytes, *, source_language: Any = None,
                 file_bytes, _page_dict_cache=_page_dict_cache)
         except Exception:  # noqa: BLE001 - reporting must never gate ingestion
             report["superscript_markers"] = {"status": "unavailable"}
+    if report.get("status") == "rejected":
+        report["scan_choice_required"] = False
     return report
+
+
+def scan_summary(text_layer_report: Any) -> Dict[str, Any]:
+    """Compact scan/choice evidence safe to store in the extraction report."""
+    report = text_layer_report if isinstance(text_layer_report, dict) else {}
+    tesseract = report.get("tesseract")
+    ask = bool(report.get("scan_choice_required"))
+    return {
+        "scan_detected": bool(report.get("scan_detected")),
+        "scan_choice_required": ask,
+        # Samples are for the prepare-page question only; do not keep book text
+        # in task state for scans that were accepted or rejected outright.
+        "layer_sample": str(report.get("scan_layer_sample") or "") if ask else "",
+        "ocr_sample": str(report.get("scan_ocr_sample") or "") if ask else "",
+        "tesseract": dict(tesseract) if isinstance(tesseract, dict) else {},
+    }
 
 
 __all__ = [
     "ACCEPT_THRESHOLD", "ARABIC_SCRIPT_MIN_LETTERS", "ARABIC_SCRIPT_MIN_RATIO",
+    "BLANK_PAGE_MIN_CHARS", "BODY_SAMPLE_PAGES", "COVER_SKIP_PAGES",
     "MIN_MEDIAN_CHARS", "REJECT_THRESHOLD", "REVERSAL_MIN_HITS",
-    "REVERSAL_MIN_RATIO", "TEXT_LAYER_QUALITY_VERSION", "VISUAL_ORDER_MIN_LINES",
-    "VISUAL_ORDER_MIN_RATIO",
+    "REVERSAL_MIN_RATIO", "SCAN_FRACTION_THRESHOLD",
+    "TESSERACT_COMPARE_BUDGET_SECONDS", "TESSERACT_DPI", "TESSERACT_MAX_PAGES",
+    "TESSERACT_WER_ACCEPT", "TESSERACT_WER_THRESHOLD",
+    "TEXT_LAYER_QUALITY_VERSION", "VISUAL_ORDER_MIN_LINES", "VISUAL_ORDER_MIN_RATIO",
     "assess_pdf_text_layer", "assess_text_layer_sample",
-    "is_arabic_script_language", "sample_pdf_text_pages",
+    "is_arabic_script_language", "sample_pdf_text_pages", "scan_summary",
 ]

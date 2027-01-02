@@ -534,7 +534,9 @@ class DeliveryWorkspace(QWidget):
             self.delivery_selector.set_choices(choices)
         config = view["config"]
         offered_keys = {item["key"] for item in view["offered"]}
-        unavailable = source_reasons(is_pdf=view["is_pdf"], is_docx=view["is_docx"])
+        unavailable = source_reasons(
+            is_pdf=view["is_pdf"], is_docx=view["is_docx"],
+            is_markdown=view.get("is_markdown"))
         locked = {}
         for key in self.delivery_selector.buttons:
             if key in offered_keys or key in unavailable:
@@ -776,7 +778,11 @@ class DeliveryWorkspace(QWidget):
         self.notice.set_text(text)
 
     def _sync_original_layout_notice(self, model: DeliveryModel) -> None:
+        from ..tabular.pipeline import is_tabular_filename  # noqa: PLC0415
+
         lines = []
+        if is_tabular_filename(model.source_name or self._book.filename):
+            lines.append(i18n.tr('原格式文件请用命令行导出（folith export）。'))
         if model.skipped:
             lines.append(i18n.tr('这一版没有生成 {v0}，原因记在技术附件的交付清单里。',
                                  v0=_list_separator().join(model.skipped)))

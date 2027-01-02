@@ -58,6 +58,7 @@ def run_deterministic_repair(
     ctx_prev: Sequence[str],
     ctx_next: Sequence[str],
     legacy_policy: bool,
+    enforce_alignment: bool,
     preserve_lines: bool,
     is_incomplete_translation: Callable,
     state: Dict[str, Any],
@@ -134,7 +135,7 @@ def run_deterministic_repair(
                     translator_config["provider"], translator_config["api_key"],
                     translator_config["model"], call_llm_fn=translator_call,
                     context_packet=context_packet, ctx_prev=ctx_prev, ctx_next=ctx_next,
-                    legacy_policy=legacy_policy, enforce_alignment=has_alignment and not legacy_policy)
+                    legacy_policy=legacy_policy, enforce_alignment=has_alignment and enforce_alignment)
             except Exception as exc:
                 if (_privacy_mode.is_privacy_blocked_error(exc) or usage_caps.is_cap_stop(exc)
                         or "任务已请求取消" in str(exc) or len(chunks) == 1):
@@ -243,9 +244,10 @@ def run_deterministic_repair(
                 "blind_trace": blind_trace,
             })
             promoted = _repair.promoted_targets(overlay)
+            from . import epub_emphasis_keep as _emp_keep
             for j, pair in enumerate(batch_pairs):
                 if not pair["from_tm"]:
-                    pair["target"] = promoted[j]
+                    _emp_keep.apply_target_update_preserving_emphasis(pair, promoted[j])
                     _line_break.mark_if_mismatch(
                         pair, batch_sources[j], pair["target"])
         batch_targets = [p["target"] for p in batch_pairs]

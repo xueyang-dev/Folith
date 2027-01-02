@@ -9,7 +9,7 @@
 
     core.py              15,395
     folith/qt/views.py    7,873（任务库搬出后 5,865）
-    folith/qt/adapter.py  1,639
+    folith/qt/adapter.py  1,639（OCR/探测搬出后 1,562）
     folith/qt/window.py   4,852（现在 4,756）
 
 **只降不升**：拆走逻辑后把数字往下调；涨一行就红。真要把逻辑留在这四个文件里，必须在
@@ -32,7 +32,7 @@ LINE_BUDGETS = {
     "core.py": 15_313,
     # 任务库页搬到 folith/qt/library_*.py 以后，水位跟着降到实测行数。
     "folith/qt/views.py": 5_850,
-    "folith/qt/adapter.py": 1_639,
+    "folith/qt/adapter.py": 1_562,
     "folith/qt/window.py": 4_756,
 }
 

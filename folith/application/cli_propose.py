@@ -793,6 +793,199 @@ def propose_repair(job_id: str, data_dir: Path, repair_id: str, *,
     }
 
 
+def _parse_compress_segments(raw: Any, total_pairs: int, resolved: Path) -> Optional[List[int]]:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    values = [part.strip() for part in raw.split(",") if part.strip()] if isinstance(raw, str) else list(raw)
+    if not values:
+        raise _fail(
+            "invalid_arguments",
+            "没有选择任何要压缩的段落。",
+            hint="省略 --segments 处理全部符合条件的超长段，或用 0,2 指定 0 起始段落下标。",
+            next_command=schema_command("propose", resolved),
+        )
+    out: List[int] = []
+    for item in values:
+        try:
+            idx = int(item)
+        except (TypeError, ValueError) as exc:
+            raise _fail(
+                "invalid_arguments",
+                f"段落下标无效：{item!r}",
+                hint="--segments 接受 0 起始的逗号分隔整数。",
+                next_command=schema_command("propose", resolved),
+            ) from exc
+        if idx < 0 or idx >= total_pairs:
+            raise _fail(
+                "invalid_arguments",
+                f"段落下标越界：{idx}（共 {total_pairs} 段）。",
+                hint=f"请提供 0 到 {max(0, total_pairs - 1)} 之间的段落下标。",
+                next_command=schema_command("propose", resolved),
+            )
+        if idx not in out:
+            out.append(idx)
+    return sorted(out)
+
+
+def _resolve_compress_connection(
+    state: Mapping[str, Any],
+    resolved: Path,
+    connection: Optional[str] = None,
+) -> Tuple[str, str, str]:
+    from folith.application.cli_run import (  # noqa: PLC0415
+        DEFAULT_TARGET_LANG,
+        SettingsSources,
+        _connection_view,
+        _contract,
+        _resolve_role_targets,
+        connections_command,
+    )
+
+    targets = _resolve_role_targets(connection=connection, data_dir=resolved)
+    conn = _connection_view(targets)
+    vals = dict(conn.get("values") or {})
+    target_lang = str(state.get("target_lang") or DEFAULT_TARGET_LANG).strip() or DEFAULT_TARGET_LANG
+    sources = SettingsSources(
+        explicit={"target_lang": target_lang},
+        provider_profile=vals,
+    )
+    contract = _contract(sources)
+    if contract.connection_problem():
+        raise _fail(
+            "connection_missing",
+            f"连接不可用：{contract.connection_problem()}",
+            hint="在桌面端补全连接后重试。",
+            next_command=connections_command(resolved),
+        )
+    provider = str(vals.get("provider") or "").strip()
+    api_key = str(vals.get("api_key") or "").strip()
+    model = str(vals.get("model") or "").strip()
+    return provider, api_key, model
+
+
+def propose_compress_overlong(
+    job_id: str,
+    data_dir: Path,
+    *,
+    selected: Any = None,
+    dry_run: bool = False,
+    connection: Optional[str] = None,
+    call_llm_fn: Any = None,
+) -> Dict[str, Any]:
+    """Plan or generate compression candidates for over-length tabular segments."""
+    from folith.tabular import compress as tab_compress  # noqa: PLC0415
+
+    job_id = require_job_id(job_id)
+    resolved = pin_data_dir(data_dir)
+    job_id, state = _state_or_raise(job_id, resolved)
+    pairs = list(state.get("pairs") or [])
+    chosen = _parse_compress_segments(selected, len(pairs), resolved)
+
+    core = _core()
+    source_bytes = core.load_source(job_id)
+    try:
+        plan = tab_compress.plan_overlong_compression(
+            state, source_bytes or b"", selected_segments=chosen
+        )
+    except ValueError as exc:
+        raise _fail(
+            "invalid_operation",
+            str(exc),
+            hint="超长压缩仅适用于含长度上限列的表格任务。",
+            next_command=status_command(job_id, resolved),
+        ) from exc
+
+    provider = ""
+    api_key = ""
+    model = ""
+    if not dry_run and plan["eligible_count"] > 0 and call_llm_fn is None:
+        provider, api_key, model = _resolve_compress_connection(state, resolved, connection=connection)
+
+    res = tab_compress.compress_overlong_segments(
+        job_id,
+        selected_segments=chosen,
+        dry_run=bool(dry_run),
+        provider=provider,
+        api_key=api_key,
+        model=model,
+        actor="cli",
+        source=_operations.SOURCE_CLI,
+        call_llm_fn=call_llm_fn,
+    )
+
+    fresh_state = core.load_job_state(job_id) or state
+    fresh_pairs, _seg_map = _segments_by_id(job_id, fresh_state)
+    created_rows: List[Dict[str, Any]] = []
+    for view in res.get("created") or []:
+        idx = view.get("segment_index")
+        pair = fresh_pairs[idx] if isinstance(idx, int) and 0 <= idx < len(fresh_pairs) else None
+        seg_id = (
+            _segment_id(job_id, idx, pair)
+            if pair is not None and isinstance(idx, int)
+            else str(view.get("segment_uid") or "")
+        )
+        created_rows.append(_candidate_row(view, line=None, segment_id=seg_id, pair=pair))
+
+    rejected_rows: List[Dict[str, Any]] = []
+    for item in res.get("rejected_items") or []:
+        idx = item.get("segment_index")
+        pair = fresh_pairs[idx] if isinstance(idx, int) and 0 <= idx < len(fresh_pairs) else None
+        seg_id = (
+            _segment_id(job_id, idx, pair)
+            if pair is not None and isinstance(idx, int)
+            else str(item.get("unit_id") or "")
+        )
+        reason_code = str(item.get("reason") or "rejected")
+        detail = reason_code
+        if reason_code == "still_over_length":
+            detail = (
+                f"压缩后仍超限（{item.get('after_length')}/{item.get('max_length')}），"
+                f"单元 {item.get('unit_id')} 需人工精简"
+            )
+        rejected_rows.append({
+            "line": 0,
+            "segment_id": seg_id,
+            "code": reason_code,
+            "reason": detail,
+        })
+
+    validation = _validation_report(job_id, resolved)
+    target = f"gui:{job_id}/{GUI_TARGET_SUFFIX}"
+    return {
+        "job_id": job_id,
+        "dry_run": bool(dry_run),
+        "mode": "compress_overlong",
+        "needs_human": True,
+        "status": "dry_run" if dry_run else "needs_human",
+        "next_action": target,
+        "gui_target": target,
+        "created_count": len(created_rows),
+        "accepted_count": len(created_rows),
+        "rejected_count": len(rejected_rows),
+        "duplicate_count": 0,
+        "created": created_rows,
+        "accepted": created_rows,
+        "would_create": [],
+        "rejected": rejected_rows,
+        "duplicates": [],
+        "selected": chosen or [],
+        "skipped": int(res.get("skipped_count") or 0),
+        "over_length_total": int(res.get("over_length_total") or 0),
+        "eligible_count": int(res.get("eligible_count") or 0),
+        "estimated_calls": int(res.get("estimated_calls") or 0),
+        "llm_calls": int(res.get("llm_calls") or 0),
+        "skipped_by_reason": dict(res.get("skipped_by_reason") or {}),
+        "rejected_by_reason": dict(res.get("rejected_by_reason") or {}),
+        "still_over_length_count": int(res.get("still_over_length_count") or 0),
+        "still_over_length_unit_ids": list(res.get("still_over_length_unit_ids") or []),
+        "validation": validation,
+        "validation_status": str(validation.get("status") or ""),
+        "blocking_count": int(validation.get("blocking_count") or 0),
+        "can_deliver": bool(validation.get("can_deliver")),
+        "issues": list(validation.get("issues") or []),
+    }
+
+
 def candidates_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Read-only projection of all candidate records for one task."""
     job_id = require_job_id(job_id)
