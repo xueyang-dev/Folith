@@ -2032,9 +2032,7 @@ class WorkbenchView(QWidget):
             return self.clear_term_focus()
         if self._term_focus is not None and self._term_focus.focus.source == term.get("source"):
             return self.step_term_focus(1)
-        focus = term_highlight.Focus(str(term.get("source") or ""), str(term.get("target") or ""),
-                                     tuple(term.get("forbidden") or ()),
-                                     tuple(term.get('source_aliases') or ()))
+        focus = self._term_focus_for(term)
         self._term_focus = term_highlight.occurrences(
             self._rows, focus, lambda row: row.draft_text if row.has_draft else row.target)
         self._apply_term_focus()
@@ -2043,6 +2041,33 @@ class WorkbenchView(QWidget):
         if after and current not in self._term_focus.positions:
             self._jump_occurrence(after[0])
         self._sync_term_focus_label()
+
+    def _term_focus_for(self, term):
+        """Build the locating focus with the task's concept decision resolver."""
+        from folith import terminology
+        from . import term_highlight
+
+        source = str(term.get("source") or "")
+        entry = next((item for item in self._state.get("glossary") or []
+                      if item.get("id") == term.get("id")
+                      or item.get("source") == source), None)
+        concept = terminology._concept_input(None, self._state)
+        profile = self._state.get("document_profile") or {}
+
+        def decision_for_row(row):
+            if concept is None or entry is None:
+                return None
+            index = getattr(row, "index", None)
+            section = (terminology._section_id_for_segment(
+                profile, None, index) if profile and index is not None else None)
+            return concept.for_entry(entry, segment_id=index,
+                                     section_id=section or None)
+
+        return term_highlight.Focus(
+            source, str(term.get("target") or ""),
+            tuple(term.get("forbidden") or ()),
+            tuple(term.get("source_aliases") or ()),
+            decision_for_row=decision_for_row)
 
     def _apply_term_focus(self) -> None:
         found = self._term_focus
@@ -2130,10 +2155,7 @@ class WorkbenchView(QWidget):
             term['target'] = str(entry.get('preferred') or entry.get('target') or '')
             term['forbidden'] = list(entry.get('forbidden') or [])
             term['source_aliases'] = list(entry.get('source_aliases') or [])
-        from . import term_highlight
-
-        focus = term_highlight.Focus(term["source"], term["target"], tuple(term["forbidden"]),
-                                     tuple(term['source_aliases']))
+        focus = self._term_focus_for(term)
         self._term_focus = term_highlight.occurrences(
             self._rows, focus, lambda row: row.draft_text if row.has_draft else row.target)
         self._apply_term_focus()

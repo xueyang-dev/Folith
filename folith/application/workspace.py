@@ -1412,10 +1412,16 @@ def _segment_terms_impl(state: dict, index: int, *, glossary=None) -> list[dict]
     target = str(pair.get("target") or "")
     attached = {str(item) for item in pair.get("glossary_entry_ids") or []}
     rows: list[tuple[int, int, dict]] = []
-    from folith.terminology import (entry_matches, preferred_owner_index,
+    from folith import contextual_terms
+    from folith.terminology import (_concept_input, _section_id_for_segment,
+                                    entry_matches, preferred_owner_index,
                                     preferred_present, source_forms)
     entries, matcher = glossary if glossary is not None else segment_glossary(state)
     preferred_owners = preferred_owner_index(entries)
+    concept = _concept_input(None, state)
+    profile = state.get("document_profile") or {}
+    section_id = (_section_id_for_segment(profile, None, index)
+                  if profile else None)
     for entry in entries:
         term = str(entry.get("source") or "")
         hit = str(entry.get("id") or "") in attached
@@ -1423,21 +1429,41 @@ def _segment_terms_impl(state: dict, index: int, *, glossary=None) -> list[dict]
         if not (hit or matches_source):
             continue
         preferred = str(entry.get("preferred") or entry.get("target") or "")
+        decision = (concept.for_entry(entry, segment_id=index,
+                                      section_id=section_id or None)
+                    if concept is not None else None)
+        if decision is not None and not decision.get("keep_variants") \
+                and str(decision.get("preferred_target") or "").strip():
+            preferred = str(decision["preferred_target"]).strip()
         forbidden = [str(item) for item in entry.get("forbidden") or [] if str(item or "")]
         position = source.lower().find(term.lower()) if term else -1
-        rows.append((0 if hit else 1, position if position >= 0 else len(source), {
+        missing_preferred = False
+        missing_target = preferred
+        if decision is not None and decision.get("keep_variants"):
+            if decision.get("contextual_variants") and target.strip():
+                check = contextual_terms.check_segment(
+                    decision, source, target, segment_id=index)
+                if check["status"] == contextual_terms.STATUS_CONFLICTS:
+                    missing_preferred = True
+                    missing_target = str(check.get("variant") or preferred)
+        else:
+            # 原文出现了术语、译文已经有了，却没有用首选译名（可能是同义写法，也可能是漏改）。
+            missing_preferred = bool(
+                target.strip() and preferred and preferred != "—"
+                and matches_source
+                and not preferred_present(
+                    entry, preferred, source, target, matcher, preferred_owners))
+        row = {
             "id": str(entry.get("id") or ""), "source": term, "target": preferred,
             "source_aliases": source_forms(entry)[1:],
             "status": str(entry.get("status") or ""),
             "forbidden": forbidden,
             "forbidden_hits": [item for item in forbidden if matcher.matches(item, target)],
-            # 原文出现了术语、译文已经有了，却没有用首选译名（可能是同义写法，也可能是漏改）。
-            "missing_preferred": bool(target.strip() and preferred and preferred != "—"
-                                      and matches_source
-                                      and not preferred_present(
-                                          entry, preferred, source, target,
-                                          matcher, preferred_owners)),
-        }))
+            "missing_preferred": missing_preferred,
+        }
+        if missing_preferred and missing_target:
+            row["missing_preferred_target"] = missing_target
+        rows.append((0 if hit else 1, position if position >= 0 else len(source), row))
     rows.sort(key=lambda item: (item[0], item[1]))
     return [row for _rank, _position, row in rows[:SEGMENT_TERM_LIMIT]]
 

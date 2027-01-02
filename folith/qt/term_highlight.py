@@ -36,6 +36,8 @@ class Focus:
     target: str
     forbidden: tuple[str, ...] = ()
     aliases: tuple[str, ...] = ()
+    #: Optional per-row concept decision (callable row → decision dict or None).
+    decision_for_row: object = None
 
 
 @dataclass
@@ -50,13 +52,34 @@ class Occurrences:
 
 def occurrences(rows, focus: Focus, target_of) -> Occurrences:
     """在网格行里找 ``focus``：原文出现即算一处；``target_of(row)`` 给出这一行的译文。"""
+    from folith import contextual_terms
+
     found = Occurrences(focus)
     for position, row in enumerate(rows):
-        if not any(spans(form, getattr(row, 'source', '')) for form in (focus.source, *focus.aliases)):
+        source = str(getattr(row, 'source', '') or "")
+        if not any(spans(form, source) for form in (focus.source, *focus.aliases)):
             continue
         found.positions.append(position)
         target = str(target_of(row) or "")
-        if target and focus.target and not spans(focus.target, target):
+        if not target:
+            continue
+        decision = None
+        if callable(focus.decision_for_row):
+            try:
+                decision = focus.decision_for_row(row)
+            except Exception:  # noqa: BLE001 - a locating overlay must never crash
+                decision = None
+        if isinstance(decision, dict) and decision.get("keep_variants"):
+            if decision.get("contextual_variants"):
+                check = contextual_terms.check_segment(
+                    decision, source, target,
+                    segment_id=getattr(row, "index", position))
+                if check["status"] == contextual_terms.STATUS_CONFLICTS:
+                    found.inconsistent.add(position)
+            continue
+        expected = (str(decision.get("preferred_target") or "").strip()
+                    if isinstance(decision, dict) else "") or focus.target
+        if expected and not spans(expected, target):
             found.inconsistent.add(position)
     return found
 

@@ -511,7 +511,9 @@ class TermList(QWidget):
             forbidden.setText("\n".join(
                 i18n.tr('译文用了禁用译名「{v0}」', v0=hit) for hit in hits))
             forbidden.setVisible(bool(hits))
-            missing.setText(i18n.tr('译文里没有用首选译名「{v0}」', v0=term.get("target"))
+            missing.setText(i18n.tr(
+                '译文里没有用首选译名「{v0}」',
+                v0=term.get("missing_preferred_target") or term.get("target"))
                             if term.get("missing_preferred") else "")
             missing.setVisible(bool(term.get("missing_preferred")))
         for slot in self._slots[len(terms):]:
