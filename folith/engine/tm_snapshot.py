@@ -20,11 +20,8 @@ Memory policy
 The default cache keeps **one** index (the current project's) and refuses to
 cache an index whose conservative estimate exceeds :data:`DEFAULT_MAX_INDEX_BYTES`
 (64 MiB).  An oversized or continuously-changing file is still queried through
-the direct path, just not retained.  ``estimate_index_bytes`` is a deterministic
-estimate (per-entry overhead + UTF-8 text bytes) calibrated in tests against
-tracemalloc-measured cache retention; 50k short sources estimate ~45 MB (actual
-~42 MB) and 50k prose ~93 MB (actual ~86 MB), so the former is cached and the
-latter intentionally is not.
+the direct path, just not retained.  The estimate accounts for the index's live
+containers and text storage, not temporary allocations during file loading.
 
 Race policy
 -----------
@@ -38,6 +35,7 @@ cache it.
 from __future__ import annotations
 
 import os
+from sys import getsizeof
 import threading
 from collections import OrderedDict
 from typing import Any, Dict, Optional, Tuple
@@ -53,13 +51,6 @@ DEFAULT_MAX_ENTRIES = 1
 DEFAULT_MAX_INDEX_BYTES = 64 * 1024 * 1024
 #: A file that changes during every read is retried this many times, then not cached.
 MAX_BUILD_ATTEMPTS = 3
-#: Per-entry overhead (record dict, list/dict slots, small ints, by_normalized
-#: bucket) and UTF-8 text factor used by :func:`estimate_index_bytes`.
-#: Calibrated against tracemalloc on 50k short and 50k prose fixtures so the
-#: estimate is >= the bytes the cache actually retains (including the TM record
-#: dicts the index references), with a safety margin.
-_ENTRY_OVERHEAD_BYTES = 768
-_TEXT_OVERHEAD_FACTOR = 1.5
 
 
 class _Entry:
@@ -212,9 +203,8 @@ class TmSnapshotCache:
         """Build one index and return ``(index, conservative retained-byte estimate)``.
 
         No tracemalloc in production (R2-20): it is process-global and made the
-        cold build ~3.5x slower.  The estimator is calibrated in tests against
-        tracemalloc-measured cache retention; it includes the TM record dicts
-        the index references, not only the index containers.
+        cold build ~3.5x slower.  Only tests use tracemalloc to check the
+        estimate against actual retained allocations.
         """
         index = self._build(project_id, target_lang)
         return index, estimate_index_bytes(index)
@@ -258,26 +248,33 @@ class TmSnapshotCache:
 
 
 def estimate_index_bytes(index: Any) -> int:
-    """Conservative deterministic estimate of an index snapshot's memory.
+    """Count owned objects, including wide Unicode strings and array buffers.
 
-    Per entry: one record dict, list/dict slots, small ints and the
-    ``by_normalized`` bucket (~768 B).  Text: the scope keys, sources, normalized
-    strings and targets as UTF-8 bytes, times 1.5 for string/object overhead.
-    This deliberately over-estimates the bytes the cache retains (including the
-    TM record dicts referenced by the index); the 50k short fixture estimates
-    ~45 MB (actual retention ~42 MB) and 50k prose ~93 MB (actual ~86 MB).
+    The dictionary keys refer to normalized strings already counted below.
+    Include position integers even when cached by Python and reserve 4 KiB
+    for the cache entry, key and bookkeeping.
     """
-    entries = len(index)
-    if not entries:
+    if not index:
         return 0
-    text_bytes = 0
-    for key, source, normalized, record in zip(
-            index.keys, index.sources, index.normalized, index.records):
-        text_bytes += len(str(key).encode("utf-8"))
-        text_bytes += len(str(source).encode("utf-8"))
-        text_bytes += len(str(normalized).encode("utf-8"))
-        text_bytes += len(str((record or {}).get("target") or "").encode("utf-8"))
-    return int(entries * _ENTRY_OVERHEAD_BYTES + text_bytes * _TEXT_OVERHEAD_FACTOR)
+    total = 4096 + getsizeof(index) + getsizeof(index.target_lang)
+    total += sum(map(getsizeof, (index.sources, index.normalized, index.records,
+                                 index.by_normalized, index.order, index.sorted_lengths)))
+    total += len(index) * getsizeof(len(index))
+    total += sum(getsizeof(v) for v in index.by_normalized.values() if isinstance(v, list))
+    shared = set()
+    for source, normalized, row in zip(index.sources, index.normalized, index.records):
+        total += getsizeof(source) + getsizeof(row) + getsizeof(row.target)
+        if normalized is not source:
+            total += getsizeof(normalized)
+        if row.previous:
+            total += getsizeof(row.previous)
+        if row.following:
+            total += getsizeof(row.following)
+        shared.update((row.prefix, row.language, row.provenance))
+    # Shallow sizes miss allocation padding (about 0.4 MiB across the
+    # 50k prose fixture on CPython 3.11). Reserve 5% before admitting a snapshot.
+    total += sum(map(getsizeof, shared))
+    return total + total // 20
 
 
 def _signature(path: str) -> Optional[Tuple[int, int, int]]:
