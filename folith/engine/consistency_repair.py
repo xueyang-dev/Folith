@@ -115,10 +115,13 @@ def _apply_entity(job_id: str, state: dict, preview: Mapping[str, Any],
     source_form = str(preview.get("source") or "")
     record = registry._find(source_form, usage=usage)
     if record is None:
-        raise ValueError("找不到该实体")
-    registry.lock(source_form, consistency.spelling(preview.get("preferred_target")),
-                  entity_type=record.get("entity_type") or "other_proper_noun",
-                  usage=usage)
+        record = registry.lock(
+            source_form, consistency.spelling(preview.get("preferred_target")),
+            entity_type="person", usage=usage)
+    else:
+        registry.lock(source_form, consistency.spelling(preview.get("preferred_target")),
+                      entity_type=record.get("entity_type") or "other_proper_noun",
+                      usage=usage)
     state["entity_registry"] = registry.to_list()
     pairs = state.get("pairs") or []
     indexes = []
