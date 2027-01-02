@@ -283,10 +283,17 @@ class ScanStream:
                 document = self._assembler.document
                 committed = self._assembler.committed_paragraph_count()
             document = copy.deepcopy(document)
+            if not self.finished:
+                document["translation_block_ids"] = list(
+                    (document.get("translation_block_ids") or ())[:committed]
+                )
             document["provenance"] = {
                 "provider": "vlm",
                 "page_diagnostics": copy.deepcopy(self._assembler.diagnostics),
             }
+            if not self.finished:
+                from folith.footnote_links import apply_footnote_links, build_footnote_links
+                apply_footnote_links(document, build_footnote_links(document))
             return {
                 "paragraphs": list(paragraphs[:committed]),
                 "paragraph_pages": list(self._assembler.paragraph_pages[:committed]),

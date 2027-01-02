@@ -43,7 +43,7 @@ _CARD_HINTS: dict[str, str] = {
     "plain": "完整文档",
     "bilingual": "原文译文并列",
 }
-_FORMATS = ("DOCX", "PDF", "EPUB")
+_FORMATS = ("DOCX", "PDF", "EPUB", "MD")
 
 #: Cells the backend can actually produce: (content, format) -> delivery key.
 _CELL_KEYS: dict[tuple[str, str], str] = {
@@ -55,6 +55,7 @@ _CELL_KEYS: dict[tuple[str, str], str] = {
     ("annotate", "DOCX"): "enable_annotate",
     ("original", "DOCX"): "deliver_original_docx",
     ("original", "PDF"): "deliver_original_pdf",
+    ("original", "MD"): "deliver_markdown",
 }
 
 #: Format-only reasons for cells with no backend capability at all.
@@ -75,21 +76,28 @@ _ASSETS = (
 
 _ALL_KEYS = ("deliver_plain_docx", "deliver_pdf", "deliver_epub",
              "deliver_bilingual_docx", "deliver_bilingual_epub", "enable_annotate",
-             "deliver_original_docx", "deliver_original_pdf",
+             "deliver_original_docx", "deliver_original_pdf", "deliver_markdown",
              "deliver_terms_xlsx", "deliver_tbx", "deliver_tmx", "deliver_jsonl")
 
 
-def source_reasons(*, is_pdf: bool, is_docx: bool) -> dict[str, str]:
+_MARKDOWN_ONLY_REASON = '仅 Markdown 任务可用。'
+
+
+def source_reasons(*, is_pdf: bool, is_docx: bool,
+                   is_markdown: bool | None = None) -> dict[str, str]:
     """Why a source-type-specific product is unavailable (kept for old callers)."""
     reasons: dict[str, str] = {}
     if not is_pdf:
         reasons["deliver_original_pdf"] = i18n.tr('仅 PDF 原文支持原版式 PDF。')
     if not is_docx:
         reasons["deliver_original_docx"] = i18n.tr('仅 DOCX 任务可用：需要原 DOCX 文件作为写回基础。')
+    if is_markdown is False:
+        reasons["deliver_markdown"] = i18n.tr(_MARKDOWN_ONLY_REASON)
     return reasons
 
 
-def _structural_reason(content: str, fmt: str, *, is_pdf: bool, is_docx: bool) -> str:
+def _structural_reason(content: str, fmt: str, *, is_pdf: bool, is_docx: bool,
+                       is_markdown: bool = True) -> str:
     """Why this cell cannot be produced for *this* source (empty = available)."""
     if (content, fmt) in _CELL_REASONS:
         return i18n.tr(_CELL_REASONS[(content, fmt)])
@@ -97,6 +105,8 @@ def _structural_reason(content: str, fmt: str, *, is_pdf: bool, is_docx: bool) -
         return i18n.tr('仅 DOCX 任务可用：需要原 DOCX 文件作为写回基础。')
     if (content, fmt) == ("original", "PDF") and not is_pdf:
         return i18n.tr('仅 PDF 原文支持原版式 PDF。')
+    if (content, fmt) == ("original", "MD") and not is_markdown:
+        return i18n.tr(_MARKDOWN_ONLY_REASON)
     return ""
 
 
@@ -122,6 +132,7 @@ class DeliverySelector(QWidget):
         self._locked: dict[str, str] = {}
         self._is_pdf = False
         self._is_docx = False
+        self._is_markdown = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -221,9 +232,11 @@ class DeliverySelector(QWidget):
         if source:
             self._is_pdf = bool(source.get("is_pdf"))
             self._is_docx = bool(source.get("is_docx"))
+            self._is_markdown = bool(source.get("is_markdown"))
         else:  # old callers only pass the "why not" map — derive the source type
             self._is_pdf = "deliver_original_pdf" not in self._unavailable
             self._is_docx = "deliver_original_docx" not in self._unavailable
+            self._is_markdown = "deliver_markdown" not in self._unavailable
         self._config = self._normalize(dict(config or {}))
         self.refresh()
 
@@ -239,7 +252,7 @@ class DeliverySelector(QWidget):
             if not key:
                 continue
             if _structural_reason(content, fmt, is_pdf=self._is_pdf,
-                                  is_docx=self._is_docx):
+                                  is_docx=self._is_docx, is_markdown=self._is_markdown):
                 config[key] = False
         for key in self._unavailable:
             if key in config:
@@ -283,7 +296,8 @@ class DeliverySelector(QWidget):
             if key in cells:
                 content, fmt = cells[key]
                 reason = _structural_reason(content, fmt, is_pdf=self._is_pdf,
-                                            is_docx=self._is_docx) or reason
+                                            is_docx=self._is_docx,
+                                            is_markdown=self._is_markdown) or reason
                 chip.setAccessibleName(i18n.tr('{v0}（{v1}）', v0=i18n.tr(titles[content]), v1=fmt))
             with QSignalBlocker(chip):
                 chip.setChecked(bool(self._config.get(key)))
@@ -308,7 +322,8 @@ class DeliverySelector(QWidget):
         # A source has at most one original format; the other one is not a choice.
         self.buttons["deliver_original_docx"].setVisible(self._is_docx)
         self.buttons["deliver_original_pdf"].setVisible(self._is_pdf)
-        self.rows["original"].setVisible(self._is_docx or self._is_pdf)
+        self.buttons["deliver_markdown"].setVisible(self._is_markdown)
+        self.rows["original"].setVisible(self._is_docx or self._is_pdf or self._is_markdown)
 
     # ----------------------------------------------------------------- summary
     def file_count(self) -> int:
@@ -341,7 +356,7 @@ class DeliverySelector(QWidget):
         usable = set(self.buttons)
         for (content, fmt), key in _CELL_KEYS.items():
             if _structural_reason(content, fmt, is_pdf=self._is_pdf,
-                                  is_docx=self._is_docx):
+                                  is_docx=self._is_docx, is_markdown=self._is_markdown):
                 usable.discard(key)
         for key in self._unavailable:
             usable.discard(key)

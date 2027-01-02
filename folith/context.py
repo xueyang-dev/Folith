@@ -1796,6 +1796,15 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
         dynamic_sections.append((
             "【项目知识反馈（人工确认优先）】",
             "\n".join(f"- {item}" for item in knowledge_items)))
+    tabular_hints = [
+        str(item.get("line") or "").strip()
+        for item in packet.get("tabular_hints") or []
+        if isinstance(item, dict) and str(item.get("line") or "").strip()
+    ]
+    if tabular_hints:
+        dynamic_sections.append((
+            "【单元格注释、上下文与长度限制】",
+            "\n".join(tabular_hints)))
     sections.extend(dynamic_sections)
     # 用户这次重译的要求：**先于贪心截断预留**，渲染后固定放在所有上下文之后、
     # 待译段落之前（CX-63 711-B1：放在队尾参与贪心截断时，富上下文长书会把

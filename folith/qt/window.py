@@ -24,7 +24,6 @@ import threading
 import time
 import weakref
 from collections.abc import Callable
-from types import SimpleNamespace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QRectF, QSize, QSizeF, Qt, QTimer, Signal
@@ -42,7 +41,7 @@ from . import i18n, note_save, platform_ui, preferences, update_check, book_bibl
 from . import xliff_io, reveal_path
 from . import adapter, current_export, delivery_notes as _delivery_notes
 from . import _save_timing
-from . import home_refresh, import_completion, layout_direction, popup_guard, title_bar
+from . import home_refresh, import_completion, layout_direction, popup_guard, qt_translator, title_bar
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin, _WorkbenchSaveFlowMixin
 from ._window_actions import _WindowActionsMixin
@@ -296,6 +295,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
             os.environ.get(i18n.ENV_VAR)
             or self.settings.value(self.LANGUAGE_KEY, i18n.DEFAULT_LANGUAGE))
         self._apply_layout_direction()
+        qt_translator.install(QApplication.instance())
 
 
         self.data_dir_notice = bootstrap.enforce_output_dir(paths)
@@ -437,6 +437,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
     def _wire(self) -> None:
         self.home.importRequested.connect(self.choose_import)
         self.home.filesDropped.connect(self.import_dropped)
+        self.home.dropRejected.connect(lambda msg: self._notice(msg, error=True, task=False))
         self.home.openRequested.connect(self.open_job)
         self.home.openStepRequested.connect(
             lambda job_id, page: self.open_job(
@@ -1283,7 +1284,10 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
 
     def import_paths(self, paths: list[str], *,
                      autostart: bool | None = None, open_result: bool = True,
-                     on_result=None) -> None:
+                     on_result=None, deferred_names: tuple[str, ...] = ()) -> None:
+        paths, deferred_names = import_completion.prepare_import_batch(self, paths, deferred_names)
+        if not paths:
+            return
         bilingual = [path for path in paths if Path(path).suffix.lower() in xliff_io.BILINGUAL_SUFFIXES]
         if bilingual:
             paths = [path for path in paths if path not in bilingual]
@@ -1301,7 +1305,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
 
                 bilingual_callback = on_result = collect
             self.import_bilingual_paths(bilingual, open_result=open_result,
-                                        on_result=bilingual_callback)
+                                        on_result=bilingual_callback,
+                                        deferred_names=() if paths else deferred_names)
             if not paths:
                 return
         self._imports_active += 1
@@ -1340,15 +1345,14 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
 
             import_completion.start_import_completion(
                 self, results, timing=timing, decision=bool(decision),
-                open_result=open_result, on_result=on_result)
+                open_result=open_result, on_result=on_result,
+                deferred_names=deferred_names)
 
         def failed(message: str, detail: str) -> None:
             finished()
-            if on_result is not None:
-                on_result([SimpleNamespace(filename=Path(path).name, ok=False, error=message)
-                           for path in paths])
-            else:
-                self._failure(i18n.tr('导入失败'), message, detail, task=False)
+            import_completion.handle_import_failure(
+                self, paths, message, detail, on_result=on_result,
+                deferred_names=deferred_names)
 
         self.runner.submit(adapter.import_documents, paths, self.config,
                            project_id=project,
@@ -1363,7 +1367,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
             self._import_activity = None
 
     def import_bilingual_paths(self, paths: list[str], *, open_result: bool = True,
-                               on_result=None) -> None:
+                               on_result=None, deferred_names: tuple[str, ...] = ()) -> None:
         """Read, parse and persist bilingual files entirely in the task runner."""
         self._imports_active += 1
         project = self.home.project_filter.currentData() or None
@@ -1372,48 +1376,16 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
         def done(outcomes) -> None:
             self._finish_import_activity()
             self.home.set_status("")
-            successful = [item["result"] for item in outcomes if item.get("result")]
-            failed = [item for item in outcomes if item.get("error")]
-            self.refresh_home()
-            if on_result is not None:
-                on_result([SimpleNamespace(
-                    filename=(item.get("result") or {}).get("filename") or Path(item.get("path") or "").name,
-                    ok=bool(item.get("result")), error=item.get("error", ""))
-                    for item in outcomes])
-            if failed and on_result is None:
-                self._failure(i18n.tr('部分双语文件未导入'),
-                              "\n".join(i18n.tr_dynamic(item["error"]) for item in failed),
-                              task=False)
-            if successful:
-                rejected = [item for result in successful
-                            for item in (result.get("report") or {}).get("rejections", [])]
-                warnings = [str(item) for result in successful
-                            for item in (result.get("report") or {}).get("warnings", [])]
-                excluded = sum(len(result.get("excluded") or []) for result in successful)
-                notice = i18n.tr('已导入 {v0} 个双语文件。', v0=len(successful))
-                if excluded:
-                    notice += " " + i18n.tr('另有 {v0} 个单元按「不翻译」排除，不会进入工作台。',
-                                            v0=excluded)
-                self._notice(notice, task=False)
-                if rejected or warnings:
-                    details = "\n".join(
-                        [f"{item.get('unit_ref', '')}: {i18n.tr_dynamic(item.get('reason', ''))}"
-                         for item in rejected]
-                        + [i18n.tr_dynamic(item) for item in warnings])
-                    self._failure(
-                        i18n.tr('部分双语单元未导入') if rejected else i18n.tr('双语文件导入有提示'),
-                        details, task=False)
-                if open_result:
-                    self.open_job(successful[0]["job_id"])
+            import_completion.finish_bilingual_import(
+                self, outcomes, open_result=open_result, on_result=on_result,
+                deferred_names=deferred_names)
 
         def failed(message: str, detail: str) -> None:
             self._finish_import_activity()
             self.home.set_status("")
-            if on_result is not None:
-                on_result([SimpleNamespace(filename=Path(path).name, ok=False, error=message)
-                           for path in paths])
-            else:
-                self._failure(i18n.tr('双语文件导入失败'), i18n.tr_dynamic(message), detail, task=False)
+            import_completion.handle_bilingual_failure(
+                self, paths, message, detail, on_result=on_result,
+                deferred_names=deferred_names)
 
         self.runner.submit(xliff_io.import_files, paths, project_id=project,
                            on_done=done, on_error=failed, label="import-xliff")
@@ -1974,24 +1946,13 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
         wanted = [str(item) for item in (paths or []) if str(item or "").strip()]
         if not wanted:
             return
-        supported: list[str] = []
-        refused: list[str] = []
-        for item in wanted:
-            if Path(item).suffix.lower() in adapter.SUPPORTED_SUFFIXES:
-                supported.append(item)
-            else:
-                refused.append(item)
-        if refused:
-            self._notice(
-                i18n.tr('不支持的文件类型：{v0}；支持 {v1}。',
-                        v0="、".join(Path(item).name for item in refused),
-                        v1="、".join(adapter.SUPPORTED_SUFFIXES)),
-                error=True, task=False)
+        supported, deferred_names = import_completion.partition_external_files(
+            self, wanted, adapter.SUPPORTED_SUFFIXES)
         if not supported:
             return
         # 先回到任务列表：导入结果就落在这里，用户能看到新任务出现。
         self.show_home()
-        self.import_paths(supported)
+        self.import_paths(supported, deferred_names=deferred_names)
 
     def manage_projects(self) -> None:
         """「项目」：切到项目页（侧栏保持在左侧）。"""
@@ -4268,6 +4229,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
         self.settings.setValue(self.LANGUAGE_KEY, dialog.language_preference)
         i18n.set_language(dialog.language_preference)
         self._apply_layout_direction()
+        qt_translator.install(QApplication.instance())
         if i18n.language() != previous_language:
             self._notice(i18n.tr('界面语言已切换为「{v0}」；重启应用后整个窗口生效。',
                                  v0=i18n.language_label(i18n.language())), task=False)
@@ -4706,6 +4668,7 @@ def build_application(argv: list[str] | None = None) -> QApplication:
     app.setApplicationName("Folith"); app.setApplicationDisplayName("Folith")
     app.setOrganizationName("Folith")
     app.setApplicationVersion(adapter.app_identity().get("app_version") or "")
+    qt_translator.install(app)
     popup_guard.install(app)
     return app
 

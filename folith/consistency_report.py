@@ -599,6 +599,26 @@ def _suggestion_conflict(item: Mapping[str, Any], *,
                 before=_text(pair.get("target")), reason=finding_reason,
                 variants=_forms_in_text(observed, _text(pair.get("target"))),
                 finding_ids=finding_ids))
+    seen_indexes = {loc["segment_index"] for loc in locations}
+    for row in item.get("occurrences") or []:
+        if not isinstance(row, Mapping):
+            continue
+        index = _index(row.get("index"))
+        if index is None or index in seen_indexes or not 0 <= index < len(pairs):
+            continue
+        seen_indexes.add(index)
+        pair = pairs[index]
+        variants = [str(value) for value in row.get("variants") or []
+                    if _text(value)]
+        if not variants:
+            variants = _forms_in_text(observed, _text(pair.get("target")))
+        finding = finding_at.get(index)
+        locations.append(_location(
+            index, pair, job_id=job_id, section=_section_for(sections, index),
+            action="finding", before=_text(pair.get("target")),
+            variants=variants,
+            finding_ids=[finding["id"]] if finding else []))
+    locations.sort(key=lambda loc: loc["segment_index"])
 
     if observed:
         observed.sort(key=lambda value: (value.casefold(), value))

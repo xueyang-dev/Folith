@@ -25,6 +25,7 @@ import os
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import QLibraryInfo
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 SPEC_DIR = Path(SPECPATH).resolve()
@@ -99,6 +100,16 @@ if BUILD_INFO.exists():
 # Studio poses are drawn by Qt. Retain the original sheets in the source tree only.
 datas += collect_data_files("folith", includes=["resources/**"], excludes=["resources/studio/*_sheet.png"])
 datas += [(str(ROOT / "folith/desktop/install-update.ps1"), "folith/desktop")]
+# Qt's own standard-control strings (text-field right-click menus: Undo, Cut,
+# Copy, Paste…) live in the PySide6 wheel's ``qtbase_<locale>.qm`` files.  Bundle
+# the seven interface languages under a fixed resource folder so
+# ``folith.qt.qt_translator`` finds them inside the frozen app.
+_QT_TRANSLATIONS = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath))
+for _qt_locale in ("ar", "de", "en", "es", "fr", "ru", "zh_CN"):
+    _qt_qm = _QT_TRANSLATIONS / f"qtbase_{_qt_locale}.qm"
+    if not _qt_qm.is_file():
+        raise SystemExit(f"missing Qt translation file: {_qt_qm}")
+    datas.append((str(_qt_qm), "folith/resources/qt-translations"))
 # folith/resources/update-public-key.txt (the trust root for in-app updates) is
 # a normal package resource collected above.
 

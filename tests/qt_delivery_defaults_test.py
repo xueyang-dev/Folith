@@ -233,10 +233,17 @@ def _spec_document_types() -> list[dict]:
 
 def test_bundle_declares_only_ingestible_document_types():
     """Finder must not be told Folith opens a type the import layer refuses."""
-    from folith.application.job_config import SOURCE_SUFFIXES
+    from folith.application.job_config import (
+        GUI_DEFERRED_TABULAR_SUFFIXES,
+        GUI_SOURCE_SUFFIXES,
+        SOURCE_SUFFIXES,
+    )
     from folith.qt import adapter
 
-    assert SOURCE_SUFFIXES == (".pdf", ".docx", ".epub", ".txt", ".md", ".markdown")
+    assert SOURCE_SUFFIXES == (
+        ".pdf", ".docx", ".epub", ".txt", ".md", ".markdown",
+        ".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx",
+    )
     declared = {
         uti
         for entry in _spec_document_types()
@@ -251,4 +258,7 @@ def test_bundle_declares_only_ingestible_document_types():
         "net.daringfireball.markdown",
     }
     assert "com.microsoft.word.doc" not in declared
-    assert adapter.SUPPORTED_SUFFIXES == SOURCE_SUFFIXES
+    assert adapter.SUPPORTED_SUFFIXES == GUI_SOURCE_SUFFIXES
+    assert GUI_SOURCE_SUFFIXES == (".pdf", ".docx", ".epub", ".txt", ".md", ".markdown")
+    for ext in GUI_DEFERRED_TABULAR_SUFFIXES:
+        assert ext not in adapter.SUPPORTED_SUFFIXES

@@ -99,23 +99,32 @@ def validate_translation_pairs(
     allow_empty: bool = False,
 ) -> Dict[str, Any]:
     """Validate all pairs and return a serializable report with segment reasons."""
+    from folith.tabular.pipeline import is_tabular_locked_pair  # noqa: PLC0415
+
     issues: List[Dict[str, Any]] = []
+    locked_empty_count = 0
     for index, pair in enumerate(pairs or []):
         if not isinstance(pair, dict):
             issues.append(_issue("invalid_pair", "双语段落记录不是对象",
                                  segment_index=index))
+            continue
+        if is_tabular_locked_pair(pair) and not str(pair.get("target") or "").strip():
+            locked_empty_count += 1
             continue
         report = validate_translation_target(
             pair.get("source"), pair.get("target"), segment_index=index,
             allow_json=allow_json or bool(pair.get("target_is_json")),
             allow_empty=allow_empty)
         issues.extend(report["issues"])
-    return {
+    result: Dict[str, Any] = {
         "ok": not any(issue["severity"] == "blocking" for issue in issues),
         "blocking": any(issue["severity"] == "blocking" for issue in issues),
         "issues": issues,
         "checked_pairs": len(pairs or []),
     }
+    if locked_empty_count:
+        result["locked_empty_count"] = locked_empty_count
+    return result
 
 
 def target_invariant_findings(report: Dict[str, Any]) -> List[Dict[str, Any]]:

@@ -19,14 +19,22 @@ _CJK_TARGETS = frozenset({
     "日本語", "日语", "japanese", "ja", "한국어", "韩语", "korean", "ko",
 })
 
-_OPEN_QUOTES = ('"', "“", "«", "「", "『")
-_CLOSE_QUOTES = ('"', "”", "»", "」", "』")
+#: Source-side dialogue quote openers and closers.  ``„…“`` (German),
+#: ``‚…‘``, ``‹…›`` and curly single quotes are common conventions too.
+_OPEN_QUOTES = ('"', "“", "‘", "„", "‚", "«", "‹", "「", "『")
+_QUOTE_PAIRS = {
+    '"': '"', "“": "”", "‘": "’", "„": "“", "‚": "‘",
+    "«": "»", "‹": "›", "「": "」", "『": "』",
+}
 #: Any mark a target language may open or close speech with. Conventions differ
 #: (German „…“, Danish »…«, British ‘…’), so a target is not judged by the
 #: source's mark shapes. ``’`` is left out: it doubles as an apostrophe.
 _TARGET_QUOTES = ('"', "“", "”", "„", "«", "»", "‹", "›", "‘", "‚", "「", "」", "『", "』")
+_TARGET_QUOTE_RE = re.compile("[" + re.escape("".join(_TARGET_QUOTES)) + "]")
 #: Languages such as Spanish, French and Russian mark dialogue with a dash.
 _DIALOGUE_DASHES = ("—", "–", "―")
+_DIALOGUE_DASH_RE = re.compile(
+    r"^\s*(?:[" + re.escape("".join(_DIALOGUE_DASHES)) + r"]|--)")
 #: Short function words that stay lowercase inside Title Case titles.
 _TITLE_MINOR_WORDS = frozenset(
     "a an and as at but by for from in into nor of on or over the to via vs with "
@@ -104,6 +112,17 @@ def build_translator_system(
             "原文的阿拉伯-印度数字（如 ١٢٣、۴۵）在中文、英文等译文中改写为 123、45，"
             "脚注标号 (١) 写作 (1)、引用标注 [٣] 写作 [3]；目标语言本身使用此类数字时保持原样。"
         )
+    if "⟦" in str(source_text or ""):
+        from folith.epub_emphasis import (
+            EMPHASIS_SYSTEM_RULE,
+            NOTEREF_SYSTEM_RULE,
+            has_emphasis_markers,
+            has_noteref_markers,
+        )
+        if has_emphasis_markers(source_text):
+            lines.append(EMPHASIS_SYSTEM_RULE)
+        if has_noteref_markers(source_text):
+            lines.append(NOTEREF_SYSTEM_RULE)
     if source_lang:
         style_rules = _style_profile.apply_literary_zh_rules(
             style_rules, target_lang=target_lang, source_lang=source_lang)
@@ -253,6 +272,44 @@ def _is_cjk_target(target_lang: str) -> bool:
     return str(target_lang or "").strip().casefold() in _CJK_TARGETS
 
 
+def _leading_quote_char(text: str) -> str:
+    if not text:
+        return ""
+    char = text[0]
+    if char in _OPEN_QUOTES:
+        return char
+    if char == "'" and "'" in text[1:]:
+        return char
+    return ""
+
+
+def _trailing_quote_char(text: str) -> str:
+    if not text:
+        return ""
+    char = text[-1]
+    if char in ('"', "”", "»", "›", "」", "』"):
+        return char
+    if char == "’" and ("‘" in text[:-1] or "‚" in text[:-1]):
+        return char
+    if char == "“" and "„" in text[:-1]:
+        return char
+    if char == "'" and "'" in text[:-1]:
+        return char
+    return ""
+
+
+def _starts_dialogue_dash(text: str) -> bool:
+    return bool(_DIALOGUE_DASH_RE.match(str(text or "")))
+
+
+def _has_target_dialogue_marker(text: str) -> bool:
+    value = str(text or "").strip()
+    if not value:
+        return False
+    return bool(_DIALOGUE_DASH_RE.match(value)
+                or _TARGET_QUOTE_RE.search(value))
+
+
 def check_quote_preservation(
     src: str,
     tgt: str,
@@ -271,13 +328,15 @@ def check_quote_preservation(
 
     from folith.engine.glossary_checks import _deterministic_finding
 
-    if tgt_s.startswith(_DIALOGUE_DASHES) or any(q in tgt_s for q in _TARGET_QUOTES):
+    if _has_target_dialogue_marker(tgt_s):
         return []
     missing: List[str] = []
-    if src_s[0] in _OPEN_QUOTES:
+    if _leading_quote_char(src_s):
         missing.append("开头引号")
-    if src_s[-1] in _CLOSE_QUOTES:
+    if _trailing_quote_char(src_s):
         missing.append("结尾引号")
+    if _starts_dialogue_dash(src_s):
+        missing.append("对话破折号")
     if not missing:
         return []
 
@@ -287,11 +346,136 @@ def check_quote_preservation(
         f"译文可能遗漏原文的{label}",
         f"原文在段首/段尾包含对话引号，但当前译文中未出现对应的{label}。",
         "核对对话边界，按目标语言标点规范补回缺失的引号。",
-        source_span=src_s[:1] if missing[0] == "开头引号" else src_s[-1:],
+        source_span=src_s[:1] if missing[0] in ("开头引号", "对话破折号")
+        else src_s[-1:],
         target_span="",
         reason=f"原文包含{label}但译文缺失",
         kind="quote_missing",
     )]
+
+
+def _segment_aligned_lines(source: Any, target: Any) -> List[Tuple[str, str]]:
+    """Pair source/target lines when line breaks agree, else judge as one line."""
+    src_lines = [line.strip() for line in str(source or "").splitlines()
+                 if line.strip()]
+    tgt_lines = [line.strip() for line in str(target or "").splitlines()
+                 if line.strip()]
+    if src_lines and len(src_lines) == len(tgt_lines):
+        return list(zip(src_lines, tgt_lines))
+    return [(str(source or "").strip(), str(target or "").strip())]
+
+
+def check_dialogue_quote_sequence(
+    sources: Sequence[Any],
+    targets: Sequence[Any],
+    target_lang: str = "",
+) -> List[Dict[str, Any]]:
+    """Flag vanished dialogue marks in a sequence of spoken lines.
+
+    ``check_quote_preservation`` still handles an isolated quoted segment as an
+    informational note.  A dialogue sequence whose marks vanish from some
+    lines is actionable so the deterministic repair pass can restore them.
+    Speech spanning several segments (opening mark only in the first, closing
+    mark only in the last) is a correct shape and is not reported.
+    """
+    from folith.engine.glossary_checks import _deterministic_finding
+
+    units: List[Dict[str, Any]] = []
+    for segment_index, (raw_src, raw_tgt) in enumerate(zip(sources, targets)):
+        for src_line, tgt_line in _segment_aligned_lines(raw_src, raw_tgt):
+            if not src_line and not tgt_line:
+                continue
+            units.append({
+                "segment_index": segment_index,
+                "source": src_line,
+                "target": tgt_line,
+                "dialogue": False,
+                "needs_marker": False,
+                "label": "",
+            })
+
+    open_closer = ""
+    for unit in units:
+        src = unit["source"]
+        leading = _leading_quote_char(src)
+        trailing = _trailing_quote_char(src)
+        dash = _starts_dialogue_dash(src)
+        role = ""
+        if open_closer:
+            unit["dialogue"] = True
+            if open_closer in src or (open_closer == '"' and '"' in src):
+                open_closer = ""
+                role = "continuation_close"
+                unit["needs_marker"] = True
+                unit["label"] = "结尾引号"
+            else:
+                role = "continuation"
+        elif leading:
+            unit["dialogue"] = True
+            closer = _QUOTE_PAIRS.get(leading, "")
+            if closer and closer in src[1:]:
+                role = "complete"
+            else:
+                open_closer = closer
+                role = "open"
+            unit["needs_marker"] = True
+            unit["label"] = "开头引号"
+        elif dash:
+            unit["dialogue"] = True
+            role = "dash"
+            unit["needs_marker"] = True
+            unit["label"] = "对话破折号"
+        elif trailing:
+            # A closing mark starting in an earlier batch/segment (or a
+            # single-line closing boundary) still needs its target mark.
+            unit["dialogue"] = True
+            role = "close"
+            unit["needs_marker"] = True
+            unit["label"] = "结尾引号"
+        unit["role"] = role
+
+    # A run of at least two adjacent spoken lines is a dialogue sequence; one
+    # isolated quoted segment keeps the existing informational-only handling.
+    runs: List[List[Dict[str, Any]]] = []
+    current: List[Dict[str, Any]] = []
+    for unit in units:
+        if unit["dialogue"]:
+            current.append(unit)
+        else:
+            if len(current) >= 2:
+                runs.append(current)
+            current = []
+    if len(current) >= 2:
+        runs.append(current)
+
+    missing_by_segment: Dict[int, Dict[str, Any]] = {}
+    for run in runs:
+        for unit in run:
+            if not unit["needs_marker"]:
+                continue
+            if _has_target_dialogue_marker(unit["target"]):
+                continue
+            index = unit["segment_index"]
+            bucket = missing_by_segment.setdefault(
+                index, {"labels": [], "source": unit["source"]})
+            if unit["label"] not in bucket["labels"]:
+                bucket["labels"].append(unit["label"])
+
+    findings: List[Dict[str, Any]] = []
+    for index in sorted(missing_by_segment):
+        entries = missing_by_segment[index]
+        label = "与".join(entries["labels"])
+        findings.append(_deterministic_finding(
+            index, "actionable", "format_integrity",
+            f"译文可能遗漏原文的{label}",
+            f"连续对话中原文带有{label}，但当前译文的对应行未保留任何对话引号或破折号。",
+            "核对对话边界，按目标语言标点规范补回缺失的引号或对话破折号。",
+            source_span=entries["source"][:120],
+            target_span="",
+            reason=f"连续对话中原文包含{label}但译文缺失",
+            kind="quote_missing",
+        ))
+    return findings
 
 
 _LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’-]{1,}")

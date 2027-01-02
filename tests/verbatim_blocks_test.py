@@ -41,7 +41,7 @@ def illustration() -> bytes:
         return page.get_pixmap(alpha=False).tobytes("png")
 
 
-def epub_with_pre(*, hidden: bool = False, image: bool = False) -> bytes:
+def epub_with_pre(*, hidden: bool = False, image: bool = False, code: bool = False) -> bytes:
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as book:
         book.writestr("mimetype", "application/epub+zip")
@@ -58,12 +58,13 @@ def epub_with_pre(*, hidden: bool = False, image: bool = False) -> bytes:
             + picture_item +
             '</manifest><spine><itemref idref="a"/></spine></package>')
         picture = '<img src="img.png" alt="illustration"/>' if image else ''
+        pre_inner = f"<code>{CODE_TEXT}</code>" if code else EPUB_QUOTE
         book.writestr(
             "OEBPS/chapter.xhtml",
             '<?xml version="1.0" encoding="UTF-8"?>'
             '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>目录</title></head>'
             '<body><h1>第一章</h1><pre' + (' style="display:none"' if hidden else '')
-            + '>' + EPUB_QUOTE + '</pre><p>正文。</p>' + picture + '</body></html>')
+            + '>' + pre_inner + '</pre><p>正文。</p>' + picture + '</body></html>')
         if image:
             book.writestr("OEBPS/img.png", illustration())
     return stream.getvalue()
@@ -145,14 +146,19 @@ def test_epub_pre_quote_is_reported_as_verbatim_not_omitted():
     source = epub_with_pre()
     paragraphs, warnings, report = core.extract_document_paragraphs_with_report(
         "book.epub", source)
-    assert paragraphs == [EPUB_TEXT, "正文。"]
+    assert paragraphs == [EPUB_TEXT, EPUB_QUOTE, "正文。"]
     assert not warnings
     assert report["status"] == "complete"
-    blocks = report["verbatim_blocks"]
-    assert [block["text"] for block in blocks] == [EPUB_QUOTE]
-    assert blocks[0]["kind"] == "quote"
-    assert blocks[0]["at"] == 1
+    assert report.get("pre_quote_paragraphs") == [1]
     assert not [item for item in report["unsupported"] if item["kind"] == "code"]
+
+    code_source = epub_with_pre(code=True)
+    code_paras, code_warnings, code_report = core.extract_document_paragraphs_with_report(
+        "code.epub", code_source)
+    assert code_paras == [EPUB_TEXT, "正文。"]
+    assert not code_warnings
+    assert [b["text"] for b in code_report["verbatim_blocks"]] == [CODE_TEXT]
+    assert code_report["verbatim_blocks"][0]["kind"] == "code"
 
 
 def test_epub_pre_quote_round_trips_into_docx_and_epub():
@@ -162,20 +168,21 @@ def test_epub_pre_quote_round_trips_into_docx_and_epub():
     source = epub_with_pre()
     paragraphs, _warnings, report = core.extract_document_paragraphs_with_report(
         "book.epub", source)
-    pairs = [{"source": text, "target": f"译文{index}",
+    translated_quote = "译文引文第一行，\n译文引文第二行。"
+    pairs = [{"source": text,
+              "target": translated_quote if index == 1 else f"译文{index}",
               "epub_source_paragraphs": [index]}
              for index, text in enumerate(paragraphs)]
     state = delivery_state("book.epub", paragraphs, pairs, report)
 
     epub, _report = build_translation_epub(state, source)
     markup = epub_chapter_markup(epub)
-    assert EPUB_QUOTE in markup
-    assert "\n" in markup
+    assert "译文引文第一行，<br/>译文引文第二行。" in markup
 
     docx = build_translation_docx(state, source)[0]
     texts = docx_paragraph_texts(docx)
-    assert EPUB_QUOTE in texts
-    assert texts.index(EPUB_QUOTE) == texts.index("译文0") + 1
+    assert translated_quote in texts
+    assert texts.index(translated_quote) == texts.index("译文0") + 1
 
 
 def test_bilingual_docx_and_pdf_carry_verbatim_blocks_after_annotations_shift():
@@ -265,7 +272,7 @@ def test_cleanup_keeps_a_hard_break_around_each_verbatim_block():
 def test_epub_pre_survives_the_image_preserving_docx_builder():
     from folith.engine.document_export import build_translation_docx
 
-    source = epub_with_pre(image=True)
+    source = epub_with_pre(image=True, code=True)
     paragraphs, _warnings, report = core.extract_document_paragraphs_with_report(
         "book.epub", source)
     pairs = [{"source": text, "target": f"译文{index}",
@@ -279,8 +286,8 @@ def test_epub_pre_survives_the_image_preserving_docx_builder():
     document = Document(io.BytesIO(docx.getvalue()))
     texts = [paragraph.text for paragraph in document.paragraphs]
     assert len(document.inline_shapes) == 1
-    assert EPUB_QUOTE in texts
-    assert texts.index(EPUB_QUOTE) == texts.index("译文0") + 1
+    assert CODE_TEXT in texts
+    assert texts.index(CODE_TEXT) == texts.index("译文0") + 1
 
 
 def test_delivery_manifest_names_verbatim_blocks():
@@ -297,12 +304,13 @@ def test_epub_pre_line_breaks_written_as_br_are_kept():
     from folith.text_import import _html_paragraphs
 
     blocks = []
+    quotes: set[int] = set()
     paragraphs, _omitted = _html_paragraphs(
         '<html><body><pre>“first line<br/>  second line”</pre></body></html>',
-        verbatim=blocks)
-    assert paragraphs == []
-    assert [block["text"] for block in blocks] == ["“first line\n  second line”"]
-    assert blocks[0]["kind"] == "quote"
+        verbatim=blocks, pre_quotes=quotes)
+    assert paragraphs == ["“first line\n  second line”"]
+    assert quotes == {0}
+    assert blocks == []
 
 
 def _epub_state(source):
@@ -358,7 +366,7 @@ def test_hidden_pre_is_flagged_and_skipped_by_every_delivery_format():
 
 def test_verbatim_only_bundle_ships_the_human_readable_manifest(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path, raising=False)
-    source = epub_with_pre()
+    source = epub_with_pre(code=True)
     state, paragraphs = _epub_state(source)
     state.update({
         "p1_done": True, "p2_done": True,
@@ -376,9 +384,10 @@ def test_verbatim_only_bundle_ships_the_human_readable_manifest(tmp_path, monkey
     assert "excluded_segments.md" in bundle
     assert "excluded_segments.json" in bundle
     markdown = bundle["excluded_segments.md"].decode("utf-8")
-    assert "原样保留" in markdown and "引文 1 个" in markdown
+    assert "原样保留" in markdown and "代码块 1 个" in markdown
     manifest = json.loads(bundle["delivery_manifest.json"])
     assert manifest["verbatim_blocks"]["count"] == 1
+    assert manifest["block_verification"]["ok"] is True
 
 
 def test_extraction_report_view_exposes_retained_blocks_and_notes():

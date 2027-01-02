@@ -2328,11 +2328,23 @@ class Popover(QFrame):
 
     def __init__(self, title: str, content: QWidget, parent: QWidget | None = None, *,
                  size: QSize = QSize(440, 380), header: bool = True,
-                 symbol: str = "") -> None:
+                 symbol: str = "", persistent: bool = False) -> None:
         # 不要系统窗口阴影：投影是自己画的。macOS 的阴影按第一帧（展开动画里那一小条）
         # 算出来再跟着窗口拉伸，刚展开时卡片外面会套一圈灰框（试用反馈的照片）。
-        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
-                         | Qt.WindowType.NoDropShadowWindowHint)
+        self._persistent = bool(persistent)
+        if self._persistent:
+            # A persistent popover (the run log) is a non-modal tool window:
+            # it must not close itself when the task changes stage or the user
+            # clicks elsewhere, and stays inside the main window.
+            super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                             | Qt.WindowType.NoDropShadowWindowHint)
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        else:
+            super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                             | Qt.WindowType.NoDropShadowWindowHint)
+        self._last_open: tuple | None = None
+        self._owner_window = None
+        self._esc_shortcut: QShortcut | None = None
         self.setObjectName("popover")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.resize(size)
@@ -2388,6 +2400,13 @@ class Popover(QFrame):
                                       theme_module.SPACE["lg"], theme_module.SPACE["lg"])
         self.content = content
         layout.addWidget(content, 1)
+        if self._persistent:
+            owner = self.parentWidget()
+            if owner is not None:
+                self._esc_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), owner)
+                self._esc_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+                self._esc_shortcut.setEnabled(False)
+                self._esc_shortcut.activated.connect(self.close)
 
     #: 系着锚点时：颈部高度、颈部与面板相接处的内凹圆角。
     TETHER_NECK = 6
@@ -2540,7 +2559,10 @@ class Popover(QFrame):
         ``flush=True`` (with ``tether``): the popover's trailing edge — right in LTR, left in
         RTL — always runs straight down from the anchor's, so it grows into the window.
         """
-        if not popup_guard.is_foreground() or not popup_guard.owner_available(anchor):
+        if self._persistent:
+            if not popup_guard.owner_available(anchor):
+                return False
+        elif not popup_guard.is_foreground() or not popup_guard.owner_available(anchor):
             if self.isVisible():
                 self.dismiss_immediately()
             self._pending_open = (anchor, align, tether, flush)
@@ -2549,14 +2571,24 @@ class Popover(QFrame):
                 current.defer(self)
             return False
         self._forget_pending_open()
-        self.resize(self._popup_size)
+        size = QSize(self._popup_size)
+        window = anchor.window() if self._persistent else None
+        window_rect = (QRect(window.mapToGlobal(QPoint(0, 0)), window.size())
+                       if window is not None else None)
+        if window_rect is not None:
+            margin = 8 if window_rect.width() > 120 else 2
+            size.setWidth(max(1, min(size.width(),
+                                     max(1, window_rect.width() - 2 * margin))))
+            size.setHeight(max(1, min(size.height(),
+                                      max(1, window_rect.height() - 2 * margin))))
+        self.resize(size)
         gap = 0 if tether else 6
         below = anchor.mapToGlobal(QPoint(anchor.width(), anchor.height() + gap))
-        x, y = below.x() - self.width(), below.y()
+        x, y = below.x() - size.width(), below.y()
         left_edge = (align == "left") != (self.layoutDirection() == Qt.LayoutDirection.RightToLeft)
         origin = anchor.mapToGlobal(QPoint(0, 0))
         if align == "center":
-            x = origin.x() + anchor.width() // 2 - self.width() // 2
+            x = origin.x() + anchor.width() // 2 - size.width() // 2
         elif left_edge:
             x = origin.x() - 10
         if tether:
@@ -2564,10 +2596,9 @@ class Popover(QFrame):
         screen = anchor.screen() or QGuiApplication.primaryScreen()
         if screen is not None:
             area = screen.availableGeometry()
-            x = max(area.left() + 8, min(x, area.right() - self.width() - 8))
-            if not tether and y + self.height() > area.bottom() - 8:
-                y = max(area.top() + 8, origin.y() - self.height() - 6)
-        target = QRect(x, y, self._popup_size.width(), self._popup_size.height())
+            x = max(area.left() + 8, min(x, area.right() - size.width() - 8))
+            if not tether and y + size.height() > area.bottom() - 8:
+                y = max(area.top() + 8, origin.y() - size.height() - 6)
         self._set_tether(anchor if tether else None)
         if tether:
             # 颈部与锚点画出来的「凸」字上半截同宽（锚点四边内缩 TAB_INSET 留给投影）。
@@ -2581,15 +2612,27 @@ class Popover(QFrame):
                 x = round(tab_left - pad)
             elif flush:
                 # 固定样式：卡片末端与上半截末端对齐成一条直线（顶栏末端的 ⓘ）。
-                x = round(tab_right - target.width() + pad)
-            elif tab_right > x + target.width() - pad - reach:
-                x = round(tab_right - target.width() + pad)
+                x = round(tab_right - size.width() + pad)
+            elif tab_right > x + size.width() - pad - reach:
+                x = round(tab_right - size.width() + pad)
             elif tab_left < x + pad + reach:
                 x = round(tab_left - pad)
             if screen is not None:      # 挪过以后仍要留在屏幕里（投影留白可以出去）
-                x = max(area.left() - pad, min(x, area.right() + 1 - target.width() + pad))
-            target.moveLeft(x)
+                x = max(area.left() - pad, min(x, area.right() + 1 - size.width() + pad))
+            if window_rect is not None:
+                margin = 8 if window_rect.width() > 120 else 2
+                x = max(window_rect.left() + margin,
+                        min(x, window_rect.right() + 1 - size.width() - margin))
+            target = QRect(round(x), round(y), size.width(), size.height())
             self._neck = (tab_left - x, tab_right - x)
+        else:
+            if window_rect is not None:
+                margin = 8 if window_rect.width() > 120 else 2
+                x = max(window_rect.left() + margin,
+                        min(x, window_rect.right() + 1 - size.width() - margin))
+                y = max(window_rect.top() + margin,
+                        min(y, window_rect.bottom() + 1 - size.height() - margin))
+            target = QRect(round(x), round(y), size.width(), size.height())
         # 从锚点那一侧滑出来：在锚点上方展开时，往上滑。
         self._from_below = target.top() < origin.y()
         self._accept_close = False
@@ -2607,12 +2650,21 @@ class Popover(QFrame):
         self.body.setGeometry(inner)
         self._home = target.topLeft()
         self.setGeometry(target)
+        if self._persistent:
+            self._last_open = (anchor, align, tether, flush)
+            owner = anchor.window()
+            if owner is not self._owner_window:
+                if self._owner_window is not None:
+                    self._owner_window.removeEventFilter(self)
+                self._owner_window = owner
+                if owner is not None:
+                    owner.installEventFilter(self)
         self._show_share(1.0 if motion.reduced() else share)
         self.show()
         self.raise_()
         self._drop_ghost()
         # Usable from the first frame: the entrance only uncovers it.
-        if self.isVisible() and QApplication.activePopupWidget() is self:
+        if not self._persistent and self.isVisible() and QApplication.activePopupWidget() is self:
             self.close_button.setFocus(Qt.FocusReason.PopupFocusReason)
         self._motion.animate("popup", self._shown_share, 1.0, self._show_share, kind="popover",
                              finished=self._prepare_ghost)
@@ -2621,7 +2673,8 @@ class Popover(QFrame):
     def _prepare_ghost(self) -> None:
         # The first window and the first picture are the slow ones; make them
         # while the popover is being read, not in the frame it closes in.
-        if self._ghost is None and self.isVisible() and not motion.reduced():
+        if (not self._persistent and self._ghost is None
+                and self.isVisible() and not motion.reduced()):
             self._ghost = _PopoverGhost(self)
             self._ghost.winId()
             self.grab()
@@ -2652,7 +2705,8 @@ class Popover(QFrame):
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         # Closed is closed: focus and clicks go back to the page at once, and a
         # picture that takes no input fades out in its place.
-        if not self._accept_close and self.isVisible() and not motion.reduced():
+        if (not self._persistent and not self._accept_close
+                and self.isVisible() and not motion.reduced()):
             if self._ghost is None:
                 self._ghost = _PopoverGhost(self)
             self._ghost.take_over(self)
@@ -2667,21 +2721,41 @@ class Popover(QFrame):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
+        if self._persistent:
+            if self._esc_shortcut is not None:
+                self._esc_shortcut.setEnabled(True)
+            return
         current = popup_guard.guard()
         if current is not None:
             current.track_popover(self)
 
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
         self._forget_pending_open()
-        current = popup_guard.guard()
-        if current is not None:
-            current.untrack_popover(self)
+        if self._persistent:
+            if self._esc_shortcut is not None:
+                self._esc_shortcut.setEnabled(False)
+            if self._owner_window is not None:
+                self._owner_window.removeEventFilter(self)
+                self._owner_window = None
+            self._last_open = None
+        else:
+            current = popup_guard.guard()
+            if current is not None:
+                current.untrack_popover(self)
         self._motion.stop("popup")
         self._shown_share = 1.0
         self.body.clearMask()
         super().hideEvent(event)
         self._set_tether(None)
         self.closed.emit()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
+        if (self._persistent and watched is self._owner_window
+                and self.isVisible() and self._last_open is not None
+                and event.type() in (QEvent.Type.Move, QEvent.Type.Resize)):
+            anchor, align, tether, flush = self._last_open
+            self.open_at(anchor, align=align, tether=tether, flush=flush)
+        return super().eventFilter(watched, event)
 
 
 # --------------------------------------------------------------------------
@@ -3232,4 +3306,3 @@ def enable_menu_enter(button) -> None:
 
 
 from .rolling_counter import RollingCounter  # noqa: E402, F401
-

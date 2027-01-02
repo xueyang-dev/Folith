@@ -158,6 +158,20 @@ def business_status(job_id: str, state: Mapping[str, Any], *,
     if working.get("untranslated"):
         deliverable_blockers.append(
             _blocker("empty_target", working["untranslated"]["summary"]))
+    from folith import task_usage  # noqa: PLC0415
+
+    review_view = task_usage.review_view(
+        state.get("review_stats") if isinstance(state.get("review_stats"), Mapping) else {})
+    review_payload = {"required": review_required, "ready": review_ready,
+                      "status": review_status, "complete": reviewed}
+    if (review_view["batches_reviewed"]
+            or review_view["batches_skipped_low_risk"]
+            or review_view["review_trigger_counts"]):
+        review_payload.update({
+            "batches_reviewed": review_view["batches_reviewed"],
+            "batches_skipped_low_risk": review_view["batches_skipped_low_risk"],
+            "review_trigger_counts": review_view["review_trigger_counts"],
+        })
     return {
         "translated": translated,
         "reviewed": reviewed,
@@ -180,8 +194,7 @@ def business_status(job_id: str, state: Mapping[str, Any], *,
         },
         "translation": {"complete": translated,
                          "status": "complete" if translated else "incomplete"},
-        "review": {"required": review_required, "ready": review_ready,
-                   "status": review_status, "complete": reviewed},
+        "review": review_payload,
     }
 
 
@@ -266,6 +279,22 @@ def _plan_entries(job_id: str, state: Mapping[str, Any]) -> list[Dict[str, str]]
                 else:
                     add(primary, "impossible",
                         "EPUB export does not support this source format")
+            if config.get("deliver_markdown"):
+                if suffix in {".md", ".markdown"} and source:
+                    add("translation.md", "definite")
+                    add("markdown_export_report.json", "definite")
+                else:
+                    add("translation.md", "impossible",
+                        "original-format Markdown requires a .md source")
+            if config.get("deliver_original_tabular"):
+                from folith.tabular.export import tabular_asset_name  # noqa: PLC0415
+                from folith.tabular.pipeline import is_tabular_filename  # noqa: PLC0415
+                if is_tabular_filename(filename) and source:
+                    add(tabular_asset_name(filename), "definite")
+                    add("tabular_export_report.json", "definite")
+                else:
+                    add("translation.tabular", "impossible",
+                        "original-tabular export requires a tabular/KV source")
             if config.get("enable_annotate"):
                 add("annotated_bilingual.docx", "definite")
             for flag, name in (

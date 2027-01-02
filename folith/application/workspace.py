@@ -16,7 +16,6 @@ import json
 import math
 import os
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -39,6 +38,7 @@ from folith import translation_evidence
 from folith import workbench_rows as _workbench_rows
 from folith import retrospective as _retrospective
 from folith.application import ai_explain
+from folith.application import atomic_export as _atomic_export
 from folith.application import commands as _commands
 from folith.application import note_store as _note_store
 from folith.application import operations as _operations
@@ -1412,10 +1412,16 @@ def _segment_terms_impl(state: dict, index: int, *, glossary=None) -> list[dict]
     target = str(pair.get("target") or "")
     attached = {str(item) for item in pair.get("glossary_entry_ids") or []}
     rows: list[tuple[int, int, dict]] = []
-    from folith.terminology import (entry_matches, preferred_owner_index,
+    from folith import contextual_terms
+    from folith.terminology import (_concept_input, _section_id_for_segment,
+                                    entry_matches, preferred_owner_index,
                                     preferred_present, source_forms)
     entries, matcher = glossary if glossary is not None else segment_glossary(state)
     preferred_owners = preferred_owner_index(entries)
+    concept = _concept_input(None, state)
+    profile = state.get("document_profile") or {}
+    section_id = (_section_id_for_segment(profile, None, index)
+                  if profile else None)
     for entry in entries:
         term = str(entry.get("source") or "")
         hit = str(entry.get("id") or "") in attached
@@ -1423,21 +1429,41 @@ def _segment_terms_impl(state: dict, index: int, *, glossary=None) -> list[dict]
         if not (hit or matches_source):
             continue
         preferred = str(entry.get("preferred") or entry.get("target") or "")
+        decision = (concept.for_entry(entry, segment_id=index,
+                                      section_id=section_id or None)
+                    if concept is not None else None)
+        if decision is not None and not decision.get("keep_variants") \
+                and str(decision.get("preferred_target") or "").strip():
+            preferred = str(decision["preferred_target"]).strip()
         forbidden = [str(item) for item in entry.get("forbidden") or [] if str(item or "")]
         position = source.lower().find(term.lower()) if term else -1
-        rows.append((0 if hit else 1, position if position >= 0 else len(source), {
+        missing_preferred = False
+        missing_target = preferred
+        if decision is not None and decision.get("keep_variants"):
+            if decision.get("contextual_variants") and target.strip():
+                check = contextual_terms.check_segment(
+                    decision, source, target, segment_id=index)
+                if check["status"] == contextual_terms.STATUS_CONFLICTS:
+                    missing_preferred = True
+                    missing_target = str(check.get("variant") or preferred)
+        else:
+            # 原文出现了术语、译文已经有了，却没有用首选译名（可能是同义写法，也可能是漏改）。
+            missing_preferred = bool(
+                target.strip() and preferred and preferred != "—"
+                and matches_source
+                and not preferred_present(
+                    entry, preferred, source, target, matcher, preferred_owners))
+        row = {
             "id": str(entry.get("id") or ""), "source": term, "target": preferred,
             "source_aliases": source_forms(entry)[1:],
             "status": str(entry.get("status") or ""),
             "forbidden": forbidden,
             "forbidden_hits": [item for item in forbidden if matcher.matches(item, target)],
-            # 原文出现了术语、译文已经有了，却没有用首选译名（可能是同义写法，也可能是漏改）。
-            "missing_preferred": bool(target.strip() and preferred and preferred != "—"
-                                      and matches_source
-                                      and not preferred_present(
-                                          entry, preferred, source, target,
-                                          matcher, preferred_owners)),
-        }))
+            "missing_preferred": missing_preferred,
+        }
+        if missing_preferred and missing_target:
+            row["missing_preferred_target"] = missing_target
+        rows.append((0 if hit else 1, position if position >= 0 else len(source), row))
     rows.sort(key=lambda item: (item[0], item[1]))
     return [row for _rank, _position, row in rows[:SEGMENT_TERM_LIMIT]]
 
@@ -2317,9 +2343,11 @@ def run_facts(state: dict) -> dict:
         "pending": len(_retrospective.pending_suggestions(state)),
         "evidence": len(state.get("retrospective_evidence") or []),
     }
+    review = _task_usage.review_view(
+        state.get("review_stats") if isinstance(state.get("review_stats"), dict) else {})
     return {"usage": usage, "reuse": reuse, "understanding": understanding,
             "failures": failures, "failures_recovered": recovered,
-            "retrospective": retrospective}
+            "retrospective": retrospective, "review": review}
 
 
 
@@ -3655,10 +3683,7 @@ def export_report(job_id: str, kind: str, path: str) -> str:
     else:
         raise AdapterError(f"不支持的导出格式：{kind}")
     target = Path(path)
-    try:
-        target.write_bytes(data)
-    except OSError as exc:
-        raise AdapterError(f"无法写入 {target}：{exc}") from exc
+    _write_bytes_atomically(target, data)
     return str(target)
 
 
@@ -4507,6 +4532,7 @@ def delivery_preview(job_id: str, config: Any | None = None, *,
         enable_annotate=state.get("enable_annotate", False))
     names = _task_setup.expected_delivery_asset_names(
         configured,
+        source_filename=state.get("filename", ""),
         include_original_docx=core.original_format_docx_applicable(
             state.get("filename", "")))
     from folith import delivery as _delivery
@@ -4656,12 +4682,14 @@ def delivery_supplement_view(job_id: str, state: dict) -> dict | None:
     source = core.load_source(job_id)
     is_pdf = core.original_layout_pdf_applicable(filename, source)
     is_docx = core.original_format_docx_applicable(filename, source)
+    is_markdown = _task_setup.is_markdown_source(filename) and bool(source)
     items = _task_setup.delivery_items_for_source(
         (*_task_setup.DELIVERY_TRANSLATION_ITEMS, *_task_setup.DELIVERY_ASSET_ITEMS),
-        is_pdf, is_docx)
+        is_pdf, is_docx, is_markdown)
     offered = [{key: item[key] for key in ("key", "title", "format", "detail")}
                for item in items if not item.get("nested") and not current.get(item["key"])]
-    return {"config": current, "offered": offered, "is_pdf": is_pdf, "is_docx": is_docx}
+    return {"config": current, "offered": offered, "is_pdf": is_pdf, "is_docx": is_docx,
+            "is_markdown": is_markdown}
 
 
 
@@ -4807,7 +4835,17 @@ def _copy_delivery_assets_impl(job_id: str, version: int,
     dest_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for _name, source, target in plan["planned"]:
-        shutil.copy2(source, target)
+        try:
+            payload = Path(source).read_bytes()
+        except OSError as exc:
+            raise AdapterError(
+                _atomic_export.format_write_error(
+                    target.name, exc, written_names=[p.name for p in written]
+                )
+            ) from exc
+        _write_bytes_atomically(
+            target, payload, overwrite=overwrite, written_names=[p.name for p in written]
+        )
         written.append(target)
     return written
 
@@ -4879,10 +4917,12 @@ def _export_current_assets_impl(job_id: str, destination: str | os.PathLike[str]
             "目标文件夹已有同名文件，未覆盖："
             + "、".join(conflicts) + "。请换一个文件夹，或确认覆盖。")
     dest_dir.mkdir(parents=True, exist_ok=True)
-    written = []
+    written: list[Path] = []
     for name, data in planned:
         target = dest_dir / name
-        target.write_bytes(data)
+        _write_bytes_atomically(
+            target, data, overwrite=overwrite, written_names=[p.name for p in written]
+        )
         written.append(target)
     return written
 
@@ -4919,25 +4959,26 @@ def _delivery_asset_record(manifest: dict, name: str) -> dict:
 
 
 
-def _write_bytes_atomically(target: Path, data: bytes) -> None:
-    """先写同目录临时文件再 ``os.replace``：中途失败不会留下半截文件。"""
+def _write_bytes_atomically(
+    target: Path,
+    data: bytes,
+    *,
+    overwrite: bool = True,
+    written_names: Sequence[str] = (),
+) -> None:
+    """先写同目录临时文件再原子提交：中途失败不会留下半截文件。"""
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        handle_fd, temp_name = tempfile.mkstemp(
-            prefix=f".{target.name}.", suffix=".part", dir=str(target.parent))
+        _atomic_export.write_bytes_atomically(target, data, overwrite=overwrite)
+    except FileExistsError as exc:
+        raise AdapterError(
+            f"目标文件已存在，未覆盖：{target.name}。请确认覆盖或另选位置。"
+        ) from exc
     except OSError as exc:
-        raise AdapterError(f"无法写入 {target.name}：{exc}") from exc
-    try:
-        with os.fdopen(handle_fd, "wb") as handle:
-            handle.write(data)
-        os.replace(temp_name, target)
-    except OSError as exc:
-        raise AdapterError(f"无法写入 {target.name}：{exc}") from exc
-    finally:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
+        raise AdapterError(
+            _atomic_export.format_write_error(
+                target.name, exc, written_names=written_names
+            )
+        ) from exc
 
 
 
@@ -5081,7 +5122,7 @@ def _save_delivery_asset_copy_impl(job_id: str, version: int, name: str,
     if target.exists() and not overwrite:
         raise AdapterError(
             f"目标文件已存在，未覆盖：{target.name}。请确认覆盖或另选位置。")
-    _write_bytes_atomically(target, data)
+    _write_bytes_atomically(target, data, overwrite=overwrite)
     return target
 
 
@@ -5568,7 +5609,7 @@ def _cost_report_group(report: dict):
         rows.append(("合计 token", " · ".join(total_parts)))
     for entry in report.get("by_role") or []:
         role = str(entry.get("role") or "unknown")
-        rows.append((_task_usage.USAGE_ROLE_LABELS.get(role, role), _cost_usage_text(entry)))
+        rows.append((_task_usage.role_label(role), _cost_usage_text(entry)))
     models = report.get("by_model") or []
     if len(models) > 1:
         for entry in models:
@@ -5843,6 +5884,42 @@ def source_size(job_id: str) -> dict:
     _source_size_cache[key] = dict(raw_result)
     return _size_after_plan(state, raw_result)
 
+
+
+_text_layer_quality_cache: dict[tuple[str, int], dict] = {}
+
+
+def pdf_text_layer_quality(job_id: str) -> dict:
+    """Assess the text layer quality of the PDF source for *job_id*.
+
+    Returns the report from
+    :func:`folith.text_layer_quality.assess_pdf_text_layer`, or an empty dict
+    if the source is not a PDF or cannot be read.  The result is cached per
+    job and source size so a scope edit or a poll does not run the bounded
+    Tesseract spot-check again.
+    """
+    try:
+        data = core.load_source(job_id)
+    except Exception:  # noqa: BLE001
+        return {}
+    if not data:
+        return {}
+    state = load_state(job_id)
+    filename = str(state.get("filename") or "")
+    if not filename.lower().endswith(".pdf"):
+        return {}
+    key = (job_id, len(data))
+    cached = _text_layer_quality_cache.get(key)
+    if cached is not None:
+        return dict(cached)
+    try:
+        from folith import text_layer_quality as _tlq
+        report = _tlq.assess_pdf_text_layer(
+            data, source_language=state.get("source_lang"))
+    except Exception:  # noqa: BLE001
+        return {}
+    _text_layer_quality_cache[key] = dict(report)
+    return report
 
 
 def strategy_estimates(size: dict, batch_strategy: str | None = None, *,
@@ -6194,6 +6271,9 @@ def prepare_source_update(job_id: str, path: str) -> dict:
     
 
     state = load_state(job_id)
+    from folith.tabular.pipeline import is_tabular_state
+    if is_tabular_state(state):
+        raise AdapterError("表格/键值任务不支持原文更新。")
     if core.load_translation_drafts(job_id):
         raise AdapterError("任务有未提交的草稿，请先保存或放弃所有草稿。")
     if not state.get("p2_done") or not state.get("pairs"):
@@ -6421,6 +6501,7 @@ __all__ = [
     '_size_after_plan',
     '_source_name',
     '_source_size_cache',
+    '_text_layer_quality_cache',
     '_structure_call',
     '_task_entry',
     '_term_in',

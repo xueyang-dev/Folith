@@ -5,14 +5,15 @@ APIs; never freezes a version, accepts a risk, or imports Qt.
 """
 from __future__ import annotations
 
-import hashlib, json, math, os, re, time, uuid
+import hashlib, json, math, os, re, sys, time, uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from folith.application.cli_export_formats import (
     finalize_selected_bundle, format_selection, parse_formats,
     snapshot_format_selection,
 )
+from folith.application import atomic_export as _atomic_export
 from folith.application import cli_reuse
 from folith.application.cli_state import worker_alive
 from folith.application.commands import (
@@ -32,7 +33,7 @@ from folith.application.task_setup import STRATEGY_PRESETS, batch_params
 from folith.application.working_export import working_export_plan
 from folith.job_ids import require_job_id
 from folith.command_line import (
-    connections_command, doctor_command, export_command, jobs_command,
+    connections_command, doctor_command, export_command, format_cli, jobs_command,
     resume_command, schema_command, show_command, status_command,
 )
 
@@ -42,7 +43,9 @@ _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "pause
 _CFG_FIELDS = ("target_lang", "style_rules", "auto_term", "enable_review",
                "strict_terminology_governance",
                "enable_understanding", "use_tm", "translation_concurrency", "batch_size",
-               "max_batch_chars", "segmentation_mode", "knowledge_feedback")
+               "max_batch_chars", "segmentation_mode", "knowledge_feedback",
+               "ocr_mode", "ocr_backend", "ocr_language")
+_VALID_OCR_MODES = ("auto", "force", "off")
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 _ASSETS = (("deliver_plain_docx", "translation.docx"), ("deliver_bilingual_docx", "bilingual.docx"),
            ("deliver_pdf", "translation.pdf"), ("deliver_original_pdf", "original_layout.pdf"),
@@ -613,6 +616,9 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
             "estimated_tokens": figures.get("estimated_tokens"),
             "conflict_fields": list(conflict),
             "resolution": dict(resolution) if resolution is not None else None,
+            "ocr_mode": str(contract.ocr_mode or ""),
+            "ocr_engine": str(contract.ocr_backend or ""),
+            "ocr_language": str(contract.ocr_language or ""),
             "effective_config": {n: getattr(contract, n) for n in _CFG_FIELDS}}
     scope = page_scope or page_range
     if scope:
@@ -908,6 +914,353 @@ def _conflict_error(resolution: Mapping[str, Any], resolved: Path) -> CliCommand
                  details=details, extra=extra)
 
 
+def _prepare_tabular_mapping(
+    path: Path,
+    data: bytes,
+    mapping_path: Optional[str],
+    data_dir: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Validate/resolve tabular mapping before any model call; stop with exit 3 if undecided."""
+    from folith.command_line import shell_token  # noqa: PLC0415
+    from folith.tabular import common as tab_common, document as tab_doc, pipeline as tab_pipe  # noqa: PLC0415
+
+    if not tab_pipe.is_tabular_filename(path.name):
+        if mapping_path is not None and str(mapping_path).strip():
+            raise _fail(
+                "invalid_arguments",
+                f"--mapping 仅适用于表格/键值文件，不适用于 {path.name}。",
+                hint="去掉 --mapping 后重试。",
+                next_command=schema_command("run", data_dir),
+                exit_code=2,
+            )
+        return None
+
+    explicit_mapping: Optional[Dict[str, Any]] = None
+    if mapping_path is not None and str(mapping_path).strip():
+        mp = Path(str(mapping_path).strip()).expanduser().resolve()
+        try:
+            raw_json = json.loads(mp.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise _fail(
+                "invalid_arguments",
+                f"无法读取列映射文件 {mp}：{type(exc).__name__}",
+                hint="请提供合法的 UTF-8 JSON 列映射文件。",
+                next_command=schema_command("run", data_dir),
+                exit_code=2,
+            ) from exc
+        if not isinstance(raw_json, dict):
+            raise _fail(
+                "invalid_arguments",
+                "列映射文件顶层必须是 JSON 对象。",
+                hint="请检查 --mapping 文件格式。",
+                next_command=schema_command("run", data_dir),
+                exit_code=2,
+            )
+        explicit_mapping = tab_pipe._normalize_mapping_for_open(raw_json)
+
+    try:
+        opened = tab_doc.open_document(path.name, data, mapping=explicit_mapping)
+    except (tab_common.EditConflictError, tab_common.ParseError) as exc:
+        raise _fail(
+            "invalid_arguments",
+            f"表格文件或列映射无效：{exc}",
+            hint="请检查列索引、角色名与表头设置后重试。",
+            next_command=schema_command("run", data_dir),
+            exit_code=2,
+        ) from exc
+
+    if opened.get("needs_mapping"):
+        suggested = opened.get("suggested_mapping") or {}
+        next_cmd = f"folith run {shell_token(str(path))} --mapping mapping.json --json"
+        raise _fail(
+            "needs_human",
+            f"表格文件 {path.name} 存在未定列，尚未调用任何模型；请先确认列映射。",
+            hint="请将确认后的列映射保存为 JSON 文件，再用 --mapping <文件> 指定后重新运行。",
+            next_command=next_cmd,
+            exit_code=3,
+            details={"format": opened.get("format"), "suggested_mapping": suggested},
+            extra={"format": opened.get("format"), "suggested_mapping": suggested},
+        )
+    return opened
+
+
+def _tabular_locked_summary(tab_opened: Mapping[str, Any]) -> Dict[str, Any]:
+    """Build structured pre-translation locked-unit summary from *tab_opened*."""
+    locked_by_reason = {
+        str(k): int(v)
+        for k, v in sorted((tab_opened.get("locked_by_reason") or {}).items())
+        if int(v) > 0
+    }
+    fully_locked = [
+        {
+            "sheet": str(item.get("sheet") or ""),
+            "unit_count": int(item.get("unit_count") or 0),
+            "reasons": {
+                str(rk): int(rv)
+                for rk, rv in sorted((item.get("reasons") or {}).items())
+                if int(rv) > 0
+            },
+        }
+        for item in (tab_opened.get("fully_locked_sheets") or ())
+        if isinstance(item, Mapping)
+    ]
+    return {
+        "locked_count": sum(locked_by_reason.values()),
+        "locked_by_reason": locked_by_reason,
+        "fully_locked_sheets": fully_locked,
+    }
+
+
+def _format_tabular_locked_notices(summary: Mapping[str, Any]) -> List[str]:
+    """Render concise human notices for locked rows and fully-locked worksheets."""
+    lines: List[str] = []
+    locked_count = int(summary.get("locked_count") or 0)
+    by_reason = summary.get("locked_by_reason") or {}
+    if locked_count > 0 and isinstance(by_reason, Mapping):
+        parts = "、".join(f"{k}: {int(v)}" for k, v in sorted(by_reason.items()) if int(v) > 0)
+        lines.append(f"锁定行统计（不送模型、原样保留）：共 {locked_count} 条（{parts}）")
+    for item in summary.get("fully_locked_sheets") or ():
+        if not isinstance(item, Mapping):
+            continue
+        sheet = str(item.get("sheet") or "")
+        cnt = int(item.get("unit_count") or 0)
+        reasons = item.get("reasons") or {}
+        r_text = "、".join(f"{k}: {int(v)}" for k, v in sorted(reasons.items()) if int(v) > 0)
+        lines.append(
+            f"提示：工作表「{sheet}」全部 {cnt} 行均已锁定（原因：{r_text}），不会调用模型翻译该表。"
+        )
+    return lines
+
+
+def _emit_pre_translation_tabular_notices(tab_opened: Optional[Mapping[str, Any]]) -> None:
+    """Print locked-row counts and fully-locked sheet warnings to stderr before any model call."""
+    if not isinstance(tab_opened, Mapping):
+        return
+    notices = _format_tabular_locked_notices(_tabular_locked_summary(tab_opened))
+    for line in notices:
+        print(line, file=sys.stderr, flush=True)
+
+
+def _record_tabular_mapping(core: Any, job_id: str, tab_opened: Mapping[str, Any]) -> None:
+    """Persist confirmed tabular mapping and enable original-tabular delivery before start."""
+    with core.job_state_mutation_lock(job_id):
+        state = core.load_job_state(job_id)
+        if not isinstance(state, dict):
+            return
+        existing = state.get("tabular") if isinstance(state.get("tabular"), dict) else {}
+        if not existing.get("mapping_confirmed"):
+            state["tabular"] = {
+                "version": 1,
+                "format": str(tab_opened.get("format") or ""),
+                "source_sha256": str(tab_opened.get("source_sha256") or ""),
+                "mapping": dict(tab_opened.get("mapping") or {}),
+                "retranslate_existing": bool(existing.get("retranslate_existing", False)),
+                "unit_ids": list(existing.get("unit_ids") or []),
+                "mapping_confirmed": True,
+            }
+        dc = dict(state.get("delivery_config") or core.default_delivery_config())
+        dc["deliver_original_tabular"] = True
+        state["delivery_config"] = dc
+        core.save_job_state(job_id, state)
+
+
+def _ocr_choices() -> str:
+    from folith import ocr_backends as _ocr_backends  # noqa: PLC0415
+
+    return " / ".join(_ocr_backends.SUPPORTED_BACKENDS)
+
+
+def _ocr_explicit_settings(ocr_mode: Optional[str], ocr_engine: Optional[str],
+                            source_value: Optional[str], resolved: Optional[Any] = None
+                            ) -> Dict[str, Any]:
+    """Validate OCR choices and build the explicit settings entries.
+
+    Raises CliCommandError for an invalid mode or an unknown engine name.
+    Availability is checked separately once the connection contract exists.
+    A declared source language also becomes the default OCR language so an
+    English scan is not silently read as Simplified Chinese plus English.
+    """
+    extra: Dict[str, Any] = {}
+    recovery = (schema_command("run", resolved) if resolved is not None
+                else "folith schema run --json")
+    if ocr_mode is not None:
+        mode = str(ocr_mode).strip().lower()
+        if mode not in _VALID_OCR_MODES:
+            raise _fail(
+                "invalid_arguments",
+                f"--ocr-mode 取值无效：{ocr_mode}（可选 {' / '.join(_VALID_OCR_MODES)}）。",
+                hint="auto 自动判断是否需要 OCR；force 强制 OCR；off 禁用 OCR 仅用文本层。",
+                next_command=recovery, exit_code=2)
+        extra["ocr_mode"] = mode
+    if ocr_engine is not None:
+        from folith import ocr_backends as _ocr_backends  # noqa: PLC0415
+        from folith.ocr_backends import OCRUnavailable  # noqa: PLC0415
+
+        engine_raw = str(ocr_engine).strip()
+        choices = _ocr_choices()
+        try:
+            normalized = _ocr_backends.normalize_backend(engine_raw)
+        except OCRUnavailable as exc:
+            raise _fail(
+                "invalid_arguments",
+                f"--ocr-engine 取值无效：{engine_raw}（可选 {choices}）。",
+                hint="auto 自动选择；tesseract / paddle 本机 OCR；online 调用视觉模型（需配置视觉连接）。",
+                next_command=recovery, exit_code=2) from exc
+        extra["ocr_backend"] = normalized
+    code = _source_ocr_language(source_value)
+    if code:
+        extra["ocr_language"] = code
+    return extra
+
+
+def _source_ocr_language(source_value: Optional[str]) -> str:
+    """The OCR language a declared source language defaults to."""
+    if not source_value:
+        return ""
+    from folith import source_languages  # noqa: PLC0415
+
+    return str(source_languages.ocr_code(source_value) or "")
+
+
+def _ocr_engine_unavailable_reason(engine: str, contract: JobConfig, core: Any) -> str:
+    language = str(contract.ocr_language or "eng")
+    if engine == "tesseract":
+        if not core._find_tesseract():
+            return "未找到本机 Tesseract 可执行文件"
+        return ""
+    if engine == "paddle":
+        try:
+            status = core.ocr_engine_status("paddle", language)
+        except Exception as exc:  # noqa: BLE001 - report the real reason, not a trace
+            return f"{type(exc).__name__}: {exc}"
+        if not status.get("ok"):
+            return str(status.get("message") or status.get("state") or "PaddleOCR 不可用")
+        return ""
+    if engine == "online":
+        try:
+            ocr_profile = core.load_ocr_online_config()
+        except Exception:  # noqa: BLE001 - malformed profile counts as absent
+            ocr_profile = None
+        if ocr_profile:
+            status = core.ocr_engine_status("online")
+            if not status.get("ok"):
+                return str(status.get("message") or "线上 OCR 未配置")
+            return ""
+        problem = contract.connection_problem()
+        if not problem:
+            return ""
+        status = core.ocr_engine_status("online")
+        if status.get("ok"):
+            return ""
+        return str(status.get("message") or problem or "线上 OCR 未配置")
+    if engine == "auto":
+        if core._find_tesseract():
+            return ""
+        try:
+            status = core.ocr_engine_status("paddle", language)
+        except Exception as exc:  # noqa: BLE001
+            return f"未找到 Tesseract，且 PaddleOCR 不可用（{type(exc).__name__}: {exc}）"
+        if status.get("ok"):
+            return ""
+        return ("未找到 Tesseract，且 PaddleOCR 不可用"
+                f"（{status.get('message') or status.get('state') or '未安装'}）")
+    return "未知的 OCR 引擎"
+
+
+def _validate_ocr_engine_available(engine: Optional[str], contract: JobConfig,
+                                   resolved: Optional[Path] = None) -> None:
+    """Refuse an explicitly chosen engine that cannot run on this machine."""
+    if not engine:
+        return
+    core = _core()
+    reason = _ocr_engine_unavailable_reason(str(engine), contract, core)
+    if not reason:
+        return
+    choices = _ocr_choices()
+    raise _fail(
+        "invalid_arguments",
+        f"OCR 引擎不可用：{engine}（{reason}）；可选值：{choices}。",
+        hint="先运行 folith doctor --json 查看本机 OCR 资源，或改用可用的引擎（"
+             f"{choices}）。",
+        next_command=doctor_command(resolved), exit_code=2)
+
+
+def _scan_choice_next_command(source: Any, data_dir: Path, *,
+                              target_lang: Optional[str] = None,
+                              preset: str = "standard",
+                              source_lang: Optional[str] = None,
+                              style: Optional[str] = None,
+                              project_id: Optional[str] = None,
+                              connection: Optional[str] = None,
+                              reviewer_connection: Optional[str] = None,
+                              auxiliary_connection: Optional[str] = None,
+                              vision_connection: Optional[str] = None,
+                              pages: Optional[str] = None,
+                              reuse_existing: bool = False,
+                              new_task: bool = False,
+                              detach: bool = False,
+                              ocr_engine: Optional[str] = None,
+                              max_calls: Any = None,
+                              max_tokens: Any = None,
+                              ocr_mode: str = "force") -> str:
+    args: list[Any] = ["run", str(source)]
+    for flag, value in (
+            ("--target", target_lang),
+            ("--preset", preset if preset != "standard" else None),
+            ("--source", source_lang),
+            ("--style", style),
+            ("--project", project_id),
+            ("--connection", connection),
+            ("--reviewer-connection", reviewer_connection),
+            ("--auxiliary-connection", auxiliary_connection),
+            ("--vision-connection", vision_connection),
+            ("--pages", pages),
+            ("--max-calls", max_calls),
+            ("--max-tokens", max_tokens),
+            ("--ocr-engine", ocr_engine)):
+        if value is not None and str(value) != "":
+            args += [flag, value]
+    if reuse_existing:
+        args.append("--reuse-existing")
+    if new_task:
+        args.append("--new-task")
+    if detach:
+        args.append("--detach")
+    args += ["--ocr-mode", ocr_mode, "--json"]
+    return format_cli(*args, data_dir=data_dir)
+
+
+def _ensure_scan_choice(path: Path, data: bytes, *, source_language: Any,
+                        ocr_mode: Optional[str], next_command: str) -> None:
+    """Ask for an explicit choice when a scanned layer cannot be verified."""
+    if ocr_mode is not None or path.suffix.lower() != ".pdf":
+        return
+    try:
+        from folith import text_layer_quality as _quality  # noqa: PLC0415
+        report = _quality.assess_pdf_text_layer(
+            data, source_language=source_language)
+    except Exception:  # noqa: BLE001 - the extraction gate still runs later
+        return
+    if not report.get("scan_choice_required"):
+        return
+    layer = str(report.get("scan_layer_sample") or "").strip()[:160]
+    ocr = str(report.get("scan_ocr_sample") or "").strip()[:160]
+    lines = ["扫描件的内嵌文字层可能有错字，无法自动确认。"]
+    if layer:
+        lines.append(f"内嵌文字：{layer}")
+    reason = str((report.get("tesseract") or {}).get("reason") or "")
+    if ocr:
+        lines.append(f"本机 OCR：{ocr}")
+    elif reason == "not_installed":
+        lines.append("本机 OCR：未安装 Tesseract，无法生成对照。")
+    else:
+        lines.append("本机 OCR：不可用，无法生成对照。")
+    raise _fail(
+        "needs_human", "\n".join(lines),
+        hint="请对照两种识别结果，选择使用内嵌文字（--ocr-mode auto）或重新识别（--ocr-mode force）后重试。",
+        next_command=next_command, exit_code=3)
+
+
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, source_lang: Optional[str] = None,
@@ -916,12 +1269,16 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             vision_connection: Optional[str] = None,
             style: Optional[str] = None, dry_run: bool = False,
             pages: Optional[str] = None,
+            mapping: Optional[str] = None,
             reuse_existing: bool = False, new_task: bool = False,
             max_calls: Any = None, max_tokens: Any = None, max_usd: Any = None,
             on_started: Optional[Callable[[str, bool], None]] = None,
-            on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
+            on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+            ocr_mode: Optional[str] = None,
+            ocr_engine: Optional[str] = None) -> Dict[str, Any]:
     max_calls, max_tokens = parse_usage_caps(max_calls, max_tokens, max_usd)
     resolved, core = pin_data_dir(data_dir), _core()
+    _ocr_explicit_settings(ocr_mode, ocr_engine, None, resolved)
     if reuse_existing and new_task:
         raise _fail("invalid_arguments", "--reuse-existing 与 --new-task 不能同时使用。",
                     hint="只选一个：复用已有结果不调用模型，或另建任务按请求配置运行。",
@@ -929,6 +1286,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     proj = _run_project_id(core, project_id)
     path, data = _read_source(source, resolved)
     data, page_scope = _select_pdf_pages(path, data, pages, resolved)
+    tab_opened = _prepare_tabular_mapping(path, data, mapping, resolved)
     page_range = str(page_scope["page_range"]) if page_scope else None
     from folith import privacy_mode, role_resolution  # noqa: PLC0415
     targets = _resolve_role_targets(
@@ -942,14 +1300,17 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     effective_source = source_value or source_languages.detect_from_bytes(
         path.name, data)
     style_rules, style_id = _style_rules(style, target, effective_source)
+    ocr_extra = _ocr_explicit_settings(ocr_mode, ocr_engine, source_value, resolved)
     explicit = {**_preset_values(preset), "target_lang": target,
                 "style_rules": style_rules,
-                **role_resolution.contract_explicit_values(targets)}
+                **role_resolution.contract_explicit_values(targets),
+                **ocr_extra}
     if source_value:
         explicit["source_lang"] = source_value
     sources = SettingsSources(explicit=explicit,
                               provider_profile=dict(conn["values"]))
     contract = _contract(sources)
+    _validate_ocr_engine_available(ocr_extra.get("ocr_backend"), contract, resolved)
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
                     hint="在桌面端补全连接后重试。",
@@ -963,7 +1324,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         core=core, data=data, data_dir=resolved, project_id=proj,
         target_lang=target, contract=contract, preset=preset, style_id=style_id,
         role_report=role_report, reuse_existing=bool(reuse_existing),
-        new_task=bool(new_task), is_complete=lambda jid: _complete(jid, resolved))
+        new_task=bool(new_task), is_complete=lambda jid: _complete(jid, resolved),
+        explicit_ocr=ocr_extra)
     job_id = str(decision["target_job_id"])
     resolution = dict(decision["resolution"])
     conflict = list(resolution.get("conflict_fields") or [])
@@ -972,16 +1334,35 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=status_command(job_id, resolved))
+    if resolution.get("action") == "new":
+        _ensure_scan_choice(
+            path, data, source_language=effective_source, ocr_mode=ocr_mode,
+            next_command=_scan_choice_next_command(
+                path, resolved, target_lang=target_lang, preset=preset,
+                source_lang=source_lang, style=style, project_id=project_id,
+                connection=connection, reviewer_connection=reviewer_connection,
+                auxiliary_connection=auxiliary_connection,
+                vision_connection=vision_connection, pages=pages,
+                reuse_existing=reuse_existing, new_task=new_task,
+                max_calls=max_calls, max_tokens=max_tokens, ocr_engine=ocr_engine))
     if dry_run:
         figures = _plan_figures(path, data, contract)
-        return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
-                                         online, bool(reason), privacy_on, conflict,
-                                         figures=figures,
-                                         egress=role_report,
-                                         source_lang=effective_source, style=style_id,
-                                         page_range=page_range, page_scope=page_scope,
-                                         resolution=resolution),
-                           resolution.get("action") in {"reuse", "continue"})
+        plan_obj = _plan(path, contract, conn, preset, str(proj or "") or None,
+                         online, bool(reason), privacy_on, conflict,
+                         figures=figures,
+                         egress=role_report,
+                         source_lang=effective_source, style=style_id,
+                         page_range=page_range, page_scope=page_scope,
+                         resolution=resolution)
+        if tab_opened is not None:
+            locked_sum = _tabular_locked_summary(tab_opened)
+            plan_obj["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+            plan_obj["tabular_locked_summary"] = locked_sum
+        dry_res = _dry_result(job_id, plan_obj, resolution.get("action") in {"reuse", "continue"})
+        if tab_opened is not None:
+            dry_res["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+            dry_res["tabular_locked_summary"] = _tabular_locked_summary(tab_opened)
+        return dry_res
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）后重试；先用 doctor 查看状态。",
@@ -1005,21 +1386,32 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         restore_missing_source(job_id, data)
     if page_scope:
         _record_page_range(core, job_id, page_scope)
+    if tab_opened is not None:
+        _record_tabular_mapping(core, job_id, tab_opened)
     _apply_usage_caps(job_id, max_calls, max_tokens, resolved)
     if reused and summary is not None and _complete(job_id, resolved):
         if on_started is not None:
             on_started(job_id, True)
-        return _job_result(job_id, job_status_view(job_id, resolved), reused=True,
-                           resolution=resolution)
+        res_done = _job_result(job_id, job_status_view(job_id, resolved), reused=True,
+                               resolution=resolution)
+        if tab_opened is not None:
+            res_done["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+            res_done["tabular_locked_summary"] = _tabular_locked_summary(tab_opened)
+        return res_done
+    _emit_pre_translation_tabular_notices(tab_opened)
     try:
         start_job(job_id, sources, filename=path.name, file_bytes=file_bytes,
                   project_id=proj, target_lang=target)
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=status_command(job_id, resolved)) from exc
-    return _wait(job_id, resolved, on_started, reused,
-                 on_progress=on_progress, connection=connection,
-                 resolution=resolution)
+    final_res = _wait(job_id, resolved, on_started, reused,
+                      on_progress=on_progress, connection=connection,
+                      resolution=resolution)
+    if tab_opened is not None:
+        final_res["tabular_mapping"] = dict(tab_opened.get("mapping") or {})
+        final_res["tabular_locked_summary"] = _tabular_locked_summary(tab_opened)
+    return final_res
 
 
 def restore_missing_source(job_id: str, data: bytes) -> bool:
@@ -1353,9 +1745,34 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
         if plan.get("untranslated"):
             result["untranslated"] = dict(plan["untranslated"])
         destination.mkdir(parents=True, exist_ok=True)
+        planned_map = dict(planned)
+        written_names: List[str] = []
         for item in actual_files:
-            (destination / item["name"]).write_bytes(
-                dict(planned)[item["name"]] or b"")
+            name = item["name"]
+            try:
+                _atomic_export.write_bytes_atomically(
+                    destination / name,
+                    planned_map[name] or b"",
+                    overwrite=False,
+                )
+            except FileExistsError as exc:
+                raise _fail(
+                    "export_not_ready",
+                    f"目标文件夹已有同名文件，未覆盖：{name}",
+                    hint="换一个空文件夹，或先在桌面端确认覆盖。",
+                    details=_export_plan_details(
+                        plan, mapped, dry_run=False, conflicts=[name],
+                        extra={"written_files": list(written_names)},
+                    ),
+                ) from exc
+            except OSError as exc:
+                raise _fail(
+                    "execution_failed",
+                    _atomic_export.format_write_error(
+                        name, exc, written_names=written_names),
+                    details={"failed_file": name, "written_files": list(written_names)},
+                ) from exc
+            written_names.append(name)
         scope = page_scope_for_state(state)
         if scope:
             add_scope_fields(result, scope)
@@ -1398,13 +1815,30 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
         raise _fail("export_not_ready", "目标文件夹已有同名文件，未覆盖：" + "、".join(conflicts),
                     hint="换一个空文件夹，或先在桌面端确认覆盖。")
     files = []
+    written_names: List[str] = []
     if not dry_run:
         destination.mkdir(parents=True, exist_ok=True)
     for name, data in planned:
         data = data if isinstance(data, bytes) else b""
         target = (destination / name).resolve()
         if not dry_run:
-            target.write_bytes(data)
+            try:
+                _atomic_export.write_bytes_atomically(target, data, overwrite=False)
+            except FileExistsError as exc:
+                raise _fail(
+                    "export_not_ready",
+                    f"目标文件夹已有同名文件，未覆盖：{name}",
+                    hint="换一个空文件夹，或先在桌面端确认覆盖。",
+                    details={"conflicts": [name], "written_files": list(written_names)},
+                ) from exc
+            except OSError as exc:
+                raise _fail(
+                    "execution_failed",
+                    _atomic_export.format_write_error(
+                        name, exc, written_names=written_names),
+                    details={"failed_file": name, "written_files": list(written_names)},
+                ) from exc
+            written_names.append(name)
         files.append({"name": name, "path": str(target),
                       "size": None if dry_run else len(data),
                       "sha256": hashlib.sha256(data).hexdigest() if not dry_run else ""})

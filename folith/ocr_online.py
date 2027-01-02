@@ -980,7 +980,8 @@ class OnlineOCRBackend(OCRBackend):
                     # head and tail, and how repetitive it is, so a runaway can be studied.
                     # CX-06 §3: whatever is kept goes through redaction first — the
                     # identity on clean text, minus any credential it may echo.
-                    text = redact_error_text(str(result.get("text") or ""),
+                    raw = str(result.get("text") or "")
+                    text = redact_error_text(raw,
                                              known_secrets=(self.config.api_key,))
                     half = RESPONSE_EXCERPT_CHARS // 2
                     pieces = text.split(",")
@@ -988,6 +989,46 @@ class OnlineOCRBackend(OCRBackend):
                         response_chars=len(text), response_head=text[:half],
                         response_tail=text[-half:] if len(text) > half else "",
                         distinct_piece_ratio=round(len(set(pieces)) / max(len(pieces), 1), 3))
+                    segments = None
+                    # Same output-limit reply, but a complete prefix is still usable:
+                    # ask the adapter to keep complete blocks and mark a broken table
+                    # unread instead of discarding the page and retrying it whole.
+                    if getattr(decoder, "recover_truncated", False):
+                        self._last_response_text = raw
+                        try:
+                            segments = decoder(raw)
+                        except ValueError as exc:
+                            attempts[-1]["error_code"] = str(exc)
+                            segments = None
+                    if segments and any(segment is not None for segment in segments):
+                        attempts[-1]["partial"] = True
+                        self._record_attempt(
+                            trace_run, attempt=attempt, page_index=page_index,
+                            page_number=page_number, duration_s=attempt_seconds,
+                            system_prompt=system_prompt, user_prompt=user_prompt,
+                            result=result, error_type="truncated")
+                        self._last_request = {
+                            "status": "completed",
+                            "partial": True,
+                            "recovered_from_truncation": True,
+                            "backend": self.name,
+                            "provider": self.config.provider,
+                            "model": self.config.model,
+                            "model_reported": result.get("model"),
+                            "target_fingerprint": self.config.target_fingerprint(),
+                            "prompt_version": self.config.prompt_version,
+                            "request_ids": request_ids,
+                            "attempts": attempts,
+                            "attempt_count": len(attempts),
+                            "usage": usage_total,
+                            "finish_reason": finish,
+                            "max_tokens": self.config.max_tokens,
+                            "reasoning_mode": self.config.reasoning_mode,
+                            "geometry": False,
+                            "confidence": "unknown",
+                        }
+                        self._last_timings["request_s"] = time.perf_counter() - started
+                        return segments, None
                     self._record_attempt(
                         trace_run, attempt=attempt, page_index=page_index,
                         page_number=page_number, duration_s=attempt_seconds,

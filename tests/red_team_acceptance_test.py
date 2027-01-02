@@ -921,6 +921,15 @@ def test_external_evidence_attack_and_prompt_scan():
         if path.replace("\\", "/") == "folith/interop/sdlxliff.py" and \
                 "http://sdl.com/FileTypes/SdlXliff/1.0" in line:
             continue
+        # EPUB namespaces and link-scheme guards are document syntax, not
+        # citation URLs placed in a model prompt.
+        if path == "folith/epub.py" and any(token in line for token in (
+                'epub_ns = "http://www.idpf.org/2007/ops"',
+                'not href.startswith(("http://", "https://", "mailto:", "tel:", "data:"))')):
+            continue
+        if path == "folith/text_import.py" and \
+                'raw.startswith(("#", "http://", "https://", "mailto:", "data:"))' in line:
+            continue
         # 界面静态多语言资源不包含任何模型 prompt
         if "folith/resources/locales/" in path:
             continue

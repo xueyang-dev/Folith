@@ -33,6 +33,13 @@ CAPTION_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 BIBLIOGRAPHY_CUE_RE = re.compile(r"^\s*(?:\[\d+\]|\d+[.)])\s+\S")
+BIBLIOGRAPHY_NUMBER_RE = re.compile(r"^\s*(?:\[(\d+)\]|(\d+)[.)])\s+\S")
+BIBLIOGRAPHY_HEADING_RE = re.compile(
+    r"^(?:(?:\d+[.)、]\s*)?"
+    r"(?:references(?:\s+and\s+notes)?|bibliography|works\s+cited|"
+    r"works\s+consulted|literature\s+cited)|参考文献|參考文獻)$",
+    re.IGNORECASE,
+)
 ABBREV_RE = re.compile(
     r"\b(?:Lt|Col|Gen|Maj|Capt|Sgt|Brig|Mr|Mrs|Ms|Dr|St|No|Vol|pp|"
     r"e\.g|i\.e|vs|etc|a\.m|p\.m|U\.S|A\.F|B\.C|A\.D)\.",
@@ -46,7 +53,7 @@ SKIPPED_ROLES = {
 #: figure captions and table source notes are readable native text, and skipping
 #: them silently dropped whole sentences (including method details inside the
 #: caption).  Headers/footers/page numbers stay furniture.
-JOINABLE_ROLES = {"body", "quote", "bibliography", "caption"}
+JOINABLE_ROLES = {"body", "quote", "bibliography"}
 
 #: Readable roles that must never disappear silently.  If such a block is not
 #: represented in the extracted paragraphs, the import report states how many
@@ -65,6 +72,8 @@ FOOTNOTE_RULE_MAX_WIDTH = 0.5
 FOOTNOTE_RULE_MAX_HEIGHT = 2.0
 FOOTNOTE_RULE_REACH_EM = 2.0
 FOOTNOTE_GAP_EM = 1.0
+#: Numbered list entries may skip a number whose block lost its own number.
+SERIES_MAX_STEP = 3
 #: 夹层记录：B 路径只愿意跨过这样的页底小字号记录。
 BRIDGE_SIZE_RATIO = 0.95
 BRIDGE_MAX_RECORDS = 3
@@ -430,6 +439,7 @@ def _bold_share(spans: Sequence[Dict[str, Any]]) -> float:
 # 但字号与正文相同的一类 span。
 SUPERSCRIPT_FLAG = 1
 MARKER_TEXT_RE = re.compile(r"^\d{1,3}$")
+MARKER_SYMBOL_RE = re.compile(r"^[*†‡§]$")
 MARKER_SIZE_RATIO_MAX = 0.82
 MARKER_RAISE_EM_MIN = 0.12
 # 文档级准入：真正的脚注角标数量多、编号基本递增、并在正文中分散出现；
@@ -443,7 +453,8 @@ MARKER_RAISE_EM_MAX = 1.5
 
 
 def _marker_evidence(span: Dict[str, Any], body_size: float,
-                     baselines: Sequence[float]) -> Optional[Dict[str, Any]]:
+                     baselines: Sequence[float],
+                     *, allow_symbols: bool = False) -> Optional[Dict[str, Any]]:
     """单个 span 的角标证据；不是角标时返回 None。
 
     ``baselines`` 是所在页正文行的基线（升序）。角标总是坐在它所属正文行的
@@ -452,7 +463,9 @@ def _marker_evidence(span: Dict[str, Any], body_size: float,
     退化成零抬升，从而漏检。
     """
     text = str(span.get("text") or "").strip()
-    if not MARKER_TEXT_RE.fullmatch(text):
+    is_numeric = bool(MARKER_TEXT_RE.fullmatch(text))
+    is_symbol = allow_symbols and bool(MARKER_SYMBOL_RE.fullmatch(text))
+    if not (is_numeric or is_symbol):
         return None
     size = float(span.get("size") or 0.0)
     if size <= 0 or body_size <= 0:
@@ -761,6 +774,8 @@ def extract_layout_blocks(
                 all_spans = []
                 pending_lines = []
                 superscripts: List[str] = []
+                superscript_candidates: List[Dict[str, Any]] = []
+                raw_block_cursor = 0
                 for line_number, line in enumerate(raw.get("lines") or []):
                     spans = [
                         span
@@ -774,11 +789,25 @@ def extract_layout_blocks(
                     line_rotated = _line_is_rotated(line)
                     size, flags, fonts = _font_metrics(spans)
                     evidence: Dict[int, Dict[str, Any]] = {}
+                    raw_line_cursor = 0
                     for index, span in enumerate(spans):
-                        found = _marker_evidence(span, page_body_size, baselines)
-                        if found:
-                            evidence[index] = found
-                            superscripts.append(found["text"])
+                        span_text = str(span.get("text") or "")
+                        found_any = _marker_evidence(
+                            span, page_body_size, baselines, allow_symbols=True
+                        )
+                        if found_any:
+                            superscripts.append(found_any["text"])
+                            cand_rec = dict(found_any)
+                            cand_rec["page_number"] = page_number + 1
+                            cand_rec["block_id"] = block_id
+                            cand_rec["line_id"] = f"{block_id}-l{line_number}"
+                            cand_rec["char_start"] = raw_line_cursor
+                            cand_rec["text_offset"] = raw_block_cursor + raw_line_cursor
+                            superscript_candidates.append(cand_rec)
+                            if MARKER_TEXT_RE.fullmatch(found_any["text"]):
+                                evidence[index] = found_any
+                        raw_line_cursor += len(span_text)
+                    raw_block_cursor += len(text) + 1
                     clean_text, marks = _strip_markers(spans, evidence)
                     for item in marks:
                         item["page_number"] = page_number + 1
@@ -852,6 +881,7 @@ def extract_layout_blocks(
                         "marks": [],
                         # 与文档级准入无关的原始角标证据，供脚注判定核对编号。
                         "superscript_markers": superscripts,
+                        "superscript_candidates": superscript_candidates,
                         "rule_above": _rule_above(block_box, rules, page_body_size),
                         "ocr_overlay": ocr_overlay,
                         "rotated_text": block_rotated,
@@ -1044,6 +1074,9 @@ CONTINUATION_MAX_PREV_CHARS = 180
 #: 这条容忍度就是"排版一致"与"标题不同"之间的分界线。取 6% 是为了覆盖前者、
 #: 拦住后者（实测真标题 13pt vs 正文 9.5pt，差值 37%）。
 CONTINUATION_SIZE_TOLERANCE = 0.06
+#: A split caption's next line starts within this reach (in em) of the previous
+#: one; table rows and separate notes sit further away.
+CAPTION_LINE_REACH_EM = 3.0
 
 
 def _page_left_edges(
@@ -1183,11 +1216,59 @@ def _footnote_evidence(block: Dict[str, Any], body_size: float,
     return (small and (marker or rule or gap)) or (marker and rule)
 
 
+def _bibliography_series_blocks(
+    by_page: Mapping[int, Sequence[Dict[str, Any]]],
+) -> set[int]:
+    """Ids of numbered entries that belong to a list rather than to footnotes.
+
+    A run of numbered blocks in one type size that starts above the bottom
+    footnote region is a list, and so is every numbered run on a page with a
+    bibliography heading.  Its later entries stay list entries inside the
+    footnote region, even when their numbers match superscript citations.
+    Unnumbered blocks do not end a run, because long entries are often split;
+    a different type size does, so a body list never claims a footnote.
+    """
+    marked: set[int] = set()
+    for page_blocks in by_page.values():
+        blocks = sorted(
+            page_blocks,
+            key=lambda item: (item.get("reading_order", 0), item.get("y0", 0)),
+        )
+        heading = False
+        # Each run: [last number, type size, starts above the region, block ids]
+        runs: List[List[Any]] = []
+        for block in blocks:
+            text = _normalise_line(block.get("text")) or ""
+            if BIBLIOGRAPHY_HEADING_RE.match(text):
+                heading = True
+                continue
+            match = BIBLIOGRAPHY_NUMBER_RE.match(text)
+            if not match:
+                continue
+            number = int(match.group(1) or match.group(2))
+            size = float(block.get("font_size") or 0)
+            for run in reversed(runs):
+                if 0 < number - run[0] <= SERIES_MAX_STEP and _same_size(run[1], size):
+                    run[0] = number
+                    run[3].append(id(block))
+                    break
+            else:
+                height = float(block.get("page_height") or 0)
+                above = not height or float(
+                    block.get("y0") or 0) <= height * FOOTNOTE_REGION_MIN
+                runs.append([number, size, above, [id(block)]])
+        for _number, _size, above, ids in runs:
+            if heading or above:
+                marked.update(ids)
+    return marked
+
+
 def _is_bottom_footnote(block, by_page, body_size, markers, page_height) -> bool:
     """页底区域内、本页最后一个正文主体块之后的块，按多证据判脚注。"""
     if not page_height or block["y0"] <= page_height * FOOTNOTE_REGION_MIN:
         return False
-    peers = by_page.get(int(block.get("page_number") or 0), [])
+    page = int(block.get("page_number") or 0)
+    peers = by_page.get(page, [])
     previous_y1: Optional[float] = None
     for other in peers:
         if other is block:
@@ -1198,7 +1279,23 @@ def _is_bottom_footnote(block, by_page, body_size, markers, page_height) -> bool
                 return False
         elif previous_y1 is None or other["y1"] > previous_y1:
             previous_y1 = other["y1"]
-    return _footnote_evidence(block, body_size, markers, previous_y1)
+    if not _footnote_evidence(block, body_size, markers, previous_y1):
+        return False
+    if BIBLIOGRAPHY_CUE_RE.match(block.get("text") or ""):
+        if any(
+            other is not block
+            and BIBLIOGRAPHY_HEADING_RE.match(
+                _normalise_line(other.get("text")) or "")
+            for other in peers
+        ):
+            return False
+        lead = FOOTNOTE_LEAD_RE.match(block.get("text") or "")
+        cited_here = bool(lead and lead.group(1) in markers.get(page, set()))
+        if not (block.get("rule_above") or cited_here):
+            # A number cited only on the previous page is ambiguous with a
+            # bibliography entry; keep the readable bibliography role.
+            return False
+    return True
 
 
 def _percentile(values: Sequence[float], fraction: float) -> float:
@@ -1592,6 +1689,7 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     by_page: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
     for block in text_blocks:
         by_page[int(block.get("page_number") or 0)].append(block)
+    bibliography_series = _bibliography_series_blocks(by_page)
     page_number = len(page_counts)
     repeat_threshold = max(2, math.ceil(page_number * 0.2)) if page_number > 1 else 99
     page_body_size, page_content_span, doc_body_y0, doc_body_y1 = _page_body_profiles(
@@ -1648,16 +1746,17 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             )
         ):
             role, role_reason = "caption", "caption_near_image"
+        elif id(block) in bibliography_series:
+            role, role_reason = "bibliography", "bibliography_series"
         elif (not rotated and font_size <= body_size * FOOTNOTE_FAST_SIZE_RATIO
               and block["y0"] > page_height * 0.68):
             role, role_reason = "footnote", "footnote_small_bottom"
-        elif BIBLIOGRAPHY_CUE_RE.match(text) and len(text) <= 700:
-            role, role_reason = "bibliography", "bibliography_cue"
         elif running_hit is not None:
             role, role_reason = running_hit
         elif (
             not rotated
             and not protected_body_margin
+            and not (BIBLIOGRAPHY_CUE_RE.match(text) and len(text) <= 700)
             and len(text) < 100
             # OCR 层的字号是估出来的、逐行抖动，不能当页眉页脚的证据。
             and font_size <= body_size * 0.9
@@ -1666,8 +1765,12 @@ def classify_blocks(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         ):
             role = "header" if block["y0"] < page_height * 0.2 else "footer"
             role_reason = "small_margin_furniture"
+        elif BIBLIOGRAPHY_HEADING_RE.match(text):
+            role, role_reason = "heading", "bibliography_heading"
         elif (not rotated and _is_bottom_footnote(block, by_page, body_size, markers, page_height)):
             role, role_reason = "footnote", "footnote_evidence"
+        elif BIBLIOGRAPHY_CUE_RE.match(text) and len(text) <= 700:
+            role, role_reason = "bibliography", "bibliography_cue"
         elif (
             (
                 font_size >= body_size * 1.18
@@ -1992,6 +2095,73 @@ def _open_paragraph_behind(
     return target
 
 
+def _same_size(left: float, right: float) -> bool:
+    return (
+        left > 0 and right > 0
+        and abs(left - right) <= max(left, right) * CONTINUATION_SIZE_TOLERANCE
+    )
+
+
+def _caption_continues(
+    previous: Dict[str, Any], current: Dict[str, Any], top: float
+) -> bool:
+    """Whether ``current`` is the continuation of a split caption block.
+
+    ``top`` is the upper edge of the current block.
+    """
+    if (previous.get("role") != "caption"
+            or current.get("role") not in {"body", "quote", "caption"}):
+        return False
+    text = current.get("text") or ""
+    if (_is_sentence_terminal(previous.get("text") or "")
+            or CAPTION_CUE_RE.match(text) or BIBLIOGRAPHY_CUE_RE.match(text)):
+        return False
+    size = float(current.get("font_size") or 0)
+    # Left-aligned captions share an edge, centred ones share a midpoint.
+    shift = min(abs(current["first_line_x0"] - previous["first_line_x0"]),
+                abs(current["center_x"] - previous["center_x"]))
+    if (previous["page_numbers"][-1] != current["page_numbers"][0]
+            or shift > max(COLUMN_JUMP_MIN, size * COLUMN_JUMP_EM)
+            or not 0 <= top - previous["last_y1"] + size <= size * CAPTION_LINE_REACH_EM):
+        return False
+    previous_size = float(previous.get("font_size") or 0)
+    current_size = float(current.get("font_size") or 0)
+    if not _same_size(previous_size, current_size):
+        return False
+    body_size = float(
+        current.get("body_font_size") or previous.get("body_font_size") or 0)
+    return not _same_size(previous_size, body_size)
+
+
+def _open_caption_behind(
+    records: Sequence[Dict[str, Any]], current: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """Find the body paragraph a standalone caption was inserted into.
+
+    Captions are their own translation units, but a caption placed inside an
+    unfinished paragraph must not stop the body parts from joining under the
+    ordinary merge rules.  When the caption's type size cannot be told apart
+    from body type, bridging would guess; keep the blocks separate instead.
+    """
+    index = len(records) - 1
+    while index >= 0 and records[index].get("role") == "caption":
+        index -= 1
+    if index < 0 or index == len(records) - 1:
+        return None
+    target = records[index]
+    body_size = float(
+        current.get("body_font_size") or target.get("body_font_size")
+        or current.get("font_size") or target.get("font_size") or 0)
+    if not _same_size(float(current.get("font_size") or 0), body_size):
+        return None  # a table row or a note, not the rest of the body sentence
+    for record in records[index + 1:]:
+        if _same_size(float(record.get("font_size") or 0), body_size):
+            return None
+    if target.get("role") not in JOINABLE_ROLES or target.get("ocr_overlay"):
+        return None
+    return target
+
+
 def _index_layout(blocks):
     """Keep hanging continuations with their entry, including across columns."""
     pages = {}
@@ -2114,6 +2284,8 @@ def reconstruct_paragraph_records(
                 "page_height": group["page_height"],
                 "reading_order": current_order,
                 "column_x0": column_x0,
+                "center_x": (float(block.get("x0") or 0)
+                             + float(block.get("x1") or 0)) / 2,
                 "font_size": float(block.get("font_size") or 0),
                 "body_font_size": float(block.get("body_font_size") or 0),
                 "bold_share": block.get("bold_share"),
@@ -2154,6 +2326,22 @@ def reconstruct_paragraph_records(
                     "page_text_x1": float(block.get("page_text_x1") or 0),
                     "page_text_x0": float(block.get("page_text_x0") or 0),
                 })
+            if (
+                records
+                and not overlay
+                and not records[-1].get("ocr_overlay")
+                and _caption_continues(
+                    records[-1], current, float(block.get("y0") or 0))
+            ):
+                previous = records[-1]
+                previous["text"] = _join_text(previous["text"], current["text"])
+                previous["page_numbers"].extend(current["page_numbers"])
+                previous["block_ids"].extend(current["block_ids"])
+                previous["marks"].extend(current["marks"])
+                previous["last_y1"] = current["last_y1"]
+                previous["reading_order"] = current_order
+                last_kept_order = current_order
+                continue
             if records and overlay and records[-1].get("ocr_overlay"):
                 previous = records[-1]
                 if (
@@ -2174,7 +2362,7 @@ def reconstruct_paragraph_records(
                 records.append(current)
                 last_kept_order = current_order
                 continue
-            if records:
+            if records and role != "caption":
                 previous = records[-1]
                 # Never merge rotated text lines (e.g., sideways cover copy) with
                 # upright text blocks using horizontal flow heuristics.
@@ -2219,6 +2407,8 @@ def reconstruct_paragraph_records(
                         last_kept_order = current_order
                         continue
                 bridged = _open_paragraph_behind(records, current)
+                if bridged is None:
+                    bridged = _open_caption_behind(records, current)
                 if bridged is not None:
                     previous = bridged
                 same_role = (
@@ -2306,6 +2496,7 @@ def reconstruct_paragraph_records(
                 )
                 if (
                     (role_path or continuation_path or cross_page_continuation or comma_numeric_continuation)
+                    and previous["role"] != "caption"
                     and same_column
                     and not _is_sentence_terminal(previous["text"])
                     and close_enough

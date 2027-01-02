@@ -880,6 +880,10 @@ def export_review_copy(job_id: str, data_dir: Any, *, export_dir: Any,
                 output_dir=str(stage_dir), dry_run=False, formats=None)
         except OSError as exc:  # e.g. the folder refused a write part-way
             raise fail("导出文件夹不可用：无法写入导出文件。") from exc
+        except _cli_run.CliCommandError as exc:
+            if exc.code == "execution_failed" and isinstance(exc.__cause__, OSError):
+                raise fail("导出文件夹不可用：无法写入导出文件。") from exc
+            raise
         if os.name != "nt":
             try:
                 # A fixed mode: os.umask is process-wide and MCP runs threads.

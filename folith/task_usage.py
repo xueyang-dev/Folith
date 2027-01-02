@@ -17,8 +17,22 @@ from __future__ import annotations
 from typing import Any, Dict
 
 #: 用量账本里的角色 → 界面标签（目录键）。
-USAGE_ROLE_LABELS = {"translation": "翻译", "vision": "视觉（读页）",
-                     "review": "审校", "auxiliary": "辅助（画像、理解、标注）"}
+USAGE_ROLE_LABELS = {
+    "translation": "翻译",
+    "vision": "视觉（读页）",
+    "review": "审校",
+    "auxiliary": "辅助（画像、理解、标注）",
+    "targeted_final_review": "定向终审",
+    "annotation": "自动标注",
+    "concept_analysis": "概念分析",
+}
+#: Safe label for unknown/legacy internal role ids shown in usage details.
+USAGE_ROLE_FALLBACK = "其他阶段"
+
+
+def role_label(role: Any) -> str:
+    """Translated catalog key for a usage role, with a generic fallback."""
+    return USAGE_ROLE_LABELS.get(str(role or ""), USAGE_ROLE_FALLBACK)
 
 
 def _as_int(value: Any) -> int:
@@ -26,6 +40,29 @@ def _as_int(value: Any) -> int:
         return max(0, int(value or 0))
     except (TypeError, ValueError):
         return 0
+
+
+def review_view(review_stats: Dict[str, Any]) -> Dict[str, Any]:
+    """Project review batch/segment counts and trigger reasons for displays."""
+    review_stats = review_stats if isinstance(review_stats, dict) else {}
+    reviewed = _as_int(review_stats.get("batches_reviewed"))
+    skipped = _as_int(review_stats.get("batches_skipped_low_risk"))
+    reviewed_segments = _as_int(review_stats.get("reviewed_segments"))
+    raw_counts = review_stats.get("review_trigger_counts")
+    counts: Dict[str, int] = {}
+    if isinstance(raw_counts, dict):
+        for reason, count in raw_counts.items():
+            key = str(reason or "").strip()
+            value = _as_int(count)
+            if key and value:
+                counts[key] = value
+    return {
+        "available": bool(reviewed or skipped or reviewed_segments or counts),
+        "batches_reviewed": reviewed,
+        "batches_skipped_low_risk": skipped,
+        "reviewed_segments": reviewed_segments,
+        "review_trigger_counts": counts,
+    }
 
 
 def usage_view(ledger: Dict[str, Any]) -> Dict[str, Any]:
@@ -36,7 +73,7 @@ def usage_view(ledger: Dict[str, Any]) -> Dict[str, Any]:
     roles = []
     for key, slot in (ledger.get("by_role") or {}).items():
         if isinstance(slot, dict) and _as_int(slot.get("calls")):
-            roles.append({"role": str(key), "label": USAGE_ROLE_LABELS.get(str(key), str(key)),
+            roles.append({"role": str(key), "label": role_label(key),
                           "calls": _as_int(slot.get("calls")),
                           "failures": _as_int(slot.get("failures")),
                           "tokens": _as_int(slot.get("total_tokens"))})

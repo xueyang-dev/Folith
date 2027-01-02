@@ -85,12 +85,40 @@ def _sequence_sig(values: Iterable[Any]) -> str:
     return digest.hexdigest()
 
 
-def _pair_signature(pair: Any) -> List[Any]:
+def _tabular_context(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    tab = state.get("tabular")
+    if not isinstance(tab, Mapping):
+        return None
+    return {
+        "format": str(tab.get("format") or ""),
+        "retranslate_existing": bool(tab.get("retranslate_existing", False)),
+        "unit_ids": list(tab.get("unit_ids") or []),
+    }
+
+
+def _pair_signature(pair: Any, *, tabular: bool = False) -> List[Any]:
     if not isinstance(pair, dict):
         return ["invalid", _sig(repr(pair)), False]
+    from folith.tabular.pipeline import is_tabular_locked_pair  # noqa: PLC0415
+
+    target_str = str(pair.get("target") or "")
+    if tabular or is_tabular_locked_pair(pair):
+        ext = pair.get("external_segment")
+        ext_id = str(ext.get("external_id") or "") if isinstance(ext, Mapping) else ""
+        has_init = "initial_target" in pair
+        init_tgt = str(pair.get("initial_target") or "") if has_init else ""
+        target_sig = _sig(
+            f"{target_str}\x00{int(bool(pair.get('readonly')))}"
+            f"\x00{int(bool(pair.get('excluded')))}"
+            f"\x00{str(pair.get('target_provenance') or '')}"
+            f"\x00{int(bool(pair.get('human_edited')))}"
+            f"\x00{int(has_init)}\x00{init_tgt}\x00{ext_id}"
+        )
+    else:
+        target_sig = _sig(target_str)
     return [
         _sig(str(pair.get("source") or "")),
-        _sig(str(pair.get("target") or "")),
+        target_sig,
         bool(pair.get("target_is_json")),
     ]
 
@@ -124,6 +152,9 @@ VALIDATION_RULE_MODULES = (
     "folith.script_leak",
     "folith.engine.delivery_state",
     "folith.delivery",
+    "folith.tabular.export",
+    "folith.tabular.protect",
+    "folith.tabular.pipeline",
 )
 
 
@@ -166,7 +197,7 @@ def _concept_signature(raw: Any) -> str:
 
 
 def _context_signature(state: Dict[str, Any], pair_sigs: Sequence[Sequence[Any]]) -> Dict[str, Any]:
-    return {
+    ctx: Dict[str, Any] = {
         "version": CACHE_VERSION,
         "rules": _rules_fingerprint(),
         "target_lang": str(state.get("target_lang") or "简体中文"),
@@ -177,6 +208,14 @@ def _context_signature(state: Dict[str, Any], pair_sigs: Sequence[Sequence[Any]]
         "concepts": _concept_signature(state.get("concept_decisions")),
         "pair_count": len(pair_sigs),
     }
+    tab_ctx = _tabular_context(state)
+    if tab_ctx is not None:
+        ctx["tabular"] = _json_sig({
+            "format": tab_ctx["format"],
+            "retranslate_existing": tab_ctx["retranslate_existing"],
+            "unit_ids": _sequence_sig(tab_ctx["unit_ids"]),
+        })
+    return ctx
 
 
 def _cache_fingerprint(context: Dict[str, Any]) -> str:
@@ -231,15 +270,22 @@ def _segment_result(
     source_links: Any,
     document_profile: Any = None,
     concept_decisions: Any = None,
+    tabular_ctx: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     from folith import translation_target
+    from folith.tabular.pipeline import is_tabular_locked_pair  # noqa: PLC0415
 
     source = pair.get("source")
     target = pair.get("target")
-    target_report = translation_target.validate_translation_target(
-        source, target, segment_index=index,
-        allow_json=bool(pair.get("target_is_json")), allow_empty=False,
-    )
+    locked_empty = is_tabular_locked_pair(pair) and not str(target or "").strip()
+    if locked_empty:
+        issues: List[Dict[str, Any]] = []
+    else:
+        target_report = translation_target.validate_translation_target(
+            source, target, segment_index=index,
+            allow_json=bool(pair.get("target_is_json")), allow_empty=False,
+        )
+        issues = list(target_report.get("issues") or [])
     from folith.engine._link import core as _c
     qa_findings = _c.check_translation_batch(
         [str(source or "")], [str(target or "")], glossary or [], target_lang,
@@ -250,10 +296,29 @@ def _segment_result(
         if isinstance(finding, dict):
             finding["segment_index"] = index
             finding["segment_id"] = index
-    return {
-        "issues": list(target_report.get("issues") or []),
+    if tabular_ctx is not None:
+        from folith.tabular import export as _tabular_export  # noqa: PLC0415
+
+        qa_findings = _tabular_export.apply_tabular_segment_qa(
+            index,
+            pair,
+            qa_findings,
+            fmt=str(tabular_ctx.get("format") or ""),
+            unit_ids=tabular_ctx.get("unit_ids") or (),
+            retranslate_existing=bool(tabular_ctx.get("retranslate_existing", False)),
+        )
+    elif locked_empty:
+        qa_findings = [
+            f for f in qa_findings
+            if not (isinstance(f, dict) and f.get("category") == "completeness")
+        ]
+    result: Dict[str, Any] = {
+        "issues": issues,
         "qa": list(qa_findings),
     }
+    if locked_empty:
+        result["locked_empty"] = True
+    return result
 
 
 def _segment_results_batch(
@@ -264,6 +329,7 @@ def _segment_results_batch(
     source_links: Any,
     document_profile: Any,
     concept_decisions: Any,
+    tabular_ctx: Optional[Mapping[str, Any]] = None,
 ) -> Dict[int, Dict[str, Any]]:
     """Validate several changed segments with one batched deterministic call.
 
@@ -276,6 +342,7 @@ def _segment_results_batch(
     """
     from folith import translation_target
     from folith.engine._link import core as _c
+    from folith.tabular.pipeline import is_tabular_locked_pair  # noqa: PLC0415
 
     ordered = [int(index) for index in indexes]
     sources = [str((pairs[index] or {}).get("source") or "")
@@ -305,27 +372,57 @@ def _segment_results_batch(
             item["segment_index"] = actual
             item["segment_id"] = actual
             qa_by_actual[actual].append(item)
+    tab_export = None
+    if tabular_ctx is not None:
+        from folith.tabular import export as tab_export  # noqa: PLC0415
+
     output: Dict[int, Dict[str, Any]] = {}
     for position, index in enumerate(ordered):
         pair = pairs[index] or {}
-        report = translation_target.validate_translation_target(
-            pair.get("source"), pair.get("target"), segment_index=index,
-            allow_json=bool(pair.get("target_is_json")), allow_empty=False,
-        )
-        output[index] = {
-            "issues": list(report.get("issues") or []),
-            "qa": qa_by_actual.get(index, []),
+        locked_empty = is_tabular_locked_pair(pair) and not str(pair.get("target") or "").strip()
+        if locked_empty:
+            issues: List[Dict[str, Any]] = []
+        else:
+            report = translation_target.validate_translation_target(
+                pair.get("source"), pair.get("target"), segment_index=index,
+                allow_json=bool(pair.get("target_is_json")), allow_empty=False,
+            )
+            issues = list(report.get("issues") or [])
+        seg_qa = qa_by_actual.get(index, [])
+        if tab_export is not None and tabular_ctx is not None:
+            seg_qa = tab_export.apply_tabular_segment_qa(
+                index,
+                pair,
+                seg_qa,
+                fmt=str(tabular_ctx.get("format") or ""),
+                unit_ids=tabular_ctx.get("unit_ids") or (),
+                retranslate_existing=bool(tabular_ctx.get("retranslate_existing", False)),
+            )
+        elif locked_empty:
+            seg_qa = [
+                f for f in seg_qa
+                if not (isinstance(f, dict) and f.get("category") == "completeness")
+            ]
+        row: Dict[str, Any] = {
+            "issues": issues,
+            "qa": seg_qa,
         }
+        if locked_empty:
+            row["locked_empty"] = True
+        output[index] = row
     return output
 
 
 def _segments_report(segments: Sequence[Dict[str, Any]], count: int) -> Dict[str, Any]:
     issues: List[Dict[str, Any]] = []
     qa_findings: List[Dict[str, Any]] = []
+    locked_empty_count = 0
     for segment in segments:
         issues.extend(segment.get("issues") or [])
         qa_findings.extend(segment.get("qa") or [])
-    return {
+        if segment.get("locked_empty"):
+            locked_empty_count += 1
+    result: Dict[str, Any] = {
         "ok": not any(issue.get("severity") == "blocking" for issue in issues),
         "blocking": any(issue.get("severity") == "blocking" for issue in issues),
         "issues": issues,
@@ -336,6 +433,9 @@ def _segments_report(segments: Sequence[Dict[str, Any]], count: int) -> Dict[str
             if finding.get("severity") == "blocking"
         ],
     }
+    if locked_empty_count:
+        result["locked_empty_count"] = locked_empty_count
+    return result
 
 
 def _build_full_cache(
@@ -345,6 +445,8 @@ def _build_full_cache(
     report: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
     """Split a full report into per-segment cache rows (None if not splittable)."""
+    from folith.tabular.pipeline import is_tabular_locked_pair  # noqa: PLC0415
+
     issues_by_index: Dict[int, List[Dict[str, Any]]] = {}
     for issue in report.get("issues") or []:
         if not isinstance(issue, dict) or issue.get("code") == "invalid_pair":
@@ -364,14 +466,17 @@ def _build_full_cache(
         qa_by_index.setdefault(index, []).append(finding)
     if len(pair_sigs) != len(pairs):
         return None
-    segments = [
-        {
+    segments: List[Dict[str, Any]] = []
+    for index in range(len(pairs)):
+        row: Dict[str, Any] = {
             "sig": list(pair_sigs[index]),
             "issues": issues_by_index.get(index, []),
             "qa": qa_by_index.get(index, []),
         }
-        for index in range(len(pairs))
-    ]
+        pair = pairs[index]
+        if isinstance(pair, dict) and is_tabular_locked_pair(pair) and not str(pair.get("target") or "").strip():
+            row["locked_empty"] = True
+        segments.append(row)
     return {
         "version": CACHE_VERSION,
         "context": _context_signature(state, pair_sigs),
@@ -629,6 +734,8 @@ def _cache_usable(
             return False
         if not _all_dicts(row.get("qa")):
             return False
+        if "locked_empty" in row and not isinstance(row["locked_empty"], bool):
+            return False
     if not _valid_source_gate(cache.get("source_quality_gate")):
         return False
     if not isinstance(cache.get("source_context"), dict):
@@ -688,7 +795,8 @@ def validate_delivery_translation_state_incremental(
 
     state = state if isinstance(state, dict) else {}
     pairs = state.get("pairs") or []
-    pair_sigs = [_pair_signature(pair) for pair in pairs]
+    tabular_ctx = _tabular_context(state)
+    pair_sigs = [_pair_signature(pair, tabular=tabular_ctx is not None) for pair in pairs]
     context = _context_signature(state, pair_sigs)
     current_fingerprint = _cache_fingerprint(context)
 
@@ -760,7 +868,7 @@ def validate_delivery_translation_state_incremental(
     if use_batch:
         batch_results = _segment_results_batch(
             changed, pairs, glossary, target_lang, source_links,
-            document_profile, concept_decisions)
+            document_profile, concept_decisions, tabular_ctx=tabular_ctx)
         for index in changed:
             segments[index] = {
                 "sig": list(pair_sigs[index]),
@@ -772,7 +880,7 @@ def validate_delivery_translation_state_incremental(
                 "sig": list(pair_sigs[index]),
                 **_segment_result(index, pairs[index], glossary, target_lang,
                                   source_links, document_profile,
-                                  concept_decisions),
+                                  concept_decisions, tabular_ctx=tabular_ctx),
             }
 
     source_context = _source_quality_context(state, pairs)
@@ -868,7 +976,8 @@ def warm_delivery_validation_cache(
 
     state = state if isinstance(state, dict) else {}
     pairs = state.get("pairs") or []
-    pair_sigs = [_pair_signature(pair) for pair in pairs]
+    tabular_ctx = _tabular_context(state)
+    pair_sigs = [_pair_signature(pair, tabular=tabular_ctx is not None) for pair in pairs]
     context = _context_signature(state, pair_sigs)
     current_fingerprint = _cache_fingerprint(context)
     if any(row[0] == "invalid" for row in pair_sigs):
@@ -926,7 +1035,8 @@ def warm_delivery_validation_cache(
                 "sig": list(pair_sigs[index]),
                 **_segment_result(index, pairs[index], glossary, target_lang,
                                   source_links, document_profile,
-                                  state.get("concept_decisions")),
+                                  state.get("concept_decisions"),
+                                  tabular_ctx=tabular_ctx),
             }
         if yield_seconds:
             time.sleep(yield_seconds)

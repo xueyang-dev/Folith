@@ -44,6 +44,7 @@ _FIELD_ORDER = (
     "strict_terminology_governance", "segmentation_mode",
     "translation_concurrency", "batch_size", "max_batch_chars",
     "knowledge_feedback", "batch_strategy", "translation_theory",
+    "ocr_mode", "ocr_engine", "ocr_language",
 )
 _FIELD_LABELS = {
     "provider": "提供商",
@@ -65,6 +66,9 @@ _FIELD_LABELS = {
     "knowledge_feedback": "知识反馈",
     "batch_strategy": "组批策略",
     "translation_theory": "翻译理论",
+    "ocr_mode": "OCR 模式",
+    "ocr_engine": "OCR 引擎",
+    "ocr_language": "OCR 语言",
 }
 _ROLE_ORDER = ("reviewer", "auxiliary")
 _ROLE_LABELS = {"translation": "翻译", "reviewer": "审校", "auxiliary": "辅助"}
@@ -200,6 +204,23 @@ def snapshot_history(state: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     put("translation_theory", _pick(
         saved, state, "translation_theory", ("translation_theory", "theory")))
     put("reasoning_effort", _pick(saved, state, "reasoning_effort", ()))
+    # OCR choices are compared only when the existing task recorded them.  An
+    # old task with an empty legacy language keeps its compatibility behavior
+    # instead of being flagged against a newly derived default.
+    saved_ocr = state.get("ocr_config") if isinstance(state.get("ocr_config"), Mapping) else {}
+    for public, saved_key in (("ocr_mode", "ocr_mode"), ("ocr_engine", "ocr_backend"),
+                              ("ocr_language", "ocr_language")):
+        if saved_key in saved and saved.get(saved_key) is not None:
+            value = saved.get(saved_key)
+        elif saved_key in saved_ocr and saved_ocr.get(saved_key) is not None:
+            value = saved_ocr.get(saved_key)
+        elif saved_key in state and state.get(saved_key) is not None:
+            value = state.get(saved_key)
+        else:
+            value = _MISSING
+        if value is _MISSING or value is None or str(value).strip() == "":
+            continue
+        put(public, value)
 
     translator = saved.get("translator") if isinstance(saved.get("translator"), Mapping) else None
     state_translator = (state.get("translator_config")
@@ -267,7 +288,8 @@ def snapshot_history(state: Optional[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def snapshot_requested(contract: Any, *, preset: str, style_id: Optional[str],
-                       role_report: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+                       role_report: Optional[Mapping[str, Any]] = None,
+                       explicit_ocr: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Public effective values requested by this invocation."""
     values: dict[str, Any] = {
         "provider": _text(getattr(contract, "provider", "")),
@@ -294,6 +316,13 @@ def snapshot_requested(contract: Any, *, preset: str, style_id: Optional[str],
         "batch_strategy": _text(getattr(contract, "batch_strategy", "")),
         "translation_theory": _text(getattr(contract, "translation_theory", "")),
     }
+    # Only explicitly supplied OCR options participate in the reuse diff, so
+    # resuming without repeating them keeps the task's recorded choices.
+    if isinstance(explicit_ocr, Mapping):
+        for public, key in (("ocr_mode", "ocr_mode"), ("ocr_engine", "ocr_backend"),
+                            ("ocr_language", "ocr_language")):
+            if key in explicit_ocr and explicit_ocr.get(key) is not None:
+                values[public] = _text(explicit_ocr.get(key))
     roles: dict[str, dict[str, str]] = {}
     report_roles = (role_report or {}).get("roles") if isinstance(role_report, Mapping) else {}
     if isinstance(report_roles, Mapping):
@@ -463,7 +492,8 @@ def evaluate_run(*, core: Any, data: bytes, data_dir: Any,
                  contract: Any, preset: str, style_id: Optional[str],
                  role_report: Optional[Mapping[str, Any]] = None,
                  reuse_existing: bool = False, new_task: bool = False,
-                 is_complete: Optional[Callable[[str], bool]] = None) -> dict[str, Any]:
+                 is_complete: Optional[Callable[[str], bool]] = None,
+                 explicit_ocr: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Resolve identity + reuse decision without writing or calling a model."""
     from folith.application.read_models import get_job  # noqa: PLC0415
 
@@ -482,7 +512,8 @@ def evaluate_run(*, core: Any, data: bytes, data_dir: Any,
     default_present = isinstance(default_state, Mapping) or default_summary is not None
 
     requested = snapshot_requested(
-        contract, preset=preset, style_id=style_id, role_report=role_report)
+        contract, preset=preset, style_id=style_id, role_report=role_report,
+        explicit_ocr=explicit_ocr)
     variant = ""
     target_id = default_id
     if new_task and default_present:

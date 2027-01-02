@@ -1835,7 +1835,7 @@ def preserve_pending_candidate(existing: Any, incoming: Any = None) -> bool:
                     "retrospective_revision", "deterministic_fix",
                     "review_suggestion", "book_bible", "book_bible_ripple",
                     "ripple", "ripple_unify", "auto_rewrite",
-                    "batch_revision", "batch_replace"}:
+                    "batch_revision", "batch_replace", "length_compress"}:
                 return False
             if incoming.get("background") is False:
                 return False

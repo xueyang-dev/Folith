@@ -176,6 +176,9 @@ def _stage_drafts_in_state(
             truth_version=draft.get("truth_version", truth_version),
             checks=draft.get("checks"),
         )
+        for style_key in ("inline_styles", "whole_paragraph_styles", "inline_styles_fallback"):
+            if style_key in draft:
+                record[style_key] = draft[style_key]
         conflict = _cand.baseline_conflict(record, pair)
         if conflict is not None:
             # A late result never becomes the working text: it stays visible as
@@ -647,27 +650,28 @@ def apply_candidate_in_state(
     # undone as a *new* change instead of being irreversible.  Captured before
     # the mutation, and ``setdefault`` keeps the earliest one: undo returns to
     # the text before the first edit of this segment.
-    pair.setdefault("_translation_edit_restore", {
-        key: pair.get(key)
-        for key in ("target", "reviewed", "review_status", "target_provenance",
-                    "from_tm", "glossary_evidence")})
-    pair["target"] = candidate_target
+    from folith import epub_emphasis_keep as _emp_keep
+    first_edit = "_translation_edit_restore" not in pair
+    _emp_keep.capture_translation_edit_restore(pair)
+    if first_edit:      # undo puts the glossary evidence back together with the text
+        pair["_translation_edit_restore"]["glossary_evidence"] = pair.get("glossary_evidence")
+    _emp_keep.apply_candidate_emphasis(pair, candidate_target, record)
     if pair.get("glossary_evidence"):
         from folith import terminology
-        old = pair["glossary_evidence"]
+        old_ev = pair["glossary_evidence"]
         frozen = state.get("glossary_frozen")
         if not isinstance(frozen, Mapping):
             frozen = {}
         frozen_entries = frozen.get("entries")
         entries = (state.get("glossary") or []) if frozen_entries is None else frozen_entries
         evidence = terminology.build_segment_glossary_evidence(
-            pair.get("source") or "", candidate_target,
+            pair.get("source") or "", pair.get("target") or "",
             entries,
             segment_id=index, document_profile=state.get("document_profile"),
-            prompt_entry_ids=old.get("prompt_entry_ids") or (),
+            prompt_entry_ids=old_ev.get("prompt_entry_ids") or (),
             concept_decisions=state.get("concept_decisions"),
             glossary_hash=frozen.get("glossary_hash") or "", checked=True)
-        reasons = old.get("uninjected_reasons") or {}
+        reasons = old_ev.get("uninjected_reasons") or {}
         if evidence["uninjected_matched_entry_ids"]:
             evidence["uninjected_reasons"] = {
                 eid: reasons.get(eid, "not_in_original_prompt")

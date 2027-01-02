@@ -54,6 +54,8 @@ def _docx_unread_texts(body):
     skipped = wrappers | {f"{w}{name}" for name in ("tbl", "txbxContent")}
     found = []
     for node in body.iter(*wrappers):
+        if _in_shadowed_mc_fallback(node):
+            continue
         if any(parent.tag in skipped for parent in node.iterancestors()):
             continue
         gallery = node.find(f"{w}sdtPr/{w}docPartObj/{w}docPartGallery")
@@ -62,6 +64,64 @@ def _docx_unread_texts(body):
         text = "".join(str(part.text or "") for part in node.iter(f"{w}t")).strip()
         if any(char.isalpha() for char in text):
             found.append(text)
+    return found
+
+
+def _in_shadowed_mc_fallback(node) -> bool:
+    """True when *node* sits inside an ``mc:Fallback`` paired with an ``mc:Choice``."""
+    mc_ns = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+    mc_alt = f"{mc_ns}AlternateContent"
+    mc_choice = f"{mc_ns}Choice"
+    mc_fallback = f"{mc_ns}Fallback"
+    for anc in node.iterancestors():
+        if anc.tag == mc_fallback:
+            parent = anc.getparent()
+            if parent is not None and parent.tag == mc_alt and parent.find(mc_choice) is not None:
+                return True
+    return False
+
+
+def _docx_image_alt_texts(body):
+    """Meaningful alt text on embedded Word drawings/VML images skipped by import."""
+    from folith.text_import import is_meaningful_alt_text
+
+    wp_ns = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
+    adec_ns = "{http://schemas.microsoft.com/office/drawing/2017/decorative}"
+    v_ns = "{urn:schemas-microsoft-com:vml}"
+    v_shape_tag = f"{v_ns}shape"
+    v_imagedata_tag = f"{v_ns}imagedata"
+    found = []
+    for doc_pr in body.iter(f"{wp_ns}docPr"):
+        if _in_shadowed_mc_fallback(doc_pr):
+            continue
+        deco = doc_pr.find(f".//{adec_ns}decorative")
+        if deco is not None and str(deco.get("val") or "").strip().lower() in {"1", "true"}:
+            continue
+        text = re.sub(r"\s+", " ", str(doc_pr.get("descr") or doc_pr.get("title") or "")).strip()
+        if is_meaningful_alt_text(text):
+            found.append(text)
+    seen_imagedata: set = set()
+    for shape in body.iter(v_shape_tag):
+        if _in_shadowed_mc_fallback(shape):
+            continue
+        shape_alt = re.sub(r"\s+", " ", str(shape.get("alt") or "")).strip()
+        if is_meaningful_alt_text(shape_alt):
+            found.append(shape_alt)
+        else:
+            shape_alt = ""
+        for img_data in shape.iter(v_imagedata_tag):
+            seen_imagedata.add(img_data)
+            if _in_shadowed_mc_fallback(img_data):
+                continue
+            img_alt = re.sub(r"\s+", " ", str(img_data.get("alt") or "")).strip()
+            if is_meaningful_alt_text(img_alt) and img_alt != shape_alt:
+                found.append(img_alt)
+    for img_data in body.iter(v_imagedata_tag):
+        if img_data in seen_imagedata or _in_shadowed_mc_fallback(img_data):
+            continue
+        img_alt = re.sub(r"\s+", " ", str(img_data.get("alt") or "")).strip()
+        if is_meaningful_alt_text(img_alt):
+            found.append(img_alt)
     return found
 
 
@@ -113,7 +173,10 @@ def _docx_unsupported_parts(document):
             "页脚不进入翻译单元，译文不保留页脚",
             footer_sample)
 
-        boxes = body.findall(f".//{_c._W_NS}txbxContent")
+        boxes = [
+            node for node in body.findall(f".//{_c._W_NS}txbxContent")
+            if not _in_shadowed_mc_fallback(node)
+        ]
         box_sample = next(
             (" ".join(str(node.text or "") for node in box.iter(f"{_c._W_NS}t")).strip()
              for box in boxes
@@ -128,11 +191,22 @@ def _docx_unsupported_parts(document):
             "需要翻译的话，请在 Word 里删除控件、保留文字后重新导入",
             controls[0] if controls else "")
 
-        images = body.findall(f".//{_c._A_NS}blip")
+        images = [
+            node for node in body.findall(f".//{_c._A_NS}blip")
+            if not _in_shadowed_mc_fallback(node)
+        ]
         add("image", "图片", len(images),
             f"{len(images)} 张内嵌图片按原样保留在源文件里，但图片内的文字不参与翻译")
 
-        equations = body.findall(f".//{_c._M_NS}oMath")
+        image_alts = _docx_image_alt_texts(body)
+        add("image_alt", "图片替代文字", len(image_alts),
+            f"{len(image_alts)} 处图片替代文字未纳入文本翻译；保留在源文件中。",
+            image_alts[0] if image_alts else "")
+
+        equations = [
+            node for node in body.findall(f".//{_c._M_NS}oMath")
+            if not _in_shadowed_mc_fallback(node)
+        ]
         add("equation", "公式", len(equations),
             f"{len(equations)} 处公式不参与翻译")
 
@@ -197,6 +271,13 @@ def findings_report_md(state):
         lines.append(
             f"独立审校覆盖 {readiness.get('reviewed_count', 0)} / "
             f"{len(readiness.get('expected_segment_ids') or [])} 段。")
+    trigger_counts = stats.get("review_trigger_counts") or {}
+    if trigger_counts:
+        lines.append("")
+        from folith.review_gate import review_reason_label
+        lines.append("### 送审原因分布")
+        for reason, count in sorted(trigger_counts.items(), key=lambda x: -x[1]):
+            lines.append(f"- {review_reason_label(reason)}：{count} 批次")
     lines.extend(["", "## 待处理问题"])
     findings = state.get("findings") or []
     if not findings:
@@ -448,8 +529,8 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
 
     """Rebuild translated DOCX in source order, retaining supported pictures."""
     from folith.epub import (
-        EpubExportError, ImageOnlySourceError, _docx_source, _epub_source, _pdf_source,
-        _join_targets, _translation_groups,
+        EpubExportError, ImageOnlySourceError, _docx_source, _pdf_source,
+        _join_targets, _translation_groups, load_epub_source_for_state,
     )
     from docx.shared import Emu
     from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -466,9 +547,15 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
         return translations_to_word(pairs, state.get("target_lang"), state=state), report
     try:
         if filename.endswith(".docx"):
-            paragraphs, nodes, media, warnings, cover = _docx_source(source)
+            paragraphs, nodes, media, warnings, cover = _docx_source(
+                source,
+                preserve_line_breaks=bool(
+                    (state.get("extraction_report") or {}).get("docx_preserve_line_breaks")
+                ),
+            )
         elif is_epub:
-            paragraphs, nodes, media, warnings, cover = _epub_source(source, stats=stats)
+            paragraphs, nodes, media, warnings, cover = load_epub_source_for_state(
+                state, source, stats=stats)
         else:
             paragraphs, nodes, media, warnings, cover = _pdf_source(source)
         body_reference_count = sum(node["kind"] == "image" for node in nodes)
@@ -1037,9 +1124,11 @@ def append_epub_delivery_assets(
     source: bytes | None,
     *,
     job_id: str = "",
+    renderer_notes: list | None = None,
 ) -> None:
     """Append requested plain and/or bilingual EPUB outputs to a delivery bundle."""
     import json
+    from folith import delivery_notes as _delivery_notes
     from folith.epub import (
         EpubExportError,
         build_bilingual_epub,
@@ -1050,6 +1139,7 @@ def append_epub_delivery_assets(
         ("deliver_epub", "translation.epub", "epub_export_report.json", build_translation_epub),
         ("deliver_bilingual_epub", "bilingual.epub", "bilingual_epub_export_report.json", build_bilingual_epub),
     )
+    reported_inferred = False
     for flag, epub_name, report_name, builder in targets:
         if not config.get(flag):
             continue
@@ -1065,3 +1155,10 @@ def append_epub_delivery_assets(
             bundle[report_name] = (
                 json.dumps(epub_report, ensure_ascii=False, indent=2) + "\n"
             ).encode("utf-8")
+            inferred = int(epub_report.get("inline_link_inferred_count") or 0)
+            if renderer_notes is not None and inferred > 0 and not reported_inferred:
+                renderer_notes.append(_delivery_notes.note(
+                    _delivery_notes.EPUB_INFERRED_LINKS,
+                    count=inferred,
+                ))
+                reported_inferred = True

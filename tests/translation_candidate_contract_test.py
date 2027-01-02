@@ -528,6 +528,23 @@ def test_apply_candidate_in_state_default_keeps_downstream_behavior(job_env):
     assert any(item.get("action") == "candidate_adopted"
                for item in state.get("human_actions") or [])
 
+def test_undoing_an_adopted_candidate_restores_its_glossary_evidence(job_env):
+    job_id = "cand-undo-evidence"
+    _protected_job(job_id)
+    core.retranslate_segments(
+        job_id, [2], "DeepSeek", "k", "model", "简体中文", glossary=[])
+    state = core.load_job_state(job_id)
+    evidence = {"prompt_entry_ids": ["t-1"], "matched_entry_ids": ["t-1"], "checked": True}
+    state["pairs"][2]["glossary_evidence"] = dict(evidence)
+    from folith.engine import candidates as engine_candidates
+    _result, dirty = engine_candidates.apply_candidate_in_state(
+        state, job_id, candidates.pending_records(state)[0]["candidate_id"])
+    assert dirty and state["pairs"][2]["glossary_evidence"] != evidence
+    core.save_job_state(job_id, state)
+    restored = core.restore_translation_edit(job_id, 2)
+    assert restored["pairs"][2]["glossary_evidence"] == evidence
+
+
 def test_apply_candidate_in_state_deferred_skips_downstream_and_uses_unified_revision(
         job_env, monkeypatch):
     from folith.engine import candidates as engine_candidates
@@ -559,3 +576,18 @@ def test_apply_candidate_in_state_deferred_skips_downstream_and_uses_unified_rev
     assert state["pairs"][2]["target"] == record["candidate_target"]
     assert any(item.get("action") == "candidate_adopted"
                for item in state.get("human_actions") or [])
+
+
+def test_preview_diff_compares_whole_numbers_as_one_unit():
+    diff = candidates.preview_diff("共有 12 个样本，增长率 1.9%。", "共有 13 个样本，增长率 1.10%。")
+    deleted = [chunk["text"] for chunk in diff["chunks"] if chunk["tag"] == "delete"]
+    inserted = [chunk["text"] for chunk in diff["chunks"] if chunk["tag"] == "insert"]
+    assert "12" in deleted and "1.9" in deleted, deleted
+    assert "13" in inserted and "1.10" in inserted, inserted
+    assert "2" not in deleted and "3" not in inserted
+    rebuilt_before = "".join(chunk["text"] for chunk in diff["chunks"]
+                            if chunk["tag"] in ("equal", "delete"))
+    rebuilt_after = "".join(chunk["text"] for chunk in diff["chunks"]
+                           if chunk["tag"] in ("equal", "insert"))
+    assert rebuilt_before == "共有 12 个样本，增长率 1.9%。"
+    assert rebuilt_after == "共有 13 个样本，增长率 1.10%。"

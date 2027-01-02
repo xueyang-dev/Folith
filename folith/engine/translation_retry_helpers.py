@@ -234,6 +234,13 @@ def translate_one_by_one_fallback(
             prov = str(pair.get("target_provenance") or "tm_approved")
             resolved_by_local[idx] = (str(pair["source"]), str(pair["target"]), prov)
 
+    from folith import epub_emphasis as _epub_emphasis
+
+    batch_marker_ids = sorted({
+        mid
+        for _local_idx, src in to_translate
+        for mid in _epub_emphasis.extract_marker_ids(src)
+    })
     targets: List[str] = []
     for local_idx, src in to_translate:
         if cancel_check():
@@ -280,5 +287,15 @@ def translate_one_by_one_fallback(
         translated = translate_single_fn(src, single_packet, local_prev_src, local_next_src)
         targets.append(translated)
         if str(translated or "").strip():
-            resolved_by_local[local_idx] = (src, str(translated), "generated")
+            ctx_src = (
+                str(batch[local_idx])
+                if 0 <= local_idx < len(batch) and not _epub_emphasis.has_emphasis_markers(batch[local_idx])
+                else _epub_emphasis.strip_injected_markers(src, batch_marker_ids)
+            )
+            ctx_tgt = (
+                _epub_emphasis.strip_injected_markers(str(translated), batch_marker_ids, source=ctx_src)
+                if batch_marker_ids
+                else str(translated)
+            )
+            resolved_by_local[local_idx] = (ctx_src, ctx_tgt, "generated")
     return targets

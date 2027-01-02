@@ -146,6 +146,8 @@ def build_parser() -> argparse.ArgumentParser:
                                help="覆盖视觉/OCR 角色的已保存连接（名称或 ID）")
             child.add_argument("--pages", default=None,
                                help="仅 PDF：只导入指定页码范围（含首尾，例如 69-163）")
+            child.add_argument("--mapping", default=None,
+                               help="仅表格文件（CSV/TSV/XLSX）：指定列映射 JSON 文件路径")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
             child.add_argument("--reuse-existing", action="store_true",
                                help="显式复用同内容任务已有结果（配置不同也不重译、不调用模型）")
@@ -159,6 +161,14 @@ def build_parser() -> argparse.ArgumentParser:
                                help="本任务最多使用的 token 数（正整数；到上限暂停，退出码 3）")
             child.add_argument("--max-usd", dest="max_usd", default=None,
                                help="暂不支持按金额设上限（传入会以退出码 2 拒绝）")
+            child.add_argument("--ocr-mode", dest="ocr_mode", default=None,
+                               metavar="MODE",
+                               help="OCR 模式：auto 自动判断；force 强制 OCR；"
+                                    "off 仅用文本层（可选 auto / force / off）")
+            child.add_argument("--ocr-engine", dest="ocr_engine", default=None,
+                               metavar="ENGINE",
+                               help="OCR 引擎：auto 自动选择；tesseract / paddle 本机引擎；"
+                                    "online 视觉模型（可选 auto / tesseract / paddle / online）")
         elif name == "connections":
             child.add_argument("action", metavar="ACTION", nargs="?",
                                choices=("add", "test"), default=None,
@@ -203,7 +213,8 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--format", action="append", default=None,
                                help="按格式导出（可重复或逗号分隔）：docx / bilingual-docx / "
                                     "pdf / original-pdf / original-docx / epub / "
-                                    "bilingual-epub / terms-xlsx / evidence / tbx / tmx / "
+                                    "bilingual-epub / markdown / original-tabular / "
+                                    "terms-xlsx / evidence / tbx / tmx / "
                                     "jsonl / annotated-docx / review-report / report / "
                                     "cases / academic-workspace")
             child.add_argument("--output", required=True, help="输出目录")
@@ -247,8 +258,14 @@ def build_parser() -> argparse.ArgumentParser:
                                help="导出报告到指定路径（.json 默认 JSON，其余默认 Markdown）；只写该路径")
             child.add_argument("--format", dest="output_format", default=None,
                                help="导出格式：md / markdown / json（省略按 --output 后缀）")
-        elif name in ("names", "validate"):
+        elif name == "names":
             child.add_argument("job", metavar="JOB", help="任务 ID")
+        elif name == "validate":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--fidelity", action="store_true",
+                               help="只读核验已导出产物的结构保真度（重新打开产物实数，不改任务状态）")
+            child.add_argument("--artifact", default=None,
+                               help="配合 --fidelity 指定待核验的导出文件路径（省略时检查最新快照中的主产物）")
         elif name == "propose":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             mode = child.add_mutually_exclusive_group()
@@ -256,8 +273,11 @@ def build_parser() -> argparse.ArgumentParser:
                               help="变更集 JSONL 文件路径（每行一个变更对象）")
             mode.add_argument("--repair-id", dest="repair_id", default=None,
                               help="一致性回修建议 ID（先用 findings 或 consistency 查看）")
+            mode.add_argument("--compress-overlong", dest="compress_overlong",
+                              action="store_true",
+                              help="为表格任务中超长译文生成压缩候选（不自动改译文）")
             child.add_argument("--segments", default=None,
-                               help="只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）")
+                               help="只处理所选段（0 起始的逗号分隔段落下标；省略=全部符合条件段）")
             child.add_argument("--dry-run", action="store_true",
                                help="只预览，不写入任务状态")
         elif name == "approval":
@@ -532,6 +552,12 @@ def _emit_error(
             f"error[{code}]: {message}\n"
             f"hint: {payload['error']['hint']}\n"
             f"next: {payload['error']['next_command']}\n")
+        if isinstance(details, Mapping) and details.get("suggested_mapping") is not None:
+            sys.stderr.write(
+                "suggested_mapping: "
+                + json.dumps(details["suggested_mapping"], ensure_ascii=False)
+                + "\n"
+            )
         sys.stderr.flush()
     return int(code_exit)
 
@@ -1236,6 +1262,18 @@ def _render_validate(result: Dict[str, Any]) -> str:
         lines.append("交付问题：")
         for message in result.get("review_issues") or []:
             lines.append(f"  - {message}")
+    fidelity = result.get("fidelity")
+    if isinstance(fidelity, dict):
+        lines.append(
+            f"保真核验：status={fidelity.get('status')} ok={fidelity.get('ok')} "
+            f"({fidelity.get('source_format')} -> {fidelity.get('exported_format')})"
+        )
+        for row in fidelity.get("rows") or []:
+            if row.get("source_count") or row.get("exported_count") or row.get("report_mismatch"):
+                lines.append(
+                    f"  - {row.get('kind')}: {row.get('exported_count')}/{row.get('source_count')} "
+                    f"[{row.get('status')}]"
+                )
     return "\n".join(lines)
 
 
@@ -1252,6 +1290,24 @@ def _render_propose(result: Dict[str, Any]) -> str:
         for row in result.get("would_change") or []:
             lines.append(
                 f"- 段 {row.get('index')}: {row.get('before')} → {row.get('after')}")
+    elif result.get("mode") == "compress_overlong":
+        lines.append(
+            f"超长压缩：超长 {result.get('over_length_total', 0)} 条，"
+            f"待处理 {result.get('eligible_count', 0)} 条，"
+            f"跳过 {result.get('skipped', 0)} 条，"
+            f"预计调用 {result.get('estimated_calls', 0)} 次"
+            + (f"，实际调用 {result.get('llm_calls', 0)} 次" if not result.get("dry_run") else ""))
+        skipped_by = result.get("skipped_by_reason") or {}
+        if skipped_by:
+            lines.append("跳过原因：" + "、".join(f"{k}: {v}" for k, v in sorted(skipped_by.items())))
+        if not result.get("dry_run"):
+            lines.append(
+                f"候选：新建 {result.get('created_count', 0)}，"
+                f"丢弃 {result.get('rejected_count', 0)}")
+            still_cnt = int(result.get("still_over_length_count") or 0)
+            if still_cnt:
+                ids = "、".join(str(x) for x in (result.get("still_over_length_unit_ids") or [])[:20])
+                lines.append(f"压缩后仍超限（已丢弃，需人工精简）：{still_cnt} 条（{ids}）")
     else:
         lines.append(
             f"候选：新建 {result.get('created_count', 0)}，"
@@ -1364,9 +1420,35 @@ def _render_run(result: Dict[str, Any]) -> str:
         lines.append(
             f"估算（非实际用量）：段数：{segment_text}；"
             f"预计调用次数：{calls_text}；预计输入 token：{tokens_text}")
+        ocr_mode_val = plan.get("ocr_mode") or "auto"
+        ocr_engine_val = plan.get("ocr_engine") or "auto"
+        ocr_lang_val = plan.get("ocr_language") or ""
+        ocr_line = f"OCR 模式：{ocr_mode_val}，引擎：{ocr_engine_val}"
+        if ocr_lang_val:
+            ocr_line += f"，语言：{ocr_lang_val}"
+        lines.append(ocr_line)
         lines.extend(_render_resolution_lines(plan.get("resolution"), planned=True))
+        tab_map = result.get("tabular_mapping") or plan.get("tabular_mapping")
+        if isinstance(tab_map, Mapping):
+            lines.append("表格列映射：" + json.dumps(tab_map, ensure_ascii=False))
+        tab_lock = result.get("tabular_locked_summary") or plan.get("tabular_locked_summary")
+        if isinstance(tab_lock, Mapping):
+            from folith.application.cli_run import _format_tabular_locked_notices  # noqa: PLC0415
+
+            lines.extend(_format_tabular_locked_notices(tab_lock))
         return "\n".join(lines)
-    return _render_status(result)
+    rendered = _render_status(result)
+    tab_map = result.get("tabular_mapping")
+    if isinstance(tab_map, Mapping):
+        rendered += "\n表格列映射：" + json.dumps(tab_map, ensure_ascii=False)
+    tab_lock = result.get("tabular_locked_summary")
+    if isinstance(tab_lock, Mapping):
+        from folith.application.cli_run import _format_tabular_locked_notices  # noqa: PLC0415
+
+        lock_lines = _format_tabular_locked_notices(tab_lock)
+        if lock_lines:
+            rendered += "\n" + "\n".join(lock_lines)
+    return rendered
 
 
 def _render_export(result: Dict[str, Any]) -> str:
@@ -1922,12 +2004,15 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         auxiliary_connection=getattr(ns, "auxiliary_connection", None),
                         vision_connection=getattr(ns, "vision_connection", None),
                         pages=getattr(ns, "pages", None),
+                        mapping=getattr(ns, "mapping", None),
                         reuse_existing=bool(getattr(ns, "reuse_existing", False)),
                         new_task=bool(getattr(ns, "new_task", False)),
                         max_calls=getattr(ns, "max_calls", None),
                         max_tokens=getattr(ns, "max_tokens", None),
                         max_usd=getattr(ns, "max_usd", None),
-                        on_started=_on_started)
+                        on_started=_on_started,
+                        ocr_mode=getattr(ns, "ocr_mode", None),
+                        ocr_engine=getattr(ns, "ocr_engine", None))
                 else:
                     run_payload = run_job(
                         ns.source, data_dir, target_lang=getattr(ns, "target", None),
@@ -1941,12 +2026,16 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         vision_connection=getattr(ns, "vision_connection", None),
                         dry_run=bool(getattr(ns, "dry_run", False)),
                         pages=getattr(ns, "pages", None),
+                        mapping=getattr(ns, "mapping", None),
                         reuse_existing=bool(getattr(ns, "reuse_existing", False)),
                         new_task=bool(getattr(ns, "new_task", False)),
                         max_calls=getattr(ns, "max_calls", None),
                         max_tokens=getattr(ns, "max_tokens", None),
                         max_usd=getattr(ns, "max_usd", None),
-                        on_started=_on_started, **_progress_kw)
+                        on_started=_on_started,
+                        ocr_mode=getattr(ns, "ocr_mode", None),
+                        ocr_engine=getattr(ns, "ocr_engine", None),
+                        **_progress_kw)
                 result = {
                     "schema_version": SCHEMA_VERSION,
                     "command": "run",
@@ -2049,15 +2138,28 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     **cli_review.names_view(ns.job, data_dir),
                 }
             elif command == "validate":
+                use_fidelity = bool(getattr(ns, "fidelity", False))
+                artifact_path = getattr(ns, "artifact", None)
+                if use_fidelity:
+                    val_payload = cli_review.validate_view(
+                        ns.job, data_dir, fidelity=True, artifact_path=artifact_path,
+                    )
+                else:
+                    val_payload = cli_review.validate_view(ns.job, data_dir)
                 result = {
                     "schema_version": SCHEMA_VERSION,
                     "command": "validate",
                     "data_dir": data_dir_text,
-                    **cli_review.validate_view(ns.job, data_dir),
+                    **val_payload,
                 }
             elif command == "propose":
                 repair_id = getattr(ns, "repair_id", None)
-                if repair_id:
+                if getattr(ns, "compress_overlong", False):
+                    payload = cli_propose.propose_compress_overlong(
+                        ns.job, data_dir,
+                        selected=getattr(ns, "segments", None),
+                        dry_run=bool(getattr(ns, "dry_run", False)))
+                elif repair_id:
                     payload = cli_propose.propose_repair(
                         ns.job, data_dir, str(repair_id),
                         selected=getattr(ns, "segments", None),

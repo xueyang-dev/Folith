@@ -115,10 +115,13 @@ def _apply_entity(job_id: str, state: dict, preview: Mapping[str, Any],
     source_form = str(preview.get("source") or "")
     record = registry._find(source_form, usage=usage)
     if record is None:
-        raise ValueError("找不到该实体")
-    registry.lock(source_form, consistency.spelling(preview.get("preferred_target")),
-                  entity_type=record.get("entity_type") or "other_proper_noun",
-                  usage=usage)
+        record = registry.lock(
+            source_form, consistency.spelling(preview.get("preferred_target")),
+            entity_type="person", usage=usage)
+    else:
+        registry.lock(source_form, consistency.spelling(preview.get("preferred_target")),
+                      entity_type=record.get("entity_type") or "other_proper_noun",
+                      usage=usage)
     state["entity_registry"] = registry.to_list()
     pairs = state.get("pairs") or []
     indexes = []
@@ -131,14 +134,9 @@ def _apply_entity(job_id: str, state: dict, preview: Mapping[str, Any],
         if pair.get("readonly"):
             skipped.add(index)
             continue
-        pair.setdefault("_translation_edit_restore", {
-            key: pair.get(key) for key in (
-                "target", "reviewed", "review_status", "target_provenance", "from_tm")})
-        pair.update(target=str(change.get("after") or ""), human_edited=True,
-                    reviewed=False, review_status="not_reviewed",
-                    target_provenance="human_edit", from_tm=False)
-        for key in ("accepted_target", "human_accepted", "accepted_by_human"):
-            pair.pop(key, None)
+        from folith import epub_emphasis_keep as _emp_keep
+        _emp_keep.apply_human_replacement_with_restore(
+            pair, str(change.get("after") or ""))
         indexes.append(index)
     if indexes:
         _c._recount_reviewed_segments(state)

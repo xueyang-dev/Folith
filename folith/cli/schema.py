@@ -75,6 +75,25 @@ USAGE_CAPS_SCHEMA = {
     },
 }
 
+REVIEW_USAGE_SCHEMA = {
+    "type": "object",
+    "description": "审校批次统计与送审触发原因分布",
+    "required": [
+        "available", "batches_reviewed", "batches_skipped_low_risk",
+        "reviewed_segments", "review_trigger_counts",
+    ],
+    "properties": {
+        "available": _BOOL,
+        "batches_reviewed": _INT,
+        "batches_skipped_low_risk": _INT,
+        "reviewed_segments": _INT,
+        "review_trigger_counts": {
+            "type": "object",
+            "additionalProperties": _INT,
+        },
+    },
+}
+
 USAGE_SCHEMA = {
     "type": "object",
     "required": [
@@ -114,6 +133,7 @@ USAGE_SCHEMA = {
         "roles": {"type": "array", "items": {"type": "object"}},
         "models": {"type": "array", "items": {"type": "object"}},
         "caps": USAGE_CAPS_SCHEMA,
+        "review": REVIEW_USAGE_SCHEMA,
     },
 }
 
@@ -275,8 +295,14 @@ _STATUS_OBJECT_SCHEMAS = {
     "review": {
         "type": "object",
         "required": ["required", "ready", "status", "complete"],
-        "properties": {"required": _BOOL, "ready": _BOOL, "status": _STR,
-                       "complete": _BOOL},
+        "properties": {
+            "required": _BOOL, "ready": _BOOL, "status": _STR,
+            "complete": _BOOL, "batches_reviewed": _INT,
+            "batches_skipped_low_risk": _INT,
+            "review_trigger_counts": {
+                "type": "object", "additionalProperties": _INT,
+            },
+        },
     },
     "working_export": WORKING_EXPORT_SCHEMA,
     "deliverable_status": {
@@ -426,6 +452,7 @@ STATUS_RESULT_SCHEMA = {
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+        "tabular_mapping": {"type": ["object", "null"]},
     },
 }
 
@@ -468,6 +495,7 @@ SHOW_RESULT_SCHEMA = {
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+        "tabular_mapping": {"type": ["object", "null"]},
     },
 }
 
@@ -490,6 +518,7 @@ USAGE_RESULT_SCHEMA = {
         "estimated": USAGE_SCHEMA["properties"]["estimated"],
         "roles": USAGE_SCHEMA["properties"]["roles"],
         "models": USAGE_SCHEMA["properties"]["models"],
+        "review": REVIEW_USAGE_SCHEMA,
     },
 }
 
@@ -603,6 +632,9 @@ _PLAN_SCHEMA = {
             "description": "当前任务实际启用且可能需要联网的角色",
         },
         "privacy_reason": _STR,
+        "ocr_mode": {**_STR, "description": "OCR 模式：auto / force / off"},
+        "ocr_engine": {**_STR, "description": "OCR 引擎：auto / tesseract / paddle / online"},
+        "ocr_language": {**_STR, "description": "OCR 识别语言代码（如 eng / chi_sim；由 --source 推导）"},
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
         "estimated_tokens": _INT_NULL, "conflict_fields": {"type": "array", "items": _STR},
         "resolution": _RESOLUTION_SCHEMA,
@@ -611,6 +643,8 @@ _PLAN_SCHEMA = {
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+        "tabular_mapping": {"type": ["object", "null"]},
+        "tabular_locked_summary": {"type": ["object", "null"]},
     },
 }
 
@@ -621,6 +655,8 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
              "last_model_error": _STR_NULL,
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA,
              "resolution": _RESOLUTION_SCHEMA,
+             "tabular_mapping": {"type": ["object", "null"]},
+             "tabular_locked_summary": {"type": ["object", "null"]},
              "worker_alive": _BOOL, "detached": _BOOL, "pid": _INT_NULL}
     for name in ("missing_review_segments", "review_hint", "page_range",
                  "source_total_pages", "omitted_page_ranges",
@@ -669,6 +705,7 @@ EXPORT_RESULT_SCHEMA = {
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+        "tabular_mapping": {"type": ["object", "null"]},
     },
 }
 
@@ -1355,6 +1392,104 @@ VALIDATE_FINDING_SCHEMA = {
     },
 }
 
+FIDELITY_ROW_SCHEMA = {
+    "type": "object",
+    "required": ["kind", "source_count", "exported_count", "delta", "status"],
+    "properties": {
+        "kind": _STR,
+        "source_count": _INT,
+        "exported_count": _INT,
+        "delta": _INT,
+        "status": _STR,
+        "matched_count": _INT,
+        "mismatched_count": _INT,
+        "reported_count": _INT,
+        "report_mismatch": _BOOL,
+    },
+}
+
+PDF_PAGE_FIDELITY_SCHEMA = {
+    "type": "object",
+    "required": ["page", "status"],
+    "properties": {
+        "page": _INT,
+        "status": _STR,
+    },
+}
+
+PDF_PAGES_FIDELITY_SCHEMA = {
+    "type": "object",
+    "required": [
+        "source_page_count", "exported_page_count", "page_count_match",
+        "written_pages", "unwritten_pages", "no_text_layer_pages", "pages",
+    ],
+    "properties": {
+        "source_page_count": _INT,
+        "exported_page_count": _INT,
+        "page_count_match": _BOOL,
+        "written_pages": _INT,
+        "unwritten_pages": _INT,
+        "no_text_layer_pages": _INT,
+        "pages": {"type": "array", "items": PDF_PAGE_FIDELITY_SCHEMA},
+    },
+}
+
+TABULAR_FIDELITY_SCHEMA = {
+    "type": "object",
+    "required": [
+        "source_unit_count",
+        "exported_unit_count",
+        "unit_order_match",
+        "checked_target_units",
+        "matched_target_units",
+        "mismatched_target_units",
+        "unwritten_target_units",
+        "untranslated_count",
+        "untranslated_unit_ids",
+        "non_target_mismatch_count",
+        "skipped_sheets_checked",
+        "skipped_sheets_mismatch_count",
+    ],
+    "properties": {
+        "source_unit_count": _INT,
+        "exported_unit_count": _INT,
+        "unit_order_match": _BOOL,
+        "checked_target_units": _INT,
+        "matched_target_units": _INT,
+        "mismatched_target_units": _INT,
+        "unwritten_target_units": _INT,
+        "untranslated_count": _INT,
+        "untranslated_unit_ids": {"type": "array", "items": _STR},
+        "non_target_mismatch_count": _INT,
+        "skipped_sheets_checked": _INT,
+        "skipped_sheets_mismatch_count": _INT,
+    },
+}
+
+FIDELITY_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "status", "checked", "ok", "source_format", "exported_format",
+        "has_translated_content", "summary", "rows", "report_discrepancies",
+    ],
+    "properties": {
+        "status": _STR,
+        "reason": _STR,
+        "checked": _BOOL,
+        "ok": _BOOL,
+        "source_format": _STR,
+        "exported_format": _STR,
+        "has_translated_content": _BOOL,
+        "translated_sample_matched": _INT,
+        "translated_sample_total": _INT,
+        "summary": {"type": "object"},
+        "rows": {"type": "array", "items": FIDELITY_ROW_SCHEMA},
+        "report_discrepancies": {"type": "array", "items": {"type": "object"}},
+        "pdf_pages": PDF_PAGES_FIDELITY_SCHEMA,
+        "tabular": TABULAR_FIDELITY_SCHEMA,
+    },
+}
+
 VALIDATE_RESULT_SCHEMA = {
     "type": "object",
     "required": ["schema_version", "command", "data_dir", "job_id", "status",
@@ -1390,6 +1525,7 @@ VALIDATE_RESULT_SCHEMA = {
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+        "fidelity": FIDELITY_RESULT_SCHEMA,
     },
 }
 
@@ -1518,6 +1654,14 @@ PROPOSE_RESULT_SCHEMA = {
         "changed": _INT,
         "indexes": {"type": "array", "items": _INT},
         "skipped": _INT,
+        "over_length_total": _INT,
+        "eligible_count": _INT,
+        "estimated_calls": _INT,
+        "llm_calls": _INT,
+        "skipped_by_reason": {"type": "object"},
+        "rejected_by_reason": {"type": "object"},
+        "still_over_length_count": _INT,
+        "still_over_length_unit_ids": {"type": "array", "items": _STR},
     },
 }
 
@@ -1816,6 +1960,8 @@ COMMANDS.update({
              "description": "覆盖视觉/OCR 角色的已保存连接（名称或 ID；--ocr-connection 为别名）"},
             {"name": "--pages", "type": "string", "required": False,
              "description": "仅 PDF：只导入指定页码范围（含首尾，如 69-163）"},
+            {"name": "--mapping", "type": "string", "required": False,
+             "description": "仅表格文件（CSV/TSV/XLSX）：指定列映射 JSON 文件路径"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
             {"name": "--reuse-existing", "type": "boolean", "required": False,
              "description": "显式复用同内容任务已有结果（配置不同也不重译、不调用模型；披露实际来源与差异）"},
@@ -1823,6 +1969,10 @@ COMMANDS.update({
              "description": "显式另建任务：保留旧任务及其人工译文、锁定、快照与项目归属，按当前请求配置运行"},
             {"name": "--detach", "type": "boolean", "required": False,
              "description": "后台运行：先返回可查任务 ID，关闭终端后任务继续；可用 wait/pause/resume/cancel 控制"},
+            {"name": "--ocr-mode", "type": "string", "required": False,
+             "description": "OCR 模式：auto 自动判断是否需要 OCR；force 强制 OCR；off 禁用 OCR 仅用文本层（可选 auto / force / off）"},
+            {"name": "--ocr-engine", "type": "string", "required": False,
+             "description": "OCR 引擎：auto 自动选择；tesseract / paddle 本机引擎；online 调用视觉模型（需配置 vision 连接）（可选 auto / tesseract / paddle / online）"},
             *_USAGE_CAP_ARGS,
             *_COMMON_ARGS,
         ],
@@ -1852,7 +2002,7 @@ COMMANDS.update({
             {"name": "--working", "type": "boolean", "required": False, "description": "导出当前工作稿（未冻结）"},
             {"name": "--snapshot", "type": "integer", "required": False, "description": "导出一个已冻结快照版本"},
             {"name": "--format", "type": "string", "required": False,
-             "description": "按格式导出：docx / bilingual-docx / pdf / original-pdf / original-docx / epub / bilingual-epub / terms-xlsx / evidence / tbx / tmx / jsonl / annotated-docx / review-report / report / cases / academic-workspace（可重复或逗号分隔）"},
+             "description": "按格式导出：docx / bilingual-docx / pdf / original-pdf / original-docx / epub / bilingual-epub / markdown / original-tabular / terms-xlsx / evidence / tbx / tmx / jsonl / annotated-docx / review-report / report / cases / academic-workspace（可重复或逗号分隔）"},
             {"name": "--output", "type": "string", "required": True, "description": "输出目录（绝对路径返回）"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只列计划文件，不写入"},
             *_COMMON_ARGS,
@@ -1982,9 +2132,13 @@ COMMANDS.update({
         "result_schema": NAMES_RESULT_SCHEMA,
     },
     "validate": {
-        "summary": "只读运行确定性检查与交付预检；返回发现项与 can_deliver（与 GUI 同一门禁）",
+        "summary": "只读运行确定性检查与交付预检；返回发现项与 can_deliver（与 GUI 同一门禁），可选 --fidelity 核验产物保真度",
         "arguments": [
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--fidelity", "type": "boolean", "required": False,
+             "description": "只读核验已导出产物的结构保真度（重新打开产物实数，不改任务状态）"},
+            {"name": "--artifact", "type": "string", "required": False,
+             "description": "配合 --fidelity 指定待核验的导出文件路径（省略时检查最新快照中的主产物）"},
             *_COMMON_ARGS,
         ],
         "result_schema": VALIDATE_RESULT_SCHEMA,
@@ -1993,15 +2147,17 @@ COMMANDS.update({
 
 COMMANDS.update({
     "propose": {
-        "summary": "把变更集 JSONL 导入为候选；或用 --repair-id 预览/回修一条一致性建议（不自动改译文）",
+        "summary": "把变更集 JSONL 导入为候选；或用 --repair-id 预览/回修一致性建议；或用 --compress-overlong 为超长表格译文生成压缩候选（不自动改译文）",
         "arguments": [
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
             {"name": "--changes", "type": "string", "required": False,
              "description": "变更集 JSONL 文件：每行一个带 segment_id/base_hash/target/rationale/author 的对象"},
             {"name": "--repair-id", "type": "string", "required": False,
              "description": "一致性回修建议 ID（先用 findings 或 consistency 查看 repair_suggestions / repair_id）"},
+            {"name": "--compress-overlong", "type": "boolean", "required": False,
+             "description": "为表格任务中超长译文生成压缩候选（每批 15 条，不改译文）"},
             {"name": "--segments", "type": "string", "required": False,
-             "description": "只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）"},
+             "description": "只处理所选段（0 起始的逗号分隔段落下标；省略=全部符合条件段）"},
             {"name": "--dry-run", "type": "boolean", "required": False,
              "description": "只预览/报告将创建的候选，不写入任务状态"},
             *_COMMON_ARGS,

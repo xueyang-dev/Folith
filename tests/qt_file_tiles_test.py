@@ -137,6 +137,51 @@ def test_the_picture_letters_are_not_interface_text():
     assert "tr('文')" not in source and 'tr("文")' not in source
 
 
+def test_thumbnail_glyphs_stay_identical_across_scales_dpr_and_font_cache_eviction(app):
+    """Scaled or high-DPI paints must not leave glyph-cache drift on later 1x tiles."""
+
+    def render(width: int, height: int, *, pattern: str = "bilingual",
+               file_format: str = "DOCX", dpr: float = 1.0) -> QImage:
+        image = QImage(int(width * dpr), int(height * dpr),
+                       QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(dpr)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        file_tiles.paint_thumbnail(painter, QRectF(0, 0, width, height), pattern, file_format)
+        painter.end()
+        return image
+
+    def evict_font_cache() -> None:
+        scratch = QImage(200, 80, QImage.Format.Format_ARGB32_Premultiplied)
+        painter = QPainter(scratch)
+        base = style.font_for(style.current_theme())
+        for size in range(8, 120):
+            font = QFont(base)
+            font.setPixelSize(size)
+            painter.setFont(font)
+            painter.drawText(10, 50, "Hello العربية 中文")
+        painter.end()
+
+    evict_font_cache()
+    baseline = render(78, 98)
+
+    # 2x scaled paint first (mirrors _thumbnail), then 1x paint before and after cache eviction.
+    evict_font_cache()
+    render(156, 196, pattern="translation")
+    after_2x = render(78, 98)
+    assert after_2x == baseline
+
+    # 0.5x scaled paint first, then 1x paint.
+    evict_font_cache()
+    render(39, 49)
+    assert render(78, 98) == baseline
+
+    # High-DPI (2x DPR) paint first, then 1x DPR paint.
+    evict_font_cache()
+    render(78, 98, dpr=2.0)
+    assert render(78, 98, dpr=1.0) == baseline
+
+
 # ================= 丢失与损坏 =================
 def test_missing_and_damaged_files_show_on_the_picture(app, panel, tmp_path):
     names = ["translation.docx", "translation.epub", "terms.xlsx"]

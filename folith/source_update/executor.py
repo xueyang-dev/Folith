@@ -221,6 +221,9 @@ def apply_source_update_plan(
     state = core.load_job_state(job_id)
     if state is None:
         raise ValueError(f"找不到任务: {job_id}")
+    from folith.tabular.pipeline import is_tabular_state
+    if is_tabular_state(state):
+        raise ValueError("表格/键值任务不支持原文更新。")
 
     if core.load_translation_drafts(job_id):
         raise ValueError("任务有未提交的草稿，请先保存或放弃所有草稿。")

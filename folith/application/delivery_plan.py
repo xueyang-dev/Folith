@@ -15,6 +15,8 @@ _CONTENT_OUTPUTS: tuple[tuple[str, str], ...] = (
     ("deliver_pdf", "translation.pdf"),
     ("deliver_original_pdf", "original_layout.pdf"),
     ("deliver_epub", "translation.epub"),
+    ("deliver_markdown", "translation.md"),
+    ("deliver_original_tabular", "translation.tabular"),
     ("deliver_bilingual_docx", "bilingual.docx"),
     ("deliver_bilingual_epub", "bilingual.epub"),
     ("enable_annotate", "annotated_bilingual.docx"),
@@ -47,6 +49,15 @@ def planned_outputs(state: Mapping[str, Any]) -> list[str]:
         if key == "deliver_original_docx" and not core.original_format_docx_applicable(filename):
             continue
         if key == "deliver_original_pdf" and not filename.lower().endswith(".pdf"):
+            continue
+        if key == "deliver_markdown" and not filename.lower().endswith((".md", ".markdown")):
+            continue
+        if key == "deliver_original_tabular":
+            from folith.tabular.export import tabular_asset_name  # noqa: PLC0415
+            from folith.tabular.pipeline import is_tabular_filename  # noqa: PLC0415
+            if not is_tabular_filename(filename):
+                continue
+            names.append(tabular_asset_name(filename))
             continue
         names.append(name)
     return names

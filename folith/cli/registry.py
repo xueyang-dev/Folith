@@ -17,6 +17,7 @@ from typing import Any, Dict
 #: One line per command: subcommand name -> import path (or module object).
 COMMAND_MODULES: Dict[str, Any] = {
     "init": "folith.cli.init_command",
+    "formats": "folith.cli.formats_command",
     "glossary": "folith.cli.asset_commands",
     "tm": "folith.cli.asset_commands",
     "style": "folith.cli.asset_commands",

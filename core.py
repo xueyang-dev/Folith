@@ -173,6 +173,8 @@ DELIVERY_CONFIG_DEFAULTS = {
     "deliver_original_docx": False,
     "deliver_epub": False,
     "deliver_bilingual_epub": False,
+    "deliver_markdown": False,
+    "deliver_original_tabular": False,
     "deliver_terms_xlsx": True,
     "deliver_tbx": False,
     "deliver_tmx": False,
@@ -1225,6 +1227,7 @@ from folith.engine.source_quality import (  # noqa: F401  (re-export: core keeps
     confirm_source_quality_segment,
     extract_document_paragraphs,
     extraction_failure_detail,
+    normalise_source_paragraph,
     friendly_extraction_reason,
     segment_source_paragraphs,
 )
@@ -2139,7 +2142,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                                             ocr_psm=None, ocr_mode=None, ocr_backend=None,
                                             ocr_paddle_model=None, ocr_online_config=None,
                                             source_language=None,
-                                            understanding_provider=None, spatial_engine=None):
+                                            understanding_provider=None, spatial_engine=None, tabular_mapping=None):
     """Extract paragraphs together with an import-scope report.
 
     Returns ``(paragraphs, warnings, report)``.  The report is what makes the
@@ -2188,13 +2191,12 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
             # Text existence is not text quality: judge the layer before
             # trusting it, and let the user's ocr_mode override the verdict.
             text_layer_report = _text_layer_quality.assess_pdf_text_layer(
-                file_bytes, source_language=source_language, max_pages=3,
+                file_bytes, source_language=source_language,
                 _page_dict_cache=_pdf_page_cache)
-            # Sampling is deliberately shallow (first/middle/last).  If those
-            # pages are empty but the document does have text pages elsewhere,
-            # the layer is partial, not absent — do not silently force OCR on a
-            # real digital document because its first/last page happens to be a
-            # cover.
+            # The sampler spreads across the document body, skipping the cover.
+            # If sampled pages are all empty but the document does have text
+            # pages elsewhere, the layer is partial, not absent — do not
+            # silently force OCR on a real digital document.
             if (text_layer_report.get("status") == "absent"
                     and int(facts.get("text_pages") or 0) > 0):
                 text_layer_report = {
@@ -2203,7 +2205,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                                 "text_layer_partial_sampling"],
                 }
             use_text_layer, ocr_trigger, mode_warning = _text_layer_decision(
-                text_layer_report, resolved_ocr_mode)
+                text_layer_report, resolved_ocr_mode, filename)
             if mode_warning:
                 warnings.append(mode_warning)
             layout_stage = profiler.start_stage(
@@ -2272,7 +2274,13 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                 paragraphs, document = understand(
                     *args, spatial_engine=spatial_engine, max_pages=ocr_max_pages, dpi=150,
                     on_progress=on_progress, cancel_check=cancel_check, checkpoint_dir=checkpoint_dir)
-                report = _build_extraction_report(filename, paragraphs, facts=facts, warnings=warnings)
+                from folith.vision_reply import recovery_report_notes
+                recovery_notes = recovery_report_notes(
+                    document["provenance"]["page_diagnostics"])
+                warnings.extend(recovery_notes["warnings"])
+                report = _build_extraction_report(
+                    filename, paragraphs, facts=facts, warnings=warnings,
+                    unsupported=recovery_notes["unsupported"])
                 report.update({"semantic_source":"mixed" if visual_indices else "vlm", "document_ir":document,
                                "ocr_used":False, "ocr_mode":resolved_ocr_mode,
                                "ocr_trigger":ocr_trigger, "pdf_text_layer_quality":text_layer_report.get("status"),
@@ -2282,8 +2290,10 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                                "pdf_text_layer_quality_score":text_layer_report.get("score"),
                                "pdf_text_layer_rejection_reasons":list(text_layer_report.get("reasons") or []),
                                "pdf_text_layer_evidence":text_layer_report.get("evidence") or {},
+                               "pdf_text_layer_scan":_text_layer_quality.scan_summary(text_layer_report),
                                "page_diagnostics":document["provenance"]["page_diagnostics"]})
-                if (ocr_max_pages is not None and len(document["provenance"]["page_diagnostics"])
+                if recovery_notes["partial"] or (
+                        ocr_max_pages is not None and len(document["provenance"]["page_diagnostics"])
                         < (len(visual_indices) if visual_indices else len(document["pages"]))):
                     report["status"] = "partial"
                 return paragraphs, warnings, report
@@ -2367,22 +2377,24 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                 warnings.append(
                     f"{empty_pages} 页没有文本层；如需翻译请重新导入并允许 OCR。")
         elif name.endswith(".docx"):
-            from folith.docx_roundtrip import inspect_docx_package, TrackChangesPendingError
+            from folith.docx_roundtrip import (
+                TrackChangesPendingError, extract_docx_paragraphs, inspect_docx_package,
+            )
             try:
                 inspect_docx_package(file_bytes)
             except TrackChangesPendingError as exc:
                 raise ValueError(str(exc)) from exc
             doc_word = _lazy("Document")(io.BytesIO(file_bytes))
-            for p in doc_word.paragraphs:
-                for sub_p in re.split(r"\n+", clean_xml_chars(p.text)):
-                    t = sub_p.strip()
-                    if len(t) > 1 and not _ORNAMENT_RE.match(t):
-                        paragraphs.append(t)
+            paragraphs = extract_docx_paragraphs(doc_word, preserve_line_breaks=True)
+            facts["docx_preserve_line_breaks"] = True
             unsupported = _docx_unsupported_parts(doc_word)
         elif name.endswith((".epub", ".txt", ".md", ".markdown")):
             from folith.text_import import extract_text_source
             paragraphs, unsupported, facts = extract_text_source(filename, file_bytes)
             paragraphs = [clean_xml_chars(item) for item in paragraphs]
+        elif name.endswith((".csv", ".tsv", ".json", ".po", ".rpy", ".yaml", ".yml", ".xlsx")):
+            from folith.tabular.pipeline import extract_tabular_source
+            paragraphs, unsupported, facts = extract_tabular_source(filename, file_bytes, mapping=tabular_mapping)
         else:
             warnings.append("不支持的文档格式，无法自动画像")
     except Exception as exc:  # noqa: BLE001
@@ -2418,6 +2430,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
     report["pdf_text_layer_rejection_reasons"] = list(
         text_layer_report.get("reasons") or [])
     report["pdf_text_layer_evidence"] = text_layer_report.get("evidence") or {}
+    report["pdf_text_layer_scan"] = _text_layer_quality.scan_summary(text_layer_report)
     report["ocr_mode"] = resolved_ocr_mode
     report["ocr_trigger"] = ocr_trigger or (
         "ocr_used" if ocr_used else "text_layer_accepted")
@@ -2441,7 +2454,9 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
 
 def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None, cleanup_meta=None):
     """Persist paragraph structure and replace only the translation units."""
-    source_paragraphs = [str(item or "").strip() for item in cleaned_paragraphs]
+    source_paragraphs = [
+        normalise_source_paragraph(item, state=state) for item in cleaned_paragraphs
+    ]
     segments, metadata = segment_source_paragraphs(
         source_paragraphs, state=state, mode=mode)
     previous_segmentation = state.get("segmentation") or {}
@@ -3396,6 +3411,18 @@ def check_translation_batch(sources, targets, glossary, target_lang,
     alignment_report = _batch_alignment.detect_batch_alignment_issues(
         sources, targets, target_lang=target_lang)
     findings.extend(alignment_report["findings"])
+    dialogue_findings = _qt.check_dialogue_quote_sequence(
+        sources, targets, target_lang)
+    if dialogue_findings:
+        actionable_dialogue = {
+            finding["segment_index"] for finding in dialogue_findings}
+        findings = [
+            finding for finding in findings
+            if not (finding.get("kind") == "quote_missing"
+                    and finding.get("severity") == "informational"
+                    and finding.get("segment_index") in actionable_dialogue)
+        ]
+        findings.extend(dialogue_findings)
     # Defaults are applied once after the segment loop: the previous placement
     # was inside it, making every batch O(segments x findings) (with #101's
     # extra structure findings that showed up as +170 µs/segment on 2 000
@@ -4368,21 +4395,27 @@ def job_is_active(job_id, state=None):
 def _translation_policy(state):
     """Which translator request policy this task uses.
 
+    ``"0.9.2.2"``, for new tasks, keeps the 0.8.4 prompt, temperature and window
+    but checks batch alignment strictly, so a shifted batch is translated again
+    and the new translation is used.  ``"0.8.5"`` (adaptive prompt and sampling)
+    only stays for tasks that already recorded it: a small comparison found more
+    mistranslations with it.
+
     ``"0.8.4"`` for a task that was already translating when the adaptive prompt
     and sampling landed: its next batch keeps the old prompt, temperature and
     window so a resume does not change behaviour behind the user's back (CX-49).
-    New tasks, and tasks that had not started, use ``"0.8.5"`` and record it, so a
-    later resume of that task stays on the policy it started with.
+    New tasks, and tasks that had not started, record their policy, so a later
+    resume of that task stays on the policy it started with.
     """
     state = state if isinstance(state, dict) else {}
     recorded = str(state.get("translation_policy") or "")
-    if recorded in {"0.8.4", "0.8.5"}:
+    if recorded in {"0.8.4", "0.8.5", "0.9.2.2"}:
         return recorded
     # ``p1_done`` only means the source was read; every new task has it by now.
     started = any(
         str(pair.get("target") or "").strip() for pair in (state.get("pairs") or [])
         if isinstance(pair, dict))
-    return "0.8.4" if started else "0.8.5"
+    return "0.8.4" if started else "0.9.2.2"
 
 
 def _translator_system(glossary_text, style_rules, target_lang, *, source_text="",
@@ -5774,12 +5807,13 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     ``"dynamic_v2"`` 进入，不可能因为配置漂移而变成隐式路径。
 
     ``translation_policy`` 固定本任务的请求策略：0.8.4 已在译的任务续跑沿用原提示、
-    温度与窗口（CX-49）；新任务记录 0.8.5，之后续跑沿用它。
+    温度与窗口（CX-49）；新任务记录 0.9.2.2，之后续跑沿用它。
     """
-    legacy_policy = _translation_policy(state) == "0.8.4"
+    policy = _translation_policy(state)
+    legacy_policy, strict_alignment = policy != "0.8.5", policy != "0.8.4"
     preserve_lines = _line_break.preserve_lines(state)
-    if not legacy_policy and not str(state.get("translation_policy") or ""):
-        state["translation_policy"] = "0.8.5"
+    if strict_alignment and not str(state.get("translation_policy") or ""):
+        state["translation_policy"] = policy
     # 上一轮的批次计划（含调度方式）。续跑时据此保持批次划分与调度：
     # 已开译的任务换上限会合并批次、对齐断点时截断既有译文（CX-57 场景 2）；
     # 换调度会让它的请求与上一轮不同（见下面的分节调度分支）。
@@ -6217,7 +6251,11 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     }
     batch_strategy = _batch_strategy(state)
     paragraph_ranges = (state.get("segmentation") or {}).get("paragraph_ranges") or []
-    if batch_strategy == "paragraph":
+    from folith.tabular import batching as _tab_batch
+    _tab_rt = _tab_batch.prepare_runtime(state, job_id, load_source)
+    if _tab_rt is not None:
+        batches, segment_paragraph = _tab_rt.make_batches(paras, batch_size, max_batch_chars, make_batches), None
+    elif batch_strategy == "paragraph":
         # 段落批的规模：新任务跟着任务带来的批次参数走（桌面预设 保守 4/2400、
         # 均衡 6/4800、快速 8/6400）——一次请求的字符上限照用调用方给的值，
         # 条数上限按 5 倍放大、下限 20 段，整段不拆，同时「快速」的批次仍然
@@ -6338,6 +6376,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         "batches_skipped_low_risk": 0, "skipped_segments": 0,
         "blocking": 0, "actionable": 0, "informational": 0, "review_failed": 0,
         "review_failed_segments": 0, "review_failure_reasons": {},
+        "review_trigger_counts": {},
     })
     findings_all = state.setdefault("findings", [])
     existing_source_gate_indexes = {
@@ -6582,8 +6621,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             section_profile = _batch_section_profile(document_profile, offset, len(batch))
             _locked_guard = _locked_terms.LockedTermGuard(glossary, concept_decisions=state.get("concept_decisions"))
             for i, para in enumerate(batch):
-                clean_src = _segmentation.source_line_text(para, preserve_lines=preserve_lines)
+                clean_src = para if _tab_rt is not None else _segmentation.source_line_text(para, preserve_lines=preserve_lines)
                 source_index = offset + i
+                if _tab_rt is not None and _tab_rt.prefill_pair(i, source_index, para, batch_pairs, blocked_local_indexes):
+                    continue
                 source_flag = blocked_source_indexes.get(source_index)
                 if source_flag is not None:
                     blocked_local_indexes.add(i)
@@ -6598,10 +6639,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     }
                     continue
                 if _tm_enabled:
-                    prev_src = (_paras_all[source_index - 1].replace('\n', ' ')
-                                if source_index > 0 else None)
-                    next_src = (_paras_all[source_index + 1].replace('\n', ' ')
-                                if source_index + 1 < len(_paras_all) else None)
+                    prev_src, next_src = _tab_batch.tm_context(_tab_rt, _paras_all, source_index)
                     _tm_t0 = time.perf_counter()
                     hit, tm_match = tm_lookup(
                         tm, clean_src, tm_norm_index, target_lang=_tm_lang,
@@ -6683,13 +6721,16 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 state, glossary_text, texts, segment_ids=[offset + i for i, _ in to_translate])
             _dynamic_batch_record = None
             _dynamic_batch_started = 0.0
+            from folith import epub_emphasis as _epub_emphasis
+            prompt_texts, _emphasis_specs = _epub_emphasis.prepare_batch_sources(state, to_translate, offset)
+            prompt_to_translate = [(i, pt) for (i, _), pt in zip(to_translate, prompt_texts)]
             with trace.span("translation", operation="context_build", job_id=job_id, items_in=len(texts)):
                 if effective_context_mode == _dynamic_context.EXPERIMENTAL_CONTEXT_MODE:
                     # EXPERIMENTAL / RESEARCH / OPT-IN ONLY (not promoted):
                     # same packet shape/renderer/protocol; only the injected
                     # context differs.
                     context_packet = _dynamic_context.build_dynamic_packet(
-                        current_batch=texts,
+                        current_batch=prompt_texts,
                         offset=offset,
                         total_segments=len(paras),
                         previous_source=ctx_prev,
@@ -6733,7 +6774,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         previous_source=ctx_prev,
                         previous_target=previous_target,
                         next_source=ctx_next,
-                        current_batch=texts,
+                        current_batch=prompt_texts,
                         style_rules=style_rules,
                         entity_hints=entity_hints,
                         context_budget_chars=max(5200, min(12000, effective_max_chars * 3)),
@@ -6751,6 +6792,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 context_packet["tm_conflict_reference_context"] = [
                     {"segment_index": offset + i, **reference}
                     for i, reference in tm_conflict_references.items()]
+            _tab_batch.attach_prompt_hints(_tab_rt, context_packet, to_translate, offset)
             # #656: render this packet exactly once.  The prompt is built here and
             # both the provider request and the commit-path audit record consume
             # this result, instead of the commit path re-rendering the same
@@ -6781,7 +6823,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     # 用途标注（#167）：事件里"已发送模型请求"要能对上这批段。
                     with llm_call_purpose(
                             f"正在翻译第 {offset + 1}–{offset + len(batch)} 段", operation_id="translation"):
-                        targets = translate_batch(texts, ctx_prev, ctx_next, glossary_text, style_rules,
+                        targets = translate_batch(prompt_texts, ctx_prev, ctx_next, glossary_text, style_rules,
                                                   target_lang, translator_config["provider"],
                                                   translator_config["api_key"],
                                                   translator_config["model"],
@@ -6791,35 +6833,36 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                                   legacy_policy=legacy_policy,
                                                   result_cache=_result_cache,
                                                   rendered_prompt=_rendered_prompt,
-                                                  enforce_alignment=not legacy_policy)
+                                                  enforce_alignment=strict_alignment)
                 except RuntimeError as batch_error:
                     targets = _translation_recovery.recover_failed_batch(
                         batch_error, bi=bi, offset=offset, job_id=job_id, texts=texts,
-                        to_translate=to_translate, batch=batch, batch_pairs=batch_pairs,
+                        to_translate=prompt_to_translate, batch=batch, batch_pairs=batch_pairs,
                         context_packet=context_packet, ctx_prev=ctx_prev, ctx_next=ctx_next,
                         glossary_text=glossary_text, style_rules=style_rules,
                         target_lang=target_lang, translator_config=translator_config,
                         translator_call=translator_call, prompt_cost=batch_prompt_cost,
-                        result_cache=_result_cache, legacy_policy=legacy_policy, state=state,
+                        result_cache=_result_cache, legacy_policy=legacy_policy,
+                        enforce_alignment=strict_alignment, state=state,
                         commit_lock=commit_lock, save_failure=_save_translation_failure,
                         append_event=safe_append_event, on_caption=on_caption)
                 empty_target_local_indexes = _translation_recovery.retry_empty_targets(
-                    targets, to_translate=to_translate, ctx_prev=ctx_prev, ctx_next=ctx_next,
+                    targets, to_translate=prompt_to_translate, ctx_prev=ctx_prev, ctx_next=ctx_next,
                     glossary_text=glossary_text, style_rules=style_rules,
                     target_lang=target_lang, translator_config=translator_config,
                     translator_call=translator_call, prompt_cost=batch_prompt_cost,
-                    legacy_policy=legacy_policy)
+                    legacy_policy=legacy_policy, enforce_alignment=strict_alignment)
                 with commit_lock:
                     _record_translation_prompt_cost(state, batch_prompt_cost)
-                for (i, src), tgt in zip(to_translate, targets):
-                    batch_pairs[i] = _line_break.generated_pair(
-                        src, clean_xml_chars(tgt), preserve_lines=preserve_lines)
-                    if i in empty_target_local_indexes:
-                        batch_pairs[i]["empty_target_retry_exhausted"] = True
-                    if i in tm_conflict_references:
-                        batch_pairs[i].update(
-                            tm_context_conflict=True, tm_match="context_conflict",
-                            tm_review_reason="same_source_different_context")
+                targets = _tab_batch.check_misalignment(
+                    _tab_rt, bi, to_translate, targets, offset, translate_fn=translate_batch,
+                    translate_args=(prompt_texts, ctx_prev, ctx_next, glossary_text, style_rules, target_lang),
+                    translate_kwargs=dict(translator_config=translator_config, context_packet=context_packet, call_llm_fn=translator_call, prompt_stats=batch_prompt_cost, legacy_policy=legacy_policy))
+                _epub_emphasis.apply_batch_targets(
+                    batch_pairs, to_translate, targets,
+                    expected_by_local=_emphasis_specs, empty_target_local_indexes=empty_target_local_indexes,
+                    tm_conflict_references=tm_conflict_references, preserve_lines=preserve_lines,
+                    clean_xml_fn=clean_xml_chars, generated_pair_fn=_line_break.generated_pair)
 
             batch_sources = [p["source"] for p in batch_pairs]
             batch_targets = [p["target"] for p in batch_pairs]
@@ -6875,6 +6918,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     segment_offset=offset)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
+            _tab_batch.finalize_batch(_tab_rt, bi, offset, batch, batch_pairs, findings, review_context=review_context)
             _mark("translation_deterministic_qa")
 
             # 3) 确定性问题自动修复（一轮）
@@ -6898,7 +6942,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 translator_config=translator_config,
                 translator_call=translator_call,
                 context_packet=context_packet, ctx_prev=ctx_prev, ctx_next=ctx_next,
-                legacy_policy=legacy_policy, preserve_lines=preserve_lines,
+                legacy_policy=legacy_policy, enforce_alignment=strict_alignment,
+                preserve_lines=preserve_lines,
                 is_incomplete_translation=is_incomplete_translation,
                 state=state, committed_pairs=pairs, paras=paras,
                 document_profile=document_profile,
@@ -6939,10 +6984,20 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             # skipped batch pays neither the packet nor the request.
             review_skipped = False
             review_skip_reason = ""
+            review_trigger_reason = ""
             review_signals = None
+            # Keep the caller's inline/deferred choice separate from the gate.
+            inline_review = bool(run_review)
+            run_review = True
             split_outcomes: List[Dict[str, Any]] = []
             parent_failed_trace = None
-            if enable_review and effective_review_mode == _review_gate.REVIEW_MODE_RISK_SELECTIVE \
+            if enable_review and not formal_segment_ids:
+                # Every segment here was blocked by the source quality gate:
+                # there is no translation output to review.
+                review_skipped = True
+                review_skip_reason = "all_segments_source_blocked"
+                run_review = False
+            elif enable_review and effective_review_mode == _review_gate.REVIEW_MODE_RISK_SELECTIVE \
                     and formal_segment_ids:
                 review_signals = _review_gate.batch_signals_from_context(
                     findings=findings,
@@ -6960,7 +7015,11 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 run_review, review_skip_reason = \
                     _review_gate.should_run_independent_review(review_signals)
                 review_skipped = not run_review
-            if usage_cap_stop is None and run_review and enable_review and not review_skipped:
+                if run_review:
+                    review_trigger_reason = review_skip_reason
+            elif enable_review and formal_segment_ids:
+                review_trigger_reason = "always_mode"
+            if usage_cap_stop is None and inline_review and run_review and enable_review and not review_skipped:
                 _translation_runtime("translation_review", f"正在审校第 {bi + 1} 批译文")
                 if formal_segment_ids:
                     with _critical_path.phase("review_input_state_copy") as _copy_sink:
@@ -7166,8 +7225,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         for local_idx, pair in enumerate(batch_pairs):
                             if (offset + local_idx in failed_seg_set
                                     and not pair.get("from_tm")
-                                    and pair.get("target_provenance")
-                                    != "source_review_required"):
+                                    and pair.get("target_provenance") not in (
+                                        "source_review_required", "imported_existing",
+                                        "tabular_locked")):
                                 pair["review_status"] = "review_failed"
 
                 else:
@@ -7200,7 +7260,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     },
                 }
                 _mark("translation_semantic_review_skipped")
-            elif not run_review and enable_review and formal_segment_ids and not review_skipped:
+            elif not inline_review and enable_review and formal_segment_ids and not review_skipped:
                 # #656: no prefix copy.  ``effective_pairs`` is an explicit
                 # override from the caller and is used as-is.
                 current_pairs = pairs if effective_pairs is None else effective_pairs
@@ -7238,6 +7298,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 "review_succeeded": review_succeeded,
                 "review_skipped": review_skipped,
                 "review_skip_reason": review_skip_reason,
+                "review_trigger_reason": review_trigger_reason,
                 "review_signals": review_signals,
                 "rfindings": rfindings,
                 "review_failed": review_failed,
@@ -7456,6 +7517,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         review_succeeded = bundle["review_succeeded"]
         review_skipped = bool(bundle.get("review_skipped"))
         review_skip_reason = str(bundle.get("review_skip_reason") or "")
+        review_trigger_reason = str(bundle.get("review_trigger_reason") or "")
         usage_cap_stop = bool(bundle.get("usage_cap_stop"))
         rfindings = bundle["rfindings"]
         review_failed = bundle["review_failed"]
@@ -7580,6 +7642,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             })
         elif enable_review:
             stats["batches_reviewed"] += 1
+            trigger_reason = review_trigger_reason or "unknown"
+            trigger_counts = stats.setdefault("review_trigger_counts", {})
+            trigger_counts[trigger_reason] = trigger_counts.get(trigger_reason, 0) + 1
             if split_outcomes:
                 if parent_failed_trace:
                     state.setdefault("review_evidence", []).append({
@@ -7664,6 +7729,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             )
             findings.extend(_project_style.check_state_batch(
                 batch_sources, [p["target"] for p in batch_pairs], state))
+            findings.extend(_tab_batch.misalignment_findings(_tab_rt, bi, offset, batch_pairs))
 
         # 批内冲突检测（跨段同术语多译法）——在 TM 入库前执行
         with _critical_path.phase("commit_conflict_detection") as _cf_sink:
@@ -7811,10 +7877,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     if _line_break.status_guard(p, p.get("source"), p.get("target")):
                         continue
                     segment_id = offset + j
-                    prev_src = (paras[segment_id - 1].replace('\n', ' ')
-                                if segment_id > 0 else None)
-                    next_src = (paras[segment_id + 1].replace('\n', ' ')
-                                if segment_id + 1 < len(paras) else None)
+                    prev_src, next_src = _tab_batch.tm_context(_tab_rt, paras, segment_id)
                     seg_findings = _findings_index.by_segment(segment_id)
                     if not p.get("from_tm"):
                         if review_skipped:
@@ -8129,7 +8192,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 if rev_res.accepted_suggestions:
                     for idx, suggested in rev_res.accepted_suggestions.items():
                         pair = bundle["batch_pairs"][idx]
-                        pair["target"] = suggested
+                        _locked_terms.apply_reviewer_target(pair, suggested)
                         _line_break.mark_if_mismatch(
                             pair, bundle["batch_sources"][idx], suggested)
 
@@ -10752,6 +10815,7 @@ def new_job_state(filename):
             "reviewed_segments": 0, "batches_reviewed": 0,
             "batches_skipped_low_risk": 0, "skipped_segments": 0,
             "blocking": 0, "actionable": 0, "informational": 0, "review_failed": 0,
+            "review_trigger_counts": {},
         },
         "tm_used_count": 0,
         "has_blocking": False,
@@ -11011,7 +11075,7 @@ def save_translation_edit(job_id, index, target, actor="user", *,
     returns).  Any mismatch/deleted task falls back to the authoritative load;
     a deleted task can never be recreated from a stale hint.
     """
-    from folith import delivery as _delivery
+    from folith import epub_emphasis_keep as _emp_keep
 
     state = None
     if isinstance(state_hint, dict) and state_signature:
@@ -11041,20 +11105,7 @@ def save_translation_edit(job_id, index, target, actor="user", *,
         raise ValueError("请先解锁段落再编辑译文。")
     assign_missing_segment_uids(state, job_id=job_id)
     new_target = str(target or "").strip()
-    if not pair.get("human_edited"):
-        pair["_translation_edit_restore"] = {
-            "target": pair.get("target") or "",
-            "reviewed": bool(pair.get("reviewed")),
-            "review_status": pair.get("review_status", "not_reviewed"),
-            "target_provenance": pair.get("target_provenance", "generated"),
-            "from_tm": bool(pair.get("from_tm")),
-            # A rewrite replaces the accepted text; keep what it replaced so an
-            # undo can put the acceptance back instead of silently dropping it.
-            "accepted_target": pair.get("accepted_target"),
-            "human_accepted": pair.get("human_accepted"),
-            "accepted_by_human": pair.get("accepted_by_human"),
-        }
-    pair["target"] = new_target
+    _emp_keep.apply_manual_target_edit_with_restore(pair, new_target)
     from folith.source_update.retranslation import mark_segment_resolved
     mark_segment_resolved(state, pair)
     pair["human_edited"] = True
@@ -11551,7 +11602,7 @@ def _original_format_docx_notes(report):
 
 def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     """Build the configured delivery set used by both preview and snapshots."""
-    from folith import assets as _assets, verbatim_blocks as _verbatim
+    from folith import assets as _assets, markdown_export as _markdown_export, verbatim_blocks as _verbatim
     from folith import report_evidence as _report_evidence, working_draft as _working_draft
 
     renderer_notes: list = []
@@ -11668,7 +11719,13 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             if config["deliver_epub"] or config["deliver_bilingual_epub"]:
                 from folith.engine.document_export import append_epub_delivery_assets
                 append_epub_delivery_assets(
-                    bundle, skipped_assets, config, reader_state, source, job_id=job_id)
+                    bundle, skipped_assets, config, reader_state, source, job_id=job_id,
+                    renderer_notes=renderer_notes)
+            if config["deliver_markdown"]:
+                _markdown_export.append_delivery_assets(bundle, skipped_assets, config, state, source, renderer_notes)
+            if config["deliver_original_tabular"]:
+                from folith.tabular import export as _tabular_export
+                _tabular_export.append_delivery_assets(bundle, skipped_assets, config, state, source, renderer_notes)
             if config["enable_annotate"]:
                 bundle["annotated_bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, annotations=state.get("annotations"),
@@ -11722,7 +11779,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             translator_config=state.get("translator_config"),
             reviewer_config=state.get("reviewer_config"),
             skipped_assets=skipped_assets, renderer_notes=renderer_notes,
-            original_layout=original_layout)
+            original_layout=original_layout, bundle=bundle, source_bin=source)
         bundle["delivery_manifest.json"] = (
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         return bundle
@@ -11772,7 +11829,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
         snapshot_state, job_id, target_lang, provider, model,
         generated_assets=sorted(bundle), source_filename=filename,
         translator_config=state.get("translator_config"),
-        reviewer_config=state.get("reviewer_config"))
+        reviewer_config=state.get("reviewer_config"), bundle=bundle, source_bin=source)
     bundle["delivery_manifest.json"] = (
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     return bundle
@@ -11851,6 +11908,7 @@ def _reset_source_dependent_state(state, *, job_id=None):
             "batches_skipped_low_risk": 0, "skipped_segments": 0,
             "blocking": 0, "actionable": 0,
             "informational": 0, "review_failed": 0,
+            "review_trigger_counts": {},
         },
         "p2_done": False,
         "p3_done": False,
@@ -13204,20 +13262,25 @@ def _commit_scan_stream(state, snapshot, *, filename, facts, segmentation_mode,
             "请删除该任务后重新导入。")
     document = snapshot["document"]
     failed_pages = list(snapshot.get("failed_pages") or [])
+    from folith.vision_reply import recovery_report_notes
+    page_diagnostics = (document.get("provenance") or {}).get("page_diagnostics") or []
+    recovery_notes = recovery_report_notes(page_diagnostics)
     warnings = list(warnings) + [
         "第 {page} 页识别失败（{reason}）{conn}，原文缺失；继续任务时会补读".format(
             page=row["page"],
             reason=row.get("reason") or row.get("code") or "请求失败",
             conn=(f"（连接：{row.get('connection')}）" if row.get("connection") else ""))
         for row in failed_pages]
-    report = _build_extraction_report(filename, paragraphs, facts=facts,
-                                      warnings=list(warnings))
+    warnings.extend(recovery_notes["warnings"])
+    report = _build_extraction_report(
+        filename, paragraphs, facts=facts, warnings=list(warnings),
+        unsupported=recovery_notes["unsupported"])
     report.update({
         "semantic_source": "vlm", "document_ir": document, "ocr_used": False,
         "ocr_mode": ocr_mode, "ocr_trigger": "scanned_pdf_streaming",
-        "page_diagnostics": (document.get("provenance") or {}).get("page_diagnostics") or [],
+        "page_diagnostics": page_diagnostics,
     })
-    if not snapshot["finished"] or failed_pages:
+    if not snapshot["finished"] or failed_pages or recovery_notes["partial"]:
         report["status"] = "partial"  # 缺页的书：原文不完整，交付门禁据此拦截
     state["extraction_report"] = report
     state["source_paras"] = list(paragraphs)
@@ -14277,7 +14340,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
                     ocr_backend=effective_ocr_backend,
                     ocr_paddle_model=effective_paddle_model,
                     ocr_online_config=effective_online_config,
-                    source_language=effective_source_language)
+                    source_language=effective_source_language,
+                    tabular_mapping=(state.get("tabular") or {}).get("mapping"))
 
             raw_paragraphs = list(paragraphs)
             # Persist the extraction boundary before remote cleanup starts.  If the
@@ -14286,6 +14350,9 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             # source audit trail.
             state["source_paras"] = raw_paragraphs
             state["extraction_report"] = extraction_report
+            if extraction_report.get("tabular_atomic_units"):
+                from folith.tabular.pipeline import apply_extraction_to_state
+                apply_extraction_to_state(state, extraction_report, save_cb=lambda: save_job_state(job_id, state))
             save_job_state(job_id, state)
         cleanup_meta = {
             "status": "skipped",
@@ -15158,13 +15225,8 @@ def apply_entity_repair_skipping_readonly(job_id, source_form, target, preview, 
             if pair.get("readonly"):
                 skipped += 1
                 continue
-            pair.setdefault("_translation_edit_restore", {
-                key: pair.get(key) for key in (
-                    "target", "reviewed", "review_status", "target_provenance", "from_tm")})
-            pair.update(target=change["after"], human_edited=True, reviewed=False,
-                        review_status="not_reviewed", target_provenance="human_edit", from_tm=False)
-            for key in ("accepted_target", "human_accepted", "accepted_by_human"):
-                pair.pop(key, None)
+            from folith import epub_emphasis_keep as _emp_keep
+            _emp_keep.apply_human_replacement_with_restore(pair, change["after"])
             indexes.append(index)
         if indexes:
             _recount_reviewed_segments(state)
