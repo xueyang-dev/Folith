@@ -5594,7 +5594,7 @@ def _cost_report_group(report: dict):
         rows.append(("合计 token", " · ".join(total_parts)))
     for entry in report.get("by_role") or []:
         role = str(entry.get("role") or "unknown")
-        rows.append((_task_usage.USAGE_ROLE_LABELS.get(role, role), _cost_usage_text(entry)))
+        rows.append((_task_usage.role_label(role), _cost_usage_text(entry)))
     models = report.get("by_model") or []
     if len(models) > 1:
         for entry in models:
