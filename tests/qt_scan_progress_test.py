@@ -61,11 +61,22 @@ def test_empty_state_for_a_short_book_and_for_a_paused_run(app):
 
 
 def test_other_runs_keep_the_ordinary_empty_state(app):
-    for runtime in ({}, {"status": "idle", "stage_progress": {"completed": 2, "total": 9, "unit": "页"}},
-                    {"status": "running", "stage_progress": {"completed": 2, "total": 9, "unit": "批次"}}):
+    for runtime in ({}, {"status": "idle", "stage_progress": {"completed": 2, "total": 9, "unit": "页"}}):
         bench = _bench(runtime)
         bench._sync_segment_placeholder()
         assert bench.no_segments_state.title_label.text() == "还没有可编辑的段落"
+
+
+def test_first_translation_run_shows_a_waiting_message_not_filter_empty(app):
+    running = {"status": "running",
+               "stage_progress": {"completed": 2, "total": 9, "unit": "批次"}}
+    bench = _bench(running, {"paras": ["source"]})
+    bench._sync_segment_placeholder()
+    assert bench.no_segments_state.title_label.text() == "正在准备段落…"
+    assert "段落准备好后" in bench.no_segments_state.hint_label.text()
+    bench.search_edit.setText("no-such-text")
+    bench._sync_segment_placeholder()
+    assert bench.no_segments_state.title_label.text() == "没有匹配的段落"
 
 
 @pytest.mark.parametrize("language", ["en", "es", "ru", "ar", "fr", "de"])
@@ -76,6 +87,8 @@ def test_other_runs_keep_the_ordinary_empty_state(app):
 ])
 def test_empty_states_use_selected_locale(app, language, state, title, hint):
     bench = _bench({}, state)
+    if title == "没有匹配的段落":
+        bench.search_edit.setText("no-such-text")
     i18n.set_language(language)
     try:
         bench._sync_segment_placeholder()

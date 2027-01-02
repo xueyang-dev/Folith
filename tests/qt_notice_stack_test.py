@@ -115,7 +115,14 @@ def test_actionable_toast_fits_and_cannot_replay_a_dismissed_action(app):
         action = stack.present("术语替换" * 60, action="撤销", on_action=lambda: calls.append(1))
         app.processEvents()
         assert short.width() < action.width() < parent.width()
-        assert "…" in action.label.text() and action.action_button.isVisible()
+        assert action.label.text().startswith("术语替换")
+        assert action.label.text().endswith("…"), "extreme text keeps the ellipsis"
+        assert action.label.toolTip() == "术语替换" * 60
+        assert action.height() >= 46
+        assert action.x() >= 0 and action.x() + action.width() <= parent.width()
+        assert action.action_button.isVisible()
+        boxes = sorted((t.y(), t.y() + t.height()) for t in stack.visible())
+        assert all(boxes[i + 1][0] >= boxes[i][1] for i in range(len(boxes) - 1))
         action.action_button.click()
         assert action.isHidden() and calls == [1]
         action.action_button.click()

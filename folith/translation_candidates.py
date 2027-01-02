@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -452,7 +453,7 @@ def locked_protection(pair: Mapping[str, Any] | None) -> List[str]:
 
 
 def preview_diff(before: str, after: str, *, limit: int = _DIFF_LIMIT) -> Dict[str, Any]:
-    """Character-level comparison of the current text and the candidate.
+    """Comparison of the current text and the candidate, with numbers atomic.
 
     Returned as ordered ``{"tag", "text"}`` chunks so the workbench can paint
     added/removed ranges without re-running a diff.  ``changed`` is false when
@@ -463,26 +464,32 @@ def preview_diff(before: str, after: str, *, limit: int = _DIFF_LIMIT) -> Dict[s
     after = str(after or "")
     if before == after:
         return {"changed": False, "identical": True, "chunks": [], "ratio": 1.0}
-    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    # Compare whole numbers (including decimals/thousands groups) as one unit so
+    # changing 12 to 13 highlights "12" and "13", not digit-by-digit edits.
+    pattern = re.compile(r"\d+(?:[.,]\d+)*|.", re.DOTALL)
+    before_units = pattern.findall(before)
+    after_units = pattern.findall(after)
+    matcher = difflib.SequenceMatcher(None, before_units, after_units, autojunk=False)
     chunks: List[Dict[str, str]] = []
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
-            chunks.append({"tag": "equal", "text": before[i1:i2]})
+            chunks.append({"tag": "equal", "text": "".join(before_units[i1:i2])})
             continue
         # A "replace" opcode is painted as its two halves so the workbench has
         # one vocabulary for every change: removed text, then added text.
         if i1 != i2:
-            chunks.append({"tag": "delete", "text": before[i1:i2]})
+            chunks.append({"tag": "delete", "text": "".join(before_units[i1:i2])})
         if j1 != j2:
-            chunks.append({"tag": "insert", "text": after[j1:j2]})
+            chunks.append({"tag": "insert", "text": "".join(after_units[j1:j2])})
         if len(chunks) >= limit:
             chunks.append({"tag": "truncated", "text": ""})
             break
+    ratio = difflib.SequenceMatcher(None, before, after, autojunk=False).ratio()
     return {
         "changed": before.strip() != after.strip(),
         "identical": False,
         "chunks": chunks,
-        "ratio": round(matcher.ratio(), 4),
+        "ratio": round(ratio, 4),
     }
 
 

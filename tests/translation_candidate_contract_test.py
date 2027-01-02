@@ -576,3 +576,18 @@ def test_apply_candidate_in_state_deferred_skips_downstream_and_uses_unified_rev
     assert state["pairs"][2]["target"] == record["candidate_target"]
     assert any(item.get("action") == "candidate_adopted"
                for item in state.get("human_actions") or [])
+
+
+def test_preview_diff_compares_whole_numbers_as_one_unit():
+    diff = candidates.preview_diff("共有 12 个样本，增长率 1.9%。", "共有 13 个样本，增长率 1.10%。")
+    deleted = [chunk["text"] for chunk in diff["chunks"] if chunk["tag"] == "delete"]
+    inserted = [chunk["text"] for chunk in diff["chunks"] if chunk["tag"] == "insert"]
+    assert "12" in deleted and "1.9" in deleted, deleted
+    assert "13" in inserted and "1.10" in inserted, inserted
+    assert "2" not in deleted and "3" not in inserted
+    rebuilt_before = "".join(chunk["text"] for chunk in diff["chunks"]
+                            if chunk["tag"] in ("equal", "delete"))
+    rebuilt_after = "".join(chunk["text"] for chunk in diff["chunks"]
+                           if chunk["tag"] in ("equal", "insert"))
+    assert rebuilt_before == "共有 12 个样本，增长率 1.9%。"
+    assert rebuilt_after == "共有 13 个样本，增长率 1.10%。"

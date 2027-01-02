@@ -172,8 +172,12 @@ def save_decision(job_id, expected, fields):
     state["concept_decisions"] = decisions
     state["entity_registry"] = registry.to_list()
     # A decision is not a text adoption or a review approval.
-    from folith.engine.glossary_ops import _refresh_entity_consistency
+    from folith.engine.glossary_ops import (_refresh_entity_consistency,
+                                            _refresh_segment_term_conflicts)
     _refresh_entity_consistency(state, actor="user")
+    # A saved decision changes what counts as a terminology violation: clear
+    # stale "multiple translations" findings and re-check contextual variants.
+    _refresh_segment_term_conflicts(state)
     core._invalidate_final_delivery_state(state)
     core.save_job_state(job_id, state)
     return {"cards": _cards(state)}
@@ -191,8 +195,10 @@ def split(job_id, expected, form_a, form_b):
     cc.split_concept_card(decisions, form_a, form_b, registry=registry)
     state["concept_decisions"] = decisions
     state["entity_registry"] = registry.to_list()
-    from folith.engine.glossary_ops import _refresh_entity_consistency
+    from folith.engine.glossary_ops import (_refresh_entity_consistency,
+                                            _refresh_segment_term_conflicts)
     _refresh_entity_consistency(state, actor="user")
+    _refresh_segment_term_conflicts(state)
     core._invalidate_final_delivery_state(state)
     core.save_job_state(job_id, state)
     return {"cards": _cards(state)}
