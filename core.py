@@ -4368,21 +4368,27 @@ def job_is_active(job_id, state=None):
 def _translation_policy(state):
     """Which translator request policy this task uses.
 
+    ``"0.9.2.2"``, for new tasks, keeps the 0.8.4 prompt, temperature and window
+    but checks batch alignment strictly, so a shifted batch is translated again
+    and the new translation is used.  ``"0.8.5"`` (adaptive prompt and sampling)
+    only stays for tasks that already recorded it: a small comparison found more
+    mistranslations with it.
+
     ``"0.8.4"`` for a task that was already translating when the adaptive prompt
     and sampling landed: its next batch keeps the old prompt, temperature and
     window so a resume does not change behaviour behind the user's back (CX-49).
-    New tasks, and tasks that had not started, use ``"0.8.5"`` and record it, so a
-    later resume of that task stays on the policy it started with.
+    New tasks, and tasks that had not started, record their policy, so a later
+    resume of that task stays on the policy it started with.
     """
     state = state if isinstance(state, dict) else {}
     recorded = str(state.get("translation_policy") or "")
-    if recorded in {"0.8.4", "0.8.5"}:
+    if recorded in {"0.8.4", "0.8.5", "0.9.2.2"}:
         return recorded
     # ``p1_done`` only means the source was read; every new task has it by now.
     started = any(
         str(pair.get("target") or "").strip() for pair in (state.get("pairs") or [])
         if isinstance(pair, dict))
-    return "0.8.4" if started else "0.8.5"
+    return "0.8.4" if started else "0.9.2.2"
 
 
 def _translator_system(glossary_text, style_rules, target_lang, *, source_text="",
@@ -5774,12 +5780,13 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     ``"dynamic_v2"`` 进入，不可能因为配置漂移而变成隐式路径。
 
     ``translation_policy`` 固定本任务的请求策略：0.8.4 已在译的任务续跑沿用原提示、
-    温度与窗口（CX-49）；新任务记录 0.8.5，之后续跑沿用它。
+    温度与窗口（CX-49）；新任务记录 0.9.2.2，之后续跑沿用它。
     """
-    legacy_policy = _translation_policy(state) == "0.8.4"
+    policy = _translation_policy(state)
+    legacy_policy, strict_alignment = policy != "0.8.5", policy != "0.8.4"
     preserve_lines = _line_break.preserve_lines(state)
-    if not legacy_policy and not str(state.get("translation_policy") or ""):
-        state["translation_policy"] = "0.8.5"
+    if strict_alignment and not str(state.get("translation_policy") or ""):
+        state["translation_policy"] = policy
     # 上一轮的批次计划（含调度方式）。续跑时据此保持批次划分与调度：
     # 已开译的任务换上限会合并批次、对齐断点时截断既有译文（CX-57 场景 2）；
     # 换调度会让它的请求与上一轮不同（见下面的分节调度分支）。
@@ -6791,7 +6798,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                                   legacy_policy=legacy_policy,
                                                   result_cache=_result_cache,
                                                   rendered_prompt=_rendered_prompt,
-                                                  enforce_alignment=not legacy_policy)
+                                                  enforce_alignment=strict_alignment)
                 except RuntimeError as batch_error:
                     targets = _translation_recovery.recover_failed_batch(
                         batch_error, bi=bi, offset=offset, job_id=job_id, texts=texts,
@@ -6800,7 +6807,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         glossary_text=glossary_text, style_rules=style_rules,
                         target_lang=target_lang, translator_config=translator_config,
                         translator_call=translator_call, prompt_cost=batch_prompt_cost,
-                        result_cache=_result_cache, legacy_policy=legacy_policy, state=state,
+                        result_cache=_result_cache, legacy_policy=legacy_policy,
+                        enforce_alignment=strict_alignment, state=state,
                         commit_lock=commit_lock, save_failure=_save_translation_failure,
                         append_event=safe_append_event, on_caption=on_caption)
                 empty_target_local_indexes = _translation_recovery.retry_empty_targets(
@@ -6808,7 +6816,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     glossary_text=glossary_text, style_rules=style_rules,
                     target_lang=target_lang, translator_config=translator_config,
                     translator_call=translator_call, prompt_cost=batch_prompt_cost,
-                    legacy_policy=legacy_policy)
+                    legacy_policy=legacy_policy, enforce_alignment=strict_alignment)
                 with commit_lock:
                     _record_translation_prompt_cost(state, batch_prompt_cost)
                 for (i, src), tgt in zip(to_translate, targets):
@@ -6898,7 +6906,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 translator_config=translator_config,
                 translator_call=translator_call,
                 context_packet=context_packet, ctx_prev=ctx_prev, ctx_next=ctx_next,
-                legacy_policy=legacy_policy, preserve_lines=preserve_lines,
+                legacy_policy=legacy_policy, enforce_alignment=strict_alignment,
+                preserve_lines=preserve_lines,
                 is_incomplete_translation=is_incomplete_translation,
                 state=state, committed_pairs=pairs, paras=paras,
                 document_profile=document_profile,

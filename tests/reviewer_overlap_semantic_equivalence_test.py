@@ -1316,10 +1316,9 @@ def test_multi_batch_chain_propagation(tmp_path):
     assert len(differing) >= 4, differing
 
     # The level vector differs for every batch generated while a staged batch exists.
-    from folith.engine.quality_tuning import RECENT_TARGET_CONTEXT_COUNT
+    # New tasks keep the proven prompt, which carries the two previous targets.
     for offset in (2, 4, 6):
-        expected_len = min(offset, RECENT_TARGET_CONTEXT_COUNT)
-        assert sequential.levels(offset) == ["reviewed"] * expected_len
+        assert sequential.levels(offset) == ["reviewed"] * 2
         assert strategy_a.levels(offset)[-2:] == ["generated", "generated"]
         assert strategy_a.levels(offset) != sequential.levels(offset)
 
