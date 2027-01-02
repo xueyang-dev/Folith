@@ -378,7 +378,9 @@ def test_scan_with_invisible_ocr_layer_goes_to_vlm_not_the_text_layer():
     data=_with_invisible_ocr_layer(scanned_pdf(2),'Tbe sensorlum of tbe drone, garbled by someone else OCR.')
     paras,warnings,report=core.extract_document_paragraphs_with_report('scan.pdf',data,
         ocr_max_pages=None,understanding_provider=Provider(),spatial_engine=lambda p:SpatialTextIndex(p.page_id))
-    assert report['semantic_source']=='vlm' and report['ocr_trigger']=='scanned_ocr_overlay'
+    assert report['semantic_source']=='vlm'
+    # With Tesseract installed the bad reading is caught one step earlier.
+    assert report['ocr_trigger'] in {'scanned_ocr_overlay','text_layer_quality_rejected'}
     assert paras and all(p.startswith('The sensorium') for p in paras)
     assert any('隐形 OCR 层' in w for w in warnings)
 

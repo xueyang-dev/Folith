@@ -65,7 +65,9 @@ def _text_layer_decision(quality, ocr_mode, filename=""):
             f"如结果异常，请用 {command} 重新运行，或在桌面端任务设置中改用「强制 OCR」。")
     if status == "absent":
         return False, "no_text_layer", ""
-    return False, "text_layer_quality_rejected", ""
+    bad_scan_reading = "scan_text_layer_error_rate" in ((quality or {}).get("reasons") or ())
+    return False, "text_layer_quality_rejected", (
+        "PDF 是扫描件，自带的隐形 OCR 层错字太多，已改为重新识别全文。" if bad_scan_reading else "")
 
 
 def friendly_extraction_reason(text):

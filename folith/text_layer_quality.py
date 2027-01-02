@@ -106,6 +106,9 @@ BLANK_PAGE_MIN_CHARS = 5
 #: When at least this fraction of the sampled pages are full-page scan images,
 #: the document is treated as a scanned book for the extra quality checks.
 SCAN_FRACTION_THRESHOLD = 0.5
+#: Only a file scanned (almost) throughout may have its whole layer rejected for a
+#: bad scan reading; in a mixed file that would throw the good native pages away.
+SCAN_REJECT_FRACTION = 0.8
 #: Minimum Latin-letter population before the Tesseract comparison applies.
 LATIN_MIN_LETTERS = 20
 LATIN_MIN_RATIO = 0.5
@@ -557,7 +560,7 @@ def _compare_with_tesseract(file_bytes, page_indices: Sequence[int], *,
     ocr_texts: List[str] = []
     try:
         import tempfile  # noqa: PLC0415
-        import fitz  # noqa: PLC0415
+        import pymupdf as fitz  # noqa: PLC0415
         from .desktop.process import hidden_console_kwargs  # noqa: PLC0415
         from .subprocess_bounds import run_bounded  # noqa: PLC0415
 
@@ -646,7 +649,7 @@ def sample_pdf_text_pages(file_bytes, max_pages: int = BODY_SAMPLE_PAGES) -> Lis
     pages and fills their slots from nearby non-blank pages when possible.
     Never raises.
     """
-    import fitz  # noqa: PLC0415
+    import pymupdf as fitz  # noqa: PLC0415
     if max_pages is not None and max_pages <= 0:
         return []
     samples: List[Dict[str, Any]] = []
@@ -814,7 +817,8 @@ def assess_pdf_text_layer(file_bytes, *, source_language: Any = None,
             report["scan_ocr_sample"] = ocr_sample
             wer = comparison.get("wer")
             if comparison.get("available") and wer is not None:
-                if wer >= TESSERACT_WER_THRESHOLD:
+                if (wer >= TESSERACT_WER_THRESHOLD
+                        and scan_fraction >= SCAN_REJECT_FRACTION):
                     _set_hard_reason(report, "scan_text_layer_error_rate")
                 elif wer <= TESSERACT_WER_ACCEPT:
                     report["status"] = "accepted"

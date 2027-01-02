@@ -113,16 +113,8 @@ def build_translator_system(
             "脚注标号 (١) 写作 (1)、引用标注 [٣] 写作 [3]；目标语言本身使用此类数字时保持原样。"
         )
     if "⟦" in str(source_text or ""):
-        from folith.epub_emphasis import (
-            EMPHASIS_SYSTEM_RULE,
-            NOTEREF_SYSTEM_RULE,
-            has_emphasis_markers,
-            has_noteref_markers,
-        )
-        if has_emphasis_markers(source_text):
-            lines.append(EMPHASIS_SYSTEM_RULE)
-        if has_noteref_markers(source_text):
-            lines.append(NOTEREF_SYSTEM_RULE)
+        from folith.epub_emphasis import marker_system_rules
+        lines.extend(marker_system_rules(source_text))
     if source_lang:
         style_rules = _style_profile.apply_literary_zh_rules(
             style_rules, target_lang=target_lang, source_lang=source_lang)
@@ -743,7 +735,9 @@ _LEGACY_TRANSLATOR_SYSTEM = (
 
 
 def legacy_translator_system(glossary_text: str, style_rules: str,
-                             target_lang: str) -> str:
-    """The 0.8.4 system prompt: what an in-flight legacy task keeps receiving."""
-    return _LEGACY_TRANSLATOR_SYSTEM.format(
+                             target_lang: str, source_text: str = "") -> str:
+    """The 0.8.4 system prompt, plus the rules for markers in the text, if any."""
+    from folith.epub_emphasis import marker_system_rules
+    prompt = _LEGACY_TRANSLATOR_SYSTEM.format(
         target_lang=target_lang, glossary=glossary_text or "", style=style_rules or "")
+    return "\n".join([prompt, *marker_system_rules(source_text)])

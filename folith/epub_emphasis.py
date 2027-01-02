@@ -33,6 +33,16 @@ NOTEREF_SYSTEM_RULE = (
 )
 
 
+def marker_system_rules(source_text: Any) -> list[str]:
+    """Prompt rules for the markers *source_text* really carries (usually none)."""
+    rules = []
+    if has_emphasis_markers(source_text):
+        rules.append(EMPHASIS_SYSTEM_RULE)
+    if has_noteref_markers(source_text):
+        rules.append(NOTEREF_SYSTEM_RULE)
+    return rules
+
+
 def target_text_hash(text: Any) -> str:
     """Short stable fingerprint used to detect manual edits after emphasis extraction."""
     raw = str(text or "").encode("utf-8")

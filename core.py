@@ -4422,7 +4422,7 @@ def _translator_system(glossary_text, style_rules, target_lang, *, source_text="
                        legacy=False, response_format_mode="array"):
     from folith.engine import quality_tuning as _qt
     if legacy:
-        return _qt.legacy_translator_system(glossary_text, style_rules, target_lang)
+        return _qt.legacy_translator_system(glossary_text, style_rules, target_lang, source_text)
     return _qt.build_translator_system(
         glossary_text, style_rules, target_lang, source_text=source_text,
         response_format_mode=response_format_mode)
