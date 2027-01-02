@@ -42,7 +42,7 @@ from . import i18n, note_save, platform_ui, preferences, update_check, book_bibl
 from . import xliff_io, reveal_path
 from . import adapter, current_export, delivery_notes as _delivery_notes
 from . import _save_timing
-from . import home_refresh, import_completion, layout_direction, popup_guard, title_bar
+from . import home_refresh, import_completion, layout_direction, popup_guard, qt_translator, title_bar
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin, _WorkbenchSaveFlowMixin
 from ._window_actions import _WindowActionsMixin
@@ -296,6 +296,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
             os.environ.get(i18n.ENV_VAR)
             or self.settings.value(self.LANGUAGE_KEY, i18n.DEFAULT_LANGUAGE))
         self._apply_layout_direction()
+        qt_translator.install(QApplication.instance())
 
 
         self.data_dir_notice = bootstrap.enforce_output_dir(paths)
@@ -4268,6 +4269,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, _WindowActionsMix
         self.settings.setValue(self.LANGUAGE_KEY, dialog.language_preference)
         i18n.set_language(dialog.language_preference)
         self._apply_layout_direction()
+        qt_translator.install(QApplication.instance())
         if i18n.language() != previous_language:
             self._notice(i18n.tr('界面语言已切换为「{v0}」；重启应用后整个窗口生效。',
                                  v0=i18n.language_label(i18n.language())), task=False)
@@ -4706,6 +4708,7 @@ def build_application(argv: list[str] | None = None) -> QApplication:
     app.setApplicationName("Folith"); app.setApplicationDisplayName("Folith")
     app.setOrganizationName("Folith")
     app.setApplicationVersion(adapter.app_identity().get("app_version") or "")
+    qt_translator.install(app)
     popup_guard.install(app)
     return app
 
